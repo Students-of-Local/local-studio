@@ -240,52 +240,109 @@ async fn run_turn(
         "method": "turn/start",
         "params": {"threadId": thread_id, "input": input},
     });
-    let (turn_response, mut collected) =
-        exchange(&mut send, &mut recv, &mut reader, &turn_start).await?;
-    let mut completed =
-        turn_response.get("method").and_then(Value::as_str) == Some("turn/completed");
-    let turn_id = if completed {
-        None
-    } else {
-        Some(
-            turn_response
-                .pointer("/result/turn/id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    format!("turn/start missing result.turn.id: {turn_response}")
-                })?
-                .to_string(),
-        )
-    };
-    if interrupt && !completed {
-        let turn_id = turn_id.expect("turn id present before completion");
-        next_id += 1;
-        let turn_interrupt = json!({
-            "jsonrpc": "2.0",
-            "id": next_id,
-            "method": "turn/interrupt",
-            "params": {"threadId": thread_id, "turnId": turn_id},
-        });
-        let (response, more) =
-            exchange(&mut send, &mut recv, &mut reader, &turn_interrupt).await?;
-        collected.push_str(&more);
-        completed =
-            response.get("method").and_then(Value::as_str) == Some("turn/completed");
-    }
-    while !completed {
-        let line = tokio::time::timeout(TURN_STALL_TIMEOUT, reader.next_line(&mut recv))
-            .await
-            .map_err(|_| "timed out waiting for app-server frames".to_string())?
-            .ok_or("bridge stream closed before turn/completed")?;
-        let frame: Value = serde_json::from_slice(&line)
-            .map_err(|error| format!("invalid app-server frame: {error}"))?;
-        println!("{}", String::from_utf8_lossy(&line));
-        collect_message_text(&frame, &mut collected);
-        if frame.get("method").and_then(Value::as_str) == Some("turn/completed") {
-            break;
+    let mut collected = String::new();
+    if interrupt {
+        write_jsonl(&mut send, &turn_start).await?;
+        let mut turn_id: Option<String> = None;
+        let mut deltas_before = 0usize;
+        let mut deltas_after = 0usize;
+        let mut interrupt_sent = false;
+        let mut interrupt_reply_pending = false;
+        let interrupted_frame;
+        loop {
+            let line = tokio::time::timeout(TURN_STALL_TIMEOUT, reader.next_line(&mut recv))
+                .await
+                .map_err(|_| "timed out waiting for app-server frames".to_string())?
+                .ok_or("bridge stream closed before turn/completed")?;
+            let frame: Value = serde_json::from_slice(&line)
+                .map_err(|error| format!("invalid app-server frame: {error}"))?;
+            println!("{}", String::from_utf8_lossy(&line));
+            collect_message_text(&frame, &mut collected);
+            let method = frame.get("method").and_then(Value::as_str);
+            if method == Some("turn/started") && turn_id.is_none() {
+                turn_id = frame
+                    .pointer("/params/turn/id")
+                    .and_then(Value::as_str)
+                    .map(String::from);
+            }
+            if interrupt_reply_pending
+                && frame.get("id") == Some(&json!(next_id))
+                && method.is_none()
+            {
+                if frame.get("error").is_some() {
+                    return Err(format!("turn/interrupt failed: {frame}"));
+                }
+                interrupt_reply_pending = false;
+                continue;
+            }
+            if method == Some("item/agentMessage/delta") {
+                if interrupt_sent {
+                    deltas_after += 1;
+                } else {
+                    deltas_before += 1;
+                }
+            }
+            if method == Some("turn/completed") {
+                interrupted_frame = Some(frame);
+                break;
+            }
+            if !interrupt_sent && deltas_before > 0 {
+                interrupt_sent = true;
+                next_id += 1;
+                let mut params = json!({"threadId": thread_id});
+                if let Some(id) = &turn_id {
+                    params["turnId"] = json!(id);
+                }
+                let turn_interrupt = json!({
+                    "jsonrpc": "2.0",
+                    "id": next_id,
+                    "method": "turn/interrupt",
+                    "params": params,
+                });
+                write_jsonl(&mut send, &turn_interrupt).await?;
+                interrupt_reply_pending = true;
+            }
+            if let Some(error) = frame.pointer("/params/error") {
+                return Err(format!("app-server error frame: {error}"));
+            }
         }
-        if let Some(error) = frame.pointer("/params/error") {
-            return Err(format!("app-server error frame: {error}"));
+        let frame = interrupted_frame.ok_or("bridge stream closed before turn/completed")?;
+        let status = frame
+            .pointer("/params/turn/status")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("turn/completed missing turn status: {frame}"))?;
+        if status != "interrupted" {
+            return Err(format!("mid-turn interrupt did not cancel: status {status}"));
+        }
+        if deltas_before == 0 {
+            return Err("interrupt landed before any streamed output".into());
+        }
+        if deltas_after > deltas_before.saturating_mul(4).max(8) {
+            return Err(format!(
+                "provider kept streaming after interrupt: {deltas_after} deltas post-cancel vs {deltas_before} pre-cancel"
+            ));
+        }
+    } else {
+        let (turn_response, more) =
+            exchange(&mut send, &mut recv, &mut reader, &turn_start).await?;
+        collected.push_str(&more);
+        if turn_response.get("method").and_then(Value::as_str) != Some("turn/completed") {
+            loop {
+                let line = tokio::time::timeout(TURN_STALL_TIMEOUT, reader.next_line(&mut recv))
+                    .await
+                    .map_err(|_| "timed out waiting for app-server frames".to_string())?
+                    .ok_or("bridge stream closed before turn/completed")?;
+                let frame: Value = serde_json::from_slice(&line)
+                    .map_err(|error| format!("invalid app-server frame: {error}"))?;
+                println!("{}", String::from_utf8_lossy(&line));
+                collect_message_text(&frame, &mut collected);
+                if frame.get("method").and_then(Value::as_str) == Some("turn/completed") {
+                    break;
+                }
+                if let Some(error) = frame.pointer("/params/error") {
+                    return Err(format!("app-server error frame: {error}"));
+                }
+            }
         }
     }
     if verify_image_input {

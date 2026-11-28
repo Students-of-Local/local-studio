@@ -13,7 +13,17 @@ SERVER_PID=""
 cleanup() {
   if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
     kill "$SERVER_PID" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      kill -0 "$SERVER_PID" 2>/dev/null || break
+      sleep 0.5
+    done
+    if kill -0 "$SERVER_PID" 2>/dev/null; then
+      kill -KILL "$SERVER_PID" 2>/dev/null || true
+    fi
     wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  if [ -n "${EUKHE_DAEMON_SOCKET:-}" ] && [ -S "$EUKHE_DAEMON_SOCKET" ]; then
+    eukhe shutdown --force --json </dev/null >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
@@ -21,8 +31,38 @@ trap cleanup EXIT
 mkdir -p "$T3_HOME/userdata/secrets/phone"
 head -c 32 /dev/urandom > "$T3_HOME/userdata/secrets/phone/pair-token.bin"
 TOKEN="$(xxd -p -c64 "$T3_HOME/userdata/secrets/phone/pair-token.bin")"
-mkdir -p "$EUKHE_HOME"
-export EUKHE_HOME="$EUKHE_HOME"
+EUKHE_AGENT_DIR="$EUKHE_HOME/agent"
+mkdir -p "$EUKHE_AGENT_DIR"
+EUKHE_KERNEL_PYTHON="${EUKHE_KERNEL_PYTHON:-$HOME/.eukhe/kernel-venv/bin/python}"
+if [ ! -x "$EUKHE_KERNEL_PYTHON" ]; then
+  echo "no kernel python at $EUKHE_KERNEL_PYTHON; set EUKHE_KERNEL_PYTHON to a python with eukhe-runtime installed"
+  exit 1
+fi
+export EUKHE_KERNEL_PYTHON
+export EUKHE_CODING_AGENT_DIR="$EUKHE_AGENT_DIR"
+export EUKHE_DAEMON_SOCKET="$EUKHE_HOME/daemon.sock"
+cat > "$TEST_ROOT/faux-script.json" <<EOF
+{
+  "modelId": "faux-1",
+  "modelName": "Faux Bridge Model",
+  "reasoning": false,
+  "contextWindow": 128000,
+  "maxTokens": 16384,
+  "tokensPerSecond": 60,
+  "repeatLastResponse": true,
+  "responses": [
+    {
+      "content": [
+        {
+          "type": "text",
+          "text": "BRIDGE_OK The river is a long memory of flowing water. It carries sediment and silt from the highlands down to the delta, shaping the land as it goes. BRIDGE_OK2 Every river has a basin, a floodplain, and a mouth. The basin gathers rain, the floodplain spreads it, and the mouth releases it into the sea. Human activity has shaped rivers for millennia, and rivers have shaped human activity in return. BRIDGE_IMG The image of a river from above shows the meanders, the oxbow lakes, and the braided channels that record centuries of flow."
+        }
+      ]
+    }
+  ]
+}
+EOF
+export EUKHE_FAUX_SCRIPT="$TEST_ROOT/faux-script.json"
 
 cat > "$T3_HOME/userdata/settings.json" <<EOF
 {
@@ -102,3 +142,4 @@ PNG_DATA_URL="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ
   --image-data-url "$PNG_DATA_URL" --verify-image-input --expect-fragment "BRIDGE_IMG"
 
 echo "== e2e passed"
+exit 0

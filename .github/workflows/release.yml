@@ -1,0 +1,135 @@
+name: Release
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    steps:
+      - name: Build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential clang pkg-config git curl ca-certificates xz-utils rsync libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.15.2
+      - uses: hustcer/setup-nu@1b8faed9a8ff673c8ce0beae243e0b72d0787241 # v3.30
+        with:
+          version: 0.117.0
+      - name: Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cd linux && "$HOME/.cargo/bin/rustup" toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: linux
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build and bundle
+        run: |
+          cd linux
+          cargo build --release
+          nu bundle.nu --profile release
+      - name: Runs outside Nix
+        run: |
+          app=linux/target/release/bundle/local-studio
+          readelf -l "$app" | grep -F "Requesting program interpreter: /lib64/ld-linux-x86-64.so.2"
+          if ldd "$app" | grep -F "not found"; then exit 1; fi
+          find linux/target/release/bundle -type f -exec sh -c 'for f; do if readelf -l "$f" 2>/dev/null | grep -qF "program interpreter: /nix/store"; then echo "$f"; exit 1; fi; done' _ {} +
+      - name: Package
+        run: |
+          mv linux/target/release/bundle "$RUNNER_TEMP/local-studio"
+          mkdir -p "$RUNNER_TEMP/out"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/out/local-studio-linux-x86_64.tar.gz" local-studio
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: ${{ runner.temp }}/out/local-studio-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.15.2
+      - uses: hustcer/setup-nu@1b8faed9a8ff673c8ce0beae243e0b72d0787241 # v3.30
+        with:
+          version: 0.117.0
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Newest Xcode 26
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          sudo xcodebuild -runFirstLaunch
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
+      - name: Build (Release)
+        run: nu macos/build.nu --configuration Release
+      - name: Package
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          codesign --verify --deep --strict macos/build/Release/LocalStudio.app
+          ditto -c -k --keepParent macos/build/Release/LocalStudio.app "$RUNNER_TEMP/out/local-studio-macos-arm64.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: ${{ runner.temp }}/out/local-studio-macos-arm64.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [linux, macos]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish the release
+        run: |
+          set -euo pipefail
+          files=(out/local-studio-linux-x86_64.tar.gz out/local-studio-macos-arm64.zip)
+          short=${GITHUB_SHA::7}
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            tag=${GITHUB_REF_NAME}
+            gh release create "$tag" "${files[@]}" --verify-tag --title "Local Studio $tag" --generate-notes
+            exit 0
+          fi
+          tag=dev
+          title="Local Studio dev $(date -u +%Y-%m-%d) ($short)"
+          notes="Built from $GITHUB_SHA on main. Replaced on every merge to main. macOS: ad-hoc signed and not notarized; after the first blocked open, choose Open Anyway in System Settings, Privacy and Security. Linux: needs GTK 4.22, libadwaita 1.9 and WebKitGTK 6.0 from a GNOME 50 distribution such as Ubuntu 26.04 or Fedora 44."
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+            gh release edit "$tag" --prerelease --title "$title" --notes "$notes"
+          else
+            gh release create "$tag" "${files[@]}" --target "$GITHUB_SHA" --prerelease --title "$title" --notes "$notes"
+          fi

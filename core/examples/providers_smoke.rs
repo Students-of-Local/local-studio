@@ -282,6 +282,7 @@ impl Harness {
             | Update::DaemonDefault { .. }
             | Update::Daemon { .. }
             | Update::Kernel { .. }
+            | Update::BrowserUse { .. }
             | Update::LocalDashboard { .. } => {}
         }
         Ok(())

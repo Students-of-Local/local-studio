@@ -286,6 +286,51 @@ pub enum KernelState {
     Unavailable { reason: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum BrowserAccess {
+    Ask,
+    AllowAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ComputerAccess {
+    ReadOnly,
+    Default,
+    Full,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct BrowserUseGrant {
+    pub name: String,
+    pub ok: bool,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum BrowserUseState {
+    Checking,
+    NotInstalled,
+    Installing {
+        detail: Option<String>,
+    },
+    Ready {
+        version: String,
+        connected: bool,
+        browser_access: BrowserAccess,
+        computer_access: ComputerAccess,
+        computer_ready: bool,
+        extension_dir: String,
+        grants: Vec<BrowserUseGrant>,
+    },
+    Failed {
+        message: String,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct UsageByModel {

@@ -247,4 +247,24 @@ impl Studio {
     pub fn install_kernel(&self) {
         self.workspace.install_kernel();
     }
+
+    pub fn install_browser_use(&self) {
+        self.workspace.install_browser_use();
+    }
+
+    pub fn refresh_browser_use(&self) {
+        self.workspace.refresh_browser_use();
+    }
+
+    pub fn set_browser_access(&self, access: super::model::BrowserAccess) {
+        self.workspace.set_browser_access(access);
+    }
+
+    pub fn set_computer_access(&self, access: super::model::ComputerAccess) {
+        self.workspace.set_computer_access(access);
+    }
+
+    pub fn open_browser_use_permissions(&self) {
+        self.workspace.open_browser_use_permissions();
+    }
 }

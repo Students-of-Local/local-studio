@@ -1,7 +1,7 @@
 use crate::workspace::model::{
-    Branch, Device, FileContent, FileDiff, FileEntry, GitStatus, KernelState, Keybinding, LocalDashboard, LocalEngine,
-    LocalSnapshot, ProjectScript, ProjectSettings, ProviderModel, ProviderStatus, PullRequest, PullRequestDetail,
-    SearchHit, Settings, SetupStage, TerminalFrame, UsageReport,
+    Branch, BrowserUseState, Device, FileContent, FileDiff, FileEntry, GitStatus, KernelState, Keybinding,
+    LocalDashboard, LocalEngine, LocalSnapshot, ProjectScript, ProjectSettings, ProviderModel, ProviderStatus,
+    PullRequest, PullRequestDetail, SearchHit, Settings, SetupStage, TerminalFrame, UsageReport,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -462,6 +462,7 @@ pub enum Update {
     WorktreeSetup { thread: String, stages: Vec<SetupStage>, done: bool, error: Option<String> },
     Daemon { socket: String, version: Option<String>, pid: Option<u32>, mismatch: Option<DaemonMismatch> },
     Kernel { state: KernelState },
+    BrowserUse { state: BrowserUseState },
     RequestDone { request: String, message: String },
     RequestFailed { request: String, message: String },
     Notice { level: NoticeLevel, text: String },

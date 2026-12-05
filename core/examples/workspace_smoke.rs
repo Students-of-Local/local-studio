@@ -296,6 +296,7 @@ impl Harness {
             | Update::ThreadSearch { .. }
             | Update::Daemon { .. }
             | Update::Kernel { .. }
+            | Update::BrowserUse { .. }
             | Update::Skills { .. }
             | Update::Subagents { .. }
             | Update::MessageImage { .. }

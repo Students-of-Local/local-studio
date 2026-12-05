@@ -612,6 +612,7 @@ impl App {
                 self.state.borrow_mut().daemon = Some(crate::state::DaemonInfo { socket, version, pid, mismatch });
                 dirty.settings = true;
             }
+            Update::BrowserUse { .. } => {}
             Update::Kernel { state } => {
                 let fresh = {
                     let previous = self.state.borrow().kernel.clone();

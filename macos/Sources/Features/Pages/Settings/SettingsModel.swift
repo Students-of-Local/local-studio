@@ -178,7 +178,7 @@ enum SettingKey: CaseIterable {
     case confirmUnpin, confirmArchive, confirmDelete, quitShortcut
     case textGenerationModel
     case version
-    case dataFolder, pythonKernel
+    case dataFolder, pythonKernel, browserUse
     case contextMeter
     case colorScheme, themes
     case contrast, glassOpacity, diffColors, chatWidth, openLinks
@@ -205,7 +205,7 @@ enum SettingKey: CaseIterable {
         case .confirmUnpin, .confirmArchive, .confirmDelete, .quitShortcut: .confirmations
         case .textGenerationModel: .textGeneration
         case .version: .about
-        case .dataFolder, .pythonKernel: .diagnostics
+        case .dataFolder, .pythonKernel, .browserUse: .diagnostics
         case .contextMeter: .legacy
         case .colorScheme, .themes: .theme
         case .contrast, .glassOpacity, .diffColors, .chatWidth, .openLinks: .interface
@@ -265,6 +265,7 @@ enum SettingKey: CaseIterable {
         case .version: "Version"
         case .dataFolder: "Data folder"
         case .pythonKernel: "Python kernel"
+        case .browserUse: "Browser & computer use"
         case .contextMeter: "Context window indicator"
         case .colorScheme: "Appearance"
         case .themes: "Themes"
@@ -348,6 +349,7 @@ enum SettingKey: CaseIterable {
         case .version: "about update"
         case .dataFolder, .dataLocation: "logs finder reveal storage"
         case .pythonKernel: "python ipython runtime install fetch eukhe"
+        case .browserUse: "browser computer use extension accessibility permissions"
         case .contextMeter: "legacy tokens"
         case .colorScheme: "dark light system mode"
         case .themes: "theme palette colors import vs code editor"

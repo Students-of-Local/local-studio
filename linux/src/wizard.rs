@@ -93,6 +93,24 @@ pub fn present(app: &Rc<App>) {
         .build();
     defaults.add(&access);
     defaults.add(&notify);
+    let (bu_sub, bu_install) = match &state.browser_use {
+        Some(local_studio_core::BrowserUseState::Ready { version, .. }) => (format!("Installed · {version}"), false),
+        Some(local_studio_core::BrowserUseState::Installing { detail }) => {
+            (format!("Installing… {}", detail.as_deref().unwrap_or_default()), false)
+        }
+        _ => ("Give agents non-interrupting browser tabs and desktop control.".to_string(), true),
+    };
+    let browser_use_row =
+        adw::ActionRow::builder().title("Browser and computer use").subtitle(format::escape(bu_sub.trim())).build();
+    if bu_install {
+        let button = gtk::Button::builder()
+            .label("Install")
+            .action_name("win.install-browser-use")
+            .valign(gtk::Align::Center)
+            .build();
+        browser_use_row.add_suffix(&button);
+    }
+    defaults.add(&browser_use_row);
     carousel.append(&page(icons::SETTINGS, "A few defaults", "Change these any time in Settings.", &defaults));
     drop(state);
     let dots = adw::CarouselIndicatorDots::builder().carousel(&carousel).build();

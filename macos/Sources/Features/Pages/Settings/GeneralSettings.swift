@@ -63,6 +63,9 @@ private struct GeneralSettingsForm: View {
                         KernelStatus(store: store)
                     }
                 }
+                SettingRow(.browserUse) {
+                    BrowserUseSettingsRow(store: store)
+                }
             }
             SettingsSection(.legacy) {
                 SettingRow(.contextMeter) {
@@ -311,5 +314,102 @@ enum StudioPaths {
 
     @MainActor static func reveal(_ url: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+}
+
+private struct BrowserUseSettingsRow: View {
+    let store: StudioStore
+
+    var body: some View {
+        switch store.browserUse {
+        case .ready(let version, let connected, let browserAccess, let computerAccess, let computerReady, let extensionDir, let grants):
+            VStack(alignment: .leading, spacing: 8) {
+                LabeledContent(SettingKey.browserUse.title) {
+                    HStack(spacing: 8) {
+                        Text(summary(version: version, connected: connected, computerReady: computerReady))
+                            .foregroundStyle(Theme.secondaryText)
+                        Button("Permissions") { store.openBrowserUsePermissions() }
+                        Button("Refresh") { store.refreshBrowserUse() }
+                    }
+                }
+                Picker("Browser permissions", selection: Binding(
+                    get: { browserAccess },
+                    set: { store.setBrowserAccess($0) }
+                )) {
+                    Text("Ask per site").tag(BrowserAccess.ask)
+                    Text("Allow all sites").tag(BrowserAccess.allowAll)
+                }
+                Picker("Computer use permissions", selection: Binding(
+                    get: { computerAccess },
+                    set: { store.setComputerAccess($0) }
+                )) {
+                    Text("Read only").tag(ComputerAccess.readOnly)
+                    Text("Agent workspace").tag(ComputerAccess.default)
+                    Text("Full access").tag(ComputerAccess.full)
+                }
+                if !grants.isEmpty || !extensionDir.isEmpty {
+                    HStack(spacing: 8) {
+                        Text(grantsLine(grants: grants, extensionDir: extensionDir))
+                            .font(.callout)
+                            .foregroundStyle(Theme.secondaryText)
+                            .lineLimit(2)
+                            .textSelection(.enabled)
+                        Spacer(minLength: 4)
+                        if !extensionDir.isEmpty {
+                            Button("Show Extension") {
+                                StudioPaths.reveal(URL(filePath: extensionDir))
+                            }
+                        }
+                    }
+                }
+            }
+        case .installing(let detail):
+            LabeledContent(SettingKey.browserUse.title) {
+                Text(detail.map { "Installing… \($0)" } ?? "Installing…")
+                    .foregroundStyle(Theme.secondaryText)
+            }
+        case .notInstalled:
+            LabeledContent(SettingKey.browserUse.title) {
+                HStack {
+                    Text("Not installed")
+                        .foregroundStyle(Theme.secondaryText)
+                    Button("Install") { store.installBrowserUse() }
+                }
+            }
+        case .failed(let message):
+            LabeledContent(SettingKey.browserUse.title) {
+                VStack(alignment: .trailing, spacing: 4) {
+                    HStack {
+                        Text("Install failed")
+                            .foregroundStyle(Theme.danger)
+                        Button("Retry") { store.installBrowserUse() }
+                    }
+                    Text(message)
+                        .font(.callout)
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(4)
+                        .multilineTextAlignment(.trailing)
+                        .textSelection(.enabled)
+                }
+            }
+        case .checking, nil:
+            LabeledContent(SettingKey.browserUse.title) {
+                Text("Checking…")
+                    .foregroundStyle(Theme.secondaryText)
+            }
+        }
+    }
+
+    private func summary(version: String, connected: Bool, computerReady: Bool) -> String {
+        let ver = version.isEmpty ? "Installed" : "v\(version)"
+        let browser = connected ? "Browser connected" : "Load extension"
+        let desktop = computerReady ? "Desktop helper ready" : "Desktop helper unavailable"
+        return "\(ver) · \(browser) · \(desktop)"
+    }
+
+    private func grantsLine(grants: [BrowserUseGrant], extensionDir: String) -> String {
+        if grants.isEmpty { return extensionDir }
+        let items = grants.map { "\($0.name): \($0.ok ? "OK" : "Needs access")" }.joined(separator: " · ")
+        return extensionDir.isEmpty ? items : "\(items) · \(extensionDir)"
     }
 }

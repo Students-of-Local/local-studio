@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
 use local_studio_core::{
-    AccessMode, Approval, Connection, DaemonMismatch, GitStatus, KernelState, Keybinding, LocalDashboard, LocalEngine,
-    LocalSnapshot, ModelKey, ModelOption, Project, ProjectScript, ProjectSettings, ProviderStatus, QueuedMessage,
-    Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsagePeriod, UsageReport,
+    AccessMode, Approval, BrowserUseState, Connection, DaemonMismatch, GitStatus, KernelState, Keybinding,
+    LocalDashboard, LocalEngine, LocalSnapshot, ModelKey, ModelOption, Project, ProjectScript, ProjectSettings,
+    ProviderStatus, QueuedMessage, Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsagePeriod, UsageReport,
 };
 
 #[derive(Clone, Default)]
@@ -75,6 +75,7 @@ pub struct State {
     pub setup: HashMap<String, Setup>,
     pub daemon: Option<DaemonInfo>,
     pub kernel: Option<KernelState>,
+    pub browser_use: Option<BrowserUseState>,
     pub subagents: HashMap<String, Vec<Subagent>>,
     pub effective: HashMap<String, Settings>,
     pub providers: Vec<ProviderStatus>,

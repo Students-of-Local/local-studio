@@ -10,6 +10,7 @@ final class StudioStore {
     private(set) var notice: StudioNotice?
     private(set) var kernel: KernelState?
     var kernelNoticeHidden = false
+    private(set) var browserUse: BrowserUseState?
     private(set) var daemonMismatch: DaemonMismatch?
 
     let inbox: InboxStore
@@ -97,6 +98,26 @@ final class StudioStore {
     func installKernel() {
         kernelNoticeHidden = false
         core.run { $0.installKernel() }
+    }
+
+    func installBrowserUse() {
+        core.run { $0.installBrowserUse() }
+    }
+
+    func refreshBrowserUse() {
+        core.run { $0.refreshBrowserUse() }
+    }
+
+    func setBrowserAccess(_ access: BrowserAccess) {
+        core.run { $0.setBrowserAccess(access: access) }
+    }
+
+    func setComputerAccess(_ access: ComputerAccess) {
+        core.run { $0.setComputerAccess(access: access) }
+    }
+
+    func openBrowserUsePermissions() {
+        core.run { $0.openBrowserUsePermissions() }
     }
 
     func restartDaemon() {
@@ -228,13 +249,13 @@ final class StudioStore {
         case .daemon(let socket, let version, let pid, let mismatch):
             pages.setDaemon(socket: socket, version: version, pid: pid)
             daemonMismatch = mismatch
-        case .browserUse:
-            break
         case .kernel(let state):
             if !state.installing || kernel?.installing != true {
                 kernelNoticeHidden = false
             }
             kernel = state
+        case .browserUse(let state):
+            browserUse = state
         case .requestDone(let request, let message):
             requests.complete(request, .done(message))
         case .requestFailed(let request, let message):

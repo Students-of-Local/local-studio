@@ -1,11 +1,11 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use local_studio_core::{
-    ChatWidth, ColorScheme, DiffColors, DiffLayout, FollowUpBehavior, KernelState, LinkTarget, MergeMethod,
-    ModelOption, NewThreadWorkspace, NotificationMode, QuitConfirmation, ResponseStreaming, SendShortcut, Settings,
-    TimeFormat, WritingStyle,
+    BrowserAccess, BrowserUseState, ChatWidth, ColorScheme, ComputerAccess, DiffColors, DiffLayout, FollowUpBehavior,
+    KernelState, LinkTarget, MergeMethod, ModelOption, NewThreadWorkspace, NotificationMode, QuitConfirmation,
+    ResponseStreaming, SendShortcut, Settings, TimeFormat, WritingStyle,
 };
 
 use crate::app::App;
@@ -20,6 +20,157 @@ pub struct SettingsDialog {
     inner: Rc<Inner>,
 }
 
+struct BrowserUseUi {
+    status: adw::ActionRow,
+    install_button: gtk::Button,
+    browser_access: adw::ComboRow,
+    computer_access: adw::ComboRow,
+    grants: adw::ActionRow,
+    syncing: Cell<bool>,
+}
+
+impl BrowserUseUi {
+    fn new(general: &adw::PreferencesPage, app: &Weak<App>) -> Rc<Self> {
+        let box_group = group(general, "Browser and Computer Use");
+        let install_button = gtk::Button::builder()
+            .action_name("win.install-browser-use")
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        let status = adw::ActionRow::builder().title("Local Studio Use").subtitle_selectable(true).build();
+        status.add_suffix(&install_button);
+        box_group.add(&status);
+        let browser_access = adw::ComboRow::builder()
+            .title("Browser permissions")
+            .subtitle("Apply across agent sessions on this device")
+            .model(&gtk::StringList::new(&["Ask per site", "Allow all sites"]))
+            .visible(false)
+            .build();
+        box_group.add(&browser_access);
+        let computer_access = adw::ComboRow::builder()
+            .title("Computer use permissions")
+            .subtitle("Desktop app access for local-studio-computer")
+            .model(&gtk::StringList::new(&["Read only", "Agent workspace", "Full access"]))
+            .visible(false)
+            .build();
+        box_group.add(&computer_access);
+        let grants = adw::ActionRow::builder()
+            .title("Device permissions and extension")
+            .subtitle_selectable(true)
+            .visible(false)
+            .build();
+        grants.add_suffix(
+            &gtk::Button::builder()
+                .label("Open Folder")
+                .action_name("win.open-browser-use-permissions")
+                .valign(gtk::Align::Center)
+                .build(),
+        );
+        let refresh = gtk::Button::builder()
+            .label("Refresh")
+            .action_name("win.refresh-browser-use")
+            .valign(gtk::Align::Center)
+            .build();
+        refresh.add_css_class("flat");
+        grants.add_suffix(&refresh);
+        box_group.add(&grants);
+        let ui = Rc::new(Self {
+            status,
+            install_button,
+            browser_access,
+            computer_access,
+            grants,
+            syncing: Cell::new(false),
+        });
+        let app_browser = app.clone();
+        let ui_browser = Rc::clone(&ui);
+        ui.browser_access.connect_selected_notify(move |row| {
+            if ui_browser.syncing.get() {
+                return;
+            }
+            let access = if row.selected() == 1 { BrowserAccess::AllowAll } else { BrowserAccess::Ask };
+            if let Some(app) = app_browser.upgrade() {
+                app.core.run(move |studio| studio.set_browser_access(access));
+            }
+        });
+        let app_desktop = app.clone();
+        let ui_desktop = Rc::clone(&ui);
+        ui.computer_access.connect_selected_notify(move |row| {
+            if ui_desktop.syncing.get() {
+                return;
+            }
+            let access = match row.selected() {
+                0 => ComputerAccess::ReadOnly,
+                2 => ComputerAccess::Full,
+                _ => ComputerAccess::Default,
+            };
+            if let Some(app) = app_desktop.upgrade() {
+                app.core.run(move |studio| studio.set_computer_access(access));
+            }
+        });
+        ui
+    }
+
+    fn refresh(&self, state: &State) {
+        self.syncing.set(true);
+        let ready = matches!(state.browser_use, Some(BrowserUseState::Ready { .. }));
+        self.browser_access.set_visible(ready);
+        self.computer_access.set_visible(ready);
+        self.grants.set_visible(ready);
+        match &state.browser_use {
+            Some(BrowserUseState::Ready {
+                version,
+                connected,
+                browser_access,
+                computer_access,
+                computer_ready,
+                extension_dir,
+                grants,
+            }) => {
+                let ver = if version.is_empty() { "Installed".to_string() } else { format!("v{version}") };
+                let conn = if *connected { "Browser connected" } else { "Load extension in Chrome" };
+                let cua = if *computer_ready { "Desktop helper ready" } else { "Desktop helper unavailable" };
+                self.status.set_subtitle(&format::escape(&format!("{ver} · {conn} · {cua}")));
+                self.install_button.set_visible(false);
+                self.browser_access.set_selected(u32::from(*browser_access == BrowserAccess::AllowAll));
+                self.computer_access.set_selected(match computer_access {
+                    ComputerAccess::ReadOnly => 0,
+                    ComputerAccess::Default => 1,
+                    ComputerAccess::Full => 2,
+                });
+                let summary = grants
+                    .iter()
+                    .map(|grant| format!("{}: {}", grant.name, if grant.ok { "OK" } else { "Needs access" }))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let line =
+                    if summary.is_empty() { extension_dir.clone() } else { format!("{summary} · {extension_dir}") };
+                self.grants.set_subtitle(&format::escape(&line));
+            }
+            Some(BrowserUseState::Installing { detail }) => {
+                self.status
+                    .set_subtitle(&format::escape(&format!("Installing… {}", detail.as_deref().unwrap_or_default())));
+                self.install_button.set_visible(false);
+            }
+            Some(BrowserUseState::Failed { message }) => {
+                self.status.set_subtitle(&format::escape(&format!("Install failed: {message}")));
+                self.install_button.set_label("Retry");
+                self.install_button.set_visible(true);
+            }
+            Some(BrowserUseState::NotInstalled) => {
+                self.status.set_subtitle("Not installed");
+                self.install_button.set_label("Install");
+                self.install_button.set_visible(true);
+            }
+            Some(BrowserUseState::Checking) | None => {
+                self.status.set_subtitle("Checking…");
+                self.install_button.set_visible(false);
+            }
+        }
+        self.syncing.set(false);
+    }
+}
+
 struct Inner {
     dialog: adw::PreferencesDialog,
     providers_page: adw::PreferencesPage,
@@ -32,6 +183,7 @@ struct Inner {
     fleet: crate::fleet::Fleet,
     kernel: adw::ActionRow,
     kernel_button: gtk::Button,
+    browser_use: Rc<BrowserUseUi>,
 }
 
 impl SettingsDialog {
@@ -47,6 +199,7 @@ impl SettingsDialog {
         let kernel = adw::ActionRow::builder().title("Python kernel").subtitle_selectable(true).build();
         kernel.add_suffix(&kernel_button);
         diagnostics.add(&kernel);
+        let browser_use = BrowserUseUi::new(&general, &weak);
         dialog.add(&general);
         dialog.add(&appearance_page(&weak));
         let keys_page = page("keybindings", "Keybindings", icons::KEYBOARD);
@@ -74,6 +227,7 @@ impl SettingsDialog {
                 fleet,
                 kernel,
                 kernel_button,
+                browser_use,
             }),
         };
         settings.refresh(app);
@@ -109,6 +263,7 @@ impl SettingsDialog {
         self.refresh_keys(&weak, &state);
         self.refresh_archive(&state);
         self.refresh_kernel(&state);
+        self.inner.browser_use.refresh(&state);
     }
 
     fn refresh_kernel(&self, state: &State) {

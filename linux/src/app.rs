@@ -612,7 +612,6 @@ impl App {
                 self.state.borrow_mut().daemon = Some(crate::state::DaemonInfo { socket, version, pid, mismatch });
                 dirty.settings = true;
             }
-            Update::BrowserUse { .. } => {}
             Update::Kernel { state } => {
                 let fresh = {
                     let previous = self.state.borrow().kernel.clone();
@@ -620,6 +619,10 @@ impl App {
                 };
                 self.banners.render_kernel(Some(&state), fresh);
                 self.state.borrow_mut().kernel = Some(state);
+                dirty.settings = true;
+            }
+            Update::BrowserUse { state } => {
+                self.state.borrow_mut().browser_use = Some(state);
                 dirty.settings = true;
             }
             Update::ProviderModels { request, base_url, models } => {

@@ -220,6 +220,7 @@ impl Harness {
             | Update::ProjectSettings { .. }
             | Update::WorktreeSetup { .. }
             | Update::Kernel { .. }
+            | Update::BrowserUse { .. }
             | Update::Daemon { .. } => {}
         }
         Ok(())

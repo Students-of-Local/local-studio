@@ -143,6 +143,7 @@ impl Harness {
             | Update::WorktreeSetup { .. }
             | Update::Daemon { .. }
             | Update::Kernel { .. }
+            | Update::BrowserUse { .. }
             | Update::RequestDone { .. } => {}
         }
         Ok(())

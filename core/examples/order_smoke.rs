@@ -131,6 +131,7 @@ fn apply(watch: &mut Watch, update: Update) {
         | Update::WorktreeSetup { .. }
         | Update::Daemon { .. }
         | Update::Kernel { .. }
+        | Update::BrowserUse { .. }
         | Update::RequestDone { .. }
         | Update::RequestFailed { .. } => {}
     }

@@ -1,4 +1,5 @@
 mod api;
+mod browser_use;
 mod cleanup;
 mod devices;
 mod diff;
@@ -87,6 +88,7 @@ struct Inner {
     text: TextGen,
     usage: Arc<Mutex<usage::Ledger>>,
     kernel: kernel::Kernel,
+    browser_use: browser_use::BrowserUse,
 }
 
 #[derive(Clone)]
@@ -149,6 +151,7 @@ impl Workspace {
             text,
             usage: Arc::default(),
             kernel: kernel::Kernel::default(),
+            browser_use: browser_use::BrowserUse::default(),
         });
         let workspace = Self { inner };
         let refresher = workspace.clone();
@@ -212,6 +215,7 @@ impl Workspace {
         self.inner.devices.shutdown_all();
         self.inner.setups.stop_all();
         self.stop_kernel_install();
+        self.stop_browser_use_install();
     }
 
     fn push(&self, update: Update) {

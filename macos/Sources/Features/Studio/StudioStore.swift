@@ -228,6 +228,8 @@ final class StudioStore {
         case .daemon(let socket, let version, let pid, let mismatch):
             pages.setDaemon(socket: socket, version: version, pid: pid)
             daemonMismatch = mismatch
+        case .browserUse:
+            break
         case .kernel(let state):
             if !state.installing || kernel?.installing != true {
                 kernelNoticeHidden = false

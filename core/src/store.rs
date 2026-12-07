@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AccessMode, ModelKey};
+use crate::model::ModelKey;
 
 const VERSION: u32 = 1;
 const FILE: &str = "state.json";
@@ -40,8 +40,6 @@ pub(crate) struct ThreadFlags {
     pub(crate) activity_at: Option<i64>,
     pub(crate) archived: bool,
     pub(crate) unread: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) access: Option<AccessMode>,
     pub(crate) additions: u32,
     pub(crate) deletions: u32,
     pub(crate) auto_settle_disabled: bool,

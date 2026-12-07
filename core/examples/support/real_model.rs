@@ -3,7 +3,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context};
-use local_studio_core::{AccessMode, ThreadSettings, UsageReport, WorktreeChoice};
+use local_studio_core::{ThreadSettings, UsageReport, WorktreeChoice};
 
 pub const PROVIDER: &str = "anthropic";
 pub const MODEL: &str = "claude-haiku-5-5";
@@ -50,12 +50,11 @@ pub fn install(agent_dir: &Path) -> anyhow::Result<Credentials> {
     Ok(credentials)
 }
 
-pub fn thread_settings(access: AccessMode, worktree: WorktreeChoice) -> ThreadSettings {
+pub fn thread_settings(worktree: WorktreeChoice) -> ThreadSettings {
     ThreadSettings {
         provider: Some(PROVIDER.to_string()),
         model: Some(MODEL.to_string()),
         thinking_level: Some(THINKING.to_string()),
-        access,
         worktree,
     }
 }

@@ -9,8 +9,8 @@ use anyhow::{bail, ensure, Context};
 use eukhe_client::daemon_client::DaemonClient;
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    AccessMode, Branch, ColorScheme, Connection, DaemonLaunch, Device, DiffLineKind, DiffScope, FileContent, FileDiff,
-    FileEntry, GitStatus, Keybinding, LocalDashboard, LocalSnapshot, MergeMethod, NewThreadWorkspace, ProjectScript,
+    Branch, ColorScheme, Connection, DaemonLaunch, Device, DiffLineKind, DiffScope, FileContent, FileDiff, FileEntry,
+    GitStatus, Keybinding, LocalDashboard, LocalSnapshot, MergeMethod, NewThreadWorkspace, ProjectScript,
     ProjectSettings, PromptDraft, ProviderStatus, PullRequestDetail, SearchHit, SendShortcut, Settings, SetupStage,
     SetupStageState, Shelf, SnapshotSound, Studio, StudioConfig, TerminalColor, TerminalFrame, TerminalKey,
     TerminalKeyAction, TerminalMods, TerminalMouse, TerminalMouseAction, TerminalMouseButton, TerminalPoint,
@@ -285,7 +285,6 @@ impl Harness {
             Update::Notice { level, text } => println!("     notice {level:?}: {text}"),
             Update::Thread { .. }
             | Update::Transcript { .. }
-            | Update::Approvals { .. }
             | Update::Queue { .. }
             | Update::ComposerText { .. }
             | Update::Models { .. }
@@ -587,7 +586,7 @@ fn project_scripts_and_settings(harness: &mut Harness, project: &str) -> anyhow:
 }
 
 fn thread_settings(worktree: WorktreeChoice) -> ThreadSettings {
-    real_model::thread_settings(AccessMode::FullAccess, worktree)
+    real_model::thread_settings(worktree)
 }
 
 fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {

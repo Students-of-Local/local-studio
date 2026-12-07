@@ -38,9 +38,6 @@ pub(crate) fn effective(global: &Settings, overrides: &ProjectSettings) -> Setti
     if let Some(level) = &overrides.default_thinking_level {
         settings.default_thinking_level = Some(level.clone());
     }
-    if let Some(access) = overrides.default_access {
-        settings.default_access = access;
-    }
     if let Some(workspace) = overrides.new_thread_workspace {
         settings.new_thread_workspace = workspace;
     }

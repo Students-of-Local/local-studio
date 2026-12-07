@@ -338,7 +338,7 @@ enum MotionCheck {
             Scene(
                 name: "attention-bounce", size: sidebar, crop: CGRect(x: 196, y: 212, width: 92, height: 32), updates: shell,
                 view: { AnyView(SidebarView(store: $0)) },
-                forward: { $0.store.receive([.threads(threads: status(rows, "t-active-1", .approval))]) },
+                forward: { $0.store.receive([.threads(threads: status(rows, "t-active-1", .failed))]) },
                 interrupt: (.cancel, { $0.store.receive([.threads(threads: rows)]) }),
                 repeats: true,
                 settledAfter: 0.9,

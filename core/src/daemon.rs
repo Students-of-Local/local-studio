@@ -12,7 +12,8 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
-use crate::studio::DaemonLaunch;
+use crate::model::NoticeLevel;
+use crate::studio::{DaemonLaunch, Mailbox};
 
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 const BUNDLED_BUILD: &str = "local-studio-bundled";
@@ -60,6 +61,7 @@ pub(crate) async fn connect(
     launch: Option<&DaemonLaunch>,
     bundled: Option<&str>,
     interactive: bool,
+    mailbox: &Mailbox,
 ) -> anyhow::Result<Connection> {
     let Some(launch) = launch else {
         return DaemonClient::connect(socket).await.map_err(|error| {
@@ -70,7 +72,7 @@ pub(crate) async fn connect(
             }
         });
     };
-    start(launch, socket, bundled, interactive).await?;
+    start(launch, socket, bundled, interactive, mailbox).await?;
     DaemonClient::connect(socket).await
 }
 
@@ -95,9 +97,9 @@ pub(crate) fn mismatch(bundled: &str, daemon: Build<'_>) -> Option<String> {
     Some(format!("Eukhe daemon {} {how} this app's {bundled}", daemon.version))
 }
 
-struct Takeover;
+struct Takeover<'a>(&'a Mailbox);
 
-impl SocketTakeover for Takeover {
+impl SocketTakeover for Takeover<'_> {
     fn shutdown_wait(&self) -> Duration {
         SHUTDOWN_WAIT
     }
@@ -108,9 +110,19 @@ impl SocketTakeover for Takeover {
             socket_path.display()
         )))
     }
+
+    fn tell(&self, line: &str) {
+        self.0.notice(NoticeLevel::Info, line);
+    }
 }
 
-async fn start(launch: &DaemonLaunch, socket: &Path, bundled: Option<&str>, interactive: bool) -> anyhow::Result<()> {
+async fn start(
+    launch: &DaemonLaunch,
+    socket: &Path,
+    bundled: Option<&str>,
+    interactive: bool,
+    mailbox: &Mailbox,
+) -> anyhow::Result<()> {
     let mut command = Command::new(&launch.program);
     command.args(["--mode", "daemon", "--daemon-socket"]).arg(socket);
     if let Some(path) = crate::workspace::process::joined_path() {
@@ -120,7 +132,7 @@ async fn start(launch: &DaemonLaunch, socket: &Path, bundled: Option<&str>, inte
     let launcher = ProcessLauncher::new(command, socket, stop);
     let client = bundled.map_or(Build::THIS, |version| Build { version, id: BUNDLED_BUILD });
     let outcome = if interactive {
-        launcher.launch_interactive(client, &Takeover).await
+        launcher.launch_interactive(client, &Takeover(mailbox)).await
     } else {
         launcher.launch_background(client).await
     }

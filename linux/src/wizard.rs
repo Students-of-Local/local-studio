@@ -81,17 +81,10 @@ pub fn present(app: &Rc<App>) {
         &projects,
     ));
     let defaults = adw::PreferencesGroup::new();
-    let access_names: Vec<&str> = format::ACCESS_MODES.iter().map(|mode| format::access_label(*mode)).collect();
-    let access = adw::ComboRow::builder()
-        .title("Permissions for new threads")
-        .model(&gtk::StringList::new(&access_names))
-        .selected(format::access_index(state.settings.default_access))
-        .build();
     let notify = adw::SwitchRow::builder()
-        .title("Notify me when a thread finishes or needs approval")
+        .title("Notify me when a thread finishes or fails")
         .active(state.settings.notifications != local_studio_core::NotificationMode::Off)
         .build();
-    defaults.add(&access);
     defaults.add(&notify);
     carousel.append(&page(icons::SETTINGS, "A few defaults", "Change these any time in Settings.", &defaults));
     drop(state);
@@ -150,15 +143,12 @@ pub fn present(app: &Rc<App>) {
             return;
         }
         let Some(app) = weak.upgrade() else { return };
-        let mode =
-            format::ACCESS_MODES.get(usize::try_from(access.selected()).unwrap_or(0)).copied().unwrap_or_default();
         let notifications = if notify.is_active() {
             local_studio_core::NotificationMode::NotificationsAndSound
         } else {
             local_studio_core::NotificationMode::Off
         };
         crate::settings::change(&app, move |settings| {
-            settings.default_access = mode;
             settings.notifications = notifications;
             settings.onboarding_completed = true;
         });

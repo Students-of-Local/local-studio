@@ -37,7 +37,6 @@ extension SnapshotCatalog {
                 updates: [.projects(projects: [fixtures.project]), fixtures.modelsUpdate],
                 view: { store in
                     store.conversation.newThread.worktree = true
-                    store.conversation.newThread.access = .autoAcceptEdits
                     store.conversation.composer(project: fixtures.project.id).text = "Prototype the new onboarding flow"
                     return thread(store)
                 }
@@ -142,17 +141,6 @@ extension SnapshotCatalog {
                         QueuedMessage(id: "q1", text: "Also run the linter once the tests pass", steering: false, sending: false),
                         QueuedMessage(id: "q2", text: "Prefer the existing helper in Theme.swift", steering: true, sending: false),
                     ]),
-                ],
-                view: thread
-            ),
-            SnapshotEntry(
-                name: "conversation-approval",
-                size: CGSize(width: 980, height: 720),
-                focus: "t1",
-                updates: [
-                    .thread(thread: "t1", info: fixtures.info(busy: true)),
-                    .transcript(thread: "t1", op: .reset(items: fixtures.approvalTurn)),
-                    .approvals(thread: "t1", approvals: fixtures.approvals),
                 ],
                 view: thread
             ),
@@ -341,7 +329,7 @@ extension SnapshotCatalog {
                 focus: "t1",
                 updates: [
                     fixtures.modelsUpdate,
-                    .thread(thread: "t1", info: fixtures.goalInfo),
+                    .thread(thread: "t1", info: fixtures.tierInfo),
                     .transcript(thread: "t1", op: .reset(items: fixtures.agentTurn)),
                     .subagents(thread: "t1", agents: fixtures.agents),
                 ],
@@ -419,14 +407,6 @@ extension SnapshotCatalog {
                     store.shell.region = .timeline
                     store.shell.timelineCursor = store.conversation.rows.dropLast().last?.id
                     return thread(store)
-                }
-            ),
-            SnapshotEntry(
-                name: "picker-access",
-                size: CGSize(width: 300, height: 250),
-                updates: [],
-                view: { _ in
-                    AnyView(PickerPanel(title: "Access", rows: AccessMenu.rows(current: .autoAcceptEdits) { _ in }, width: 300) {}.background(Theme.card))
                 }
             ),
             SnapshotEntry(
@@ -578,12 +558,8 @@ enum ConversationFixtures {
         ))
     }
 
-    static var goalInfo: ThreadInfo {
+    static var tierInfo: ThreadInfo {
         var info = info(busy: true)
-        info.goal = Goal(
-            objective: "Ship the native onboarding flow with tests", status: "running", active: true,
-            tokensUsed: 184_200, tokenBudget: 500_000, timeUsedSeconds: 1_312
-        )
         info.serviceTiers = ["auto", "flex", "priority"]
         info.serviceTier = "priority"
         return info
@@ -630,11 +606,11 @@ enum ConversationFixtures {
         ThreadInfo(
             thread: "t1", project: nil, title: "Tighten the composer spacing", cwd: "/Users/gil/Repos/local-studio",
             model: ModelRef(provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", reasoning: true),
-            thinkingLevel: "medium", thinkingLevels: ["off", "low", "medium", "high"], access: .supervised,
+            thinkingLevel: "medium", thinkingLevels: ["off", "low", "medium", "high"],
             busy: busy, runStartedAt: busy ? Int64(Date.now.timeIntervalSince1970 * 1_000) - 12_400 : nil,
             compacting: false, retryAttempt: 0, queued: 0,
             context: ContextUsage(tokens: 57_600, window: 200_000), branch: nil, worktree: nil,
-            serviceTier: nil, serviceTiers: [], goal: nil
+            serviceTier: nil, serviceTiers: []
         )
     }
 
@@ -686,7 +662,7 @@ enum ConversationFixtures {
         Item(id: 6, turn: 1, createdAt: base + 120_000, kind: .turnSummary(turn: 1, durationMs: 192_000, toolCount: 3)),
         assistant(7, turn: 1, [
             .thinking(text: "Everything builds; summarize."),
-            .text(text: "The composer now uses **16pt** horizontal padding and a **20pt** corner radius, and the footer keeps the model, thinking and access controls on one line."),
+            .text(text: "The composer now uses **16pt** horizontal padding and a **20pt** corner radius, and the footer keeps the model and thinking controls on one line."),
         ], files: [composerChange, themeChange]),
         user(8, turn: 2, "Looks good. Can you also make the send button round?"),
     ]
@@ -742,20 +718,6 @@ enum ConversationFixtures {
         tool(3, turn: 1, .command, "cargo test --workspace", state: .running),
     ]
 
-    static let approvalTurn: [Item] = [
-        user(1, turn: 1, "Clean the build folder and rebuild."),
-        assistant(2, turn: 1, [.thinking(text: "Need to remove build/ first."), .text(text: "I'll remove the stale build output first.")]),
-        tool(3, turn: 1, .command, "rm -rf macos/build && nu macos/build.nu", state: .pending),
-    ]
-
-    static let approvals: [Approval] = [
-        Approval(
-            requestId: "r1", step: 3, command: "rm -rf macos/build && nu macos/build.nu",
-            effects: ["write", "delete"], agent: "main"
-        ),
-        Approval(requestId: "r2", step: 4, command: "git push origin HEAD", effects: ["network"], agent: nil),
-    ]
-
     static let errors: [Item] = [
         user(1, turn: 1, "Deploy the preview build."),
         tool(2, turn: 1, .command, "nu scripts/deploy.nu --preview", state: .failed, output: "error: missing PREVIEW_TOKEN\n"),
@@ -772,7 +734,7 @@ enum ConversationFixtures {
             summary: "The user is refactoring the native conversation view. Done so far: store helpers moved.", tokensBefore: 182_400
         )),
         user(4, turn: 2, "Now wire the composer pickers."),
-        assistant(5, turn: 2, [.text(text: "Wired the model, thinking and access pickers to the core.")]),
+        assistant(5, turn: 2, [.text(text: "Wired the model and thinking pickers to the core.")]),
     ]
 
     static let long: [Item] = (0..<40).flatMap { index -> [Item] in

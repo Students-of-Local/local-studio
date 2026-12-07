@@ -842,22 +842,14 @@ private struct CompactionDivider: View {
 
 struct WorkingRow: View {
     let info: ThreadInfo
-    let waitingForApproval: Bool
     var probe: RenderProbe?
 
     var body: some View {
         HStack(spacing: 8) {
-            if waitingForApproval {
-                Circle()
-                    .fill(Color.orange)
-                    .frame(width: 6, height: 6)
-                    .frame(width: 16)
-            } else {
-                LogoMark()
-                    .frame(width: 16, height: 16)
-                    .accessibilityHidden(true)
-            }
-            if let started = info.runStartedAt, !waitingForApproval, !info.compacting, info.retryAttempt == 0 {
+            LogoMark()
+                .frame(width: 16, height: 16)
+                .accessibilityHidden(true)
+            if let started = info.runStartedAt, !info.compacting, info.retryAttempt == 0 {
                 TimelineView(.aligned(every: 1)) { context in
                     let text = "Working for \(elapsed(since: started, now: context.date))"
                     TickingText(text)
@@ -882,9 +874,6 @@ struct WorkingRow: View {
     }
 
     private var label: String {
-        if waitingForApproval {
-            return "Waiting for approval"
-        }
         if info.compacting {
             return "Compacting context…"
         }

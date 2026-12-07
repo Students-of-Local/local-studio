@@ -143,8 +143,6 @@ final class StudioStore {
             if let problem = conversation.apply(thread: thread, op: op) {
                 post(.error, problem)
             }
-        case .approvals(let thread, let approvals):
-            conversation.setApprovals(thread: thread, approvals: approvals)
         case .queue(let thread, let queued):
             conversation.setQueue(thread: thread, queued: queued)
         case .composerText(let thread, let text):

@@ -46,7 +46,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func play(_ kind: NotificationKind) {
-        let name = kind == .needsApproval ? "notification-input" : "notification-completion"
+        let name = "notification-completion"
         guard let url = Bundle.main.url(forResource: name, withExtension: "mp3") else {
             NSSound(named: kind == .turnDone ? "Glass" : "Ping")?.play()
             return
@@ -97,7 +97,6 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let name = title.isEmpty ? "Thread" : title
         switch kind {
         case .turnDone: return "\(name) finished"
-        case .needsApproval: return "\(name) needs approval"
         case .failed: return "\(name) failed"
         }
     }

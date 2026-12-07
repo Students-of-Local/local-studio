@@ -11,10 +11,9 @@ use anyhow::{bail, ensure, Context};
 use eukhe_client::daemon_client::DaemonClient;
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    AccessMode, Block, Connection, CustomProvider, DaemonLaunch, Delivery, Item, ItemKind, LocalEngine, ModelOption,
-    PromptDraft, ProviderApi, ProviderCredential, ProviderKey, ProviderKind, ProviderModel, ProviderStatus, Studio,
-    StudioConfig, ThreadRow, ThreadSettings, ThreadStatus, TranscriptOp, Update, UsagePeriod, UsageReport, Waker,
-    WorktreeChoice,
+    Block, Connection, CustomProvider, DaemonLaunch, Delivery, Item, ItemKind, LocalEngine, ModelOption, PromptDraft,
+    ProviderApi, ProviderCredential, ProviderKey, ProviderKind, ProviderModel, ProviderStatus, Studio, StudioConfig,
+    ThreadRow, ThreadSettings, ThreadStatus, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
 use serde_json::{Map, Value};
 
@@ -120,9 +119,7 @@ impl View {
     }
 
     fn idle(&self, thread: &str) -> bool {
-        self.threads
-            .iter()
-            .any(|row| row.id == thread && !matches!(row.status, ThreadStatus::Working | ThreadStatus::Approval))
+        self.threads.iter().any(|row| row.id == thread && !matches!(row.status, ThreadStatus::Working))
     }
 }
 
@@ -253,7 +250,6 @@ impl Harness {
             }
             Update::ArchivedThreads { .. }
             | Update::ThreadSearch { .. }
-            | Update::Approvals { .. }
             | Update::Queue { .. }
             | Update::ComposerText { .. }
             | Update::Commands { .. }
@@ -297,7 +293,6 @@ fn settings(provider: &str, model: &str) -> ThreadSettings {
         provider: Some(provider.to_string()),
         model: Some(model.to_string()),
         thinking_level: None,
-        access: AccessMode::FullAccess,
         worktree: WorktreeChoice::Local,
     }
 }
@@ -455,7 +450,7 @@ fn built_in(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
         "real-draft",
         project,
         "Reply with only the word pong.",
-        real_model::thread_settings(AccessMode::FullAccess, WorktreeChoice::Local),
+        real_model::thread_settings(WorktreeChoice::Local),
     )?;
     let watched = thread.clone();
     let expected = format!("{provider}/{model}");

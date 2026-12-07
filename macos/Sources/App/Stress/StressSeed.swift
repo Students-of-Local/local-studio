@@ -84,7 +84,6 @@ struct StressSeed {
             guard let project = projects[plan.project] else { throw StressFailure("project \(plan.project) missing") }
             store.newThread(in: project)
             let conversation = store.conversation
-            conversation.newThread.access = .fullAccess
             let prompt = Self.realPrompt(sent)
             sent += 1
             let thread = try await deliver(prompt, project, nil, send)

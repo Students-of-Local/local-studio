@@ -9,7 +9,7 @@ use crate::state::Page;
 
 type AppAction = fn(&Rc<App>);
 
-const BINDINGS: [(&str, &str); 47] = [
+const BINDINGS: [(&str, &str); 46] = [
     ("sidebar.toggle", "win.toggle-sidebar"),
     ("navigation.back", "win.nav-back"),
     ("navigation.forward", "win.nav-forward"),
@@ -32,7 +32,6 @@ const BINDINGS: [(&str, &str); 47] = [
     ("chat.newWithoutProject", "win.new-thread-without-project"),
     ("modelPicker.toggle", "win.model-picker"),
     ("composer.effort", "win.composer-effort"),
-    ("composer.mode", "win.composer-mode"),
     ("composer.workspace", "win.composer-workspace"),
     ("composer.branch", "win.composer-branch"),
     ("pullRequest.copyNumber", "win.pr-copy-number"),
@@ -125,7 +124,7 @@ fn install_usage_keys(app: &Rc<App>) {
 }
 
 pub fn install(app: &Rc<App>) {
-    let plain: [(&str, AppAction); 16] = [
+    let plain: [(&str, AppAction); 15] = [
         ("nav-back", |app| app.navigate(-1)),
         ("nav-forward", |app| app.navigate(1)),
         ("back-to-thread", |app| app.open_page(Page::Thread)),
@@ -139,7 +138,6 @@ pub fn install(app: &Rc<App>) {
         }),
         ("model-picker", |app| app.composer.open_picker("model")),
         ("composer-effort", |app| app.composer.open_picker("thinking")),
-        ("composer-mode", |app| app.composer.open_picker("access")),
         ("composer-workspace", |app| app.branches.open_mode()),
         ("composer-branch", |app| app.branches.open_branch()),
         ("pr-copy-number", |app| {
@@ -198,7 +196,6 @@ pub fn install(app: &Rc<App>) {
         ("win.new-thread-local", "<Control><Shift>n"),
         ("win.model-picker", "<Control><Shift>m"),
         ("win.composer-effort", "<Control><Shift>e"),
-        ("win.composer-mode", "<Control><Shift>a"),
         ("win.composer-workspace", "<Control><Shift>x"),
         ("win.composer-branch", "<Control><Shift>g"),
         ("win.pr-copy-number", "<Control><Shift>k"),

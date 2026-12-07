@@ -6,8 +6,8 @@ use anyhow::{bail, Context};
 use eukhe_client::daemon_client::DaemonClient;
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    AccessMode, Connection, DaemonLaunch, ItemKind, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadStatus,
-    ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
+    Connection, DaemonLaunch, ItemKind, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadStatus, ToolState,
+    TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
 use serde_json::{Map, Value};
 
@@ -238,7 +238,7 @@ fn start_long_turn(studio: &Studio, signal: &Signal, watch: &mut Watch, draft: &
         draft.to_string(),
         Some(watch.projects[0].clone()),
         PromptDraft { text: PROMPT.to_string(), images: Vec::new(), files: Vec::new() },
-        real_model::thread_settings(AccessMode::FullAccess, WorktreeChoice::Local),
+        real_model::thread_settings(WorktreeChoice::Local),
     );
     pump(studio, signal, watch, &format!("{draft}: thread started"), STEP_TIMEOUT, |watch| {
         watch.started.len() > before
@@ -280,7 +280,7 @@ fn drive(config: StudioConfig, work: &Path, socket: &Path) -> anyhow::Result<()>
             "draft-usage".to_string(),
             Some(watch.projects[0].clone()),
             PromptDraft { text: "Reply with only the word ok.".to_string(), images: Vec::new(), files: Vec::new() },
-            real_model::thread_settings(AccessMode::FullAccess, WorktreeChoice::Local),
+            real_model::thread_settings(WorktreeChoice::Local),
         );
         pump(&studio, &signal, &mut watch, "kept thread: started", STEP_TIMEOUT, |watch| !watch.started.is_empty())?;
         let kept = watch.started[0].clone();

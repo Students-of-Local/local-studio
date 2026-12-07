@@ -58,7 +58,7 @@ def bundle-eukhe [cli: path, contents: path] {
     sign-helper $cli ($macos | path join "eukhe")
     let sidecars = (eukhe sidecars $cli)
     if ($sidecars | is-empty) {
-        print -e $"warning: no eukhe-runtime found beside or above ($cli); the Python kernel cannot start"
+        print -e $"warning: no rlm runtime found beside or above ($cli); the Python kernel cannot start"
         return
     }
     let payload = ($contents | path join "Resources" "eukhe")

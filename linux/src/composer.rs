@@ -3,7 +3,7 @@ use std::rc::Weak;
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use local_studio_core::{AccessMode, ApprovalAnswer, Connection, ModelKey, PromptDraft, SendShortcut};
+use local_studio_core::{Connection, ModelKey, PromptDraft, SendShortcut};
 
 use crate::app::{App, Dirty};
 use crate::extras::Extras;
@@ -19,19 +19,12 @@ pub struct Composer {
     pub root: adw::Clamp,
     working: gtk::Label,
     queue: gtk::Box,
-    approval: gtk::Box,
-    approval_kind: gtk::Label,
-    approval_count: gtk::Label,
-    approval_command: gtk::Label,
-    approval_effects: gtk::Label,
-    approval_request: RefCell<Option<String>>,
     view: gtk::TextView,
     placeholder: gtk::Label,
     model: gtk::DropDown,
     models: gtk::StringList,
     model_keys: RefCell<Vec<Option<ModelKey>>>,
     thinking: Picker,
-    access: Picker,
     stop: gtk::Button,
     run_started: Cell<Option<i64>>,
     shortcut: Cell<SendShortcut>,
@@ -55,47 +48,6 @@ impl Composer {
         working.set_visible(false);
         let queue = gtk::Box::new(gtk::Orientation::Vertical, 4);
         queue.set_visible(false);
-
-        let approval = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        approval.add_css_class("ls-approval");
-        approval.set_visible(false);
-        let approval_top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let shield = icons::styled(icons::APPROVAL, "status-approval");
-        let approval_kind = gtk::Label::new(None);
-        approval_kind.add_css_class("kind");
-        approval_kind.set_xalign(0.0);
-        approval_kind.set_hexpand(true);
-        let approval_count = gtk::Label::new(None);
-        approval_count.add_css_class("ls-meta");
-        approval_top.append(&shield);
-        approval_top.append(&approval_kind);
-        approval_top.append(&approval_count);
-        let approval_command = gtk::Label::new(None);
-        approval_command.add_css_class("command");
-        approval_command.set_xalign(0.0);
-        approval_command.set_wrap(true);
-        approval_command.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        approval_command.set_selectable(true);
-        let approval_effects = gtk::Label::new(None);
-        approval_effects.add_css_class("ls-meta");
-        approval_effects.set_xalign(0.0);
-        approval_effects.set_wrap(true);
-        let approval_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        approval_buttons.set_halign(gtk::Align::End);
-        let decline = gtk::Button::with_label("Decline");
-        decline.add_css_class("flat");
-        let approve = gtk::Button::with_label("Approve");
-        approve.add_css_class("suggested-action");
-        let always = gtk::Button::with_label("Always Allow");
-        always.add_css_class("flat");
-        always.set_tooltip_text(Some("Approve and allow these effects for the rest of this session"));
-        approval_buttons.append(&decline);
-        approval_buttons.append(&always);
-        approval_buttons.append(&approve);
-        approval.append(&approval_top);
-        approval.append(&approval_command);
-        approval.append(&approval_effects);
-        approval.append(&approval_buttons);
 
         let view = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
@@ -134,7 +86,6 @@ impl Composer {
             "string",
         )));
         let thinking = thinking_picker(&app);
-        let access = access_picker(&app);
         let stop = icons::button(icons::STOP, "Stop Generation");
         stop.add_css_class("ls-stop");
         stop.set_visible(false);
@@ -150,7 +101,6 @@ impl Composer {
         footer.append(&model);
         footer.append(&options.compare);
         footer.append(&thinking.button);
-        footer.append(&access.button);
         footer.append(&options.tier.button);
         footer.append(&tools.meter);
         footer.append(&tools.stash.button);
@@ -164,12 +114,10 @@ impl Composer {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
         card.add_css_class("ls-composer");
         card.append(&extras.menu);
-        card.append(&approval);
         card.append(&extras.chips);
         card.append(&overlay);
         card.append(&footer);
         column.append(&working);
-        column.append(&options.goal);
         column.append(&setup.root);
         column.append(&queue);
         column.append(&card);
@@ -264,21 +212,6 @@ impl Composer {
                 app.core.run(|studio| studio.abort(thread));
             }
         });
-        for (button, answer) in [
-            (&approve, ApprovalAnswer::Approve),
-            (&always, ApprovalAnswer::AlwaysAllowSession),
-            (&decline, ApprovalAnswer::Deny),
-        ] {
-            let weak = app.clone();
-            button.connect_clicked(move |_| {
-                let Some(app) = weak.upgrade() else { return };
-                let thread = app.state.borrow().selected.clone();
-                let request = app.composer.approval_request.borrow().clone();
-                if let (Some(thread), Some(request)) = (thread, request) {
-                    app.core.run(|studio| studio.answer_approval(thread, request, answer));
-                }
-            });
-        }
         let weak = app.clone();
         model.connect_selected_notify(move |dropdown| {
             let Some(app) = weak.upgrade() else { return };
@@ -324,19 +257,12 @@ impl Composer {
             root,
             working,
             queue,
-            approval,
-            approval_kind,
-            approval_count,
-            approval_command,
-            approval_effects,
-            approval_request: RefCell::new(None),
             view,
             placeholder,
             model,
             models,
             model_keys: RefCell::new(Vec::new()),
             thinking,
-            access,
             stop,
             run_started: Cell::new(None),
             shortcut: Cell::new(SendShortcut::Enter),
@@ -403,8 +329,7 @@ impl Composer {
                     self.model.activate();
                 }
             }
-            "thinking" => self.thinking.popup(),
-            _ => self.access.popup(),
+            _ => self.thinking.popup(),
         }
     }
 
@@ -419,9 +344,6 @@ impl Composer {
     }
 
     pub fn submit(&self, app: &std::rc::Rc<App>) {
-        if self.approval.is_visible() {
-            return;
-        }
         let text = self.text().trim().to_string();
         if text.is_empty() && !self.extras.has_attachments() {
             return;
@@ -487,30 +409,8 @@ impl Composer {
             self.queue.append(&sending_row(text));
         }
 
-        let approval = state.approvals.first();
-        self.approval.set_visible(approval.is_some());
-        self.approval_request.replace(approval.map(|approval| approval.request_id.clone()));
-        if let Some(approval) = approval {
-            let files = approval.effects.iter().any(|effect| {
-                let effect = effect.to_lowercase();
-                effect.contains("write") || effect.contains("edit") || effect.contains("file")
-            });
-            let kind = if files { "File change approval" } else { "Command approval" };
-            self.approval_kind.set_label(&match &approval.agent {
-                Some(agent) if !agent.is_empty() => format!("{kind} · {agent}"),
-                _ => kind.to_string(),
-            });
-            self.approval_count.set_label(&format!("1/{}", state.approvals.len()));
-            self.approval_count.set_visible(state.approvals.len() > 1);
-            self.approval_command.set_label(&approval.command);
-            self.approval_effects.set_label(&approval.effects.join(" · "));
-            self.approval_effects.set_visible(!approval.effects.is_empty());
-        }
-        self.view.set_editable(approval.is_none());
         let connected = matches!(state.connection, Some(Connection::Ready)) || state.connection.is_none();
-        self.placeholder.set_label(if approval.is_some() {
-            "Resolve this approval request to continue"
-        } else if !connected {
+        self.placeholder.set_label(if !connected {
             "Waiting for the Eukhe daemon…"
         } else if busy {
             "Queue a follow-up…"
@@ -573,12 +473,6 @@ impl Composer {
             .collect();
         self.thinking.set_rows(rows);
         self.thinking.set_label(&current.as_deref().map(level_title).unwrap_or_default());
-
-        let access: AccessMode = state.active_access();
-        self.access.set_rows(access_rows(access));
-        self.access.set_label(format::access_label(access));
-        self.access.set_icon(Some(access_icon(access)));
-        self.access.button.set_tooltip_text(Some(format::access_detail(access)));
     }
 }
 
@@ -606,48 +500,6 @@ fn thinking_picker(app: &Weak<App>) -> Picker {
         }
         app.render(Dirty { composer: true, ..Dirty::default() });
     })
-}
-
-fn access_picker(app: &Weak<App>) -> Picker {
-    let weak = app.clone();
-    let spec = Spec { tooltip: "Permissions", title: Some("Access"), width: 300, ..Spec::default() };
-    Picker::new(&spec, move |id| {
-        let Some(app) = weak.upgrade() else { return };
-        if app.syncing.get() {
-            return;
-        }
-        let Some(mode) = id.parse::<usize>().ok().and_then(|index| format::ACCESS_MODES.get(index).copied()) else {
-            return;
-        };
-        let thread = app.state.borrow().selected.clone();
-        match thread {
-            Some(thread) => app.core.run(|studio| studio.set_access_mode(thread, mode)),
-            None => app.state.borrow_mut().draft_settings.access = Some(mode),
-        }
-        app.render(Dirty { composer: true, ..Dirty::default() });
-    })
-}
-
-fn access_rows(current: AccessMode) -> Vec<Row> {
-    format::ACCESS_MODES
-        .iter()
-        .enumerate()
-        .map(|(index, mode)| {
-            Row::new(index.to_string(), format::access_label(*mode))
-                .icon(access_icon(*mode))
-                .subtitle(format::access_detail(*mode))
-                .checked(*mode == current)
-        })
-        .collect()
-}
-
-fn access_icon(mode: AccessMode) -> &'static str {
-    match mode {
-        AccessMode::Supervised => icons::LOCKED,
-        AccessMode::AutoAcceptEdits => icons::EDIT,
-        AccessMode::Auto => icons::RUN,
-        AccessMode::FullAccess => icons::UNLOCKED,
-    }
 }
 
 fn level_title(level: &str) -> String {

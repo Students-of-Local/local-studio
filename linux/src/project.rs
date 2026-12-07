@@ -277,18 +277,6 @@ fn defaults_group(app: &Rc<App>, open: &Rc<Open>, settings: &ProjectSettings) ->
             .map(|level| (*level).to_string());
     });
     combo(app, open, &group, "Thinking", &level_names, level_index, &apply_level);
-    let mut access_names = vec![format!("Inherit ({})", format::access_label(global.default_access))];
-    access_names.extend(format::ACCESS_MODES.iter().map(|mode| format::access_label(*mode).to_string()));
-    let access_index =
-        settings.default_access.map_or(0, |mode| usize::try_from(format::access_index(mode)).unwrap_or(0) + 1);
-    let apply_access: Apply = Rc::new(|settings, index| {
-        settings.default_access = usize::try_from(index)
-            .ok()
-            .and_then(|index| index.checked_sub(1))
-            .and_then(|index| format::ACCESS_MODES.get(index))
-            .copied();
-    });
-    combo(app, open, &group, "Permissions", &access_names, access_index, &apply_access);
     let workspace_label = |workspace: NewThreadWorkspace| match workspace {
         NewThreadWorkspace::Local => "Local checkout",
         NewThreadWorkspace::Worktree => "New worktree",

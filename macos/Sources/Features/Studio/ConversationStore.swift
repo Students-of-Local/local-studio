@@ -19,7 +19,6 @@ final class ConversationStore {
     private(set) var entries: [TimelineEntry] = []
     private(set) var rows: [TimelineRow] = []
     private(set) var anchors: [TimelineAnchor] = []
-    private(set) var approvals: [Approval] = []
     private(set) var queued: [QueuedMessage] = []
     private(set) var models: [ModelOption] = []
     private(set) var favorites: [ModelKey] = []
@@ -125,7 +124,6 @@ final class ConversationStore {
         entries = start.entries
         rebuildRows()
         info = start.info
-        approvals = []
         queued = start.queued
         expandedFolds = []
         followsEnd = true
@@ -303,9 +301,6 @@ final class ConversationStore {
         if anchors != cached?.anchors ?? [] {
             anchors = cached?.anchors ?? []
         }
-        if approvals != cached?.approvals ?? [] {
-            approvals = cached?.approvals ?? []
-        }
         if queued != cached?.queued ?? [] {
             queued = cached?.queued ?? []
         }
@@ -354,7 +349,7 @@ final class ConversationStore {
     private func park() {
         guard let thread, !entries.isEmpty else { return }
         transcripts[thread] = CachedTranscript(
-            entries: entries, rows: rows, anchors: anchors, expandedFolds: expandedFolds, approvals: approvals, queued: queued,
+            entries: entries, rows: rows, anchors: anchors, expandedFolds: expandedFolds, queued: queued,
             scroll: ThreadScroll(followsEnd: followsEnd, top: scrollTop)
         )
         recency.removeAll { $0 == thread }
@@ -367,7 +362,7 @@ final class ConversationStore {
     private static func reconciled(_ info: ThreadInfo, row: ThreadRow?) -> ThreadInfo {
         guard let row else { return info }
         var info = info
-        info.busy = row.status == .working || row.status == .approval
+        info.busy = row.status == .working
         if !row.title.isEmpty {
             info.title = row.title
         }
@@ -391,7 +386,7 @@ final class ConversationStore {
         seeded.insert(thread)
         transcripts[thread] = CachedTranscript(
             entries: start.entries, rows: TimelineLayout.rows(for: start.entries, expanded: []), anchors: [], expandedFolds: [],
-            approvals: [], queued: [], scroll: ThreadScroll()
+            queued: [], scroll: ThreadScroll()
         )
         recency.removeAll { $0 == thread }
         recency.insert(thread, at: 0)
@@ -484,11 +479,6 @@ final class ConversationStore {
             entries = next
         }
         rebuildRows()
-    }
-
-    func setApprovals(thread: String, approvals: [Approval]) {
-        guard thread == self.thread, self.approvals != approvals else { return }
-        self.approvals = approvals
     }
 
     func setQueue(thread: String, queued: [QueuedMessage]) {
@@ -698,14 +688,6 @@ final class ConversationStore {
         core.run { $0.setThinkingLevel(thread: thread, level: level) }
     }
 
-    func setAccess(_ mode: AccessMode) {
-        guard let thread else {
-            newThread.access = mode
-            return
-        }
-        core.run { $0.setAccessMode(thread: thread, mode: mode) }
-    }
-
     func setFavorite(_ model: ModelOption, _ favorite: Bool) {
         core.run { $0.setFavoriteModel(provider: model.provider, model: model.id, favorite: favorite) }
     }
@@ -728,11 +710,6 @@ final class ConversationStore {
             return info?.model == nil && !models.contains(where: \.configured)
         }
         return currentModel(settings: nil) == nil
-    }
-
-    func answer(_ approval: Approval, _ answer: ApprovalAnswer) {
-        guard let thread else { return }
-        core.run { $0.answerApproval(thread: thread, request: approval.requestId, answer: answer) }
     }
 
     func toggleFold(_ summary: UInt64) {
@@ -793,13 +770,6 @@ final class ConversationStore {
         return currentModel(settings: settings)?.thinkingLevels ?? []
     }
 
-    func access(settings: Settings?) -> AccessMode {
-        if thread != nil {
-            return info?.access ?? .supervised
-        }
-        return newThread.access ?? settings?.defaultAccess ?? .supervised
-    }
-
     private func send(_ draft: ComposerDraft, project: String?, delivery: Delivery, settings: Settings?, defaultBranch: String?) {
         let text = draft.promptText
         guard !text.isEmpty || !draft.images.isEmpty else { return }
@@ -825,7 +795,6 @@ final class ConversationStore {
                 provider: model?.provider,
                 model: model?.id,
                 thinkingLevel: thinkingLevel(settings: settings),
-                access: access(settings: settings),
                 worktree: newThread.worktreeChoice(settings: settings, defaultBranch: defaultBranch)
             )
             let fanOut = newThread.fanOutModels(available: models)
@@ -945,9 +914,9 @@ final class ConversationStore {
             thread: draft, project: project, title: String(line.prefix(80)), cwd: "",
             model: model.map { ModelRef(provider: $0.provider, id: $0.id, name: $0.name, reasoning: $0.reasoning) },
             thinkingLevel: thinkingLevel(settings: settings) ?? "", thinkingLevels: thinkingLevels(settings: settings),
-            access: access(settings: settings), busy: true, runStartedAt: Int64(Date.now.timeIntervalSince1970 * 1000),
+            busy: true, runStartedAt: Int64(Date.now.timeIntervalSince1970 * 1000),
             compacting: false, retryAttempt: 0, queued: 0, context: nil, branch: nil, worktree: nil,
-            serviceTier: serviceTier(settings: settings), serviceTiers: serviceTiers(settings: settings), goal: nil
+            serviceTier: serviceTier(settings: settings), serviceTiers: serviceTiers(settings: settings)
         )
     }
 
@@ -958,7 +927,6 @@ final class ConversationStore {
         entries = start.entries
         rebuildRows()
         info = start.info
-        approvals = []
         queued = []
         expandedFolds = []
         followsEnd = true
@@ -1057,7 +1025,6 @@ private struct CachedTranscript {
     let rows: [TimelineRow]
     let anchors: [TimelineAnchor]
     let expandedFolds: Set<UInt64>
-    let approvals: [Approval]
     let queued: [QueuedMessage]
     let scroll: ThreadScroll
 }
@@ -1181,7 +1148,6 @@ extension ItemKind {
 final class NewThreadOptions {
     var model: ModelKey?
     var thinkingLevel: String?
-    var access: AccessMode?
     var worktree: Bool?
     var branch = ""
     var base: String?

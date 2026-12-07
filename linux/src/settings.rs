@@ -515,16 +515,6 @@ fn general_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
             settings.default_model = model;
         },
     );
-    let access: Vec<&str> = format::ACCESS_MODES.iter().map(|mode| format::access_label(*mode)).collect();
-    combo(
-        &defaults,
-        app,
-        "Permissions",
-        "Default access for new threads",
-        &access,
-        |settings| format::access_index(settings.default_access) as usize,
-        |settings, index| settings.default_access = format::ACCESS_MODES.get(index).copied().unwrap_or_default(),
-    );
     combo(
         &defaults,
         app,
@@ -596,7 +586,7 @@ fn general_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
         &behavior,
         app,
         "Thread notifications",
-        "When a turn finishes or needs you",
+        "When a turn finishes or fails",
         &["Off", "Notifications", "Sound", "Notifications and sound"],
         |settings| match settings.notifications {
             NotificationMode::Off => 0,

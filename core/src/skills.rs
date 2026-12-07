@@ -5,11 +5,10 @@ use serde_json::Value;
 
 use crate::model::{CommandKind, SkillEntry, SkillSource, SlashCommand};
 
-const SESSION_COMMANDS: [(&str, &str); 7] = [
+const SESSION_COMMANDS: [(&str, &str); 6] = [
     ("compact", "Compact the conversation context"),
     ("refine", "Refine the last answer"),
-    ("goal", "Set, pause, resume or clear the session goal"),
-    ("autonomous", "Run autonomously until the goal is met"),
+    ("auto", "Toggle autonomous mode, or start it on a task"),
     ("remind", "Schedule a reminder in this session"),
     ("force", "Force the next step past a guard"),
     ("dynamic-workflow", "Start a dynamic workflow"),

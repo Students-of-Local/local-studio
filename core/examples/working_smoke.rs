@@ -6,8 +6,8 @@ use anyhow::{bail, Context};
 use eukhe_client::daemon_client::DaemonClient;
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    AccessMode, Block, Connection, DaemonLaunch, Item, ItemKind, PromptDraft, Studio, StudioConfig, ThreadRow,
-    ThreadStatus, ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
+    Block, Connection, DaemonLaunch, Item, ItemKind, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadStatus,
+    ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
 use serde_json::Map;
 
@@ -147,8 +147,7 @@ fn apply(watch: &mut Watch, update: Update) {
             }
         }
         Update::Notice { level, text } => println!("     notice {level:?}: {text}"),
-        Update::Approvals { .. }
-        | Update::ArchivedThreads { .. }
+        Update::ArchivedThreads { .. }
         | Update::ThreadSearch { .. }
         | Update::Transcript { .. }
         | Update::Queue { .. }
@@ -238,7 +237,7 @@ fn drive(config: StudioConfig, work: &Path) -> anyhow::Result<()> {
             "draft-working".to_string(),
             Some(watch.projects[0].clone()),
             PromptDraft { text: PROMPT.to_string(), images: Vec::new(), files: Vec::new() },
-            real_model::thread_settings(AccessMode::FullAccess, WorktreeChoice::Local),
+            real_model::thread_settings(WorktreeChoice::Local),
         );
         pump(&studio, &signal, &mut watch, "thread started", |watch| watch.thread.is_some())?;
         let thread = watch.thread.clone().context("thread id")?;

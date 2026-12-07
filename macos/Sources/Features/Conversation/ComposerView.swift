@@ -133,9 +133,6 @@ struct ComposerView: View {
 
     private var placeholder: String {
         let conversation = store.conversation
-        if !conversation.approvals.isEmpty {
-            return "Resolve this approval request to continue"
-        }
         if conversation.providerUnavailable {
             return "Enable a provider in Settings to send a message"
         }
@@ -152,7 +149,7 @@ struct ComposerView: View {
     }
 
     private func canSend(_ draft: ComposerDraft) -> Bool {
-        store.connection == .ready && store.conversation.approvals.isEmpty
+        store.connection == .ready
             && !store.conversation.providerUnavailable && !draft.isEmpty
     }
 
@@ -231,10 +228,6 @@ struct ComposerView: View {
 
     private func enter(shift: Bool, command: Bool, option: Bool, draft: ComposerDraft) -> Bool {
         let conversation = store.conversation
-        if !shift, let approval = conversation.approvals.first, draft.isEmpty {
-            conversation.answer(approval, .approve)
-            return true
-        }
         if option {
             guard !shift else { return false }
             submit(alternate: conversation.busy)

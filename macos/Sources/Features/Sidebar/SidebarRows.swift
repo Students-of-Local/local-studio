@@ -48,7 +48,7 @@ struct StatusBadge: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label(glyph.title, now: now))
             .onChange(of: row.status) { _, status in
-                guard status == .approval || status == .failed, !Motion.reduced else { return }
+                guard status == .failed, !Motion.reduced else { return }
                 Task { @MainActor in attention += 1 }
             }
         } else {
@@ -70,7 +70,6 @@ struct StatusBadge: View {
         case .idle: nil
         case .working: ("hourglass", "Working", Theme.working)
         case .monitoring: ("eye", "Monitoring", Theme.working)
-        case .approval: ("hand.raised.fill", "Approval", Theme.warning)
         case .failed: ("xmark", "Failed", Theme.danger)
         case .done: ("checkmark", "Done", Theme.success)
         case .woke: ("alarm", "Woke", Theme.woke)

@@ -47,7 +47,6 @@ const DEFAULT_KEYBINDINGS: &[(&str, &str, Option<&str>)] = &[
     ("chat.newTab", "cmd+t", None),
     ("modelPicker.toggle", "cmd+shift+m", Some("!terminalFocus")),
     ("composer.effort", "cmd+shift+e", Some("!terminalFocus")),
-    ("composer.mode", "cmd+shift+a", Some("!terminalFocus")),
     ("composer.workspace", "cmd+shift+x", Some("!terminalFocus")),
     ("composer.branch", "cmd+shift+g", Some("!terminalFocus")),
     ("composer.previousWorktree", "cmd+shift+l", Some("!terminalFocus")),

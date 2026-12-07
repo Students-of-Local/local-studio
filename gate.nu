@@ -220,7 +220,12 @@ def check-smokes [ctx: record]: nothing -> record {
 
 def check-selftest [ctx: record]: nothing -> record {
     let nested = { GIT_DIR: $ctx.repo, LOCAL_STUDIO_GATE_DIR: (home | path join "nested"), CARGO_TARGET_DIR: $ctx.target }
-    verdict [{ dir: $ctx.tree, env: $nested, run: ["nu" ($ctx.tree | path join "gate.nu") "selftest" "--at" $ctx.rev] }]
+    let run = ["nu" ($ctx.tree | path join "gate.nu") "selftest" "--at" $ctx.rev]
+    let ran = (sh $ctx.tree $nested $run)
+    if not $ran.ok {
+        return { status: fail, note: $"($run | str join ' ')\n($ran.text)" }
+    }
+    { status: pass, note: ($ran.text | lines | where $it starts-with "UNPROVEN" | str join "\n") }
 }
 
 def check [name: string, ctx: record]: nothing -> record {
@@ -303,7 +308,7 @@ def judge [mode: string, label: string, repo: path, rev: string, base: string, s
         let result = (try { check $entry.name $ctx } catch { |failure| { status: fail, note: $failure.msg } })
         let took = (((date now) - $start) / 1sec | math round)
         match $result.status {
-            "pass" => { print $"PASS ($entry.name) \(($took) s)" }
+            "pass" => { print ($"PASS ($entry.name) \(($took) s)\n($result.note)" | str trim) }
             "skip" if $entry.name in $accept => { print $"SKIPPED ($entry.name): ($result.note)\n!!! ACCEPTED BY --accept-skip ($entry.name): THIS TREE WAS NOT CHECKED BY IT !!!" }
             "skip" => {
                 print $"SKIPPED ($entry.name): ($result.note)\n  a skipped check rejects the tree; run it where it can run, or pass --accept-skip ($entry.name)"

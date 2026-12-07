@@ -145,12 +145,24 @@ pub(super) fn is_custom(id: &str, entry: &Value) -> bool {
         && entry.get("models").and_then(Value::as_array).is_some_and(|models| !models.is_empty())
 }
 
+fn accounts(entry: &Value) -> Vec<&Value> {
+    match entry.get("accounts") {
+        Some(Value::Array(accounts)) => accounts.iter().collect(),
+        Some(_) => Vec::new(),
+        None => vec![entry],
+    }
+}
+
+fn is_key(account: &Value) -> bool {
+    text(account, "type") == Some("api_key")
+}
+
 fn stored(auth: &Map<String, Value>, id: &str) -> Option<ProviderCredential> {
-    match auth.get(id).and_then(|entry| text(entry, "type"))? {
+    accounts(auth.get(id)?).into_iter().find_map(|account| match text(account, "type")? {
         "api_key" => Some(ProviderCredential::StoredKey),
         "oauth" => Some(ProviderCredential::SignedIn),
         _ => None,
-    }
+    })
 }
 
 pub(super) fn resolve_reference(key: &str) -> Option<String> {
@@ -164,8 +176,8 @@ pub(super) fn resolve_reference(key: &str) -> Option<String> {
 }
 
 pub(super) fn stored_key(auth: &Map<String, Value>, id: &str) -> Option<String> {
-    let entry = auth.get(id).filter(|entry| text(entry, "type") == Some("api_key"))?;
-    text(entry, "key").and_then(resolve_reference)
+    let account = accounts(auth.get(id)?).into_iter().find(|account| is_key(account))?;
+    text(account, "key").and_then(resolve_reference)
 }
 
 fn models_of(entry: &Value) -> Vec<ProviderModel> {
@@ -472,14 +484,21 @@ fn edit_auth(agent: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> bool) -
 fn store_key(agent: &Path, id: &str, key: Option<&str>) -> Result<(), String> {
     edit_auth(agent, |auth| {
         if let Some(key) = key {
-            auth.insert(id.to_string(), json!({ "type": "api_key", "key": key }));
+            auth.insert(id.to_string(), json!({ "accounts": [{ "type": "api_key", "key": key }] }));
             return true;
         }
-        let remove = auth.get(id).is_some_and(|entry| text(entry, "type") == Some("api_key"));
-        if remove {
-            auth.remove(id);
+        let Some(entry) = auth.get(id) else { return false };
+        let (keys, rest): (Vec<&Value>, Vec<&Value>) = accounts(entry).into_iter().partition(|account| is_key(account));
+        if keys.is_empty() {
+            return false;
         }
-        remove
+        if rest.is_empty() {
+            auth.remove(id);
+        } else {
+            let rest: Vec<Value> = rest.into_iter().cloned().collect();
+            auth.insert(id.to_string(), json!({ "accounts": rest }));
+        }
+        true
     })
 }
 

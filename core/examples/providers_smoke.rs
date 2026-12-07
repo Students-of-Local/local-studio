@@ -622,10 +622,7 @@ fn edit_and_keys(harness: &mut Harness, agent: &Path, port: u16) -> anyhow::Resu
             && !view.has_model("stub-endpoint", "stub-2")
             && view.models.iter().any(|model| model.provider == "stub-endpoint" && model.name == "Stub One")
     })?;
-    ensure!(
-        read_json(&agent.join("auth.json"))?["stub-endpoint"]["key"].as_str() == Some(KEY),
-        "Keep dropped the stored key"
-    );
+    ensure!(only_account_is_key(agent, "stub-endpoint")?, "Keep dropped the stored key");
 
     let request = harness.request();
     studio.refresh_provider_models(request.clone(), "stub-endpoint".to_string());
@@ -678,6 +675,13 @@ fn cleanup(harness: &mut Harness, agent: &Path, original: &Original) -> anyhow::
     Ok(())
 }
 
+fn only_account_is_key(agent: &Path, id: &str) -> anyhow::Result<bool> {
+    let auth = read_json(&agent.join("auth.json"))?;
+    Ok(auth[id]["accounts"].as_array().is_some_and(|accounts| {
+        accounts.len() == 1 && accounts[0]["type"] == "api_key" && accounts[0]["key"].as_str() == Some(KEY)
+    }))
+}
+
 fn check_files(agent: &Path, id: &str, count: usize) -> anyhow::Result<()> {
     let models_path = agent.join("models.json");
     let auth_path = agent.join("auth.json");
@@ -688,11 +692,7 @@ fn check_files(agent: &Path, id: &str, count: usize) -> anyhow::Result<()> {
     let entry = &models["providers"][id];
     ensure!(entry["api"] == "openai-completions" && entry["apiKey"] == "none", "entry {entry}");
     ensure!(entry["models"].as_array().is_some_and(|list| list.len() == count), "entry models {entry}");
-    let auth = read_json(&auth_path)?;
-    ensure!(
-        auth[id]["type"] == "api_key" && auth[id]["key"].as_str() == Some(KEY),
-        "auth.json entry for {id} is wrong"
-    );
+    ensure!(only_account_is_key(agent, id)?, "auth.json entry for {id} is wrong");
     ensure!(!agent.join("auth.json.lock").exists(), "auth.json.lock left behind");
     println!("ok   models.json and auth.json are 0600, the key lives only in auth.json");
     Ok(())

@@ -3,11 +3,24 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use local_studio_core::{Branch, MergeMethod};
+use local_studio_core::{Branch, MergeMethod, UndoOutcome};
 
 use crate::app::App;
 use crate::format;
 use crate::icons;
+
+pub fn turn_undone(app: &App, outcome: &UndoOutcome) {
+    match outcome {
+        UndoOutcome::Restored { text, .. } => {
+            let dialog = adw::AlertDialog::new(Some("Prompt Undone"), Some(&format::escape(text.trim_end())));
+            dialog.add_responses(&[("close", "Close")]);
+            dialog.set_close_response("close");
+            dialog.present(Some(&app.window));
+        }
+        UndoOutcome::NothingToUndo => app.toast("Nothing to undo."),
+        UndoOutcome::RunInProgress => app.toast("A run is going. Undo works once it ends."),
+    }
+}
 
 type AppAction = fn(&Rc<App>);
 type StringAction = fn(&Rc<App>, String);

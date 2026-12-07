@@ -298,7 +298,9 @@ impl Harness {
             | Update::Skills { .. }
             | Update::Subagents { .. }
             | Update::MessageImage { .. }
-            | Update::ProviderModels { .. } => {}
+            | Update::ProviderModels { .. }
+            | Update::TurnUndone { .. }
+            | Update::TurnDiff { .. } => {}
         }
     }
 }

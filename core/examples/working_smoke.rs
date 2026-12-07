@@ -95,7 +95,8 @@ fn observe(watch: &mut Watch, item: &Item) {
         | ItemKind::Tool { .. }
         | ItemKind::TurnSummary { .. }
         | ItemKind::Notice { .. }
-        | ItemKind::Compaction { .. } => {}
+        | ItemKind::Compaction { .. }
+        | ItemKind::RunReport { .. } => {}
     }
 }
 
@@ -162,6 +163,8 @@ fn apply(watch: &mut Watch, update: Update) {
         | Update::GitStatus { .. }
         | Update::Branches { .. }
         | Update::Diff { .. }
+        | Update::TurnUndone { .. }
+        | Update::TurnDiff { .. }
         | Update::Files { .. }
         | Update::FileContent { .. }
         | Update::SearchResults { .. }

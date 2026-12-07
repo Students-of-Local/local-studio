@@ -22,6 +22,7 @@ mod watch;
 mod writer;
 
 pub use self::api::terminal_preview;
+pub(crate) use self::diff::parse as parse_diff;
 pub use self::providers::endpoint_presets;
 pub(crate) use self::setup::PreparedWorktree;
 

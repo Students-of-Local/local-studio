@@ -7,11 +7,11 @@ use anyhow::{bail, ensure, Context};
 use eukhe_client::daemon_client::DaemonClient;
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    highlight, highlight_lines, Block, CodeSegment, CommandKind, Connection, DaemonLaunch, Delivery, FollowUpBehavior,
-    ImageAttachment, Item, ItemKind, ModelKey, ModelOption, NotificationKind, Project, PromptDraft, ResponseStreaming,
-    Settings, Shelf, SkillEntry, SkillSource, SlashCommand, Studio, StudioConfig, SyntaxKind, ThreadRow,
-    ThreadSearchHit, ThreadSettings, ThreadStatus, ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker,
-    WorktreeChoice,
+    highlight, highlight_lines, Block, CodeSegment, CommandKind, Connection, DaemonLaunch, Delivery, DiffLineKind,
+    FollowUpBehavior, ImageAttachment, Item, ItemKind, ModelKey, ModelOption, NotificationKind, Project, PromptDraft,
+    ResponseStreaming, Settings, Shelf, SkillEntry, SkillSource, SlashCommand, Studio, StudioConfig, SyntaxKind,
+    ThreadRow, ThreadSearchHit, ThreadSettings, ThreadStatus, ToolState, TranscriptOp, TurnDiffOutcome, UndoOutcome,
+    Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
 use serde_json::Map;
 
@@ -22,6 +22,8 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(150);
 const MARK: &str = "smoke-ok";
 const RENAMED: &str = "Renamed smoke";
 const STEER: &str = "Also include the word steered in your final reply.";
+const UNDONE: &str = "undo-me";
+const KEPT: &str = "kept";
 
 fn bash_prompt(command: &str) -> String {
     format!("Use the bash tool to run exactly this command once: `{command}`. Then reply with only the word done.")
@@ -80,6 +82,8 @@ struct View {
     statuses: HashMap<String, Vec<ThreadStatus>>,
     notifications: Vec<String>,
     usage: Option<UsageReport>,
+    undone: HashMap<String, UndoOutcome>,
+    turn_diffs: HashMap<String, TurnDiffOutcome>,
 }
 
 impl View {
@@ -177,6 +181,13 @@ impl Harness {
             }
             Update::MessageImage { data, .. } => self.view.image = Some(data),
             Update::Usage { report, .. } => self.view.usage = Some(report),
+            Update::TurnUndone { request, outcome, .. } => {
+                println!("     undo {request}: {outcome:?}");
+                self.view.undone.insert(request, outcome);
+            }
+            Update::TurnDiff { request, outcome, .. } => {
+                self.view.turn_diffs.insert(request, outcome);
+            }
             Update::Thread { .. }
             | Update::Subagents { .. }
             | Update::GitStatus { .. }
@@ -259,7 +270,8 @@ fn answer_text(items: &[Item]) -> String {
             | ItemKind::Tool { .. }
             | ItemKind::TurnSummary { .. }
             | ItemKind::Notice { .. }
-            | ItemKind::Compaction { .. } => None,
+            | ItemKind::Compaction { .. }
+            | ItemKind::RunReport { .. } => None,
         })
         .flatten()
         .filter_map(|block| match block {
@@ -542,6 +554,7 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
         bail!("the first thread never showed Working: {first_history:?}");
     }
     println!("ok   inbox rows carry project, shelf and Working -> Done/Idle transitions");
+    run_report(harness, work, &first)?;
     let live = shape(harness.view.items(&first));
     studio.select_thread(Some(second.clone()));
     harness.pump_until("second thread focused", |view| view.resets.get(&second).is_some_and(|count| *count >= 1))?;
@@ -562,6 +575,108 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     println!("ok   reopened transcript equals the live fold ({} items)", live.len());
     let hidden = catalog(harness)?;
     Ok(Ids { first, second, project, hidden, title: String::new() })
+}
+
+fn report_at(items: &[Item]) -> Option<usize> {
+    items.iter().position(|item| matches!(item.kind, ItemKind::RunReport { .. }))
+}
+
+fn turn_diff(harness: &mut Harness, request: &str, thread: &str) -> anyhow::Result<Vec<(String, Vec<String>)>> {
+    harness.studio.turn_diff(request.to_string(), thread.to_string());
+    harness.pump_until(&format!("turn diff {request} answered"), |view| view.turn_diffs.contains_key(request))?;
+    match harness.view.turn_diffs.get(request) {
+        Some(TurnDiffOutcome::Changes { files, .. }) => Ok(files
+            .iter()
+            .map(|file| {
+                let added = file
+                    .hunks
+                    .iter()
+                    .flat_map(|hunk| &hunk.lines)
+                    .filter(|line| line.kind == DiffLineKind::Added)
+                    .map(|line| line.text.clone())
+                    .collect();
+                (file.path.clone(), added)
+            })
+            .collect()),
+        other => bail!("turn diff {request} answered {other:?}"),
+    }
+}
+
+fn undo(harness: &mut Harness, request: &str, thread: &str) -> anyhow::Result<UndoOutcome> {
+    harness.studio.undo_turn(request.to_string(), thread.to_string());
+    harness.pump_until(&format!("undo {request} answered"), |view| view.undone.contains_key(request))?;
+    harness.view.undone.get(request).cloned().context("no undo outcome")
+}
+
+fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Result<()> {
+    let outside = std::path::absolute(work)?.parent().context("the project has no parent")?.join("outside");
+    std::fs::create_dir_all(&outside)?;
+    let command = format!("echo {UNDONE} > undo.txt && echo {KEPT} > {}", outside.join("kept.txt").display());
+    let before = harness.view.items(thread).to_vec();
+    ensure!(report_at(&before).is_none(), "a turn that only wrote inside the project got a run report: {before:#?}");
+    harness.studio.send("send-report".to_string(), thread.to_string(), prompt(&bash_prompt(&command)), Delivery::Queue);
+    harness.pump_until("a run report arrived for the turn that wrote outside the project", |view| {
+        report_at(view.items(thread)).is_some() && idle(view, thread)
+    })?;
+    file_holds(work, "undo.txt", UNDONE)?;
+    file_holds(&outside, "kept.txt", KEPT)?;
+    let items = harness.view.items(thread);
+    let at = report_at(items).context("no run report")?;
+    let user = items
+        .iter()
+        .rposition(|item| matches!(&item.kind, ItemKind::User { text, .. } if text.contains(&command)))
+        .context("the prompt is missing")?;
+    let reply = items
+        .iter()
+        .rposition(|item| matches!(&item.kind, ItemKind::Assistant { blocks, .. } if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty()))))
+        .context("the turn has no reply")?;
+    let ItemKind::RunReport { ran, unknown, text, newest } = &items[at].kind else { bail!("no run report") };
+    println!("     report {ran:?} {unknown:?} {text:?}");
+    ensure!(
+        ran.len() == 1 && ran[0].what.contains("kept.txt") && text.contains("kept.txt") && unknown.is_empty(),
+        "the run report does not list exactly the step that wrote outside the project: {ran:?} {unknown:?} {text:?}"
+    );
+    ensure!(
+        user < reply && reply < at && at == items.len() - 1 && items[at].turn == items[user].turn && *newest,
+        "the run report is not the last row of its turn, after the reply: user {user} reply {reply} report {at}"
+    );
+    println!("ok   the run report lists the one irreversible step, after its turn's reply");
+    let changed = turn_diff(harness, "diff-1", thread)?;
+    ensure!(
+        changed == [("undo.txt".to_string(), vec![UNDONE.to_string()])],
+        "the turn diff is not exactly the file this turn wrote: {changed:?}"
+    );
+    println!("ok   the turn diff shows only what this turn wrote in the project");
+    let UndoOutcome::Restored { paths, left, not_undone, .. } = undo(harness, "undo-1", thread)? else {
+        bail!("the first undo restored nothing");
+    };
+    ensure!(paths == ["undo.txt"] && left == 1, "the first undo took back {paths:?} with {left} left");
+    ensure!(!work.join("undo.txt").exists(), "undo left undo.txt on disk");
+    file_holds(work, "smoke.txt", MARK)?;
+    file_holds(&outside, "kept.txt", KEPT)?;
+    ensure!(
+        not_undone.len() == 1 && not_undone[0].what.contains("kept.txt"),
+        "the undo does not name the step it could not take back: {not_undone:?}"
+    );
+    ensure!(report_at(harness.view.items(thread)) == Some(at), "the run report left the transcript after the undo");
+    println!("ok   undo removed this turn's file from disk, kept the turn before and named the step it cannot undo");
+    let earlier = turn_diff(harness, "diff-2", thread)?;
+    ensure!(
+        earlier.iter().any(|(path, added)| path == "smoke.txt" && added == &[MARK.to_string()])
+            && !earlier.iter().any(|(path, _)| path == "undo.txt"),
+        "after the undo the turn diff is not the turn before: {earlier:?}"
+    );
+    let UndoOutcome::Restored { paths, left, .. } = undo(harness, "undo-2", thread)? else {
+        bail!("the second undo restored nothing");
+    };
+    ensure!(
+        paths.iter().any(|path| path == "smoke.txt") && left == 0 && !work.join("smoke.txt").exists(),
+        "the second undo took back {paths:?} with {left} left"
+    );
+    let last = undo(harness, "undo-3", thread)?;
+    ensure!(last == UndoOutcome::NothingToUndo, "an undo with no turn left answered {last:?}");
+    println!("ok   each undo took back one turn, and the one after the last answered nothing to undo");
+    Ok(())
 }
 
 fn catalog(harness: &mut Harness) -> anyhow::Result<ModelKey> {
@@ -649,7 +764,8 @@ fn curate(harness: &mut Harness, ids: &mut Ids) -> anyhow::Result<()> {
             | ItemKind::Tool { .. }
             | ItemKind::TurnSummary { .. }
             | ItemKind::Notice { .. }
-            | ItemKind::Compaction { .. } => None,
+            | ItemKind::Compaction { .. }
+            | ItemKind::RunReport { .. } => None,
         })
         .context("the user message has no entry id")?;
     studio.edit_from_here(first.clone(), entry);
@@ -690,7 +806,8 @@ fn user_texts(view: &View, thread: &str) -> Vec<String> {
             | ItemKind::Tool { .. }
             | ItemKind::TurnSummary { .. }
             | ItemKind::Notice { .. }
-            | ItemKind::Compaction { .. } => None,
+            | ItemKind::Compaction { .. }
+            | ItemKind::RunReport { .. } => None,
         })
         .collect()
 }
@@ -764,7 +881,8 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
             | ItemKind::Tool { .. }
             | ItemKind::TurnSummary { .. }
             | ItemKind::Notice { .. }
-            | ItemKind::Compaction { .. } => None,
+            | ItemKind::Compaction { .. }
+            | ItemKind::RunReport { .. } => None,
         })
         .context("the image message has no entry")?;
     studio.load_message_image("image-1".to_string(), first.clone(), entry, 0);
@@ -793,6 +911,8 @@ fn round_four_settings(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     })?;
     studio.send("send-steer".to_string(), first.clone(), prompt(STEER), Delivery::Default);
     harness.pump_until("default delivery followed the steer setting", |view| view.steered.contains(&first))?;
+    let busy = undo(harness, "undo-busy", &first)?;
+    ensure!(busy == UndoOutcome::RunInProgress, "an undo during a run answered {busy:?}");
     harness.pump_until("steered run finished", |view| {
         !reply_to(view.items(&first), STEER).trim().is_empty() && idle(view, &first)
     })?;

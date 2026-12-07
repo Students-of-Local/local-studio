@@ -37,6 +37,7 @@ struct DiffSurfaceView: View {
                 Text("Branch changes").tag(DiffScopeChoice.branch)
                 if model.thread != nil {
                     Divider()
+                    Text("Since last prompt").tag(DiffScopeChoice.sincePrompt)
                     Text("Latest turn").tag(DiffScopeChoice.latestTurn)
                     ForEach(panels.settledTurns, id: \.self) { turn in
                         Text("Turn \(turn)").tag(DiffScopeChoice.turn(turn))

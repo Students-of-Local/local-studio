@@ -527,10 +527,51 @@ fn item_widget(app: &Weak<App>, item: &Item, expanded: &HashSet<u64>, views: &Re
             row.append(&right);
             row.upcast()
         }
+        ItemKind::RunReport { text, newest, .. } => report_widget(app, text, *newest),
     };
     widget.set_margin_top(4);
     widget.set_margin_bottom(4);
     widget
+}
+
+fn report_widget(app: &Weak<App>, text: &str, newest: bool) -> gtk::Widget {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    card.add_css_class("ls-code");
+    let body = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let icon = icons::styled(icons::WARNING, "warning");
+    icon.set_valign(gtk::Align::Start);
+    body.append(&icon);
+    body.append(&wrapped_label(&format::escape(text)));
+    card.append(&body);
+    if newest {
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        actions.set_halign(gtk::Align::End);
+        let diff = gtk::Button::builder()
+            .label("Diff")
+            .tooltip_text("Show what changed in the project since the last prompt")
+            .build();
+        let weak = app.clone();
+        diff.connect_clicked(move |_| {
+            let Some(app) = weak.upgrade() else { return };
+            app.panel.diff.select_turn();
+            app.open_surface("diff");
+        });
+        let undo = gtk::Button::builder()
+            .label("Undo")
+            .tooltip_text("Restore the project's files to the start of the last prompt")
+            .build();
+        let weak = app.clone();
+        undo.connect_clicked(move |_| {
+            let Some(app) = weak.upgrade() else { return };
+            let Some(thread) = app.state.borrow().selected.clone() else { return };
+            let request = app.core.request();
+            app.core.run(|studio| studio.undo_turn(request, thread));
+        });
+        actions.append(&diff);
+        actions.append(&undo);
+        card.append(&actions);
+    }
+    card.upcast()
 }
 
 fn user_widget(
@@ -896,7 +937,7 @@ fn install_keys(app: &Weak<App>, list: &gtk::ListView) {
 
 fn copy_text(kind: &ItemKind) -> String {
     match kind {
-        ItemKind::User { text, .. } | ItemKind::Notice { text, .. } => text.clone(),
+        ItemKind::User { text, .. } | ItemKind::Notice { text, .. } | ItemKind::RunReport { text, .. } => text.clone(),
         ItemKind::Assistant { blocks, error, .. } => {
             let mut text = blocks
                 .iter()

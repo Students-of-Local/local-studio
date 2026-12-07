@@ -166,6 +166,7 @@ enum DiffScopeChoice: Hashable {
     case branch
     case latestTurn
     case turn(UInt64)
+    case sincePrompt
 
     var label: String {
         switch self {
@@ -173,6 +174,7 @@ enum DiffScopeChoice: Hashable {
         case .branch: "Branch changes"
         case .latestTurn: "Latest turn"
         case .turn(let turn): "Turn \(turn)"
+        case .sincePrompt: "Since last prompt"
         }
     }
 }
@@ -308,6 +310,7 @@ final class DiffModel {
     var emptyMessage: String {
         switch scope {
         case .latestTurn, .turn: "No completed turns yet."
+        case .sincePrompt: "No changes since the last prompt."
         case .workingTree, .branch: "No net changes in this selection."
         }
     }
@@ -326,6 +329,14 @@ final class DiffModel {
         case .turn(let turn):
             guard let thread else { return settleEmpty() }
             coreScope = .turn(thread: thread, turn: turn)
+        case .sincePrompt:
+            guard let thread else { return settleEmpty() }
+            phase = .loading
+            pendingScope = scopeKey
+            request = workspace.issue(.diff(self)) { studio, id in
+                studio.turnDiff(request: id, thread: thread)
+            }
+            return
         }
         phase = .loading
         let project = project

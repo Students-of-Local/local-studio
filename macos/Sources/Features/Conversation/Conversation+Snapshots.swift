@@ -155,6 +155,16 @@ extension SnapshotCatalog {
                 view: thread
             ),
             SnapshotEntry(
+                name: "conversation-run-report",
+                size: CGSize(width: 980, height: 640),
+                focus: "t1",
+                updates: [
+                    .thread(thread: "t1", info: fixtures.info(busy: false)),
+                    .transcript(thread: "t1", op: .reset(items: fixtures.runReport)),
+                ],
+                view: thread
+            ),
+            SnapshotEntry(
                 name: "conversation-compaction",
                 size: CGSize(width: 980, height: 640),
                 focus: "t1",
@@ -725,6 +735,18 @@ enum ConversationFixtures {
         assistant(4, turn: 1, [.text(text: "The deploy script needs a preview token.")], error: "Request failed: 529 overloaded"),
         Item(id: 5, turn: 1, createdAt: base + 100_000, kind: .notice(level: .error, text: "The agent stopped after 3 failed attempts.")),
         Item(id: 6, turn: 1, createdAt: base + 120_000, kind: .notice(level: .info, text: "Model switched to GPT-5.")),
+    ]
+
+    static let runReport: [Item] = [
+        user(1, turn: 1, "Push the branch."),
+        tool(2, turn: 1, .command, "git push origin linux/gtk", state: .succeeded, output: "To github.com:example/local-studio.git\n"),
+        assistant(3, turn: 1, [.text(text: "Pushed linux/gtk.")]),
+        Item(id: 4, turn: 1, createdAt: base + 60_000, kind: .runReport(
+            ran: [ReportLine(id: "e3", what: "git push origin linux/gtk")],
+            unknown: [],
+            text: "Irreversible effects ran this run:\n- e3 git push origin linux/gtk (exec+net)",
+            newest: true
+        )),
     ]
 
     static let compaction: [Item] = [

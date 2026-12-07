@@ -105,7 +105,8 @@ impl View {
                         | ItemKind::Tool { .. }
                         | ItemKind::TurnSummary { .. }
                         | ItemKind::Notice { .. }
-                        | ItemKind::Compaction { .. } => None,
+                        | ItemKind::Compaction { .. }
+                        | ItemKind::RunReport { .. } => None,
                     })
                     .flatten()
                     .filter_map(|block| match block {
@@ -260,6 +261,8 @@ impl Harness {
             | Update::GitStatus { .. }
             | Update::Branches { .. }
             | Update::Diff { .. }
+            | Update::TurnUndone { .. }
+            | Update::TurnDiff { .. }
             | Update::Files { .. }
             | Update::FileContent { .. }
             | Update::SearchResults { .. }

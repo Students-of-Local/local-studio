@@ -57,6 +57,16 @@ final class WorkspaceStore {
         model.loaded(files, request: request)
     }
 
+    func setTurnDiff(request: String, outcome: TurnDiffOutcome) {
+        guard case .diff(let model) = routes.removeValue(forKey: request) else { return }
+        switch outcome {
+        case .changes(let files, _):
+            model.loaded(files, request: request)
+        case .nothingToDiff:
+            model.loaded([], request: request)
+        }
+    }
+
     func setFiles(request: String, entries: [FileEntry]) {
         guard case .directory(let model, let relative) = routes.removeValue(forKey: request) else {
             directories[request] = entries
@@ -511,6 +521,24 @@ final class PanelState {
             model.scope = .latestTurn
         }
         model.focus(path: path)
+    }
+
+    func openTurnDiff() {
+        userRevision += 1
+        if !(rightPanelOpen && activeContent?.kind == .diff) {
+            openSurface(.diff)
+        }
+        guard case .diff(let model) = activeContent?.content, model.thread != nil else { return }
+        if model.scope == .sincePrompt {
+            model.load()
+        } else {
+            model.scope = .sincePrompt
+        }
+    }
+
+    func reloadTurnDiff() {
+        guard case .diff(let model) = activeContent?.content, model.scope == .sincePrompt else { return }
+        model.load()
     }
 
     func launcherActions() -> [PanelLauncherAction] {

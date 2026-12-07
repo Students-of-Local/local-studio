@@ -90,6 +90,16 @@ final class StudioStore {
         notice = StudioNotice(level: level, text: text)
     }
 
+    func undoTurn() {
+        guard let thread = conversation.thread else { return }
+        let request = requests.issue { [weak self] outcome in
+            if case .failed(let message) = outcome {
+                self?.post(.error, message)
+            }
+        }
+        core.run { $0.undoTurn(request: request, thread: thread) }
+    }
+
     func dismissNotice() {
         notice = nil
     }
@@ -172,6 +182,20 @@ final class StudioStore {
         case .diff(let request, let files):
             requests.settle(request)
             workspace.setDiff(request: request, files: files)
+        case .turnUndone(let request, _, let outcome):
+            requests.settle(request)
+            switch outcome {
+            case .restored(_, _, _, let text):
+                post(.info, text.trimmingCharacters(in: .whitespacesAndNewlines))
+            case .nothingToUndo:
+                post(.info, "Nothing to undo.")
+            case .runInProgress:
+                post(.warning, "A run is going. Undo works once it ends.")
+            }
+            panels.reloadTurnDiff()
+        case .turnDiff(let request, _, let outcome):
+            requests.settle(request)
+            workspace.setTurnDiff(request: request, outcome: outcome)
         case .files(let request, let entries):
             requests.settle(request)
             workspace.setFiles(request: request, entries: entries)

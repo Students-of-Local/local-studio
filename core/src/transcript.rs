@@ -1,12 +1,18 @@
+use std::collections::BTreeSet;
+
 use eukhe_types::ai::{
     AssistantContentBlock, AssistantMessage, StopReason, ToolCall, ToolResultMessage, UserContent, UserContentBlock,
 };
 use eukhe_types::daemon::{SessionEvent, StreamUpdate};
+use eukhe_types::effects::{run_report_text, treated_not_run, RanEffect, RunReport, UnknownEffect};
 use eukhe_types::session::AgentMessage;
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::images;
-use crate::model::{Block, FileChange, ImageThumbnail, Item, ItemKind, NoticeLevel, ToolKind, ToolState, TranscriptOp};
+use crate::model::{
+    Block, FileChange, ImageThumbnail, Item, ItemKind, NoticeLevel, ReportLine, ToolKind, ToolState, TranscriptOp,
+};
 
 const NO_REPLY: &str = "The turn ended without a reply.";
 const ABORTED: &str = "Operation aborted";
@@ -38,6 +44,8 @@ pub(crate) struct Transcript {
     turn: u64,
     open: Option<OpenTurn>,
     settled: Vec<SettledTurn>,
+    ran: Vec<RanEffect>,
+    unknown: Vec<UnknownEffect>,
 }
 
 struct AssistantParts<'a> {
@@ -107,7 +115,108 @@ impl Transcript {
         } else {
             self.settle();
         }
+        for report in self.ledger_reports() {
+            self.report(&report, run_open);
+        }
         TranscriptOp::Reset { items: self.items.clone() }
+    }
+
+    pub(crate) fn ledger(&mut self, state: &Value) {
+        if let Some(ran) = state.get("ranEffects").and_then(|ran| Vec::deserialize(ran).ok()) {
+            self.ran = ran;
+        }
+        if let Some(unknown) = state.get("unknownEffects").and_then(|unknown| Vec::deserialize(unknown).ok()) {
+            self.unknown = unknown;
+        }
+    }
+
+    fn ledger_reports(&self) -> Vec<RunReport> {
+        let runs: BTreeSet<u64> = self
+            .ran
+            .iter()
+            .map(|effect| effect.run)
+            .chain(self.unknown.iter().filter_map(|effect| effect.settled_run))
+            .collect();
+        runs.into_iter()
+            .map(|run| RunReport {
+                ran: self.ran.iter().filter(|effect| effect.run == run).cloned().collect(),
+                unknown: treated_not_run(&self.unknown, run).cloned().collect(),
+            })
+            .filter(|report| !report.ran.is_empty() || !report.unknown.is_empty())
+            .collect()
+    }
+
+    fn report(&mut self, report: &RunReport, run_open: bool) -> Vec<TranscriptOp> {
+        let at = report.ran.iter().map(|effect| millis(effect.at_ms)).max();
+        let Some(turn) = report
+            .ran
+            .iter()
+            .filter_map(|effect| {
+                self.turn_of_call(call_of(effect))
+                    .or_else(|| effect.agent.as_ref().and_then(|_| self.turn_at(millis(effect.at_ms))))
+            })
+            .chain(report.unknown.iter().filter_map(|effect| self.turn_of_call(&effect.id)))
+            .max()
+        else {
+            return Vec::new();
+        };
+        let ran: Vec<ReportLine> = report
+            .ran
+            .iter()
+            .map(|effect| ReportLine { id: effect.id.clone(), what: effect.command.clone() })
+            .collect();
+        let unknown: Vec<ReportLine> = report
+            .unknown
+            .iter()
+            .map(|effect| ReportLine { id: effect.id.clone(), what: effect.what.clone() })
+            .collect();
+        let Some(text) = run_report_text(report) else { return Vec::new() };
+        let shown = self.items.iter().any(
+            |item| matches!(&item.kind, ItemKind::RunReport { ran: lines, unknown: steps, .. } if *lines == ran && *steps == unknown),
+        );
+        if shown || (run_open && turn == self.turn) {
+            return Vec::new();
+        }
+        let index = self.items.iter().position(|item| item.turn > turn).unwrap_or(self.items.len());
+        vec![self.place(index, turn, ItemKind::RunReport { ran, unknown, text, newest: turn == self.turn }, at)]
+    }
+
+    fn turn_at(&self, at: i64) -> Option<u64> {
+        self.items
+            .iter()
+            .rev()
+            .find(|item| {
+                matches!(item.kind, ItemKind::User { .. }) && item.created_at.is_some_and(|created| created <= at)
+            })
+            .map(|item| item.turn)
+    }
+
+    fn turn_of_call(&self, call: &str) -> Option<u64> {
+        self.items
+            .iter()
+            .rev()
+            .find(|item| matches!(&item.kind, ItemKind::Tool { call_id, .. } if call_id == call))
+            .map(|item| item.turn)
+    }
+
+    fn retire_reports(&mut self) -> Vec<TranscriptOp> {
+        let reports: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| matches!(item.kind, ItemKind::RunReport { newest: true, .. }))
+            .map(|(index, _)| index)
+            .collect();
+        reports
+            .into_iter()
+            .filter_map(|index| {
+                self.modify(index, |kind| {
+                    if let ItemKind::RunReport { newest, .. } = kind {
+                        *newest = false;
+                    }
+                })
+            })
+            .collect()
     }
 
     pub(crate) fn items(&self) -> &[Item] {
@@ -130,7 +239,8 @@ impl Transcript {
             | ItemKind::Tool { .. }
             | ItemKind::TurnSummary { .. }
             | ItemKind::Notice { .. }
-            | ItemKind::Compaction { .. } => None,
+            | ItemKind::Compaction { .. }
+            | ItemKind::RunReport { .. } => None,
         })
     }
 
@@ -144,7 +254,8 @@ impl Transcript {
             | ItemKind::Tool { .. }
             | ItemKind::TurnSummary { .. }
             | ItemKind::Notice { .. }
-            | ItemKind::Compaction { .. } => None,
+            | ItemKind::Compaction { .. }
+            | ItemKind::RunReport { .. } => None,
         })
     }
 
@@ -188,17 +299,7 @@ impl Transcript {
                 self.tool_started(tool_call_id, tool_name, args)
             }
             SessionEvent::ToolExecutionUpdate { tool_call_id, partial_result, .. } => {
-                let output = output_text(&partial_result.content);
-                self.live_card(tool_call_id)
-                    .and_then(|index| {
-                        self.modify(index, |kind| {
-                            if let ItemKind::Tool { output: slot, .. } = kind {
-                                *slot = output;
-                            }
-                        })
-                    })
-                    .into_iter()
-                    .collect()
+                self.tool_output(tool_call_id, output_text(&partial_result.content))
             }
             SessionEvent::ToolExecutionEnd { tool_call_id, result, is_error, .. } => {
                 let state = if *is_error { ToolState::Failed } else { ToolState::Succeeded };
@@ -244,6 +345,17 @@ impl Transcript {
                 self.run_failure_shown = true;
                 vec![self.push(ItemKind::Notice { level: NoticeLevel::Error, text: error.clone() }, None)]
             }
+            SessionEvent::RanEffectsUpdate { effects } => {
+                self.ran.clone_from(effects);
+                Vec::new()
+            }
+            SessionEvent::UnknownEffectsUpdate { effects } => {
+                self.unknown.clone_from(effects);
+                Vec::new()
+            }
+            SessionEvent::RunReport { ran, unknown } => {
+                self.report(&RunReport { ran: ran.clone(), unknown: unknown.clone() }, false)
+            }
             SessionEvent::CompactionEnd { result: None, .. }
             | SessionEvent::AutoRetryEnd { .. }
             | SessionEvent::TurnStart
@@ -260,9 +372,6 @@ impl Transcript {
             | SessionEvent::BashEnd { .. }
             | SessionEvent::RefineComplete { .. }
             | SessionEvent::RefineFailed { .. }
-            | SessionEvent::UnknownEffectsUpdate { .. }
-            | SessionEvent::RanEffectsUpdate { .. }
-            | SessionEvent::RunReport { .. }
             | SessionEvent::PlanUsage { .. }
             | SessionEvent::CheckUpdate { .. }
             | SessionEvent::LoopUpdate { .. }
@@ -270,6 +379,19 @@ impl Transcript {
             | SessionEvent::AcceptanceUpdate { .. }
             | SessionEvent::PythonSentAgentMessage { .. } => Vec::new(),
         }
+    }
+
+    fn tool_output(&mut self, call_id: &str, output: String) -> Vec<TranscriptOp> {
+        self.live_card(call_id)
+            .and_then(|index| {
+                self.modify(index, |kind| {
+                    if let ItemKind::Tool { output: slot, .. } = kind {
+                        *slot = output;
+                    }
+                })
+            })
+            .into_iter()
+            .collect()
     }
 
     fn message_start(&mut self, message: &AgentMessage, stream: Option<&StreamUpdate>) -> Vec<TranscriptOp> {
@@ -330,6 +452,7 @@ impl Transcript {
 
     fn user(&mut self, content: &UserContent, at: i64) -> Vec<TranscriptOp> {
         let mut ops = self.settle();
+        ops.extend(self.retire_reports());
         self.turn += 1;
         self.open = Some(OpenTurn { started_at: Some(at), last_at: Some(at), ..OpenTurn::default() });
         let (text, images) = user_parts(content);
@@ -629,8 +752,12 @@ impl Transcript {
     }
 
     fn insert(&mut self, index: usize, kind: ItemKind, created_at: Option<i64>) -> TranscriptOp {
+        self.place(index, self.turn, kind, created_at)
+    }
+
+    fn place(&mut self, index: usize, turn: u64, kind: ItemKind, created_at: Option<i64>) -> TranscriptOp {
         self.next_id += 1;
-        let item = Item { id: self.next_id, turn: self.turn, created_at, kind };
+        let item = Item { id: self.next_id, turn, created_at, kind };
         let index = index.min(self.items.len());
         self.items.insert(index, item.clone());
         if let Some(streaming) = self.streaming.as_mut() {
@@ -868,6 +995,15 @@ fn arguments_text(arguments: &Value) -> String {
 fn answered_at(assistant: &AssistantMessage) -> i64 {
     let elapsed = assistant.timing.and_then(|timing| timing.last_token_ms).unwrap_or(0);
     millis(assistant.timestamp.saturating_add(elapsed))
+}
+
+fn call_of(effect: &RanEffect) -> &str {
+    effect
+        .key
+        .strip_prefix(&*effect.session_id)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .and_then(|rest| rest.rsplit_once(':'))
+        .map_or("", |(call, _)| call)
 }
 
 fn millis(timestamp: u64) -> i64 {

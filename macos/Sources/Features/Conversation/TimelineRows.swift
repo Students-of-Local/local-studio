@@ -87,6 +87,8 @@ private struct TimelineEntryView: View {
             NoticeRow(level: level, text: text)
         case .compaction(let summary, let tokensBefore):
             CompactionDivider(summary: summary, tokensBefore: tokensBefore)
+        case .runReport(_, _, let text, let newest):
+            RunReportRow(text: text, newest: newest, store: store)
         case .tool, .turnSummary:
             EmptyView()
         }
@@ -806,6 +808,41 @@ private struct NoticeRow: View {
         .font(.system(size: 12.5))
         .foregroundStyle(level.tint)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct RunReportRow: View {
+    let text: String
+    let newest: Bool
+    let store: StudioStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: NoticeLevel.warning.symbol)
+                    .icon(.inline)
+                    .foregroundStyle(NoticeLevel.warning.tint)
+                    .accessibilityHidden(true)
+                Text(text)
+                    .font(.system(size: 12, design: .monospaced))
+                    .selectableText()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if newest {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    Button("Diff") { store.panels.openTurnDiff() }
+                        .help("Show what changed in the project since the last prompt")
+                    Button("Undo") { store.undoTurn() }
+                        .help("Restore the project's files to the start of the last prompt")
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
     }
 }
 

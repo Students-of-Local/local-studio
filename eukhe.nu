@@ -11,14 +11,16 @@ def platform []: nothing -> string {
     }
 }
 
+const platforms = ["darwin-arm64" "linux-x64" "linux-arm64"]
+
 export def pins [repo: path]: nothing -> record<archive: string, archive_sha256: string, binary_sha256: string> {
     let pinned = (tag $repo)
     let version = ($pinned | str replace "eukhe-v" "")
-    let expected = (["darwin-arm64" "linux-x64" "linux-arm64"] | each { |name| [$"eukhe-($version)-($name).tar.gz" $"eukhe-($version)-($name)/eukhe"] } | flatten)
+    let expected = ($platforms | each { |name| [$"eukhe-($version)-($name).tar.gz" $"eukhe-($version)-($name)/eukhe"] } | flatten)
     let lines = (open --raw ($repo | path join "eukhe.sha256") | lines)
     let rows = ($lines | parse --regex '^(?<hash>[0-9a-f]{64})  (?<file>\S+)$')
     if ($rows | length) != ($lines | length) or ($rows | get file) != $expected {
-        error make { msg: $"eukhe.sha256 does not list exactly the archives and binaries of ($pinned), the tag pinned in Cargo.toml: after a pin bump, run `gh attestation verify <archive> --repo gildrb/eukhe` on each archive and commit its hashes" }
+        error make { msg: $"eukhe.sha256 does not list exactly the archives and binaries of ($pinned), the tag pinned in Cargo.toml: after a pin bump, run `nu -c 'use eukhe.nu; eukhe pin .'` and commit eukhe.sha256" }
     }
     let stem = $"eukhe-($version)-(platform)"
     {
@@ -28,45 +30,89 @@ export def pins [repo: path]: nothing -> record<archive: string, archive_sha256:
     }
 }
 
+export def pin [repo: path] {
+    let pinned = (tag $repo)
+    let version = ($pinned | str replace "eukhe-v" "")
+    let scratch = (mktemp -d)
+    let lines = try {
+        $platforms | each { |name|
+            let stem = $"eukhe-($version)-($name)"
+            let archive = ($scratch | path join $"($stem).tar.gz")
+            http get --raw $"https://github.com/gildrb/eukhe/releases/download/($pinned)/($stem).tar.gz" | save $archive
+            ^gh attestation verify $archive --repo gildrb/eukhe
+            [$"(open --raw $archive | hash sha256)  ($stem).tar.gz" $"(^tar -xzOf $archive eukhe | hash sha256)  ($stem)/eukhe"]
+        } | flatten
+    } catch { |err|
+        rm -r -f $scratch
+        error make { msg: $"eukhe.sha256 is unchanged: ($err.msg)" }
+    }
+    rm -r -f $scratch
+    $"($lines | str join "\n")\n" | save -f ($repo | path join "eukhe.sha256")
+}
+
+def tree [root: path]: nothing -> list<string> {
+    glob ($root | path join "**")
+    | where { |entry| $entry != $root }
+    | each { |entry|
+        let info = (ls -l -D $entry | first)
+        let content = match $info.type {
+            "file" => (open --raw $entry | hash sha256)
+            "symlink" => $info.target
+            _ => ""
+        }
+        $"($entry | path relative-to $root) ($info.type) ($info.mode) ($content)"
+    }
+    | sort
+}
+
 def fetch [repo: path, cache: path]: nothing -> path {
     let pinned = (tag $repo)
     let pin = (pins $repo)
+    mkdir $cache
     let archive = ($cache | path join $pin.archive)
     let cached = ($archive | path exists)
-    if not ($cached and (open --raw $archive | hash sha256) == $pin.archive_sha256) {
-        if $cached {
-            print -e $"warning: cached ($archive) does not match eukhe.sha256: fetching it again"
-        }
-        mkdir $cache
+    let source = if $cached { $archive } else {
         let url = $"https://github.com/gildrb/eukhe/releases/download/($pinned)/($pin.archive)"
-        let download = $"($archive).partial"
+        let download = (mktemp --tmpdir-path $cache $"($pin.archive).XXXXXX")
         print -e $"fetching ($url)"
         http get --raw $url | save -f $download
-        let actual = (open --raw $download | hash sha256)
-        if $actual != $pin.archive_sha256 {
-            rm -f $download
-            error make { msg: $"($pin.archive): downloaded sha256 ($actual) is not the one committed in eukhe.sha256 \(($pin.archive_sha256)\)" }
+        $download
+    }
+    let actual = (open --raw $source | hash sha256)
+    if $actual != $pin.archive_sha256 {
+        if not $cached {
+            rm -f $source
         }
-        mv -f $download $archive
+        error make { msg: $"($source) has sha256 ($actual), not the one committed in eukhe.sha256 \(($pin.archive_sha256)\)(if $cached { ': remove it to fetch the archive again' })" }
+    }
+    if not $cached {
+        mv -f $source $archive
     }
     let dir = ($cache | path join $pinned)
-    let partial = $"($dir).partial"
-    rm -r -f $partial
-    mkdir $partial
-    ^tar -xzf $archive -C $partial
-    let actual = (open --raw ($partial | path join "eukhe") | hash sha256)
-    if $actual != $pin.binary_sha256 {
-        rm -r -f $partial
-        error make { msg: $"($pin.archive): the eukhe inside has sha256 ($actual), not the one committed in eukhe.sha256 \(($pin.binary_sha256)\)" }
-    }
-    if ($dir | path exists) and (do { ^diff -r -q $dir $partial } | complete).exit_code == 0 {
-        rm -r -f $partial
+    let fresh = (mktemp -d --tmpdir-path $cache $"($pinned).XXXXXX")
+    let unpacked = (^tar -xpzf $archive -C $fresh | complete)
+    let problem = if $unpacked.exit_code != 0 {
+        $"($archive) does not unpack: ($unpacked.stderr)"
     } else {
-        if ($dir | path exists) {
-            print -e $"warning: cached ($dir) differs from the archive pinned in eukhe.sha256: replacing it"
-            rm -r -f $dir
+        let inside = (open --raw ($fresh | path join "eukhe") | hash sha256)
+        if $inside != $pin.binary_sha256 {
+            $"($pin.archive): the eukhe inside has sha256 ($inside), not the one committed in eukhe.sha256 \(($pin.binary_sha256)\)"
+        } else {
+            if not ($dir | path exists) {
+                mv $fresh $dir
+                let nested = ($dir | path join ($fresh | path basename))
+                if ($nested | path exists) {
+                    mv $nested $fresh
+                }
+            }
+            if ($fresh | path exists) and (tree $dir) != (tree $fresh) {
+                $"($dir) is not what ($archive) unpacks to: remove it to unpack the archive again"
+            }
         }
-        mv $partial $dir
+    }
+    rm -r -f $fresh
+    if $problem != null {
+        error make { msg: $problem }
     }
     $dir | path join "eukhe"
 }

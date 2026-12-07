@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 
 use eukhe_types::ai::{
-    AssistantContentBlock, AssistantMessage, StopReason, ToolCall, ToolResultMessage, UserContent, UserContentBlock,
+    AssistantContentBlock, AssistantMessage, ImageContent, StopReason, ToolCall, ToolResultMessage, UserContent,
+    UserContentBlock,
 };
 use eukhe_types::daemon::{SessionEvent, StreamUpdate};
 use eukhe_types::effects::{run_report_text, treated_not_run, RanEffect, RunReport, UnknownEffect};
@@ -498,7 +499,6 @@ impl Transcript {
                     state: ToolState::Running,
                     output: String::new(),
                     images: Vec::new(),
-                    computer: None,
                     file_change: None,
                     started_at: None,
                     ended_at: None,
@@ -537,20 +537,11 @@ impl Transcript {
         if let Some(index) = self.pending_card(&result.tool_call_id).or_else(|| self.live_card(&result.tool_call_id)) {
             return self
                 .modify(index, |kind| {
-                    if let ItemKind::Tool {
-                        name,
-                        state: slot,
-                        output: text,
-                        images,
-                        computer: call,
-                        file_change: change,
-                        ended_at,
-                        ..
-                    } = kind
+                    if let ItemKind::Tool { state: slot, output: text, images, file_change: change, ended_at, .. } =
+                        kind
                     {
                         *slot = state;
                         *text = output;
-                        *call = computer::call(name, result.is_error, result.details.as_ref(), &shown);
                         *images = shown;
                         *change = file_change;
                         *ended_at = Some(at);
@@ -568,7 +559,6 @@ impl Transcript {
                 arguments: String::new(),
                 state,
                 output,
-                computer: computer::call(&name, result.is_error, result.details.as_ref(), &shown),
                 images: shown,
                 name,
                 file_change,
@@ -579,15 +569,36 @@ impl Transcript {
         )]
     }
 
-    pub(crate) fn show_image(&mut self, call: &str, index: usize, thumbnail: ImageThumbnail) -> Option<TranscriptOp> {
+    pub(crate) fn show_image(&mut self, call: &str, index: usize, loaded: ToolImage) -> Option<TranscriptOp> {
         let at = self.card(call)?;
         self.modify(at, |kind| {
             if let ItemKind::Tool { images, .. } = kind {
                 if let Some(slot @ ToolImage::NotLoaded) = images.get_mut(index) {
-                    *slot = ToolImage::Shown { thumbnail };
+                    *slot = loaded;
                 }
             }
         })
+    }
+
+    pub(crate) fn keep_images(&mut self, old: &Self) {
+        for item in &mut self.items {
+            if let ItemKind::Tool { call_id, images, .. } = &mut item.kind {
+                let known = old.card(call_id).and_then(|at| old.items.get(at)).and_then(|item| match &item.kind {
+                    ItemKind::Tool { images, .. } => Some(images),
+                    ItemKind::User { .. }
+                    | ItemKind::Assistant { .. }
+                    | ItemKind::TurnSummary { .. }
+                    | ItemKind::Notice { .. }
+                    | ItemKind::Compaction { .. }
+                    | ItemKind::RunReport { .. } => None,
+                });
+                for (slot, was) in images.iter_mut().zip(known.into_iter().flatten()) {
+                    if matches!((&slot, was), (ToolImage::NotLoaded, ToolImage::Shown { .. })) {
+                        *slot = was.clone();
+                    }
+                }
+            }
+        }
     }
 
     fn card(&self, call: &str) -> Option<usize> {
@@ -731,7 +742,6 @@ impl Transcript {
                     state: ToolState::Pending,
                     output: String::new(),
                     images: Vec::new(),
-                    computer: None,
                     file_change: None,
                     started_at: Some(at),
                     ended_at: None,
@@ -1027,14 +1037,19 @@ fn output_text(content: &[UserContentBlock]) -> String {
         .join("\n")
 }
 
+pub(crate) fn tool_image(image: &ImageContent) -> ToolImage {
+    if image.data.is_empty() {
+        return ToolImage::NotLoaded;
+    }
+    images::thumbnail(&image.mime_type, &image.data)
+        .map_or(ToolImage::Unreadable, |thumbnail| ToolImage::Shown { thumbnail })
+}
+
 fn tool_images(content: &[UserContentBlock]) -> Vec<ToolImage> {
     content
         .iter()
         .filter_map(|block| match block {
-            UserContentBlock::Image(image) => Some(
-                images::thumbnail(&image.mime_type, &image.data)
-                    .map_or(ToolImage::NotLoaded, |thumbnail| ToolImage::Shown { thumbnail }),
-            ),
+            UserContentBlock::Image(image) => Some(tool_image(image)),
             UserContentBlock::Text(_) | UserContentBlock::Raw(_) => None,
         })
         .collect()

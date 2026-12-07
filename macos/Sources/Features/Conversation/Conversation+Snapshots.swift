@@ -647,7 +647,7 @@ enum ConversationFixtures {
     static func tool(_ id: UInt64, turn: UInt64, _ kind: ToolKind, _ summary: String, state: ToolState = .succeeded, output: String = "", change: FileChange? = nil) -> Item {
         Item(id: id, turn: turn, createdAt: base + Int64(id) * 20_000, kind: .tool(
             callId: "call-\(id)", name: "tool", kind: kind, summary: summary, arguments: "{}", state: state,
-            output: output, images: [], computer: nil, fileChange: change, startedAt: nil, endedAt: nil
+            output: output, images: [], fileChange: change, startedAt: nil, endedAt: nil
         ))
     }
 
@@ -759,15 +759,14 @@ enum ConversationFixtures {
         )),
     ]
 
-    static func computer(_ id: UInt64, _ name: String, state: ToolState, output: String, images: [ToolImage] = [], call: ComputerCall? = nil) -> Item {
+    static func computer(_ id: UInt64, _ name: String, state: ToolState, output: String, images: [ToolImage] = []) -> Item {
         Item(id: id, turn: 1, createdAt: base + Int64(id) * 20_000, kind: .tool(
             callId: "call-\(id)", name: name, kind: .computer, summary: "Calculator", arguments: "{}", state: state,
-            output: output, images: images, computer: call, fileChange: nil, startedAt: nil, endedAt: nil
+            output: output, images: images, fileChange: nil, startedAt: nil, endedAt: nil
         ))
     }
 
     static let computerUse: [Item] = {
-        let seen = ComputerWindow(app: "Calculator", title: "Basic", screenshot: ImageSize(width: 1_280, height: 800))
         let shot = ImageThumbnail(mimeType: "image/png", data: swatch(.systemBlue), width: 512, height: 320)
         return [
             user(1, turn: 1, "Add 2 and 3 in the calculator"),
@@ -775,17 +774,9 @@ enum ConversationFixtures {
                 2, "computer_observe", state: .failed,
                 output: "Calculator is not in the user's `computer.apps` setting, so its windows are neither read nor acted on; nothing was sent. Only the user can add it, in the global settings.json"
             ),
-            computer(3, "computer_observe", state: .succeeded, output: "Calculator \"Basic\"", images: [.shown(thumbnail: shot)], call: .observed(window: seen)),
-            computer(
-                4, "computer_act", state: .succeeded, output: "1 press: confirmed", images: [.notLoaded],
-                call: .acted(steps: [.confirmed, .unverifiable, .refused(refusal: .other)], after: seen)
-            ),
-            computer(
-                5, "computer_observe", state: .failed,
-                output: "Screen Recording permission is not granted to the app that runs eukhe; nothing was sent",
-                call: .refused(refusal: .notPermitted(permission: .screenRecording))
-            ),
-            Item(id: 7, turn: 1, createdAt: base + 160_000, kind: .turnSummary(turn: 1, durationMs: 9_000, toolCount: 4, newest: true)),
+            computer(3, "computer_observe", state: .succeeded, output: "Calculator \"Basic\"", images: [.shown(thumbnail: shot)]),
+            computer(4, "computer_act", state: .succeeded, output: "1 press: confirmed", images: [.shown(thumbnail: shot), .notLoaded, .unreadable]),
+            Item(id: 7, turn: 1, createdAt: base + 160_000, kind: .turnSummary(turn: 1, durationMs: 9_000, toolCount: 3, newest: true)),
             assistant(6, turn: 1, [.text(text: "The calculator shows 5.")]),
         ]
     }()

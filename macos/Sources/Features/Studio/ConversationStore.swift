@@ -262,8 +262,8 @@ final class ConversationStore {
         gallery = ImageGallery(entry: entry, thumbnails: thumbnails, index: index)
     }
 
-    func openGallery(call: String, thumbnails: [ImageThumbnail], index: Int) {
-        gallery = ImageGallery(entry: call, thumbnails: thumbnails, index: index, tool: true)
+    func openGallery(call: String, thumbnails: [ImageThumbnail], blocks: [Int], index: Int) {
+        gallery = ImageGallery(entry: call, thumbnails: thumbnails, index: index, blocks: blocks)
     }
 
     func serviceTiers(settings: Settings?) -> [String] {
@@ -1236,7 +1236,7 @@ struct ImageGallery: Identifiable {
     let entry: String
     let thumbnails: [ImageThumbnail]
     var index: Int
-    var tool = false
+    var blocks: [Int]?
 }
 
 @MainActor

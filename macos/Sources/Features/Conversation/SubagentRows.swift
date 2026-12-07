@@ -3,7 +3,7 @@ import SwiftUI
 
 extension TimelineEntry {
     var isAgentCall: Bool {
-        if case .tool(_, _, .agent, _, _, _, _, _, _, _, _, _) = item.kind { true } else { false }
+        if case .tool(_, _, .agent, _, _, _, _, _, _, _, _) = item.kind { true } else { false }
     }
 }
 
@@ -15,7 +15,7 @@ struct AgentSpawnRow: View {
     private static let slack: Int64 = 2_000
 
     var body: some View {
-        if case .tool(_, let name, _, let summary, _, let state, _, _, _, _, let started, let ended) = entry.item.kind {
+        if case .tool(_, let name, _, let summary, _, let state, _, _, _, let started, let ended) = entry.item.kind {
             let members = members(started: started, ended: ended)
             VStack(alignment: .leading, spacing: 2) {
                 Button {

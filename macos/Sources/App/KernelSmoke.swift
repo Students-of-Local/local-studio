@@ -92,7 +92,7 @@ final class KernelSmoke {
             return
         }
         let python = items.contains { item in
-            if case .tool(_, "python", _, _, _, .succeeded, _, _, _, _, _, _) = item.kind { true } else { false }
+            if case .tool(_, "python", _, _, _, .succeeded, _, _, _, _, _) = item.kind { true } else { false }
         }
         guard python else {
             finish(passed: false, "the turn finished without a succeeded python call")

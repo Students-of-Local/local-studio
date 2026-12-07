@@ -9,8 +9,8 @@ use anyhow::{bail, ensure, Context};
 use eukhe_client::daemon_client::DaemonClient;
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    ComputerCall, Connection, DaemonLaunch, ImageSize, Item, ItemKind, PromptDraft, Studio, StudioConfig, ToolImage,
-    ToolKind, ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
+    Connection, DaemonLaunch, ImageThumbnail, Item, ItemKind, PromptDraft, Studio, StudioConfig, ToolImage, ToolKind,
+    ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
 use serde_json::{json, Map, Value};
 
@@ -19,10 +19,13 @@ mod real_model;
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(180);
 const APP: &str = "gtk4-demo";
+const SECOND_WINDOW: &str = "--run=aspect_frame";
+const WINDOWS: [&str; 2] = ["GTK Demo", "Aspect Frame"];
 const APP_START: Duration = Duration::from_secs(8);
+const RUN_END: Duration = Duration::from_secs(4);
 const OBSERVE: &str = "computer_observe";
 const THUMBNAIL_EDGE: u32 = 512;
-const PROMPT: &str = "Call the computer_observe tool exactly once with the arguments {\"window\": {\"app\": \"gtk4-demo\"}} and no other tool. Whatever it returns, do not retry; reply with only the word done.";
+const PROMPT: &str = "Call the computer_observe tool exactly twice and no other tool: first with the arguments {\"window\": {\"app\": \"gtk4-demo\", \"title\": \"GTK Demo\"}}, then with {\"window\": {\"app\": \"gtk4-demo\", \"title\": \"Aspect Frame\"}}. Whatever they return, do not retry; reply with only the word done.";
 
 #[derive(Default)]
 struct Signal {
@@ -50,6 +53,19 @@ impl Signal {
 
 struct App(Child);
 
+impl App {
+    fn start(args: &[&str]) -> anyhow::Result<Self> {
+        let child = Command::new(APP)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("start {APP}"))?;
+        Ok(Self(child))
+    }
+}
+
 impl Drop for App {
     fn drop(&mut self) {
         if self.0.kill().is_ok() && self.0.wait().is_ok() {
@@ -70,6 +86,7 @@ struct Watch {
     projects: Vec<String>,
     started: Vec<(String, String)>,
     thread: Option<String>,
+    resets: usize,
     items: Vec<Item>,
     loaded: Option<Loaded>,
     failed: Vec<(String, String)>,
@@ -79,10 +96,16 @@ struct Watch {
 struct Seen<'a> {
     call: &'a str,
     kind: ToolKind,
+    summary: &'a str,
     state: ToolState,
     output: &'a str,
     images: &'a [ToolImage],
-    computer: Option<&'a ComputerCall>,
+}
+
+struct Shot {
+    window: &'static str,
+    call: String,
+    thumbnail: ImageThumbnail,
 }
 
 impl Watch {
@@ -90,15 +113,8 @@ impl Watch {
         self.items
             .iter()
             .filter_map(|item| match &item.kind {
-                ItemKind::Tool { call_id, name, kind, state, output, images, computer, .. } if name == OBSERVE => {
-                    Some(Seen {
-                        call: call_id,
-                        kind: *kind,
-                        state: *state,
-                        output,
-                        images,
-                        computer: computer.as_ref(),
-                    })
+                ItemKind::Tool { call_id, name, kind, summary, state, output, images, .. } if name == OBSERVE => {
+                    Some(Seen { call: call_id, kind: *kind, summary, state: *state, output, images })
                 }
                 ItemKind::Tool { .. }
                 | ItemKind::User { .. }
@@ -111,8 +127,16 @@ impl Watch {
             .collect()
     }
 
-    fn finished(&self) -> Option<Seen<'_>> {
-        self.observes().into_iter().find(|seen| matches!(seen.state, ToolState::Succeeded | ToolState::Failed))
+    fn observed(&self, window: &str) -> Option<Seen<'_>> {
+        let summary = format!("{APP}: {window}");
+        self.observes().into_iter().find(|seen| seen.summary == summary)
+    }
+
+    fn image(&self, window: &str) -> Option<&ToolImage> {
+        match self.observed(window)?.images {
+            [image] => Some(image),
+            _ => None,
+        }
     }
 
     fn images(&self) -> usize {
@@ -139,7 +163,12 @@ impl Watch {
 fn apply(watch: &mut Watch, update: Update) {
     match update {
         Update::Transcript { thread, op } if watch.thread.as_deref() == Some(thread.as_str()) => match op {
-            TranscriptOp::Reset { items } => watch.items = items,
+            TranscriptOp::Reset { items } => {
+                if watch.images() > 0 {
+                    watch.resets += 1;
+                }
+                watch.items = items;
+            }
             TranscriptOp::Insert { index, item } => {
                 let at = usize::try_from(index).unwrap_or(usize::MAX).min(watch.items.len());
                 watch.items.insert(at, item);
@@ -232,6 +261,16 @@ impl Session {
         }
     }
 
+    fn settle(&mut self, wait: Duration) {
+        let deadline = Instant::now() + wait;
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            for update in self.studio.tick() {
+                apply(&mut self.watch, update);
+            }
+            self.signal.wait(left.min(Duration::from_millis(100)));
+        }
+    }
+
     fn observe(&mut self, draft: &str) -> anyhow::Result<String> {
         self.studio.start_thread(
             draft.to_string(),
@@ -248,7 +287,6 @@ impl Session {
             .map(|(_, thread)| thread.clone())
             .context("thread id")?;
         self.show(&thread);
-        self.pump("the model's computer_observe call ended", |watch| watch.finished().is_some())?;
         self.pump("the turn ended with a reply", Watch::answered)?;
         Ok(thread)
     }
@@ -259,44 +297,64 @@ impl Session {
         self.studio.select_thread(Some(thread.to_string()));
     }
 
-    fn load(&mut self, request: &str, thread: &str, call: &str) -> anyhow::Result<()> {
+    fn load(&mut self, request: &str, thread: &str, call: &str, index: u32) -> anyhow::Result<()> {
         self.watch.loaded = None;
-        self.studio.load_tool_image(request.to_string(), thread.to_string(), call.to_string(), 0);
+        self.studio.load_tool_image(request.to_string(), thread.to_string(), call.to_string(), index);
         self.pump("the image request was answered", |watch| {
             watch.loaded.as_ref().is_some_and(|loaded| loaded.request == request)
                 || watch.failed.iter().any(|(known, _)| known == request)
         })
     }
-}
 
-fn png_size(loaded: &Loaded) -> anyhow::Result<ImageSize> {
-    ensure!(loaded.mime_type == "image/png", "the full image is {}, not a PNG", loaded.mime_type);
-    let image = image::load_from_memory_with_format(&loaded.data, image::ImageFormat::Png)
-        .context("the full image does not decode as a PNG")?;
-    Ok(ImageSize { width: image.width(), height: image.height() })
-}
-
-fn check_full(session: &Session, request: &str, reported: ImageSize) -> anyhow::Result<()> {
-    if let Some((_, message)) = session.watch.failed.iter().find(|(known, _)| known == request) {
-        bail!("the full screenshot did not load: {message}");
+    fn load_none(&mut self, request: &str, thread: &str, call: &str, index: u32, case: &str) -> anyhow::Result<()> {
+        self.load(request, thread, call, index)?;
+        ensure!(self.watch.loaded.is_none(), "{case}: an image was returned");
+        println!("ok   {case}: no image is returned");
+        Ok(())
     }
-    let loaded = session.watch.loaded.as_ref().context("full image")?;
-    let size = png_size(loaded)?;
+
+    fn load_own(&mut self, request: &str, thread: &str, shot: &Shot) -> anyhow::Result<Vec<u8>> {
+        self.load(request, thread, &shot.call, 0)?;
+        if let Some((_, message)) = self.watch.failed.iter().find(|(known, _)| known == request) {
+            bail!("the full screenshot of {} did not load: {message}", shot.window);
+        }
+        let loaded = self.watch.loaded.take().context("full image")?;
+        ensure!(loaded.mime_type == "image/png", "the full image is {}, not a PNG", loaded.mime_type);
+        let full = image::load_from_memory_with_format(&loaded.data, image::ImageFormat::Png)
+            .context("the full image does not decode as a PNG")?;
+        ensure!(
+            full.width().max(full.height()) > THUMBNAIL_EDGE,
+            "the {} window is too small ({}x{}) to tell a thumbnail from the full image",
+            shot.window,
+            full.width(),
+            full.height()
+        );
+        ensure!(
+            full.thumbnail(THUMBNAIL_EDGE, THUMBNAIL_EDGE).to_rgba8() == pixels(&shot.thumbnail)?,
+            "the image loaded for the {} call is not the screenshot that call's thumbnail was made from",
+            shot.window
+        );
+        println!(
+            "ok   the {} call loads its own screenshot on demand: a {}x{} PNG of {} bytes",
+            shot.window,
+            full.width(),
+            full.height(),
+            loaded.data.len()
+        );
+        Ok(loaded.data)
+    }
+}
+
+fn pixels(thumbnail: &ImageThumbnail) -> anyhow::Result<image::RgbaImage> {
+    let small = image::load_from_memory(&thumbnail.data).context("the thumbnail does not decode")?;
     ensure!(
-        size == reported,
-        "the full image is {}x{} but Eukhe reported a {}x{} screenshot",
-        size.width,
-        size.height,
-        reported.width,
-        reported.height
+        (small.width(), small.height()) == (thumbnail.width, thumbnail.height)
+            && thumbnail.width.max(thumbnail.height) == THUMBNAIL_EDGE,
+        "the transcript carries a {}x{} image, not a {THUMBNAIL_EDGE}-pixel thumbnail",
+        small.width(),
+        small.height()
     );
-    println!(
-        "ok   the full screenshot loads on demand: a {}x{} PNG of {} bytes, the size Eukhe reported",
-        size.width,
-        size.height,
-        loaded.data.len()
-    );
-    Ok(())
+    Ok(small.to_rgba8())
 }
 
 fn session_images(sessions: &Path) -> anyhow::Result<usize> {
@@ -329,102 +387,118 @@ fn allow(agent_dir: &Path, apps: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn refused(config: StudioConfig, work: &Path, sessions: &Path) -> anyhow::Result<()> {
+fn refused(config: StudioConfig, work: &Path, sessions: &Path) -> anyhow::Result<(String, String)> {
     let mut session = Session::open(config)?;
     let outcome = (|| {
         session.studio.add_project(work.to_string_lossy().into_owned());
         session.pump("project added", |watch| watch.projects.len() == 1)?;
         let thread = session.observe("draft-refused")?;
-        let seen = session.watch.finished().context("observe call")?;
+        let calls = session.watch.observes();
+        let seen = calls.first().context("the model made no computer_observe call")?;
         println!("     refused call says: {}", seen.output.lines().next().unwrap_or_default());
-        ensure!(seen.kind == ToolKind::Computer, "computer_observe is shown as {:?}", seen.kind);
-        ensure!(seen.state == ToolState::Failed, "observing an app that is not allowed ended {:?}", seen.state);
-        ensure!(!seen.output.trim().is_empty(), "the refusal has no text");
-        ensure!(
-            !matches!(seen.computer, Some(ComputerCall::Observed { .. } | ComputerCall::Acted { .. })),
-            "a refused call is shown as done: {:?}",
-            seen.computer
-        );
+        for seen in &calls {
+            ensure!(seen.kind == ToolKind::Computer, "computer_observe is shown as {:?}", seen.kind);
+            ensure!(seen.state == ToolState::Failed, "observing an app that is not allowed ended {:?}", seen.state);
+            ensure!(!seen.output.trim().is_empty(), "the refusal has no text");
+        }
         let call = seen.call.to_string();
         ensure!(session.watch.images() == 0, "a refused call shows {} image(s)", session.watch.images());
         let stored = session_images(sessions)?;
         ensure!(stored == 0, "the session files hold {stored} image(s) after a refused call");
-        session.load("image-refused", &thread, &call)?;
-        ensure!(session.watch.loaded.is_none(), "a refused call returned an image on demand");
-        println!("ok   app not allowed: the call is refused, shows no image, and nothing was captured");
-        Ok(())
+        session.load_none("image-refused", &thread, &call, 0, "a refused call")?;
+        Ok((thread, call))
     })();
     session.studio.shutdown();
     outcome
 }
 
-fn allowed(config: StudioConfig, sessions: &Path) -> anyhow::Result<(String, String, ImageSize)> {
+fn allowed(config: StudioConfig, sessions: &Path, other: &(String, String)) -> anyhow::Result<(String, Vec<Shot>)> {
     let mut session = Session::open(config)?;
     let outcome = (|| {
         session.pump("project listed", |watch| watch.projects.len() == 1)?;
         let thread = session.observe("draft-allowed")?;
-        let seen = session.watch.finished().context("observe call")?;
-        ensure!(seen.kind == ToolKind::Computer, "computer_observe is shown as {:?}", seen.kind);
-        ensure!(seen.state == ToolState::Succeeded, "observing the allowed app failed: {}", seen.output);
-        ensure!(!seen.output.contains("[image]"), "the output still stands in for the image with text");
-        let Some(ComputerCall::Observed { window }) = seen.computer else {
-            bail!("the call's details are not shown as an observation: {:?}", seen.computer);
-        };
-        ensure!(window.app.eq_ignore_ascii_case(APP), "observed {:?}, not {APP}", window.app);
-        let reported = window.screenshot.context("Eukhe reported no screenshot size")?;
-        ensure!(
-            reported.width.max(reported.height) > THUMBNAIL_EDGE,
-            "the test window is too small ({}x{}) to tell a thumbnail from the full image",
-            reported.width,
-            reported.height
-        );
-        let [ToolImage::Shown { thumbnail }] = seen.images else {
-            bail!("the result does not carry exactly one shown image: {} image(s)", seen.images.len());
-        };
-        let small = image::load_from_memory(&thumbnail.data).context("the thumbnail does not decode")?;
-        ensure!(
-            (small.width(), small.height()) == (thumbnail.width, thumbnail.height)
-                && thumbnail.width.max(thumbnail.height) == THUMBNAIL_EDGE,
-            "the transcript carries a {}x{} image, not a {THUMBNAIL_EDGE}-pixel thumbnail",
-            small.width(),
-            small.height()
-        );
+        session.settle(RUN_END);
         println!(
-            "ok   {} \"{}\" observed: a {}x{} thumbnail of {} bytes in the transcript",
-            window.app,
-            window.title,
-            thumbnail.width,
-            thumbnail.height,
-            thumbnail.data.len()
+            "     the core sent the whole transcript again {} time(s) by {} s after the turn; the thumbnails must survive each",
+            session.watch.resets,
+            RUN_END.as_secs()
         );
-        let call = seen.call.to_string();
+        let mut shots = Vec::new();
+        for window in WINDOWS {
+            let seen = session
+                .watch
+                .observed(window)
+                .with_context(|| format!("no computer_observe row names the {window} window"))?;
+            ensure!(seen.kind == ToolKind::Computer, "computer_observe is shown as {:?}", seen.kind);
+            ensure!(seen.state == ToolState::Succeeded, "observing {window} failed: {}", seen.output);
+            ensure!(!seen.output.contains("[image]"), "the output still stands in for the image with text");
+            let [ToolImage::Shown { thumbnail }] = seen.images else {
+                let states: Vec<&str> = seen
+                    .images
+                    .iter()
+                    .map(|image| match image {
+                        ToolImage::Shown { .. } => "shown",
+                        ToolImage::NotLoaded => "not loaded",
+                        ToolImage::Unreadable => "unreadable",
+                    })
+                    .collect();
+                bail!("the {window} row does not show exactly one thumbnail after the turn: {states:?}");
+            };
+            pixels(thumbnail)?;
+            println!(
+                "ok   {window} observed: a {}x{} thumbnail of {} bytes in the transcript",
+                thumbnail.width,
+                thumbnail.height,
+                thumbnail.data.len()
+            );
+            shots.push(Shot { window, call: seen.call.to_string(), thumbnail: thumbnail.clone() });
+        }
+        let [first, second] = shots.as_slice() else { bail!("expected one screenshot per test window") };
+        ensure!(first.call != second.call, "both rows carry the same call id");
         ensure!(session_images(sessions)? > 0, "the session files hold no image: the refused check proves nothing");
-        session.load("image-live", &thread, &call)?;
-        check_full(&session, "image-live", reported)?;
+        let one = session.load_own("image-live-1", &thread, first)?;
+        let two = session.load_own("image-live-2", &thread, second)?;
+        ensure!(one != two, "the two screenshots are the same bytes: loading each call's own image proves nothing");
+        session.load_none("image-index", &thread, &first.call, 1, "an index past the call's one image")?;
+        session.load_none("image-thread", &other.0, &first.call, 0, "a call id asked of another thread")?;
+        session.load_none("image-call", &thread, &other.1, 0, "another thread's call id")?;
         session.studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
         session.pump("usage report loaded", |watch| watch.usage.is_some())?;
         real_model::check_usage(session.watch.usage.as_ref().context("usage")?)?;
-        Ok((thread, call, reported))
+        Ok((thread, shots))
     })();
     session.studio.shutdown();
     outcome
 }
 
-fn reopened(config: StudioConfig, thread: &str, call: &str, reported: ImageSize) -> anyhow::Result<()> {
+fn reopened(config: StudioConfig, thread: &str, shots: &[Shot]) -> anyhow::Result<()> {
     let mut session = Session::open(config)?;
     let outcome = (|| {
+        let [first, second] = shots else { bail!("expected one screenshot per test window") };
         session.show(thread);
-        session.pump("reopened thread shows the observe call", |watch| watch.finished().is_some())?;
-        let seen = session.watch.finished().context("observe call")?;
+        session.pump("reopened thread shows both observe calls", |watch| {
+            shots.iter().all(|shot| watch.observed(shot.window).is_some())
+        })?;
+        for shot in shots {
+            ensure!(
+                matches!(session.watch.image(shot.window), Some(ToolImage::NotLoaded)),
+                "after a reopen the {} screenshot is not marked as not loaded",
+                shot.window
+            );
+        }
+        println!("ok   reopened: the daemon left both screenshots out and both items say not loaded");
+        session.load_own("image-reopened-2", thread, second)?;
+        session.pump("the loaded item shows the thumbnail it had before the restart", |watch| {
+            matches!(watch.image(second.window), Some(ToolImage::Shown { thumbnail }) if *thumbnail == second.thumbnail)
+        })?;
         ensure!(
-            matches!(seen.images, [ToolImage::NotLoaded]),
-            "after a reopen the screenshot is neither shown nor marked as not loaded"
+            matches!(session.watch.image(first.window), Some(ToolImage::NotLoaded)),
+            "loading one call's screenshot changed the other call's row"
         );
-        println!("ok   reopened: the daemon left the screenshot out and the item says it is not loaded");
-        session.load("image-reopened", thread, call)?;
-        check_full(&session, "image-reopened", reported)?;
-        session.pump("the item shows its thumbnail after the load", |watch| {
-            watch.finished().is_some_and(|seen| matches!(seen.images, [ToolImage::Shown { .. }]))
+        println!("ok   the other call's screenshot is still marked not loaded");
+        session.load_own("image-reopened-1", thread, first)?;
+        session.pump("the other item shows its own thumbnail after its load", |watch| {
+            matches!(watch.image(first.window), Some(ToolImage::Shown { thumbnail }) if *thumbnail == first.thumbnail)
         })
     })();
     session.studio.shutdown();
@@ -456,15 +530,12 @@ fn main() -> anyhow::Result<()> {
     let _credentials = real_model::install(&agent_dir)?;
     std::env::set_var("LOCAL_STUDIO_DATA_DIR", root.join("data"));
     std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent_dir);
-    let mut app = App(Command::new(APP)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("start {APP}"))?);
+    let mut apps = [App::start(&[])?, App::start(&[SECOND_WINDOW])?];
     std::thread::sleep(APP_START);
-    ensure!(app.0.try_wait()?.is_none(), "{APP} exited before the check began");
-    println!("     test app {APP} running (pid {})", app.0.id());
+    for app in &mut apps {
+        ensure!(app.0.try_wait()?.is_none(), "{APP} exited before the check began");
+        println!("     test app {APP} running (pid {})", app.0.id());
+    }
     let socket = root.join("d.sock");
     let config = || StudioConfig {
         socket_path: Some(socket.to_string_lossy().into_owned()),
@@ -475,10 +546,10 @@ fn main() -> anyhow::Result<()> {
     };
     let outcome = (|| {
         allow(&agent_dir, &[])?;
-        refused(config(), &work, &sessions)?;
+        let other = refused(config(), &work, &sessions)?;
         allow(&agent_dir, &[APP])?;
-        let (thread, call, reported) = allowed(config(), &sessions)?;
-        reopened(config(), &thread, &call, reported)
+        let (thread, shots) = allowed(config(), &sessions, &other)?;
+        reopened(config(), &thread, &shots)
     })();
     let stopped = stop_daemon(&socket);
     outcome?;

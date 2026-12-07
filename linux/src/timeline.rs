@@ -514,7 +514,6 @@ fn tool_widget(app: &Weak<App>, item: &Item, open: bool) -> gtk::Widget {
         state,
         output,
         images,
-        computer,
         file_change,
         started_at,
         ended_at,
@@ -541,14 +540,8 @@ fn tool_widget(app: &Weak<App>, item: &Item, open: bool) -> gtk::Widget {
         header.1.insert_child_after(&label, Some(&header.2));
     }
     column.append(&header.0);
-    let refused = *kind == ToolKind::Computer && *state == ToolState::Failed && !output.trim().is_empty();
-    let note = if refused {
-        Some(output.trim().to_string())
-    } else {
-        computer.as_ref().map(format::computer_call).filter(|told| !told.is_empty())
-    };
-    if let Some(note) = note {
-        let label = wrapped_label(&format::escape(&note));
+    if *kind == ToolKind::Computer && *state == ToolState::Failed && !output.trim().is_empty() {
+        let label = wrapped_label(&format::escape(output.trim()));
         label.add_css_class("ls-meta");
         label.set_margin_start(26);
         column.append(&label);
@@ -600,14 +593,20 @@ fn screenshots(app: &Weak<App>, call: &str, images: &[ToolImage]) -> gtk::Widget
     for (index, image) in images.iter().enumerate() {
         let shown = match image {
             ToolImage::Shown { thumbnail } => thumb_button(thumbnail, 240, 160, gtk::ContentFit::Contain),
-            ToolImage::NotLoaded => None,
+            ToolImage::NotLoaded => Some(
+                gtk::Button::builder()
+                    .label("Image not loaded · Load")
+                    .tooltip_text("Load this image from the session")
+                    .build(),
+            ),
+            ToolImage::Unreadable => None,
         };
-        let button = shown.unwrap_or_else(|| {
-            gtk::Button::builder()
-                .label("Screenshot not loaded · Load")
-                .tooltip_text("Load this screenshot from the session")
-                .build()
-        });
+        let Some(button) = shown else {
+            let label = gtk::Label::new(Some("Image could not be shown"));
+            label.add_css_class("ls-meta");
+            strip.append(&label);
+            continue;
+        };
         let (weak, call) = (app.clone(), call.to_string());
         button.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };

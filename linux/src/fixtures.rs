@@ -2,9 +2,8 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use local_studio_core::{
-    Block, ColorScheme, ComputerCall, ComputerPermission, ComputerRefusal, ComputerStep, ComputerWindow, Connection,
-    ContextUsage, DiffHunk, DiffLine, DiffLineKind, FileChange, FileDiff, GitStatus, ImageSize, Item, ItemKind,
-    Keybinding, LocalController, LocalEndpoint, LocalEngineState, LocalGpu, LocalHardware, LocalJob,
+    Block, ColorScheme, Connection, ContextUsage, DiffHunk, DiffLine, DiffLineKind, FileChange, FileDiff, GitStatus,
+    Item, ItemKind, Keybinding, LocalController, LocalEndpoint, LocalEngineState, LocalGpu, LocalHardware, LocalJob,
     LocalMachineStatus, LocalModelUsage, LocalRecipe, LocalRegistry, LocalRegistryMatch, LocalSnapshot, LocalUsage,
     ModelKey, ModelOption, ModelRef, NoticeLevel, Project, ProviderCredential, ProviderKind, ProviderStatus,
     QueuedMessage, RegistryModel, RegistryVariant, ReportLine, Settings, Shelf, ThreadInfo, ThreadRow, ThreadStatus,
@@ -507,26 +506,16 @@ fn thumbnail() -> local_studio_core::ImageThumbnail {
     }
 }
 
-fn computer(
-    id: u64,
-    name: &str,
-    state: ToolState,
-    output: &str,
-    images: Vec<ToolImage>,
-    call: Option<ComputerCall>,
-) -> Item {
+fn computer(id: u64, name: &str, state: ToolState, output: &str, images: Vec<ToolImage>) -> Item {
     let mut row = tool(id, 1, ToolKind::Computer, name, "Calculator", "{\"window\":{\"app\":\"Calculator\"}}", output);
-    if let ItemKind::Tool { state: slot, images: shown, computer, .. } = &mut row.kind {
+    if let ItemKind::Tool { state: slot, images: shown, .. } = &mut row.kind {
         *slot = state;
         *shown = images;
-        *computer = call;
     }
     row
 }
 
 fn computer_transcript() -> Vec<Item> {
-    let seen = |screenshot| ComputerWindow { app: "Calculator".to_string(), title: "Basic".to_string(), screenshot };
-    let size = Some(ImageSize { width: 1280, height: 800 });
     let not_allowed = "Calculator is not in the user's `computer.apps` setting, so its windows are neither read nor acted on; nothing was sent. Only the user can add it, in the global settings.json";
     vec![
         item(
@@ -540,47 +529,20 @@ fn computer_transcript() -> Vec<Item> {
                 thumbnails: Vec::new(),
             },
         ),
-        computer(2, "computer_observe", ToolState::Failed, not_allowed, Vec::new(), None),
+        computer(2, "computer_observe", ToolState::Failed, not_allowed, Vec::new()),
         computer(
             3,
             "computer_observe",
             ToolState::Succeeded,
             "Calculator \"Basic\"",
             vec![ToolImage::Shown { thumbnail: thumbnail() }],
-            Some(ComputerCall::Observed { window: seen(size) }),
         ),
         computer(
             4,
             "computer_act",
             ToolState::Succeeded,
             "1 press: confirmed",
-            vec![ToolImage::NotLoaded],
-            Some(ComputerCall::Acted {
-                steps: vec![
-                    ComputerStep::Confirmed,
-                    ComputerStep::Unverifiable,
-                    ComputerStep::Refused { refusal: ComputerRefusal::Other },
-                ],
-                after: Some(seen(size)),
-            }),
-        ),
-        computer(
-            5,
-            "computer_observe",
-            ToolState::Failed,
-            "Screen Recording permission is not granted to the app that runs eukhe; nothing was sent",
-            Vec::new(),
-            Some(ComputerCall::Refused {
-                refusal: ComputerRefusal::NotPermitted { permission: ComputerPermission::ScreenRecording },
-            }),
-        ),
-        computer(
-            6,
-            "computer_windows",
-            ToolState::Failed,
-            "a Wayland session without an X server (DISPLAY) is not available on this backend",
-            Vec::new(),
-            Some(ComputerCall::Refused { refusal: ComputerRefusal::WaylandOnly }),
+            vec![ToolImage::NotLoaded, ToolImage::Unreadable],
         ),
         item(
             7,
@@ -615,7 +577,6 @@ fn tool(id: u64, turn: u64, kind: ToolKind, name: &str, summary: &str, arguments
             state: ToolState::Succeeded,
             output: output.to_string(),
             images: Vec::new(),
-            computer: None,
             file_change: None,
             started_at: Some(now - 20 * MINUTE),
             ended_at: Some(now - 20 * MINUTE + 2_400),
@@ -666,7 +627,6 @@ fn transcript(live: bool) -> Vec<Item> {
             state: ToolState::Succeeded,
             output: String::new(),
             images: Vec::new(),
-            computer: None,
             file_change: Some(FileChange { path: "linux/src/sidebar.rs".to_string(), additions: 214, deletions: 12, diff: "@@ -40,6 +40,18 @@\n+fn thread_widget(row: &ThreadRow) -> gtk::Widget {".to_string() }),
             started_at: None,
             ended_at: None,
@@ -729,7 +689,6 @@ fn transcript(live: bool) -> Vec<Item> {
                 state: ToolState::Running,
                 output: String::new(),
                 images: Vec::new(),
-                computer: None,
                 file_change: None,
                 started_at: Some(format::now_ms() - 9_000),
                 ended_at: None,

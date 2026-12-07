@@ -229,7 +229,7 @@ extension ItemKind {
                 return nil
             }
             .joined(separator: "\n\n") + (error.map { "\n\n" + $0 } ?? "")
-        case .tool(_, _, _, let summary, _, _, _, _, _, _, _, _): summary
+        case .tool(_, _, _, let summary, _, _, _, _, _, _, _): summary
         case .notice(_, let text): text
         case .compaction(let summary, _): summary
         case .runReport(_, _, let text): text

@@ -30,7 +30,7 @@ use crate::session::{self, LiveState};
 use crate::skills::Resources;
 use crate::store::{self, Store, StoredProject};
 use crate::threads::{self, ChildRow, Facts, GitHead, InboxPrefs, RosterRow, SavedRow, SearchDoc};
-use crate::transcript::Transcript;
+use crate::transcript::{self, Transcript};
 use crate::workspace::model::{FollowUpBehavior, NewThreadWorkspace, ResponseStreaming, Settings, TerminalFrame};
 use crate::workspace::{PreparedWorktree, Workspace};
 
@@ -1519,6 +1519,7 @@ impl Actor {
         let settled = transcript.take_settled();
         let thread = self.threads.entry(id.to_string()).or_default();
         if let Some(old) = thread.live.take() {
+            transcript.keep_images(&old.transcript);
             self.by_active.remove(&old.active);
         }
         if let Some(file) = state.session_file.clone() {
@@ -2803,8 +2804,9 @@ impl Actor {
         let bytes = images::decode_base64(&image.data)
             .filter(|bytes| !bytes.is_empty())
             .ok_or_else(|| "The image data is unreadable.".to_string())?;
-        let shown = images::thumbnail(&image.mime_type, &image.data)
-            .and_then(|thumbnail| self.threads.get_mut(id)?.live.as_mut()?.transcript.show_image(call, at, thumbnail));
+        let loaded = transcript::tool_image(image);
+        let shown =
+            self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()?.transcript.show_image(call, at, loaded));
         if let (Some(op), true) = (shown, self.focused.as_deref() == Some(id)) {
             self.mailbox.push(Update::Transcript { thread: id.to_string(), op });
         }

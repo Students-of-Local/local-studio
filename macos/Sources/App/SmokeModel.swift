@@ -33,7 +33,7 @@ enum SmokeModel {
 
     static func toolSucceeded(_ items: [Item], output mark: String) -> Bool {
         items.contains { item in
-            if case .tool(_, _, _, _, _, .succeeded, let output, _, _, _, _, _) = item.kind { output.contains(mark) } else { false }
+            if case .tool(_, _, _, _, _, .succeeded, let output, _, _, _, _) = item.kind { output.contains(mark) } else { false }
         }
     }
 }

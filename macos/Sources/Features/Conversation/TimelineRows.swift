@@ -462,7 +462,7 @@ private struct ToolRow: View {
     @State private var hovering = false
 
     var body: some View {
-        if case .tool(let call, let name, let kind, let summary, let arguments, let state, let output, let images, let computer, let change, _, _) = entry.item.kind {
+        if case .tool(let call, let name, let kind, let summary, let arguments, let state, let output, let images, let change, _, _) = entry.item.kind {
             VStack(alignment: .leading, spacing: 4) {
                 Button {
                     expanded.toggle()
@@ -497,7 +497,7 @@ private struct ToolRow: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering = $0 }
-                if let note = note(kind: kind, state: state, output: output, computer: computer) {
+                if let note = note(kind: kind, state: state, output: output) {
                     Text(note)
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.secondaryText)
@@ -518,13 +518,10 @@ private struct ToolRow: View {
         }
     }
 
-    private func note(kind: ToolKind, state: ToolState, output: String, computer: ComputerCall?) -> String? {
+    private func note(kind: ToolKind, state: ToolState, output: String) -> String? {
         let refusal = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if kind == .computer, state == .failed, !refusal.isEmpty {
-            return refusal
-        }
-        guard let told = computer?.told, !told.isEmpty else { return nil }
-        return told
+        guard kind == .computer, state == .failed, !refusal.isEmpty else { return nil }
+        return refusal
     }
 
     private func detail(arguments: String, output: String, change: FileChange?) -> String {
@@ -545,19 +542,31 @@ private struct ToolImages: View {
     let store: StudioStore
 
     var body: some View {
-        let thumbnails = images.compactMap { image -> ImageThumbnail? in
-            if case .shown(let thumbnail) = image { thumbnail } else { nil }
+        let shown = images.enumerated().compactMap { index, image -> (block: Int, thumbnail: ImageThumbnail)? in
+            if case .shown(let thumbnail) = image { (block: index, thumbnail: thumbnail) } else { nil }
         }
-        if thumbnails.count == images.count {
-            ThumbnailGrid(id: id, thumbnails: thumbnails) { index in
-                store.conversation.openGallery(call: call, thumbnails: thumbnails, index: index)
-            }
-        } else {
-            ForEach(images.indices, id: \.self) { index in
-                Button("Screenshot not loaded · Load") {
-                    _ = store.conversation.loadToolImage(call: call, index: index)
+        let thumbnails = shown.map(\.thumbnail)
+        let blocks = shown.map(\.block)
+        VStack(alignment: .leading, spacing: 6) {
+            if !thumbnails.isEmpty {
+                ThumbnailGrid(id: id, thumbnails: thumbnails, blocks: blocks) { index in
+                    store.conversation.openGallery(call: call, thumbnails: thumbnails, blocks: blocks, index: index)
                 }
-                .help("Load this screenshot from the session")
+            }
+            ForEach(images.indices, id: \.self) { index in
+                switch images[index] {
+                case .shown:
+                    EmptyView()
+                case .notLoaded:
+                    Button("Image not loaded · Load") {
+                        _ = store.conversation.loadToolImage(call: call, index: index)
+                    }
+                    .help("Load this image from the session")
+                case .unreadable:
+                    Text("Image could not be shown")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.secondaryText)
+                }
             }
         }
     }
@@ -1035,59 +1044,6 @@ extension ToolKind {
         case .agent: "person"
         case .computer: "desktopcomputer"
         case .other: "wrench"
-        }
-    }
-}
-
-extension ComputerRefusal {
-    var told: String {
-        switch self {
-        case .notPermitted(.screenRecording): "refused: Screen Recording permission is missing"
-        case .notPermitted(.accessibility): "refused: Accessibility permission is missing"
-        case .notPermitted(.inputMonitoring): "refused: Input Monitoring permission is missing"
-        case .waylandOnly: "refused: this is a Wayland session without an X server"
-        case .other: "refused"
-        }
-    }
-}
-
-extension ComputerWindow {
-    var told: String {
-        let name = title.isEmpty ? app : "\(app): \(title)"
-        if let screenshot {
-            return "\(name) · \(screenshot.width)×\(screenshot.height) screenshot"
-        }
-        return "\(name) · no screenshot"
-    }
-}
-
-extension ComputerCall {
-    var told: String {
-        switch self {
-        case .listed(let windows):
-            return windows == 1 ? "1 window" : "\(windows) windows"
-        case .observed(let window):
-            return window.told
-        case .acted(let steps, let after):
-            var lines = steps.enumerated().map { index, step in
-                let effect = switch step {
-                case .confirmed: "confirmed"
-                case .unverifiable: "sent, could not verify"
-                case .refused(let refusal): refusal.told
-                }
-                return "Step \(index + 1): \(effect)"
-            }
-            if let after {
-                lines.append(after.told)
-            }
-            return lines.joined(separator: "\n")
-        case .refused(.other):
-            return ""
-        case .refused(let refusal):
-            let told = refusal.told
-            return told.prefix(1).uppercased() + told.dropFirst()
-        case .unverified:
-            return "Input was sent; what it did could not be verified"
         }
     }
 }

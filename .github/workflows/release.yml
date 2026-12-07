@@ -1,0 +1,168 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  admit:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.admit.outputs.version }}
+      commit: ${{ steps.admit.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Refuse a tag that is not v<version> on a commit of main
+        id: admit
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[workspace\.dependencies\]/s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          commit="$(git rev-parse 'HEAD^{commit}')"
+          if [[ -z "${version}" || "${TAG}" != "v${version}" ]]; then
+            echo "::error::tag ${TAG} is not v${version}, the version in Cargo.toml"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "${commit}" origin/main; then
+            echo "::error::${commit} is not a commit of main"
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+
+  linux-x64:
+    needs: admit
+    runs-on: [self-hosted, Linux, X64]
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Gate the tagged commit (formatting, types and lints)
+        run: |
+          set -euo pipefail
+          nix develop ./linux --command cargo fmt --all --check
+          nix develop ./linux --command cargo clippy --workspace --all-targets --locked -- -D warnings
+          nix develop ./linux --command cargo fmt --check --manifest-path linux/Cargo.toml
+          nix develop ./linux --command cargo clippy --manifest-path linux/Cargo.toml --all-targets --locked -- -D warnings
+          cd controller
+          bun install --frozen-lockfile
+          bun run typecheck
+      - name: Build, bundle and hash
+        run: nix develop ./linux --command nu release.nu
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: dist-linux-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  macos-arm64:
+    needs: admit
+    runs-on: [self-hosted, macOS, ARM64]
+    environment: release
+    permissions:
+      contents: read
+    env:
+      LOCAL_STUDIO_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+      LOCAL_STUDIO_NOTARY_PROFILE: ${{ secrets.MACOS_NOTARY_PROFILE }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Gate the tagged commit (formatting, types and lints)
+        run: |
+          set -euo pipefail
+          PATH="$(nu macos/zig.nu):${PATH}"
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build, sign, notarize and hash
+        run: env -u DEVELOPER_DIR nu release.nu
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: dist-macos-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [admit, linux-x64, macos-arm64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.admit.outputs.version }}
+      COMMIT: ${{ needs.admit.outputs.commit }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: incoming
+          pattern: dist-*
+      - name: Re-hash every asset against its build job's sums, merge SHA256SUMS, write release.json
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          declare -A names=(
+            [linux-x64]=local-studio-linux-x64.tar.gz
+            [macos-arm64]=LocalStudio-macos-arm64.zip
+          )
+          held() {
+            find "$1" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort
+          }
+          mapfile -t systems < <(printf '%s\n' "${!names[@]}" | sort)
+          if [[ "$(held incoming)" != "$(printf 'dist-%s\n' "${systems[@]}")" ]]; then
+            echo "::error::the build jobs uploaded $(held incoming | tr '\n' ' '), not exactly one dist per platform"
+            exit 1
+          fi
+          mkdir out
+          assets='{}'
+          for system in "${systems[@]}"; do
+            name="${names[${system}]}"
+            dir="incoming/dist-${system}"
+            if [[ "$(held "${dir}")" != "$(printf '%s\n' "${name}" SHA256SUMS | sort)" ]]; then
+              echo "::error::${dir} holds $(held "${dir}" | tr '\n' ' '), not exactly ${name} and SHA256SUMS"
+              exit 1
+            fi
+            hash="$(sha256sum "${dir}/${name}" | cut -d' ' -f1)"
+            if [[ "$(cat "${dir}/SHA256SUMS")" != "${hash}  ${name}" ]]; then
+              echo "::error::${name} has sha256 ${hash}, which is not what its build job wrote in SHA256SUMS"
+              exit 1
+            fi
+            cp "${dir}/${name}" out/
+            echo "${hash}  ${name}" >> out/SHA256SUMS
+            assets="$(jq --arg system "${system}" --arg name "${name}" --arg hash "${hash}" \
+              --arg url "https://github.com/${GH_REPO}/releases/download/${TAG}/${name}" \
+              '.[$system] = {name: $name, url: $url, sha256: $hash}' <<< "${assets}")"
+          done
+          jq -n --arg version "${VERSION}" --arg tag "${TAG}" --arg commit "${COMMIT}" --argjson assets "${assets}" \
+            '{version: $version, tag: $tag, commit: $commit, assets: $assets}' > out/release.json
+      - name: Attest build provenance (every asset, SHA256SUMS and release.json)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/*
+      - name: Draft the GitHub release (a person writes the notes and publishes it)
+        run: gh release create "${TAG}" out/* --verify-tag --draft --title "Local Studio ${VERSION}" --notes ""

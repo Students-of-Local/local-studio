@@ -1,7 +1,8 @@
 # macOS Local Studio Application
 
 - Build with `macos/build.nu`: Rust kit, UniFFI bindings into `macos/Generated`, `swift build`, `.app` assembly, ad-hoc signing.
-  - Build: `env -u DEVELOPER_DIR nu macos/build.nu [--configuration Debug|Release] [--action build|run|smoke|smoke-shell]`
+  - Build: `env -u DEVELOPER_DIR nu macos/build.nu [--configuration Debug|Release] [--action build|run|smoke|smoke-shell] [--identity <Developer ID Application identity>]`
+  - Version: `LocalStudio-Info.plist` is a template; the build writes `Generated/Info.plist` with the version from the root `Cargo.toml`, which `Package.swift` embeds and the bundle carries. `--identity` signs `eukhe` and the app with that identity, the hardened runtime and a timestamp instead of ad hoc; `nu release.nu` at the root uses it, then notarizes and staples (root `AGENTS.md`).
   - Output: `macos/build/<configuration>/LocalStudio.app`; bundles the `eukhe` binary of the pinned Eukhe release (root `eukhe.nu`: fetched once into `<target>/eukhe/` and checked on every build against the hash committed in `eukhe.sha256`, failing on a cache that differs; `EUKHE_BIN` bundles an unverified binary with a warning and `--configuration Release` refuses it), which the core runs as the daemon (`--mode daemon`) and for the Python kernel, and `controller/`. The release's sidecars (`rlm/`, `skills/`, `models.bundled.json`) go with the release's exclusions into `Contents/Resources/eukhe/`, linked from `Contents/MacOS/` so `eukhe` finds them beside itself (data files directly in `Contents/MacOS` break code signing).
   - Toolchain: Xcode when its license is accepted, else CommandLineTools; an explicit `DEVELOPER_DIR` wins. The script stamps the real SDK version (minimum macOS 26) so the window gets the current system chrome.
   - Honors `CARGO_TARGET_DIR`.

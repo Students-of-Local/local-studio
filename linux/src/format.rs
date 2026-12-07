@@ -1,7 +1,10 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gtk::glib;
-use local_studio_core::{NoticeLevel, ThreadStatus, ToolKind, ToolState};
+use local_studio_core::{
+    ComputerCall, ComputerPermission, ComputerRefusal, ComputerStep, ComputerWindow, NoticeLevel, ThreadStatus,
+    ToolKind, ToolState,
+};
 
 use crate::icons;
 
@@ -84,7 +87,59 @@ pub fn tool_icon(kind: ToolKind) -> &'static str {
         ToolKind::Search => icons::SEARCH,
         ToolKind::Web => icons::WEB,
         ToolKind::Agent => icons::AGENT,
+        ToolKind::Computer => icons::COMPUTER,
         ToolKind::Other => icons::TOOL,
+    }
+}
+
+fn computer_window(window: &ComputerWindow) -> String {
+    let name = if window.title.is_empty() { window.app.clone() } else { format!("{}: {}", window.app, window.title) };
+    match window.screenshot {
+        Some(size) => format!("{name} · {}×{} screenshot", size.width, size.height),
+        None => format!("{name} · no screenshot"),
+    }
+}
+
+fn computer_refusal(refusal: ComputerRefusal) -> &'static str {
+    match refusal {
+        ComputerRefusal::NotPermitted { permission: ComputerPermission::ScreenRecording } => {
+            "refused: Screen Recording permission is missing"
+        }
+        ComputerRefusal::NotPermitted { permission: ComputerPermission::Accessibility } => {
+            "refused: Accessibility permission is missing"
+        }
+        ComputerRefusal::NotPermitted { permission: ComputerPermission::InputMonitoring } => {
+            "refused: Input Monitoring permission is missing"
+        }
+        ComputerRefusal::WaylandOnly => "refused: this is a Wayland session without an X server",
+        ComputerRefusal::Other => "refused",
+    }
+}
+
+pub fn computer_call(call: &ComputerCall) -> String {
+    match call {
+        ComputerCall::Listed { windows: 1 } => "1 window".to_string(),
+        ComputerCall::Listed { windows } => format!("{windows} windows"),
+        ComputerCall::Observed { window } => computer_window(window),
+        ComputerCall::Acted { steps, after } => {
+            let mut lines: Vec<String> = steps
+                .iter()
+                .enumerate()
+                .map(|(index, step)| {
+                    let effect = match step {
+                        ComputerStep::Confirmed => "confirmed",
+                        ComputerStep::Unverifiable => "sent, could not verify",
+                        ComputerStep::Refused { refusal } => computer_refusal(*refusal),
+                    };
+                    format!("Step {}: {effect}", index + 1)
+                })
+                .collect();
+            lines.extend(after.as_ref().map(computer_window));
+            lines.join("\n")
+        }
+        ComputerCall::Refused { refusal: ComputerRefusal::Other } => String::new(),
+        ComputerCall::Refused { refusal } => capitalize(computer_refusal(*refusal)),
+        ComputerCall::Unverified => "Input was sent; what it did could not be verified".to_string(),
     }
 }
 

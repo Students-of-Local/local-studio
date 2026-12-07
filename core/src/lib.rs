@@ -1,5 +1,6 @@
 #![cfg_attr(feature = "ffi", allow(unsafe_code))]
 
+mod computer;
 mod daemon;
 mod highlight;
 mod images;
@@ -16,11 +17,11 @@ mod workspace;
 
 pub use highlight::{highlight, highlight_lines, CodeSegment, SyntaxKind};
 pub use model::{
-    Block, CommandKind, Connection, ContextUsage, DaemonMismatch, Delivery, FileChange, ImageAttachment,
-    ImageThumbnail, Item, ItemKind, ModelKey, ModelOption, ModelRef, NoticeLevel, NotificationKind, Project,
-    PromptDraft, QueuedMessage, ReportLine, Shelf, SkillEntry, SkillSource, SlashCommand, Subagent, ThreadInfo,
-    ThreadRow, ThreadSearchHit, ThreadSettings, ThreadStatus, ToolKind, ToolState, TranscriptOp, TurnDiffOutcome,
-    UndoOutcome, Update, WorktreeChoice,
+    Block, CommandKind, ComputerCall, ComputerPermission, ComputerRefusal, ComputerStep, ComputerWindow, Connection,
+    ContextUsage, DaemonMismatch, Delivery, FileChange, ImageAttachment, ImageSize, ImageThumbnail, Item, ItemKind,
+    ModelKey, ModelOption, ModelRef, NoticeLevel, NotificationKind, Project, PromptDraft, QueuedMessage, ReportLine,
+    Shelf, SkillEntry, SkillSource, SlashCommand, Subagent, ThreadInfo, ThreadRow, ThreadSearchHit, ThreadSettings,
+    ThreadStatus, ToolImage, ToolKind, ToolState, TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
 pub use scratch::{check_scratch_agent, stored_keys_empty};
 pub use studio::{DaemonLaunch, Studio, StudioConfig, StudioError, Waker};

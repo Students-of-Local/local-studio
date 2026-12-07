@@ -4,7 +4,7 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use local_studio_core::{Block, FileChange, Item, ItemKind, TranscriptOp};
+use local_studio_core::{Block, FileChange, Item, ItemKind, ToolImage, ToolKind, ToolState, TranscriptOp};
 
 use crate::app::App;
 use crate::format;
@@ -448,46 +448,7 @@ fn item_widget(app: &Weak<App>, item: &Item, expanded: &HashSet<u64>, views: &Re
         ItemKind::Assistant { blocks, streaming, error, changed_files } => {
             assistant_widget(app, item.id, blocks, *streaming, error.as_deref(), changed_files, expanded, views)
         }
-        ItemKind::Tool { name, kind, summary, arguments, state, output, file_change, started_at, ended_at, .. } => {
-            let title = if summary.is_empty() { name.as_str() } else { summary.as_str() };
-            let elapsed = started_at.zip(*ended_at).map(|(start, end)| u64::try_from(end - start).unwrap_or(0));
-            let open = expanded.contains(&item.id);
-            let header = toggle_row(app, item.id, format::tool_icon(*kind), title, open, "ls-tool");
-            if let Some((icon, class)) = format::tool_state(*state) {
-                let image = icons::image(icon);
-                if let Some(class) = class {
-                    image.add_css_class(class);
-                }
-                header.1.insert_child_after(&image, Some(&header.2));
-            }
-            if let Some(change) = file_change {
-                header.1.insert_child_after(&diff_stat(change.additions, change.deletions), Some(&header.2));
-            }
-            if let Some(elapsed) = elapsed.filter(|elapsed| *elapsed >= 1_000) {
-                let label = gtk::Label::new(Some(&format::duration(elapsed)));
-                label.add_css_class("ls-meta");
-                header.1.insert_child_after(&label, Some(&header.2));
-            }
-            let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            column.append(&header.0);
-            if open {
-                let mut detail = String::new();
-                if !arguments.is_empty() {
-                    detail.push_str(arguments.trim());
-                }
-                if let Some(change) = file_change.as_ref().filter(|change| !change.diff.is_empty()) {
-                    detail.push_str("\n\n");
-                    detail.push_str(change.diff.trim_end());
-                } else if !output.is_empty() {
-                    if !detail.is_empty() {
-                        detail.push_str("\n\n");
-                    }
-                    detail.push_str(output.trim_end());
-                }
-                column.append(&detail_box(&detail));
-            }
-            column.upcast()
-        }
+        ItemKind::Tool { .. } => tool_widget(app, item, expanded.contains(&item.id)),
         ItemKind::TurnSummary { duration_ms, tool_count, newest, .. } => {
             let open = expanded.contains(&item.id);
             let worked = format!("Worked for {}", format::duration(*duration_ms));
@@ -540,6 +501,124 @@ fn item_widget(app: &Weak<App>, item: &Item, expanded: &HashSet<u64>, views: &Re
     widget.set_margin_top(4);
     widget.set_margin_bottom(4);
     widget
+}
+
+fn tool_widget(app: &Weak<App>, item: &Item, open: bool) -> gtk::Widget {
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let ItemKind::Tool {
+        call_id,
+        name,
+        kind,
+        summary,
+        arguments,
+        state,
+        output,
+        images,
+        computer,
+        file_change,
+        started_at,
+        ended_at,
+    } = &item.kind
+    else {
+        return column.upcast();
+    };
+    let title = if summary.is_empty() { name.as_str() } else { summary.as_str() };
+    let elapsed = started_at.zip(*ended_at).map(|(start, end)| u64::try_from(end - start).unwrap_or(0));
+    let header = toggle_row(app, item.id, format::tool_icon(*kind), title, open, "ls-tool");
+    if let Some((icon, class)) = format::tool_state(*state) {
+        let image = icons::image(icon);
+        if let Some(class) = class {
+            image.add_css_class(class);
+        }
+        header.1.insert_child_after(&image, Some(&header.2));
+    }
+    if let Some(change) = file_change {
+        header.1.insert_child_after(&diff_stat(change.additions, change.deletions), Some(&header.2));
+    }
+    if let Some(elapsed) = elapsed.filter(|elapsed| *elapsed >= 1_000) {
+        let label = gtk::Label::new(Some(&format::duration(elapsed)));
+        label.add_css_class("ls-meta");
+        header.1.insert_child_after(&label, Some(&header.2));
+    }
+    column.append(&header.0);
+    let refused = *kind == ToolKind::Computer && *state == ToolState::Failed && !output.trim().is_empty();
+    let note = if refused {
+        Some(output.trim().to_string())
+    } else {
+        computer.as_ref().map(format::computer_call).filter(|told| !told.is_empty())
+    };
+    if let Some(note) = note {
+        let label = wrapped_label(&format::escape(&note));
+        label.add_css_class("ls-meta");
+        label.set_margin_start(26);
+        column.append(&label);
+    }
+    if !images.is_empty() {
+        column.append(&screenshots(app, call_id, images));
+    }
+    if open {
+        let mut detail = String::new();
+        if !arguments.is_empty() {
+            detail.push_str(arguments.trim());
+        }
+        if let Some(change) = file_change.as_ref().filter(|change| !change.diff.is_empty()) {
+            detail.push_str("\n\n");
+            detail.push_str(change.diff.trim_end());
+        } else if !output.is_empty() {
+            if !detail.is_empty() {
+                detail.push_str("\n\n");
+            }
+            detail.push_str(output.trim_end());
+        }
+        column.append(&detail_box(&detail));
+    }
+    column.upcast()
+}
+
+fn thumb_button(
+    thumbnail: &local_studio_core::ImageThumbnail,
+    width: i32,
+    height: i32,
+    fit: gtk::ContentFit,
+) -> Option<gtk::Button> {
+    let texture = gtk::gdk::Texture::from_bytes(&glib::Bytes::from(&thumbnail.data)).ok()?;
+    let picture = gtk::Picture::for_paintable(&texture);
+    picture.set_content_fit(fit);
+    picture.set_size_request(width, height);
+    picture.add_css_class("ls-thumb");
+    let button = gtk::Button::builder().child(&picture).tooltip_text("Open Image").build();
+    button.add_css_class("flat");
+    button.add_css_class("ls-thumb-button");
+    Some(button)
+}
+
+fn screenshots(app: &Weak<App>, call: &str, images: &[ToolImage]) -> gtk::Widget {
+    let strip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    strip.set_halign(gtk::Align::Start);
+    strip.set_margin_start(26);
+    strip.set_margin_top(4);
+    for (index, image) in images.iter().enumerate() {
+        let shown = match image {
+            ToolImage::Shown { thumbnail } => thumb_button(thumbnail, 240, 160, gtk::ContentFit::Contain),
+            ToolImage::NotLoaded => None,
+        };
+        let button = shown.unwrap_or_else(|| {
+            gtk::Button::builder()
+                .label("Screenshot not loaded · Load")
+                .tooltip_text("Load this screenshot from the session")
+                .build()
+        });
+        let (weak, call) = (app.clone(), call.to_string());
+        button.connect_clicked(move |_| {
+            let Some(app) = weak.upgrade() else { return };
+            let Some(thread) = app.state.borrow().selected.clone() else { return };
+            let request = app.ask(crate::app::Target::MessageImage);
+            let (call, index) = (call.clone(), u32::try_from(index).unwrap_or(0));
+            app.core.run(|studio| studio.load_tool_image(request, thread, call, index));
+        });
+        strip.append(&button);
+    }
+    strip.upcast()
 }
 
 fn report_widget(text: &str) -> gtk::Widget {
@@ -600,14 +679,7 @@ fn user_widget(
         let strip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         strip.set_halign(gtk::Align::End);
         for (index, thumbnail) in thumbnails.iter().enumerate() {
-            let Ok(texture) = gtk::gdk::Texture::from_bytes(&glib::Bytes::from(&thumbnail.data)) else { continue };
-            let picture = gtk::Picture::for_paintable(&texture);
-            picture.set_content_fit(gtk::ContentFit::Cover);
-            picture.set_size_request(72, 72);
-            picture.add_css_class("ls-thumb");
-            let button = gtk::Button::builder().child(&picture).tooltip_text("Open Image").build();
-            button.add_css_class("flat");
-            button.add_css_class("ls-thumb-button");
+            let Some(button) = thumb_button(thumbnail, 72, 72, gtk::ContentFit::Cover) else { continue };
             let (weak, entry) = (app.clone(), entry.map(str::to_string));
             button.connect_clicked(move |_| {
                 let (Some(app), Some(entry)) = (weak.upgrade(), entry.clone()) else { return };

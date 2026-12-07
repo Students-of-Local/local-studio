@@ -419,6 +419,8 @@ fn agents() -> Vec<local_studio_core::Item> {
                 arguments: String::new(),
                 state,
                 output: output.to_string(),
+                images: Vec::new(),
+                computer: None,
                 file_change: None,
                 started_at: Some(now - 6 * MINUTE),
                 ended_at: ended,

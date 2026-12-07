@@ -138,7 +138,12 @@ struct ImageGalleryView: View {
     }
 
     private func load(_ index: Int) {
-        guard requests[index] == nil, let request = store.conversation.loadMessageImage(entry: gallery.entry, index: index) else { return }
+        guard requests[index] == nil else { return }
+        let conversation = store.conversation
+        let request = gallery.tool
+            ? conversation.loadToolImage(call: gallery.entry, index: index)
+            : conversation.loadMessageImage(entry: gallery.entry, index: index)
+        guard let request else { return }
         requests[index] = request
     }
 

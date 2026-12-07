@@ -448,7 +448,7 @@ private struct ToolGroupView: View {
                 if entry.isAgentCall {
                     AgentSpawnRow(entry: entry, store: store)
                 } else {
-                    ToolRow(entry: entry)
+                    ToolRow(entry: entry, store: store)
                 }
             }
         }
@@ -457,11 +457,12 @@ private struct ToolGroupView: View {
 
 private struct ToolRow: View {
     let entry: TimelineEntry
+    let store: StudioStore
     @State private var expanded = false
     @State private var hovering = false
 
     var body: some View {
-        if case .tool(_, let name, let kind, let summary, let arguments, let state, let output, let change, _, _) = entry.item.kind {
+        if case .tool(let call, let name, let kind, let summary, let arguments, let state, let output, let images, let computer, let change, _, _) = entry.item.kind {
             VStack(alignment: .leading, spacing: 4) {
                 Button {
                     expanded.toggle()
@@ -496,6 +497,18 @@ private struct ToolRow: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering = $0 }
+                if let note = note(kind: kind, state: state, output: output, computer: computer) {
+                    Text(note)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.secondaryText)
+                        .selectableText()
+                        .padding(.leading, 28)
+                }
+                if !images.isEmpty {
+                    ToolImages(id: entry.item.id, call: call, images: images, store: store)
+                        .padding(.leading, 28)
+                        .padding(.bottom, 4)
+                }
                 if expanded {
                     ToolOutput(text: detail(arguments: arguments, output: output, change: change), diff: change != nil && output.isEmpty, path: change?.path)
                         .padding(.leading, 24)
@@ -503,6 +516,15 @@ private struct ToolRow: View {
                 }
             }
         }
+    }
+
+    private func note(kind: ToolKind, state: ToolState, output: String, computer: ComputerCall?) -> String? {
+        let refusal = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if kind == .computer, state == .failed, !refusal.isEmpty {
+            return refusal
+        }
+        guard let told = computer?.told, !told.isEmpty else { return nil }
+        return told
     }
 
     private func detail(arguments: String, output: String, change: FileChange?) -> String {
@@ -513,6 +535,31 @@ private struct ToolRow: View {
             return change.diff
         }
         return arguments
+    }
+}
+
+private struct ToolImages: View {
+    let id: UInt64
+    let call: String
+    let images: [ToolImage]
+    let store: StudioStore
+
+    var body: some View {
+        let thumbnails = images.compactMap { image -> ImageThumbnail? in
+            if case .shown(let thumbnail) = image { thumbnail } else { nil }
+        }
+        if thumbnails.count == images.count {
+            ThumbnailGrid(id: id, thumbnails: thumbnails) { index in
+                store.conversation.openGallery(call: call, thumbnails: thumbnails, index: index)
+            }
+        } else {
+            ForEach(images.indices, id: \.self) { index in
+                Button("Screenshot not loaded · Load") {
+                    _ = store.conversation.loadToolImage(call: call, index: index)
+                }
+                .help("Load this screenshot from the session")
+            }
+        }
     }
 }
 
@@ -986,7 +1033,61 @@ extension ToolKind {
         case .search: "magnifyingglass"
         case .web: "globe"
         case .agent: "person"
+        case .computer: "desktopcomputer"
         case .other: "wrench"
+        }
+    }
+}
+
+extension ComputerRefusal {
+    var told: String {
+        switch self {
+        case .notPermitted(.screenRecording): "refused: Screen Recording permission is missing"
+        case .notPermitted(.accessibility): "refused: Accessibility permission is missing"
+        case .notPermitted(.inputMonitoring): "refused: Input Monitoring permission is missing"
+        case .waylandOnly: "refused: this is a Wayland session without an X server"
+        case .other: "refused"
+        }
+    }
+}
+
+extension ComputerWindow {
+    var told: String {
+        let name = title.isEmpty ? app : "\(app): \(title)"
+        if let screenshot {
+            return "\(name) · \(screenshot.width)×\(screenshot.height) screenshot"
+        }
+        return "\(name) · no screenshot"
+    }
+}
+
+extension ComputerCall {
+    var told: String {
+        switch self {
+        case .listed(let windows):
+            return windows == 1 ? "1 window" : "\(windows) windows"
+        case .observed(let window):
+            return window.told
+        case .acted(let steps, let after):
+            var lines = steps.enumerated().map { index, step in
+                let effect = switch step {
+                case .confirmed: "confirmed"
+                case .unverifiable: "sent, could not verify"
+                case .refused(let refusal): refusal.told
+                }
+                return "Step \(index + 1): \(effect)"
+            }
+            if let after {
+                lines.append(after.told)
+            }
+            return lines.joined(separator: "\n")
+        case .refused(.other):
+            return ""
+        case .refused(let refusal):
+            let told = refusal.told
+            return told.prefix(1).uppercased() + told.dropFirst()
+        case .unverified:
+            return "Input was sent; what it did could not be verified"
         }
     }
 }

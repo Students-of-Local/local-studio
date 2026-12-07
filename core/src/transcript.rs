@@ -9,10 +9,11 @@ use eukhe_types::session::AgentMessage;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::images;
 use crate::model::{
-    Block, FileChange, ImageThumbnail, Item, ItemKind, NoticeLevel, ReportLine, ToolKind, ToolState, TranscriptOp,
+    Block, FileChange, ImageThumbnail, Item, ItemKind, NoticeLevel, ReportLine, ToolImage, ToolKind, ToolState,
+    TranscriptOp,
 };
+use crate::{computer, images};
 
 const NO_REPLY: &str = "The turn ended without a reply.";
 const ABORTED: &str = "Operation aborted";
@@ -496,6 +497,8 @@ impl Transcript {
                     arguments,
                     state: ToolState::Running,
                     output: String::new(),
+                    images: Vec::new(),
+                    computer: None,
                     file_change: None,
                     started_at: None,
                     ended_at: None,
@@ -530,12 +533,25 @@ impl Transcript {
                 }
             }
         }
+        let shown = tool_images(&result.content);
         if let Some(index) = self.pending_card(&result.tool_call_id).or_else(|| self.live_card(&result.tool_call_id)) {
             return self
                 .modify(index, |kind| {
-                    if let ItemKind::Tool { state: slot, output: text, file_change: change, ended_at, .. } = kind {
+                    if let ItemKind::Tool {
+                        name,
+                        state: slot,
+                        output: text,
+                        images,
+                        computer: call,
+                        file_change: change,
+                        ended_at,
+                        ..
+                    } = kind
+                    {
                         *slot = state;
                         *text = output;
+                        *call = computer::call(name, result.is_error, result.details.as_ref(), &shown);
+                        *images = shown;
                         *change = file_change;
                         *ended_at = Some(at);
                     }
@@ -549,16 +565,33 @@ impl Transcript {
                 call_id: result.tool_call_id.clone(),
                 kind: classify(&name, &Value::Null),
                 summary: String::new(),
-                name,
                 arguments: String::new(),
                 state,
                 output,
+                computer: computer::call(&name, result.is_error, result.details.as_ref(), &shown),
+                images: shown,
+                name,
                 file_change,
                 started_at: None,
                 ended_at: Some(at),
             },
             None,
         )]
+    }
+
+    pub(crate) fn show_image(&mut self, call: &str, index: usize, thumbnail: ImageThumbnail) -> Option<TranscriptOp> {
+        let at = self.card(call)?;
+        self.modify(at, |kind| {
+            if let ItemKind::Tool { images, .. } = kind {
+                if let Some(slot @ ToolImage::NotLoaded) = images.get_mut(index) {
+                    *slot = ToolImage::Shown { thumbnail };
+                }
+            }
+        })
+    }
+
+    fn card(&self, call: &str) -> Option<usize> {
+        self.items.iter().rposition(|item| matches!(&item.kind, ItemKind::Tool { call_id, .. } if call_id == call))
     }
 
     fn assistant(&mut self, assistant: &AssistantMessage, streaming: bool) -> Vec<TranscriptOp> {
@@ -697,6 +730,8 @@ impl Transcript {
                     arguments,
                     state: ToolState::Pending,
                     output: String::new(),
+                    images: Vec::new(),
+                    computer: None,
                     file_change: None,
                     started_at: Some(at),
                     ended_at: None,
@@ -780,6 +815,7 @@ pub(crate) fn classify(name: &str, args: &Value) -> ToolKind {
         "edit" | "write" => ToolKind::Edit,
         "grep" | "glob" | "find" | "search" => ToolKind::Search,
         "bash" => ToolKind::Command,
+        _ if computer::is_tool(name) => ToolKind::Computer,
         "python" | "ipython" => {
             let code = args.get("code").and_then(Value::as_str).unwrap_or_default();
             if code.contains("rlm.spawn") {
@@ -810,7 +846,7 @@ pub(crate) fn summarize(name: &str, args: &Value) -> String {
                 text("code").and_then(first_line)
             }
         }
-        _ => None,
+        _ => computer::target(name, args),
     };
     let summary = summary.or_else(|| text("i").map(str::to_string)).unwrap_or_default();
     truncate(&summary, SUMMARY_LIMIT)
@@ -985,11 +1021,23 @@ fn output_text(content: &[UserContentBlock]) -> String {
         .iter()
         .filter_map(|block| match block {
             UserContentBlock::Text(text) => Some(&*text.text),
-            UserContentBlock::Image(_) => Some("[image]"),
-            UserContentBlock::Raw(_) => None,
+            UserContentBlock::Image(_) | UserContentBlock::Raw(_) => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn tool_images(content: &[UserContentBlock]) -> Vec<ToolImage> {
+    content
+        .iter()
+        .filter_map(|block| match block {
+            UserContentBlock::Image(image) => Some(
+                images::thumbnail(&image.mime_type, &image.data)
+                    .map_or(ToolImage::NotLoaded, |thumbnail| ToolImage::Shown { thumbnail }),
+            ),
+            UserContentBlock::Text(_) | UserContentBlock::Raw(_) => None,
+        })
+        .collect()
 }
 
 fn arguments_text(arguments: &Value) -> String {

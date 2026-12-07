@@ -252,6 +252,7 @@ pub enum ToolKind {
     Search,
     Web,
     Agent,
+    Computer,
     Other,
 }
 
@@ -262,6 +263,62 @@ pub struct ImageThumbnail {
     pub data: Vec<u8>,
     pub width: u32,
     pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ToolImage {
+    Shown { thumbnail: ImageThumbnail },
+    NotLoaded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ImageSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ComputerWindow {
+    pub app: String,
+    pub title: String,
+    pub screenshot: Option<ImageSize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ComputerPermission {
+    ScreenRecording,
+    Accessibility,
+    InputMonitoring,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ComputerRefusal {
+    NotPermitted { permission: ComputerPermission },
+    WaylandOnly,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ComputerStep {
+    Confirmed,
+    Unverifiable,
+    Refused { refusal: ComputerRefusal },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ComputerCall {
+    Listed { windows: u32 },
+    Observed { window: ComputerWindow },
+    Acted { steps: Vec<ComputerStep>, after: Option<ComputerWindow> },
+    Refused { refusal: ComputerRefusal },
+    Unverified,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,6 +362,7 @@ pub enum TurnDiffOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[allow(clippy::large_enum_variant)]
 pub enum ItemKind {
     User {
         text: String,
@@ -326,6 +384,8 @@ pub enum ItemKind {
         arguments: String,
         state: ToolState,
         output: String,
+        images: Vec<ToolImage>,
+        computer: Option<ComputerCall>,
         file_change: Option<FileChange>,
         started_at: Option<i64>,
         ended_at: Option<i64>,

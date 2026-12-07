@@ -9,10 +9,37 @@ use crate::app::App;
 use crate::format;
 use crate::icons;
 
+pub const UNDO: &str = "Undo";
+pub const UNDO_RESPONSE: &str = "undo";
+
+pub fn confirm_undo(app: &Rc<App>) {
+    let Some(thread) = app.state.borrow().selected.clone() else { return };
+    let dialog = adw::AlertDialog::new(
+        Some("Undo the Last Prompt?"),
+        Some(
+            "Every file in the project goes back to how it was when the newest prompt not yet undone started. \
+             That takes back the agent\u{2019}s changes and also anything you or another thread changed in the project \
+             since then; Diff shows exactly what. Steps listed in a run report stay done.",
+        ),
+    );
+    dialog.add_responses(&[("cancel", "Cancel"), (UNDO_RESPONSE, UNDO)]);
+    dialog.set_response_appearance(UNDO_RESPONSE, adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    let weak = Rc::downgrade(app);
+    dialog.connect_response(Some(UNDO_RESPONSE), move |_, _| {
+        let Some(app) = weak.upgrade() else { return };
+        let request = app.core.request();
+        let thread = thread.clone();
+        app.core.run(|studio| studio.undo_turn(request, thread));
+    });
+    dialog.present(Some(&app.window));
+}
+
 pub fn turn_undone(app: &App, outcome: &UndoOutcome) {
     match outcome {
         UndoOutcome::Restored { text, .. } => {
-            let dialog = adw::AlertDialog::new(Some("Prompt Undone"), Some(&format::escape(text.trim_end())));
+            let dialog = adw::AlertDialog::new(Some("Prompt Undone"), Some(text.trim_end()));
             dialog.add_responses(&[("close", "Close")]);
             dialog.set_close_response("close");
             dialog.present(Some(&app.window));

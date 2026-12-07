@@ -334,6 +334,7 @@ pub enum ItemKind {
         turn: u64,
         duration_ms: u64,
         tool_count: u32,
+        newest: bool,
     },
     Notice {
         level: NoticeLevel,
@@ -347,7 +348,6 @@ pub enum ItemKind {
         ran: Vec<ReportLine>,
         unknown: Vec<ReportLine>,
         text: String,
-        newest: bool,
     },
 }
 

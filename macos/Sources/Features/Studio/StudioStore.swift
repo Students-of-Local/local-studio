@@ -90,8 +90,12 @@ final class StudioStore {
         notice = StudioNotice(level: level, text: text)
     }
 
-    func undoTurn() {
+    func confirmUndoTurn() {
         guard let thread = conversation.thread else { return }
+        shell.confirmation = .undoPrompt(thread)
+    }
+
+    func undoTurn(_ thread: String) {
         let request = requests.issue { [weak self] outcome in
             if case .failed(let message) = outcome {
                 self?.post(.error, message)

@@ -24,6 +24,7 @@ const RENAMED: &str = "Renamed smoke";
 const STEER: &str = "Also include the word steered in your final reply.";
 const UNDONE: &str = "undo-me";
 const KEPT: &str = "kept";
+const MINE: &str = "mine";
 
 fn bash_prompt(command: &str) -> String {
     format!("Use the bash tool to run exactly this command once: `{command}`. Then reply with only the word done.")
@@ -581,6 +582,14 @@ fn report_at(items: &[Item]) -> Option<usize> {
     items.iter().position(|item| matches!(item.kind, ItemKind::RunReport { .. }))
 }
 
+fn offered(items: &[Item]) -> Vec<u64> {
+    items
+        .iter()
+        .filter(|item| matches!(item.kind, ItemKind::TurnSummary { newest: true, .. }))
+        .map(|item| item.turn)
+        .collect()
+}
+
 fn turn_diff(harness: &mut Harness, request: &str, thread: &str) -> anyhow::Result<Vec<(String, Vec<String>)>> {
     harness.studio.turn_diff(request.to_string(), thread.to_string());
     harness.pump_until(&format!("turn diff {request} answered"), |view| view.turn_diffs.contains_key(request))?;
@@ -602,6 +611,10 @@ fn turn_diff(harness: &mut Harness, request: &str, thread: &str) -> anyhow::Resu
     }
 }
 
+fn file(path: &str, added: &str) -> (String, Vec<String>) {
+    (path.to_string(), vec![added.to_string()])
+}
+
 fn undo(harness: &mut Harness, request: &str, thread: &str) -> anyhow::Result<UndoOutcome> {
     harness.studio.undo_turn(request.to_string(), thread.to_string());
     harness.pump_until(&format!("undo {request} answered"), |view| view.undone.contains_key(request))?;
@@ -614,6 +627,11 @@ fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Resul
     let command = format!("echo {UNDONE} > undo.txt && echo {KEPT} > {}", outside.join("kept.txt").display());
     let before = harness.view.items(thread).to_vec();
     ensure!(report_at(&before).is_none(), "a turn that only wrote inside the project got a run report: {before:#?}");
+    let inside = offered(&before);
+    ensure!(
+        inside.len() == 1,
+        "a turn that only wrote inside the project does not offer Undo and Diff on its summary: {inside:?}"
+    );
     harness.studio.send("send-report".to_string(), thread.to_string(), prompt(&bash_prompt(&command)), Delivery::Queue);
     harness.pump_until("a run report arrived for the turn that wrote outside the project", |view| {
         report_at(view.items(thread)).is_some() && idle(view, thread)
@@ -630,52 +648,66 @@ fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Resul
         .iter()
         .rposition(|item| matches!(&item.kind, ItemKind::Assistant { blocks, .. } if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty()))))
         .context("the turn has no reply")?;
-    let ItemKind::RunReport { ran, unknown, text, newest } = &items[at].kind else { bail!("no run report") };
+    let ItemKind::RunReport { ran, unknown, text } = &items[at].kind else { bail!("no run report") };
     println!("     report {ran:?} {unknown:?} {text:?}");
     ensure!(
         ran.len() == 1 && ran[0].what.contains("kept.txt") && text.contains("kept.txt") && unknown.is_empty(),
         "the run report does not list exactly the step that wrote outside the project: {ran:?} {unknown:?} {text:?}"
     );
     ensure!(
-        user < reply && reply < at && at == items.len() - 1 && items[at].turn == items[user].turn && *newest,
+        user < reply && reply < at && at == items.len() - 1 && items[at].turn == items[user].turn,
         "the run report is not the last row of its turn, after the reply: user {user} reply {reply} report {at}"
     );
     println!("ok   the run report lists the one irreversible step, after its turn's reply");
+    let newest = offered(items);
+    ensure!(
+        newest == [items[user].turn] && newest != inside,
+        "Undo and Diff are not offered on the newest prompt's turn alone: {newest:?}, before the prompt {inside:?}"
+    );
+    println!("ok   Undo and Diff moved from the turn before to the newest prompt's turn");
+    std::fs::write(work.join("mine.txt"), format!("{MINE}\n"))?;
     let changed = turn_diff(harness, "diff-1", thread)?;
     ensure!(
-        changed == [("undo.txt".to_string(), vec![UNDONE.to_string()])],
-        "the turn diff is not exactly the file this turn wrote: {changed:?}"
+        changed == [file("mine.txt", MINE), file("undo.txt", UNDONE)],
+        "the turn diff is not exactly what changed in the project since the prompt started: {changed:?}"
     );
-    println!("ok   the turn diff shows only what this turn wrote in the project");
+    println!("ok   the turn diff is the turn's file plus a file written by hand since, and nothing older");
     let UndoOutcome::Restored { paths, left, not_undone, .. } = undo(harness, "undo-1", thread)? else {
         bail!("the first undo restored nothing");
     };
-    ensure!(paths == ["undo.txt"] && left == 1, "the first undo took back {paths:?} with {left} left");
-    ensure!(!work.join("undo.txt").exists(), "undo left undo.txt on disk");
+    ensure!(paths == ["mine.txt", "undo.txt"] && left == 1, "the first undo took back {paths:?} with {left} left");
+    ensure!(
+        !work.join("undo.txt").exists() && !work.join("mine.txt").exists(),
+        "undo left undo.txt or mine.txt on disk"
+    );
     file_holds(work, "smoke.txt", MARK)?;
+    file_holds(work, "again.txt", MARK)?;
     file_holds(&outside, "kept.txt", KEPT)?;
     ensure!(
         not_undone.len() == 1 && not_undone[0].what.contains("kept.txt"),
         "the undo does not name the step it could not take back: {not_undone:?}"
     );
     ensure!(report_at(harness.view.items(thread)) == Some(at), "the run report left the transcript after the undo");
-    println!("ok   undo removed this turn's file from disk, kept the turn before and named the step it cannot undo");
+    println!("ok   undo took back exactly what the diff showed, the hand-written file included, kept the turn before and named the step it cannot undo");
     let earlier = turn_diff(harness, "diff-2", thread)?;
     ensure!(
-        earlier.iter().any(|(path, added)| path == "smoke.txt" && added == &[MARK.to_string()])
-            && !earlier.iter().any(|(path, _)| path == "undo.txt"),
-        "after the undo the turn diff is not the turn before: {earlier:?}"
+        earlier == [file("again.txt", MARK), file("smoke.txt", MARK)],
+        "after the undo the turn diff is not the project since the prompt before: {earlier:?}"
     );
     let UndoOutcome::Restored { paths, left, .. } = undo(harness, "undo-2", thread)? else {
         bail!("the second undo restored nothing");
     };
     ensure!(
-        paths.iter().any(|path| path == "smoke.txt") && left == 0 && !work.join("smoke.txt").exists(),
+        paths == ["again.txt", "smoke.txt"]
+            && left == 0
+            && !work.join("smoke.txt").exists()
+            && !work.join("again.txt").exists(),
         "the second undo took back {paths:?} with {left} left"
     );
+    println!("ok   the second undo took back the whole project since the prompt before: its own smoke.txt and again.txt, which the other thread wrote meanwhile");
     let last = undo(harness, "undo-3", thread)?;
     ensure!(last == UndoOutcome::NothingToUndo, "an undo with no turn left answered {last:?}");
-    println!("ok   each undo took back one turn, and the one after the last answered nothing to undo");
+    println!("ok   the undo after the last answered nothing to undo");
     Ok(())
 }
 

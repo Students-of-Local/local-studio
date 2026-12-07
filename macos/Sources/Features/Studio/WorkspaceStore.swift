@@ -60,10 +60,10 @@ final class WorkspaceStore {
     func setTurnDiff(request: String, outcome: TurnDiffOutcome) {
         guard case .diff(let model) = routes.removeValue(forKey: request) else { return }
         switch outcome {
-        case .changes(let files, _):
-            model.loaded(files, request: request)
+        case .changes(let files, let skipped):
+            model.loaded(files, request: request, skipped: skipped)
         case .nothingToDiff:
-            model.loaded([], request: request)
+            model.loaded([], request: request, noPrompt: true)
         }
     }
 
@@ -353,7 +353,7 @@ final class PanelState {
     var settledTurns: [UInt64] {
         guard let conversation, conversation.thread == thread else { return [] }
         return conversation.items.reversed().compactMap { item in
-            if case .turnSummary(let turn, _, _) = item.kind { return turn }
+            if case .turnSummary(let turn, _, _, _) = item.kind { return turn }
             return nil
         }
     }
@@ -716,7 +716,7 @@ final class PanelState {
 
     static func turnWarrantsDiff(_ items: [Item]) -> Bool {
         guard let turn = items.last?.turn,
-              items.contains(where: { if case .turnSummary(let settled, _, _) = $0.kind { settled == turn } else { false } }) else { return false }
+              items.contains(where: { if case .turnSummary(let settled, _, _, _) = $0.kind { settled == turn } else { false } }) else { return false }
         var changes: [String: UInt32] = [:]
         for item in items.reversed() {
             guard item.turn == turn else { break }

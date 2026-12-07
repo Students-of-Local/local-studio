@@ -275,6 +275,8 @@ final class DiffModel {
     private(set) var gutterDigits = 2
     private(set) var collapsed: Set<String> = []
     private(set) var branches: [Branch] = []
+    private(set) var skipped: [String] = []
+    private(set) var noPrompt = false
 
     @ObservationIgnored private(set) var request: String?
     @ObservationIgnored private(set) var branchesRequest: String?
@@ -310,7 +312,7 @@ final class DiffModel {
     var emptyMessage: String {
         switch scope {
         case .latestTurn, .turn: "No completed turns yet."
-        case .sincePrompt: "No changes since the last prompt."
+        case .sincePrompt: noPrompt ? "No prompt to compare with yet." : "No changes since the last prompt."
         case .workingTree, .branch: "No net changes in this selection."
         }
     }
@@ -354,8 +356,10 @@ final class DiffModel {
         }
     }
 
-    func loaded(_ files: [FileDiff], request: String?) {
+    func loaded(_ files: [FileDiff], request: String?, skipped: [String] = [], noPrompt: Bool = false) {
         guard request == self.request else { return }
+        self.skipped = skipped
+        self.noPrompt = noPrompt
         if pendingScope != loadedScope {
             loadedScope = pendingScope
             self.files = []

@@ -149,7 +149,6 @@ pub fn stage(app: &Rc<App>, scene: &str) {
                             ran: vec![pushed.clone()],
                             unknown: Vec::new(),
                             text: format!("Irreversible effects ran this run:\n{line}"),
-                            newest: true,
                         },
                     ),
                 },
@@ -578,7 +577,7 @@ fn transcript(live: bool) -> Vec<Item> {
             "{\"script\":\"cargo clippy --all-targets -- -D warnings\"}",
             "    Checking local-studio-core v0.1.0\n    Checking local-studio-gtk v0.1.0 (/home/gil/code/local-studio/linux)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 14.82s",
         ),
-        item(9, 2, 18, ItemKind::TurnSummary { turn: 2, duration_ms: 192_000, tool_count: 4 }),
+        item(9, 2, 18, ItemKind::TurnSummary { turn: 2, duration_ms: 192_000, tool_count: 4, newest: !live }),
         item(10, 2, 18, ItemKind::Assistant {
             blocks: vec![Block::Text {
                 text: "Done. The sidebar now renders the inbox from the core's rows:\n\n- **Pinned** and **Active** use card rows with project, status and diff stats.\n- **Snoozed** and **Settled** are slim rows under collapsible shelf headers.\n- Right-click opens the thread menu: pin, settle, snooze, rename, mark unread, archive and delete.\n\n```rust\nlist.connect_activate(move |list, position| select(list, position));\n```\n\nClippy is clean with `-D warnings`.".to_string(),

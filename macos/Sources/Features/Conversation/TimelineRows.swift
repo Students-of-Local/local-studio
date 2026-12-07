@@ -17,7 +17,7 @@ struct TimelineRowView: View, Equatable {
             case .tools(let entries):
                 ToolGroupView(entries: entries, store: store)
             case .fold(let entry, let expanded):
-                TurnFoldRow(entry: entry, expanded: expanded) {
+                TurnFoldRow(entry: entry, expanded: expanded, store: store) {
                     store.conversation.toggleFold(entry.id)
                 }
             }
@@ -87,8 +87,8 @@ private struct TimelineEntryView: View {
             NoticeRow(level: level, text: text)
         case .compaction(let summary, let tokensBefore):
             CompactionDivider(summary: summary, tokensBefore: tokensBefore)
-        case .runReport(_, _, let text, let newest):
-            RunReportRow(text: text, newest: newest, store: store)
+        case .runReport(_, _, let text):
+            RunReportRow(text: text)
         case .tool, .turnSummary:
             EmptyView()
         }
@@ -666,31 +666,46 @@ private struct ToolOutput: View {
 private struct TurnFoldRow: View {
     let entry: TimelineEntry
     let expanded: Bool
+    let store: StudioStore
     let toggle: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        if case .turnSummary(_, let duration, let tools) = entry.item.kind {
-            Button(action: toggle) {
-                HStack(spacing: 6) {
-                    Text("Worked for \(WorkDuration(milliseconds: duration).text)")
-                        .foregroundStyle(hovering ? Color.primary : Theme.secondaryText)
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .icon(.inline, .secondary)
-                        .accessibilityHidden(true)
-                    Rectangle()
-                        .fill(Theme.hairline)
-                        .frame(height: 1)
-                        .padding(.leading, 6)
+        if case .turnSummary(_, let duration, let tools, let newest) = entry.item.kind {
+            HStack(spacing: 8) {
+                fold(duration: duration, tools: tools)
+                if newest {
+                    Button("Diff") { store.panels.openTurnDiff() }
+                        .controlSize(.small)
+                        .help("Show what changed in the project since the last prompt started")
+                    Button("Undo") { store.confirmUndoTurn() }
+                        .controlSize(.small)
+                        .help("Put the whole project back to how it was when the last prompt started")
                 }
-                .font(.system(size: 12.5))
-                .frame(height: 22)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help(tools == 1 ? "1 tool call" : "\(tools) tool calls")
-            .onHover { hovering = $0 }
         }
+    }
+
+    private func fold(duration: UInt64, tools: UInt32) -> some View {
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                Text("Worked for \(WorkDuration(milliseconds: duration).text)")
+                    .foregroundStyle(hovering ? Color.primary : Theme.secondaryText)
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .icon(.inline, .secondary)
+                    .accessibilityHidden(true)
+                Rectangle()
+                    .fill(Theme.hairline)
+                    .frame(height: 1)
+                    .padding(.leading, 6)
+            }
+            .font(.system(size: 12.5))
+            .frame(height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(tools == 1 ? "1 tool call" : "\(tools) tool calls")
+        .onHover { hovering = $0 }
     }
 }
 
@@ -813,31 +828,17 @@ private struct NoticeRow: View {
 
 private struct RunReportRow: View {
     let text: String
-    let newest: Bool
-    let store: StudioStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: NoticeLevel.warning.symbol)
-                    .icon(.inline)
-                    .foregroundStyle(NoticeLevel.warning.tint)
-                    .accessibilityHidden(true)
-                Text(text)
-                    .font(.system(size: 12, design: .monospaced))
-                    .selectableText()
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if newest {
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    Button("Diff") { store.panels.openTurnDiff() }
-                        .help("Show what changed in the project since the last prompt")
-                    Button("Undo") { store.undoTurn() }
-                        .help("Restore the project's files to the start of the last prompt")
-                }
-                .controlSize(.small)
-            }
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: NoticeLevel.warning.symbol)
+                .icon(.inline)
+                .foregroundStyle(NoticeLevel.warning.tint)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.system(size: 12, design: .monospaced))
+                .selectableText()
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

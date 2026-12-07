@@ -375,8 +375,8 @@ enum PanelFixtures {
         )
         let items: [Item] = [
             Item(id: 1, turn: 1, createdAt: now - 900_000, kind: .user(text: "Build the panels", images: 0, entry: nil, thumbnails: [])),
-            Item(id: 2, turn: 1, createdAt: now - 600_000, kind: .turnSummary(turn: 1, durationMs: 192_000, toolCount: 14)),
-            Item(id: 3, turn: 2, createdAt: now - 400_000, kind: .turnSummary(turn: 2, durationMs: 64_000, toolCount: 5)),
+            Item(id: 2, turn: 1, createdAt: now - 600_000, kind: .turnSummary(turn: 1, durationMs: 192_000, toolCount: 14, newest: false)),
+            Item(id: 3, turn: 2, createdAt: now - 400_000, kind: .turnSummary(turn: 2, durationMs: 64_000, toolCount: 5, newest: true)),
         ]
         let children: [Subagent] = agents ? [
             Subagent(

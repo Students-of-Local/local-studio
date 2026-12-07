@@ -116,7 +116,7 @@ impl Transcript {
             self.settle();
         }
         for report in self.ledger_reports() {
-            self.report(&report, run_open);
+            self.report(&report, run_open, None);
         }
         TranscriptOp::Reset { items: self.items.clone() }
     }
@@ -146,17 +146,20 @@ impl Transcript {
             .collect()
     }
 
-    fn report(&mut self, report: &RunReport, run_open: bool) -> Vec<TranscriptOp> {
+    fn report(&mut self, report: &RunReport, run_open: bool, otherwise: Option<u64>) -> Vec<TranscriptOp> {
         let at = report.ran.iter().map(|effect| millis(effect.at_ms)).max();
         let Some(turn) = report
             .ran
             .iter()
-            .filter_map(|effect| {
-                self.turn_of_call(call_of(effect))
-                    .or_else(|| effect.agent.as_ref().and_then(|_| self.turn_at(millis(effect.at_ms))))
-            })
-            .chain(report.unknown.iter().filter_map(|effect| self.turn_of_call(&effect.id)))
+            .filter_map(|effect| self.turn_of_call(call_of(effect)).or_else(|| self.turn_at(millis(effect.at_ms))))
+            .chain(
+                report
+                    .unknown
+                    .iter()
+                    .filter_map(|effect| self.turn_of_call(&effect.id).or_else(|| self.turn_at(settled_at(effect)?))),
+            )
             .max()
+            .or(otherwise)
         else {
             return Vec::new();
         };
@@ -178,7 +181,7 @@ impl Transcript {
             return Vec::new();
         }
         let index = self.items.iter().position(|item| item.turn > turn).unwrap_or(self.items.len());
-        vec![self.place(index, turn, ItemKind::RunReport { ran, unknown, text, newest: turn == self.turn }, at)]
+        vec![self.place(index, turn, ItemKind::RunReport { ran, unknown, text }, at)]
     }
 
     fn turn_at(&self, at: i64) -> Option<u64> {
@@ -199,19 +202,19 @@ impl Transcript {
             .map(|item| item.turn)
     }
 
-    fn retire_reports(&mut self) -> Vec<TranscriptOp> {
-        let reports: Vec<usize> = self
+    fn retire(&mut self) -> Vec<TranscriptOp> {
+        let newest: Vec<usize> = self
             .items
             .iter()
             .enumerate()
-            .filter(|(_, item)| matches!(item.kind, ItemKind::RunReport { newest: true, .. }))
+            .filter(|(_, item)| matches!(item.kind, ItemKind::TurnSummary { newest: true, .. }))
             .map(|(index, _)| index)
             .collect();
-        reports
+        newest
             .into_iter()
             .filter_map(|index| {
                 self.modify(index, |kind| {
-                    if let ItemKind::RunReport { newest, .. } = kind {
+                    if let ItemKind::TurnSummary { newest, .. } = kind {
                         *newest = false;
                     }
                 })
@@ -354,7 +357,7 @@ impl Transcript {
                 Vec::new()
             }
             SessionEvent::RunReport { ran, unknown } => {
-                self.report(&RunReport { ran: ran.clone(), unknown: unknown.clone() }, false)
+                self.report(&RunReport { ran: ran.clone(), unknown: unknown.clone() }, false, Some(self.turn))
             }
             SessionEvent::CompactionEnd { result: None, .. }
             | SessionEvent::AutoRetryEnd { .. }
@@ -452,7 +455,7 @@ impl Transcript {
 
     fn user(&mut self, content: &UserContent, at: i64) -> Vec<TranscriptOp> {
         let mut ops = self.settle();
-        ops.extend(self.retire_reports());
+        ops.extend(self.retire());
         self.turn += 1;
         self.open = Some(OpenTurn { started_at: Some(at), last_at: Some(at), ..OpenTurn::default() });
         let (text, images) = user_parts(content);
@@ -647,6 +650,7 @@ impl Transcript {
                     turn,
                     duration_ms: duration,
                     tool_count: u32::try_from(tool_count).unwrap_or(u32::MAX),
+                    newest: true,
                 },
                 open.last_at,
             ));
@@ -1004,6 +1008,11 @@ fn call_of(effect: &RanEffect) -> &str {
         .and_then(|rest| rest.strip_prefix(':'))
         .and_then(|rest| rest.rsplit_once(':'))
         .map_or("", |(call, _)| call)
+}
+
+fn settled_at(effect: &UnknownEffect) -> Option<i64> {
+    let since = std::time::Duration::try_from_secs_f64(effect.at / 1000.0).ok()?;
+    i64::try_from(since.as_millis()).ok()
 }
 
 fn millis(timestamp: u64) -> i64 {

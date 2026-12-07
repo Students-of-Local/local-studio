@@ -71,6 +71,12 @@ struct DiffSurfaceView: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondaryText)
             }
+            if !model.skipped.isEmpty {
+                Text("\(model.skipped.count) not compared")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.secondaryText)
+                    .help("Not compared: \(model.skipped.joined(separator: ", "))")
+            }
             PanelIconButton(model.layout == .split ? "Stacked Layout" : "Split Layout", symbol: model.layout == .split ? "rectangle" : "rectangle.split.2x1") {
                 model.layout = model.layout == .split ? .stacked : .split
             }

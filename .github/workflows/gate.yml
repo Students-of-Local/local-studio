@@ -1,0 +1,44 @@
+name: gate
+
+on:
+  push:
+    branches:
+      - "**"
+
+permissions: {}
+
+concurrency:
+  group: gate-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  linux-x64:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Every gate check on the pushed commit, skipping only what macOS builds
+        env:
+          BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || '' }}
+        run: nu gate.nu full --runner --base "${BASE}"
+
+  macos-arm64:
+    needs: linux-x64
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Every gate check on the pushed commit, skipping only what Linux builds
+        env:
+          BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || '' }}
+        run: nu gate.nu full --runner --base "${BASE}"

@@ -4,10 +4,11 @@ use eukhe.nu
 
 const ZERO = "0000000000000000000000000000000000000000"
 const SKIPPABLE = [linux-clippy linux-build macos smokes]
+const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build] }
 const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke]
 const UNWIRED = "local_smoke, the GUI smokes (`local-studio --smoke`, `LocalStudio +smoke`) and linux/bundle.nu"
 const LINUX_PATHS = '^(linux|core)/|^Cargo\.toml$|^rust-toolchain\.toml$'
-const CORE_PATHS = '^core/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^eukhe\.nu$'
+const CORE_PATHS = '^core/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^eukhe\.(nu|sha256)$'
 const LAWS = {
     exact: "what lands is exactly the tree that was judged"
     ran: "no check counts as passed unless it ran"
@@ -19,6 +20,7 @@ def catalog []: nothing -> table {
         [name law modes paths];
         [pin sound [fast push full] ""]
         [comments sound [fast push full] ""]
+        [workflows sound [fast push full] '^\.github/']
         [fmt sound [fast push full] '\.rs$|(^|/)(rustfmt|Cargo)\.toml$|^rust-toolchain\.toml$']
         [clippy sound [fast push full] '^(core|kit)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$']
         [controller-typecheck sound [fast push full] '^controller/']
@@ -87,7 +89,41 @@ def check-pin [ctx: record]: nothing -> record {
     if ($wrong | is-not-empty) {
         return { status: fail, note: $"Cargo.toml pins ($tags.0); both locks must resolve it to one commit:\n($sources | each { |row| $'  ($row.lock): ($row.source)' } | str join "\n")" }
     }
+    let listed = ($ctx.tree | path join "eukhe.sha256" | path exists)
+    let reader = (sh $ctx.tree {} ["nu" "--no-config-file" "-c" "use eukhe.nu; scope commands | where name == 'eukhe pins' | length | print"])
+    let reads = ($reader.text | str trim) == "1"
+    if not $reader.ok or ($listed and not $reads) {
+        return { status: fail, note: $"eukhe.sha256 is committed, and eukhe.nu has no `pins` that reads it:\n($reader.text)" }
+    }
+    if $reads {
+        let read = (sh $ctx.tree {} ["nu" "--no-config-file" "-c" "use eukhe.nu; eukhe pins . | ignore"])
+        if not $read.ok {
+            return { status: fail, note: $"eukhe.sha256 must hold the hashes of ($tags.0), the tag Cargo.toml pins:\n($read.text)" }
+        }
+    }
     { status: pass, note: "" }
+}
+
+def check-workflows [ctx: record]: nothing -> record {
+    let found = (glob ($ctx.tree | path join ".github" "workflows" "*.{yml,yaml}") | sort | each { |file|
+        let flow = (open --raw $file | from yaml)
+        let events = match ($flow.on | describe --detailed | get type) {
+            "record" => ($flow.on | columns)
+            "list" => $flow.on
+            _ => [$flow.on]
+        }
+        let unpinned = ($flow.jobs | values | each { |job| $job.steps? | default [] | each { |step| $step.uses? } | append $job.uses? } | flatten | compact | where { |action| $action !~ '@[0-9a-f]{40}$' })
+        [
+            (if $events != [push] { $"runs on ($events | str join ', '): a workflow runs only on push, so a self-hosted runner never runs a fork's code" })
+            (if ($flow.permissions? | to json --raw) != "{}" { "has no top-level `permissions: {}`" })
+            (if ($unpinned | is-not-empty) { $"uses ($unpinned | str join ', '): pin every action by its full commit SHA" })
+            (if (open --raw $file) =~ '(?i)accept.skip' { "accepts a skip by name: a workflow runs `nu gate.nu full --runner`, which skips only what the other OS builds" })
+        ] | compact | each { |problem| $"  ($file | path basename) ($problem)" }
+    } | flatten)
+    if ($found | is-empty) {
+        return { status: pass, note: "" }
+    }
+    { status: fail, note: $"AGENTS.md: workflows run on the owner's own machines for a public repo:\n($found | str join "\n")" }
 }
 
 def lexer [file: string]: nothing -> string {
@@ -232,6 +268,7 @@ def check [name: string, ctx: record]: nothing -> record {
     match $name {
         "pin" => (check-pin $ctx)
         "comments" => (check-comments $ctx)
+        "workflows" => (check-workflows $ctx)
         "fmt" => (check-fmt $ctx)
         "clippy" => (check-clippy $ctx)
         "controller-typecheck" => (check-controller $ctx "typecheck")
@@ -392,12 +429,13 @@ def "main push" [remote?: string, url?: string, --accept-skip: string = ""] {
     }
 }
 
-def "main full" [--accept-skip: string = ""] {
+def "main full" [--accept-skip: string = "", --runner, --base: string = ""] {
     let repo = (repository)
     scrub
     let head = (git $repo ["rev-parse" "HEAD"])
-    let base = (base-of $repo $head ["refs/remotes/origin/main" "refs/heads/main"])
-    if not (judge "full" ($head | str substring 0..<10) $repo $head $base false (accepted $accept_skip)) {
+    let from = (base-of $repo $head ([$base "refs/remotes/origin/main" "refs/heads/main"] | where $it not-in ["" $ZERO]))
+    let accept = (accepted $accept_skip) | append (if $runner { $ELSEWHERE | get $nu.os-info.name } else { [] })
+    if not (judge "full" ($head | str substring 0..<10) $repo $head $from false $accept) {
         exit 1
     }
 }
@@ -406,7 +444,15 @@ def edit [path: string, find: string, put: string]: nothing -> record {
     { path: $path, find: $find, put: $put }
 }
 
-def plants [tag: string, revision: string, unpinned: path]: nothing -> list<record> {
+def plants [tag: string, revision: string, unpinned: path, hashes: string]: nothing -> list<record> {
+    let flow = ".github/workflows/gate.yml"
+    let bumped = [
+        (edit "Cargo.toml" $"tag = \"($tag)\"" $"tag = \"($tag)9\"")
+        (edit "Cargo.lock" $"tag=($tag)#" $"tag=($tag)9#")
+        (edit "linux/Cargo.lock" $"tag=($tag)#" $"tag=($tag)9#")
+    ]
+    let flipped = ($hashes | lines | each { |line| edit "eukhe.sha256" $line $"(if ($line | str substring 0..<1) == '0' { '1' } else { '0' })($line | str substring 1..)" })
+    let readers = if $nu.os-info.name == "macos" { [macos smokes] } else { [smokes] }
     let wrong_type = "export const gatePlant: number = \"planted\";\n"
     let right_type = "export const gatePlant: string = \"https://example.com/#planted\";\n"
     let rust = "linux/src/main.rs"
@@ -433,17 +479,24 @@ def plants [tag: string, revision: string, unpinned: path]: nothing -> list<reco
         { name: pin-root-lock-only, mode: fast, expect: [pin clippy], plant: [(edit "Cargo.lock" $"tag=($tag)#" $"tag=($tag)9#")] }
         { name: pin-manifest-only, mode: fast, expect: [pin clippy], plant: [(edit "Cargo.toml" $"tag = \"($tag)\"" $"tag = \"($tag)9\"")] }
         { name: pin-one-lock-other-commit, mode: fast, expect: [pin], plant: [(edit "linux/Cargo.lock" $"#($revision)" $"#($revision | str reverse)")] }
+        { name: hashes-garbled, mode: fast, expect: [pin], plant: [(edit "eukhe.sha256" "" "planted\n")] }
+        { name: hashes-left-at-old-tag, mode: fast, expect: [pin], needs: [hashes], plant: $bumped }
+        { name: hash-digit-flipped, mode: push, expect: $readers, needs: [hashes login], plant: $flipped }
+        { name: workflow-runs-fork-code, mode: fast, expect: [workflows], plant: [(edit $flow "on:\n  push:\n" "on:\n  pull_request_target:\n  push:\n")] }
+        { name: workflow-default-token, mode: fast, expect: [workflows], plant: [(edit $flow "\npermissions: {}\n" "\n")] }
+        { name: workflow-action-by-tag, mode: fast, expect: [workflows], plant: [(edit $flow "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683" "actions/checkout@v4")] }
+        { name: workflow-accepts-skip, mode: fast, expect: [workflows], plant: [(edit $flow "nu gate.nu full --runner" "nu gate.nu full --accept-skip smokes")] }
         { name: comment-shaped-text, mode: fast, expect: [], plant: $texts }
         { name: staged-broken-worktree-fixed, law: exact, mode: fast, expect: [controller-typecheck], plant: [(edit $ts "" $wrong_type)], after: [(edit $ts $wrong_type $right_type)] }
         { name: staged-clean-worktree-broken, law: exact, mode: fast, expect: [], plant: [(edit $ts "" $right_type)], after: [(edit $ts $right_type $wrong_type)] }
         { name: pushed-broken-head-fixed, law: exact, mode: push, expect: [controller-typecheck], plant: [(edit $ts "" $wrong_type)], after: [(edit $ts $wrong_type $right_type)] }
         { name: pushed-clean-head-broken, law: exact, mode: push, expect: [], plant: [(edit $ts "" $right_type)], after: [(edit $ts $right_type $wrong_type)] }
         { name: controller-wrong-status, mode: push, expect: [controller-test], plant: [(edit $ts "httpError(400, \"SELF_PEER\"" "httpError(409, \"SELF_PEER\"")] }
-        { name: gtk-missing-method, mode: push, expect: [linux-clippy linux-build], needs: linux, plant: [(edit $rust "" "\npub fn gate_plant(window: &gtk::Window) {\n    window.gate_plant_missing();\n}\n")] }
-        { name: linux-fails-only-when-built, mode: push, expect: [linux-build], needs: linux, plant: [(edit $rust $entry $"($entry)    gate_plant::<u8>\(\);\n") (edit $rust "" "\nfn gate_plant<T>() {\n    const { assert!(std::mem::size_of::<T>() == 0) }\n}\n")] }
-        { name: core-breaks-gtk, mode: push, expect: [linux-clippy linux-build], needs: linux, plant: [(edit "core/src/workspace/api.rs" $preview "data: &[u8]) -> Option<TerminalFrame> {\n    terminal::preview(cols, rows, data)")] }
-        { name: sidebar-order-flipped, mode: push, expect: [smokes], needs: login, plant: [(edit "core/src/threads.rs" ".then_with(|| right_key.cmp(left_key))" ".then_with(|| left_key.cmp(right_key))")] }
-        { name: type-error-swift, mode: push, expect: [macos], needs: macos, plant: [(edit "macos/Sources/Design/Clock.swift" "" "let gatePlant: Int = \"planted\"\n")] }
+        { name: gtk-missing-method, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit $rust "" "\npub fn gate_plant(window: &gtk::Window) {\n    window.gate_plant_missing();\n}\n")] }
+        { name: linux-fails-only-when-built, mode: push, expect: [linux-build], needs: [linux], plant: [(edit $rust $entry $"($entry)    gate_plant::<u8>\(\);\n") (edit $rust "" "\nfn gate_plant<T>() {\n    const { assert!(std::mem::size_of::<T>() == 0) }\n}\n")] }
+        { name: core-breaks-gtk, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit "core/src/workspace/api.rs" $preview "data: &[u8]) -> Option<TerminalFrame> {\n    terminal::preview(cols, rows, data)")] }
+        { name: sidebar-order-flipped, mode: push, expect: [smokes], needs: [login], plant: [(edit "core/src/threads.rs" ".then_with(|| right_key.cmp(left_key))" ".then_with(|| left_key.cmp(right_key))")] }
+        { name: type-error-swift, mode: push, expect: [macos], needs: [macos], plant: [(edit "macos/Sources/Design/Clock.swift" "" "let gatePlant: Int = \"planted\"\n")] }
         { name: unpinned-eukhe-bin, mode: push, expect: [smokes], env: { EUKHE_BIN: $unpinned }, plant: [(edit $ts "" $right_type)] }
         { name: weakened-check, law: ran, mode: push, expect: [selftest], plant: [(edit "gate.nu" "def check-fmt [ctx: record]: nothing -> record {\n" "def check-fmt [ctx: record]: nothing -> record {\n    return { status: pass, note: \"\" }\n")] }
         { name: disabled-hook, law: ran, mode: push, expect: [selftest], plant: [(edit ".githooks/pre-commit" "exec nu" "exit 0\nexec nu")] }
@@ -461,7 +514,7 @@ def plants [tag: string, revision: string, unpinned: path]: nothing -> list<reco
 def apply [root: path, edits: list<record>] {
     for change in $edits {
         let file = ($root | path join $change.path)
-        let old = (open --raw $file | decode utf-8)
+        let old = if ($file | path exists) { open --raw $file | decode utf-8 } else { "" }
         if ($change.find | is-not-empty) and not ($old | str contains $change.find) {
             error make { msg: $"STALE selftest plant: ($change.path) no longer holds ($change.find)" }
         }
@@ -506,7 +559,9 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
     let unpinned = (home | path join "eukhe-unpinned")
     "#!/bin/sh\necho eukhe 0.0.0\n" | save -f $unpinned
     ^chmod +x $unpinned
-    let all = (plants $tag $revision $unpinned)
+    let listed = (do { ^git --git-dir $repo show $"($base):eukhe.sha256" } | complete)
+    let hashes = if $listed.exit_code == 0 { $listed.stdout } else { "" }
+    let all = (plants $tag $revision $unpinned $hashes)
     let unknown = ($only | where $it not-in $all.name)
     if ($unknown | is-not-empty) {
         error make { msg: $"no selftest plant named ($unknown | str join ', '); there are: ($all.name | str join ', ')" }
@@ -523,16 +578,20 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
     mut results = []
     for plant in ($all | where { |plant| ($only | is-empty) or $plant.name in $only }) {
         let law = ($plant.law? | default sound)
-        let missing = match ($plant.needs? | default $nu.os-info.name) {
-            "login" => (if ($agent | is-empty) { "runs only with LOCAL_STUDIO_SMOKE_AGENT set" } else { "" })
-            $os => (if $os == $nu.os-info.name { "" } else { $"runs only on ($os)" })
-        }
+        let needs = ($plant.needs? | default [])
+        let missing = ($needs | each { |need|
+            match $need {
+                "login" => (if ($agent | is-empty) { "runs only with LOCAL_STUDIO_SMOKE_AGENT set" })
+                "hashes" => (if ($hashes | is-empty) { "runs only on a tree that commits eukhe.sha256" })
+                $os => (if $os != $nu.os-info.name { $"runs only on ($os)" })
+            }
+        } | compact | str join " and ")
         if ($missing | is-not-empty) {
             print $"NOT RUN ($plant.name): ($plant.expect | str join ' ') ($missing), so this run does not prove it"
             $results = ($results | append { law: $law, verdict: "not run", expect: $plant.expect })
             continue
         }
-        let extra = if ($plant.needs? | default "") == "login" { { LOCAL_STUDIO_SMOKE_AGENT: $agent } } else { $plant.env? | default {} }
+        let extra = if "login" in $needs { { LOCAL_STUDIO_SMOKE_AGENT: $agent } } else { $plant.env? | default {} }
         let start = (date now)
         let ran = (with-env $extra { try-plant $hooks $clone $base $plant $SKIPPABLE })
         let took = (((date now) - $start) / 1sec | math round)
@@ -577,7 +636,7 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
 }
 
 def main [] {
-    print "nu gate.nu install | fast | push [--accept-skip a,b] | full [--accept-skip a,b] | selftest [plant ...]"
+    print "nu gate.nu install | fast | push [--accept-skip a,b] | full [--accept-skip a,b] [--runner] [--base rev] | selftest [plant ...]"
     for law in ($LAWS | columns) {
         print $"law ($law): ($LAWS | get $law)"
     }

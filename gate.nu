@@ -410,7 +410,7 @@ def plants [tag: string, revision: string, unpinned: path]: nothing -> list<reco
     let helper = "\nexport def gate-plant []: nothing -> string {\n    \"# planted\"\n}\n"
     let preview = "data: Vec<u8>) -> Option<TerminalFrame> {\n    terminal::preview(cols, rows, &data)"
     let texts = [
-        (edit "core/src/lib.rs" "" "\npub const GATE_PLANT: &str = r#\"a \"quoted\" line\n// planted text\n/* planted text */\"#;\n")
+        (edit "core/src/lib.rs" "" "\npub const GATE_PLANT: &str = r#\"a \"quoted line\n// planted text\n/* planted text */\"#;\n")
         (edit $ts "" "export const gatePlant = `planted\n// text ${'//' + `/*`}\n`;\nexport const gateSlashes = /\\/\\//.test('it\\'s // text');\n")
         (edit "macos/Sources/Design/Clock.swift" "" "let gatePlant = \"\"\"\n    // planted text\n    \"\"\"\n")
         (edit "eukhe.nu" "" "\nexport def gate-plant []: nothing -> string {\n    \"planted\n# text\n\"\n}\n")
@@ -524,7 +524,7 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
         }
         if ($missing | is-not-empty) {
             print $"NOT RUN ($plant.name): ($plant.expect | str join ' ') ($missing), so this run does not prove it"
-            $results = ($results | append { law: $law, verdict: "not run", proved: [] })
+            $results = ($results | append { law: $law, verdict: "not run", expect: $plant.expect })
             continue
         }
         let extra = if ($plant.needs? | default "") == "login" { { LOCAL_STUDIO_SMOKE_AGENT: $agent } } else { $plant.env? | default {} }
@@ -548,7 +548,7 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
             "BLOCKED" => { print $"BLOCKED ($plant.name): a sound change was rejected \(($law), ($plant.mode), ($took) s)\n($ran.stdout)($ran.stderr)" }
             _ => { print $"SURVIVED ($plant.name): must be rejected by exactly: ($wanted); was rejected by: ($rejectors | append (if ($rejectors | is-empty) { 'nothing' }) | str join ' ') \(($law), ($plant.mode), ($took) s)\n($ran.stdout)($ran.stderr)" }
         }
-        $results = ($results | append { law: $law, verdict: $verdict, proved: (if $verdict == "rejected" { $plant.expect } else { [] }) })
+        $results = ($results | append { law: $law, verdict: $verdict, expect: $plant.expect })
         if $verdict in ["SURVIVED" "BLOCKED"] {
             break
         }
@@ -564,9 +564,9 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
         let rows = ($results | where law == $law)
         print $"LAW ($law) \(($LAWS | get $law)): (do $count $rows 'rejected') rejected, (do $count $rows 'accepted') accepted, (do $count $rows 'not run') not run"
     }
-    let unproven = (catalog | get name | where $it not-in ($results.proved | flatten))
-    if ($only | is-empty) and ($unproven | is-not-empty) {
-        print $"UNPROVEN in this run: ($unproven | str join ' '): no plant that they must reject ran"
+    let unproven = ($results | where verdict == "not run" | get expect | flatten | uniq)
+    if ($unproven | is-not-empty) {
+        print $"UNPROVEN in this run: ($unproven | str join ' '): a plant that only they reject did not run"
     }
     print $"SELFTEST: (do $count $results 'rejected') rejected, (do $count $results 'accepted') accepted, 0 survived, 0 blocked, (do $count $results 'not run') not run"
 }

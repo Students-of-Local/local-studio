@@ -4,7 +4,7 @@ What must be true of Local Studio, and the check that makes a wrong build fail.
 
 ## Laws
 
-All four are proposals by the spec author, for the owner to confirm, change or replace. None is the owner's own wording. Each is one thing meant to be true of the whole product. Every requirement row serves exactly one of them; the gate rows in `gate.md` enforce rows and serve no law of their own.
+The owner confirmed all four on 2026-12-07. Each is one thing meant to be true of the whole product. Every requirement row serves exactly one of them; the gate rows in `gate.md` enforce rows and serve no law of their own.
 
 | Law | Statement | Status today |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ An earlier draft had six. L3 One core is now part of L1, because the wrong build
 
 A row is: an id, one sentence a user can check, its law, and the check a wrong implementation fails. A check is one of: a type that makes the wrong state not compile, a named clippy lint, a smoke function and its assertion, or a gate rule. A behavior change edits its row first. Every row in this file is enforced by a check that exists; PLANNED rows live only in the area files, which say so. An id is never reused: a gap in the numbering is a row that moved out.
 
-Every smoke below drives the real core and the real Eukhe daemon. Every one except `local_smoke` also drives the real model; `local_smoke` (LOC1, LOC2) runs the bundled controller against stub engines and needs no login. None was run where this file was written: the real-model smokes for lack of an Eukhe login, `local_smoke` for lack of disk (its build and the `eukhe` download did not fit the machine's 2.5 GB `/tmp`). Each row is derived from reading the assertion, and cites it.
+Every smoke below drives the real core and the real Eukhe daemon. Every one except `local_smoke` also drives the real model; `local_smoke` (LOC1, LOC2) runs the bundled controller against stub engines and needs no login. Each row is derived from reading the assertion, and cites it.
 
 Paths are relative to `core/examples/` unless they start with `linux/`, `macos/` or `core/src/`.
 
@@ -90,7 +90,7 @@ Paths are relative to `core/examples/` unless they start with `linux/`, `macos/`
 
 ## Outside the laws
 
-Checked today, but serving no proposed law. The owner decides: name the law they serve, or accept them as plain regression smokes. They get no ids until then. The last four had ids (WSP3, WSP4, LOC4, GUI3) under laws they do not serve: L2 is about a GUI or the core dying and L5 about the agent's reach, and none of these is either.
+Checked today, but serving no law. The owner decides: name the law they serve, or accept them as plain regression smokes. They get no ids until then. The last four had ids (WSP3, WSP4, LOC4, GUI3) under laws they do not serve: L2 is about a GUI or the core dying and L5 about the agent's reach, and none of these is either.
 
 | Behavior | Check |
 | --- | --- |

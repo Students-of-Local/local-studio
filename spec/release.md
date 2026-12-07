@@ -25,7 +25,7 @@ Builds run on the owner's self-hosted Mac and Linux runners; publishing and atte
 
 ## Outside the laws
 
-Planned release behavior that concerns no hash, so it serves no proposed law. The owner decides: name the law, or accept these as plain release checks. They had the ids REL2, REL5 and REL7, which are retired.
+Planned release behavior that concerns no hash, so it serves no law. The owner decides: name the law, or accept these as plain release checks. They had the ids REL2, REL5 and REL7, which are retired.
 
 | A user can check that | Check (all PLANNED) | A wrong build that must fail it |
 | --- | --- | --- |

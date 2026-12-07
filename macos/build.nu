@@ -116,7 +116,7 @@ def main [
         for resource in (glob ($package | path join "Resources" "*")) {
             cp $resource ($contents | path join "Resources")
         }
-        bundle-eukhe (eukhe binary $repo ((target-root $repo) | path join "eukhe")) $contents
+        bundle-eukhe (eukhe binary $repo ((target-root $repo) | path join "eukhe") --release=($profile == "release")) $contents
         ^/usr/bin/codesign --force --sign - --timestamp=none $app
         match $action {
             "build" => { print $app }

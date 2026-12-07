@@ -10,7 +10,7 @@ def main [--profile (-p): string = "debug"] {
     if not ($app | path exists) {
         error make { msg: $"($app) is missing: run `cargo build` first" }
     }
-    let cli = (eukhe binary $repo ($target_root | path join "eukhe"))
+    let cli = (eukhe binary $repo ($target_root | path join "eukhe") --release=($profile == "release"))
     let sidecars = (eukhe sidecars $cli)
     if ($sidecars | is-empty) {
         error make { msg: $"no rlm runtime found beside or above ($cli)" }

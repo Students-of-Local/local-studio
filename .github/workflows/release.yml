@@ -20,17 +20,21 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
     outputs:
       version: ${{ steps.admit.outputs.version }}
       commit: ${{ steps.admit.outputs.commit }}
+      platforms: ${{ steps.admit.outputs.platforms }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Refuse a tag that is not v<version> on a commit of main
+      - name: Refuse a tag that is not v<version> on a commit of main the gate passed on every platform
         id: admit
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -44,8 +48,26 @@ jobs:
             echo "::error::${commit} is not a commit of main"
             exit 1
           fi
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+          if ! runs="$(gh api "repos/${GH_REPO}/actions/workflows/gate.yml/runs?head_sha=${commit}&per_page=100" \
+            --jq ".workflow_runs[] | select(.head_sha == \"${commit}\" and .event == \"push\" and .conclusion == \"success\") | .id")"; then
+            echo "::error::no gate result can be read for ${commit}: .github/workflows/gate.yml has no runs to list"
+            exit 1
+          fi
+          passed=""
+          for run in ${runs}; do
+            passed+="$(gh api "repos/${GH_REPO}/actions/runs/${run}/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name')"$'\n'
+          done
+          for system in $(jq -r 'keys[]' assets.json); do
+            if ! grep -qxF "${system}" <<< "${passed}"; then
+              echo "::error::the gate has no passing ${system} job on a push of ${commit}: a release is cut only from a commit gate.yml passed on every platform of assets.json"
+              exit 1
+            fi
+          done
+          {
+            echo "version=${version}"
+            echo "commit=${commit}"
+            echo "platforms=$(jq -c . assets.json)"
+          } >> "${GITHUB_OUTPUT}"
 
   linux-x64:
     needs: admit
@@ -53,22 +75,18 @@ jobs:
     environment: release
     permissions:
       contents: read
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Gate the tagged commit (formatting, types and lints)
+      - name: Build, bundle and hash
+        id: build
         run: |
           set -euo pipefail
-          nix develop ./linux --command cargo fmt --all --check
-          nix develop ./linux --command cargo clippy --workspace --all-targets --locked -- -D warnings
-          nix develop ./linux --command cargo fmt --check --manifest-path linux/Cargo.toml
-          nix develop ./linux --command cargo clippy --manifest-path linux/Cargo.toml --all-targets --locked -- -D warnings
-          cd controller
-          bun install --frozen-lockfile
-          bun run typecheck
-      - name: Build, bundle and hash
-        run: nix develop ./linux --command nu release.nu
+          nix develop ./linux --command nu release.nu
+          echo "sha256=$(cut -d' ' -f1 dist/SHA256SUMS)" >> "${GITHUB_OUTPUT}"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: dist-linux-x64
@@ -82,6 +100,8 @@ jobs:
     environment: release
     permissions:
       contents: read
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
     env:
       LOCAL_STUDIO_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
       LOCAL_STUDIO_NOTARY_PROFILE: ${{ secrets.MACOS_NOTARY_PROFILE }}
@@ -89,14 +109,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Gate the tagged commit (formatting, types and lints)
+      - name: Build, sign, notarize and hash
+        id: build
         run: |
           set -euo pipefail
-          PATH="$(nu macos/zig.nu):${PATH}"
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Build, sign, notarize and hash
-        run: env -u DEVELOPER_DIR nu release.nu
+          env -u DEVELOPER_DIR nu release.nu
+          echo "sha256=$(cut -d' ' -f1 dist/SHA256SUMS)" >> "${GITHUB_OUTPUT}"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: dist-macos-arm64
@@ -122,34 +140,42 @@ jobs:
         with:
           path: incoming
           pattern: dist-*
-      - name: Re-hash every asset against its build job's sums, merge SHA256SUMS, write release.json
+      - name: Re-hash every asset against the sha256 its build job reported, merge SHA256SUMS, write release.json
+        env:
+          PLATFORMS: ${{ needs.admit.outputs.platforms }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
           export LC_ALL=C
-          declare -A names=(
-            [linux-x64]=local-studio-linux-x64.tar.gz
-            [macos-arm64]=LocalStudio-macos-arm64.zip
-          )
           held() {
             find "$1" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort
           }
-          mapfile -t systems < <(printf '%s\n' "${!names[@]}" | sort)
+          mapfile -t systems < <(jq -r 'keys[]' <<< "${PLATFORMS}" | sort)
           if [[ "$(held incoming)" != "$(printf 'dist-%s\n' "${systems[@]}")" ]]; then
-            echo "::error::the build jobs uploaded $(held incoming | tr '\n' ' '), not exactly one dist per platform"
+            echo "::error::the build jobs uploaded $(held incoming | tr '\n' ' '), not exactly one dist per platform of assets.json (${systems[*]})"
             exit 1
           fi
           mkdir out
           assets='{}'
           for system in "${systems[@]}"; do
-            name="${names[${system}]}"
+            name="$(jq -r --arg system "${system}" '.[$system]' <<< "${PLATFORMS}")"
+            built="$(jq -r --arg system "${system}" '.[$system].outputs.sha256 // ""' <<< "${NEEDS}")"
             dir="incoming/dist-${system}"
+            if [[ "${name}" == *"${VERSION}"* ]]; then
+              echo "::error::${name} carries the version ${VERSION}: an asset name never changes between releases"
+              exit 1
+            fi
+            if [[ ! "${built}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::no build job named ${system} reported a sha256 for ${name}"
+              exit 1
+            fi
             if [[ "$(held "${dir}")" != "$(printf '%s\n' "${name}" SHA256SUMS | sort)" ]]; then
               echo "::error::${dir} holds $(held "${dir}" | tr '\n' ' '), not exactly ${name} and SHA256SUMS"
               exit 1
             fi
             hash="$(sha256sum "${dir}/${name}" | cut -d' ' -f1)"
-            if [[ "$(cat "${dir}/SHA256SUMS")" != "${hash}  ${name}" ]]; then
-              echo "::error::${name} has sha256 ${hash}, which is not what its build job wrote in SHA256SUMS"
+            if [[ "${hash}" != "${built}" || "$(cat "${dir}/SHA256SUMS")" != "${built}  ${name}" ]]; then
+              echo "::error::${name} arrived with sha256 ${hash} and SHA256SUMS '$(cat "${dir}/SHA256SUMS")', not the ${built} its build job reported"
               exit 1
             fi
             cp "${dir}/${name}" out/

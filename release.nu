@@ -1,21 +1,13 @@
 #!/usr/bin/env nu
 
-const assets = {
-    macos-arm64: "LocalStudio-macos-arm64.zip"
-    linux-x64: "local-studio-linux-x64.tar.gz"
-    linux-arm64: "local-studio-linux-arm64.tar.gz"
-}
-
 const loaders = {
     linux-x64: "/lib64/ld-linux-x86-64.so.2"
-    linux-arm64: "/lib/ld-linux-aarch64.so.1"
 }
 
 def platform []: nothing -> string {
     match [$nu.os-info.name $nu.os-info.arch] {
         ["macos" "aarch64"] => "macos-arm64"
         ["linux" "x86_64"] => "linux-x64"
-        ["linux" "aarch64"] => "linux-arm64"
         [$os $arch] => { error make { msg: $"no release is built for ($os) ($arch)" } }
     }
 }
@@ -85,7 +77,7 @@ def main [--untagged] {
         error make { msg: $"HEAD is not tagged v($version), the version in Cargo.toml \(tags here: ($tags | str join ' ')\): a release is cut from that tag; --untagged builds the same assets for a local look" }
     }
     let system = (platform)
-    let name = ($assets | get $system)
+    let name = (open ($repo | path join "assets.json") | get $system)
     let dist = ($repo | path join "dist")
     rm -r -f $dist
     mkdir $dist

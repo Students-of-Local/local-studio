@@ -1,0 +1,2 @@
+#!/bin/sh
+exec nu "$(git rev-parse --show-toplevel)/gate.nu" fast

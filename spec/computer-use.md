@@ -32,12 +32,12 @@ Not verified: whether a write to the global `settings.json` reaches a session wo
 
 Local Studio pins two Eukhe crates, `eukhe-client` and `eukhe-types` (root `Cargo.toml`). At `eukhe-v0.10.88` neither says anything about computer use: `Permission`, `Effect`, `Feature` and `escape_stop` exist only in `eukhe-desktop` (`error.rs:314`, `error.rs:37`, `error.rs:333`, `types.rs:211`), which only `eukhe-core` depends on, and the daemon protocol reports no desktop state. A permission belongs to "the app that runs eukhe" (`error.rs:73`), which is the daemon, so a probe from the GUI process would be a reimplementation in the wrong process. Local Studio therefore cannot name these types, and Settings cannot learn a permission, the Escape stop or a Wayland-only desktop before a tool call runs.
 
-Three Eukhe changes come first. Each lands in the eukhe repo and reaches here through a pin bump; no row below may be coded around a missing one. The first build of CU2 did code around change B, by reading the `details` JSON by string key; that was taken out again, and what is left on `cu-transcript` reads only what `eukhe-types` exports (image blocks, the tool name and its arguments).
+Three Eukhe changes come first. Each lands in the eukhe repo and reaches here through a pin bump; no row below may be coded around a missing one. The first build of CU2 did code around change B, by reading the `details` JSON by string key; that typed-`details` parsing was taken out again. What is left on `cu-transcript` is not free of the same kind of coupling: `core/src/computer.rs` matches Eukhe's three tool names as string constants (`computer_windows`, `computer_observe`, `computer_act`) and reads the arguments out of a `serde_json::Value` by string key (`window`, then `app`, `title`, `id`), ending in `None` for anything else. `eukhe-types` exports the image blocks, and a tool's name and arguments only as a string and untyped JSON, so an Eukhe that renames a tool or an argument is not a compile error here (Unchecked, and change B).
 
 | Eukhe change | Rows that wait for it |
 | --- | --- |
 | A. The daemon protocol reports the desktop's support: each permission as granted or missing, whether the Escape stop is available, and an unsupported desktop with its `Feature`. | CU1, CU5 (the Esc hint only), CU6 |
-| B. The computer result types (`Effect`, `Permission`, `Feature` and the shape of `details`) are exported through `eukhe-types`. | CU1, CU6, CU9 |
+| B. The computer result types (`Effect`, `Permission`, `Feature` and the shape of `details`) are exported through `eukhe-types`, and with them the three tool names and the argument type that names a window, so `core/src/computer.rs` stops matching them as strings. | CU1, CU6, CU9, and the string matching CU2 is built on |
 | C. A settings refusal is typed in `details` (today `null`), and the never-allowed apps are in Eukhe's policy. | CU3 |
 
 Not proposed: pinning `eukhe-desktop` as a third crate. It would link the desktop drivers into both GUIs and still not tell the GUI what the daemon was granted. If the owner prefers it for change B, the pin rule in `AGENTS.md` changes in the same PR.
@@ -71,6 +71,7 @@ What CU2 does not cover, each under Unchecked: a screenshot staying on screen wh
 ## Unchecked
 
 - CU2: a screenshot already on screen staying there when the core re-attaches the open thread. Eukhe blanks image payloads on every attach, and `core/src/transcript.rs:keep_images` carries shown thumbnails over. The smoke waits 4 s after the turn and requires the thumbnails, but nothing in the `Studio` API forces a re-attach, so a build without the carry-over fails only on the runs where one happens: the builder saw it pass 4 of 4 with the carry-over removed. A deterministic check needs a way to force a re-attach, which Eukhe would have to give.
+- CU2: the tool names and argument keys `core/src/computer.rs` matches as strings. `computer_smoke` requires `ToolKind::Computer` and finds each row by its summary `gtk4-demo: <window title>` (`computer_smoke.rs:observed`), so a renamed `computer_observe`, `window`, `app` or `title` fails the smoke, at run time and only when someone runs it (the gate does not). Nothing exercises `computer_windows`, `computer_act` or the `id` fallback: a rename there shows a computer call as an ordinary tool card with no target, and no check fails.
 - CU2: `ToolImage::Unreadable` (an image present but not decodable). No real tool produced one; it has been seen only in a GTK fixture snapshot.
 - CU2: the click that opens a screenshot in the real window. The smoke calls `load_tool_image` on the core; no GUI smoke clicks a thumbnail or the "Image not loaded · Load" button.
 - CU2: the transcript shows a 512-pixel thumbnail and fetches the full PNG on request. That the thumbnail is small enough to scroll and the full image arrives fast enough to use is not measured.
@@ -88,6 +89,7 @@ What CU2 does not cover, each under Unchecked: a screenshot staying on screen wh
 Listed, not decided.
 
 - CU9: land Eukhe change B first, or amend the row to allow reading Eukhe's `details` JSON by string key at this pin. The builder did the second, then removed it, because a new Eukhe effect or refusal would then not be a compile error.
+- CU2 and change B: the same argument applies to what was kept. `core/src/computer.rs` still names Eukhe's three tools and four argument keys as strings. Either change B grows to export them, or the owner accepts that coupling for CU2 at this pin, as every other tool card's name already is.
 - Change B by another route: pinning `eukhe-desktop` as a third crate (see Not proposed, above).
 - CU2: whether to ask Eukhe for a way to force a re-attach, so the carry-over of shown screenshots can be checked on every run.
 - CU4, CU8 and the Stop half of CU5 wait for nothing: whether to build them now, before the rows that need Eukhe changes A, B and C.

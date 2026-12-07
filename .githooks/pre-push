@@ -1,2 +1,2 @@
 #!/bin/sh
-exec nu --stdin "$(git rev-parse --show-toplevel)/gate.nu" push "$1" "$2" --accept-skip "${LOCAL_STUDIO_GATE_ACCEPT_SKIP:-}"
+exec nu --stdin "$(dirname "$0")/../gate.nu" push "$1" "$2" --accept-skip "${LOCAL_STUDIO_GATE_ACCEPT_SKIP:-}"

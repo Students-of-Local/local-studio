@@ -1,2 +1,2 @@
 #!/bin/sh
-exec nu "$(git rev-parse --show-toplevel)/gate.nu" fast
+exec nu "$(dirname "$0")/../gate.nu" fast

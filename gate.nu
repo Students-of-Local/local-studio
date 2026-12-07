@@ -481,7 +481,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string]: noth
         { name: pin-one-lock-other-commit, mode: fast, expect: [pin], plant: [(edit "linux/Cargo.lock" $"#($revision)" $"#($revision | str reverse)")] }
         { name: hashes-garbled, mode: fast, expect: [pin], plant: [(edit "eukhe.sha256" "" "planted\n")] }
         { name: hashes-left-at-old-tag, mode: fast, expect: [pin], needs: [hashes], plant: $bumped }
-        { name: hash-digit-flipped, mode: push, expect: $readers, needs: [hashes login], plant: $flipped }
+        { name: hash-digit-flipped, mode: push, expect: $readers, says: 'not the one committed in eukhe\.sha256', needs: [hashes login], plant: $flipped }
         { name: workflow-runs-fork-code, mode: fast, expect: [workflows], plant: [(edit $flow "on:\n  push:\n" "on:\n  pull_request_target:\n  push:\n")] }
         { name: workflow-default-token, mode: fast, expect: [workflows], plant: [(edit $flow "\npermissions: {}\n" "\n")] }
         { name: workflow-action-by-tag, mode: fast, expect: [workflows], plant: [(edit $flow "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683" "actions/checkout@v4")] }
@@ -495,7 +495,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string]: noth
         { name: gtk-missing-method, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit $rust "" "\npub fn gate_plant(window: &gtk::Window) {\n    window.gate_plant_missing();\n}\n")] }
         { name: linux-fails-only-when-built, mode: push, expect: [linux-build], needs: [linux], plant: [(edit $rust $entry $"($entry)    gate_plant::<u8>\(\);\n") (edit $rust "" "\nfn gate_plant<T>() {\n    const { assert!(std::mem::size_of::<T>() == 0) }\n}\n")] }
         { name: core-breaks-gtk, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit "core/src/workspace/api.rs" $preview "data: &[u8]) -> Option<TerminalFrame> {\n    terminal::preview(cols, rows, data)")] }
-        { name: sidebar-order-flipped, mode: push, expect: [smokes], needs: [login], plant: [(edit "core/src/threads.rs" ".then_with(|| right_key.cmp(left_key))" ".then_with(|| left_key.cmp(right_key))")] }
+        { name: sidebar-order-flipped, mode: push, expect: [smokes], says: 'timed out waiting for: pinned reordered|\norder_smoke\n', needs: [login], plant: [(edit "core/src/threads.rs" ".then_with(|| right_key.cmp(left_key))" ".then_with(|| left_key.cmp(right_key))")] }
         { name: type-error-swift, mode: push, expect: [macos], needs: [macos], plant: [(edit "macos/Sources/Design/Clock.swift" "" "let gatePlant: Int = \"planted\"\n")] }
         { name: unpinned-eukhe-bin, mode: push, expect: [smokes], env: { EUKHE_BIN: $unpinned }, plant: [(edit $ts "" $right_type)] }
         { name: weakened-check, law: ran, mode: push, expect: [selftest], plant: [(edit "gate.nu" "def check-fmt [ctx: record]: nothing -> record {\n" "def check-fmt [ctx: record]: nothing -> record {\n    return { status: pass, note: \"\" }\n")] }
@@ -602,7 +602,7 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
         let verdict = if ($plant.expect | is-empty) {
             if $sound { "accepted" } else { "BLOCKED" }
         } else if $ran.exit_code != 0 and ($rejectors | sort) == ($plant.expect | sort) {
-            "rejected"
+            if $ran.stdout =~ ($plant.says? | default "") { "rejected" } else { "MISJUDGED" }
         } else {
             "SURVIVED"
         }
@@ -610,16 +610,17 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
             "accepted" => { print $"ACCEPTED ($plant.name) \(($law), ($plant.mode), ($took) s)" }
             "rejected" => { print $"REJECTED ($plant.name) by ($wanted) \(($law), ($plant.mode), ($took) s)" }
             "BLOCKED" => { print $"BLOCKED ($plant.name): a sound change was rejected \(($law), ($plant.mode), ($took) s)\n($ran.stdout)($ran.stderr)" }
+            "MISJUDGED" => { print $"MISJUDGED ($plant.name): ($wanted) rejected it, but not for the planted break: the output never says ($plant.says) \(($law), ($plant.mode), ($took) s)\n($ran.stdout)($ran.stderr)" }
             _ => { print $"SURVIVED ($plant.name): must be rejected by exactly: ($wanted); was rejected by: ($rejectors | append (if ($rejectors | is-empty) { 'nothing' }) | str join ' ') \(($law), ($plant.mode), ($took) s)\n($ran.stdout)($ran.stderr)" }
         }
         $results = ($results | append { law: $law, verdict: $verdict, expect: $plant.expect })
-        if $verdict in ["SURVIVED" "BLOCKED"] {
+        if $verdict in ["SURVIVED" "BLOCKED" "MISJUDGED"] {
             break
         }
     }
     rm -r -f $clone
     let results = $results
-    if ($results | any { |row| $row.verdict in ["SURVIVED" "BLOCKED"] }) {
+    if ($results | any { |row| $row.verdict in ["SURVIVED" "BLOCKED" "MISJUDGED"] }) {
         print $"SELFTEST: stopped at the first plant the gate got wrong, after (($results | length) - 1) it got right"
         exit 1
     }

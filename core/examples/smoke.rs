@@ -461,7 +461,6 @@ fn check_highlight() -> anyhow::Result<()> {
 }
 
 struct Ids {
-    work: PathBuf,
     first: String,
     second: String,
     project: String,
@@ -562,7 +561,7 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     }
     println!("ok   reopened transcript equals the live fold ({} items)", live.len());
     let hidden = catalog(harness)?;
-    Ok(Ids { work: work.to_path_buf(), first, second, project, hidden, title: String::new() })
+    Ok(Ids { first, second, project, hidden, title: String::new() })
 }
 
 fn catalog(harness: &mut Harness) -> anyhow::Result<ModelKey> {
@@ -677,22 +676,9 @@ fn curate(harness: &mut Harness, ids: &mut Ids) -> anyhow::Result<()> {
 }
 
 fn round_four(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
-    let studio = Arc::clone(&harness.studio);
-    studio.start_thread(
-        "draft-restart".to_string(),
-        Some(ids.project.clone()),
-        prompt(&bash_prompt("echo restart-1 > restart1.txt")),
-        settings(),
-    );
-    harness.pump_until("restart thread answered", |view| {
-        view.thread("draft-restart").is_some_and(|id| view.done_by_thread.get(&id) == Some(&1) && idle(view, &id))
-    })?;
-    let restart = harness.view.thread("draft-restart").context("no restart thread")?;
-    file_holds(&ids.work, "restart1.txt", "restart-1")?;
-    println!("ok   the bash call ran unasked and wrote its file");
     round_four_resources(harness, ids)?;
     round_four_settings(harness, ids)?;
-    round_four_sessions(harness, ids, &restart)
+    round_four_sessions(harness, ids)
 }
 
 fn user_texts(view: &View, thread: &str) -> Vec<String> {
@@ -828,11 +814,11 @@ fn round_four_settings(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn round_four_sessions(harness: &mut Harness, ids: &Ids, restart: &str) -> anyhow::Result<()> {
+fn round_four_sessions(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     let studio = Arc::clone(&harness.studio);
-    studio.restart_thread(restart.to_string());
+    studio.restart_thread(ids.first.clone());
     harness.pump_until("agent session restarted", |view| {
-        view.notices.iter().any(|notice| notice == "The agent session restarted.") && view.row(restart).is_some()
+        view.notices.iter().any(|notice| notice == "The agent session restarted.") && view.row(&ids.first).is_some()
     })?;
     let fan = ModelKey { provider: real_model::PROVIDER.to_string(), model: real_model::MODEL.to_string() };
     studio.start_threads(

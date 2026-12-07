@@ -97,7 +97,7 @@ final class ConversationSmoke {
             conversation.composer(project: nil).text = ""
             move(to: .steering, "cancelled message returned to the composer; thread.steerQueuedMessage (\(binding)) steered the other")
         case .steering:
-            guard conversation.queued.allSatisfy({ $0.steering || $0.sending }) else { return }
+            guard conversation.queued.first(where: { $0.text == Self.followUp })?.steering == true else { return }
             move(to: .settled, "queued message moved to steering")
         case .settled:
             let items = conversation.items

@@ -287,7 +287,7 @@ def materialize [repo: path, slot: path, tree: string]: nothing -> path {
 }
 
 def judge [mode: string, label: string, repo: path, rev: string, base: string, scoped: bool, accept: list<string>]: nothing -> bool {
-    let slot = (home | path join $"(if $mode == 'fast' { 'fast' } else { 'push' })-($repo | hash md5 | str substring 0..<8)")
+    let slot = (home | path join (if $mode == "fast" { $"fast-($repo | hash md5 | str substring 0..<8)" } else { "push" }))
     mkdir $slot
     lock $slot
     let tree = (git $repo ["rev-parse" $"($rev)^{tree}"])

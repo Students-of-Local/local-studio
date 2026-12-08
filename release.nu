@@ -22,7 +22,13 @@ def linux [repo: path, version: string, asset: path, epoch: string] {
     let release = ($target | path join "release")
     let app = ($release | path join "bundle" "local-studio")
     let launcher = (^nix build $"($package)#launcher" --no-link --print-out-paths | str trim)
-    let linked = (^patchelf --print-rpath $app | str trim | split row ":" | where { |path| $path starts-with "/nix/store/" })
+    let built = (^patchelf --print-rpath $app | str trim | split row ":" | where { |path| $path starts-with "/nix/store/" })
+    ^patchelf --set-rpath ($built | str join ":") $app
+    let linked = (^patchelf --print-rpath $app | str trim | split row ":")
+    let foreign = ($linked | where { |path| not ($path starts-with "/nix/store/") })
+    if ($foreign | is-not-empty) {
+        error make { msg: $"($app) would ship with runpath entries outside the bundled store, which the loader tries first on a user's machine: ($foreign | str join ' ')" }
+    }
     let requisites = (^nix-store --query --requisites ...$linked (^patchelf --print-interpreter $app | str trim) $launcher)
     let closure = ($requisites | lines | sort | each { |path| $path | str substring 1.. })
     let stage = ($release | path join "stage")

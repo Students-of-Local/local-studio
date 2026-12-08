@@ -191,6 +191,8 @@ impl Harness {
             }
             Update::Thread { .. }
             | Update::ComputerUse { .. }
+            | Update::ComputerBar { .. }
+            | Update::ComputerSwitch { .. }
             | Update::Subagents { .. }
             | Update::GitStatus { .. }
             | Update::Branches { .. }

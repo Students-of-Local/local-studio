@@ -143,6 +143,8 @@ final class InboxStore {
     private(set) var projectSettings: [String: (settings: ProjectSettings, effective: Settings)] = [:]
     private(set) var fanOut: [String: FanOutPosition] = [:]
     private(set) var computer: [String: ComputerUse] = [:]
+    private(set) var computerBar: String?
+    private(set) var computerSwitch: Bool?
 
     func setProjectScripts(project: String, scripts: [ProjectScript]) {
         projectScripts[project] = scripts
@@ -269,17 +271,22 @@ final class InboxStore {
         }
     }
 
-    func driving(preferring selected: String?) -> (thread: String, state: ComputerUse)? {
-        if let selected, let state = computer[selected] {
-            return (selected, state)
-        }
-        guard let thread = computer.keys.min() else { return nil }
-        return computer[thread].map { (thread, $0) }
+    var driving: (thread: String, state: ComputerUse)? {
+        guard let thread = computerBar, let state = computer[thread] else { return nil }
+        return (thread, state)
     }
 
-    func computerTarget(_ thread: String) -> String? {
-        guard case .driving(_, let target, _, _) = computer[thread] else { return nil }
-        return "Using \(target ?? "your computer")"
+    func setComputerBar(_ thread: String?) {
+        computerBar = thread
+    }
+
+    func setComputerSwitch(_ on: Bool) {
+        computerSwitch = on
+    }
+
+    func computerLabel(_ thread: String) -> String? {
+        guard case .driving(_, let label, _, _) = computer[thread] else { return nil }
+        return label
     }
 
     func thread(_ id: String?) -> ThreadRow? {

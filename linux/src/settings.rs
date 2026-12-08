@@ -32,6 +32,7 @@ struct Inner {
     fleet: crate::fleet::Fleet,
     kernel: adw::ActionRow,
     kernel_button: gtk::Button,
+    computer: adw::SwitchRow,
 }
 
 impl SettingsDialog {
@@ -40,7 +41,7 @@ impl SettingsDialog {
         dialog.set_search_enabled(true);
         let weak = Rc::downgrade(app);
         let state = app.state.borrow();
-        let general = general_page(&weak, &state);
+        let (general, computer) = general_page(&weak, &state);
         let diagnostics = group(&general, "Diagnostics");
         let kernel_button =
             gtk::Button::builder().action_name("win.install-kernel").valign(gtk::Align::Center).visible(false).build();
@@ -74,6 +75,7 @@ impl SettingsDialog {
                 fleet,
                 kernel,
                 kernel_button,
+                computer,
             }),
         };
         settings.refresh(app);
@@ -109,6 +111,12 @@ impl SettingsDialog {
         self.refresh_keys(&weak, &state);
         self.refresh_archive(&state);
         self.refresh_kernel(&state);
+        self.refresh_computer(&state);
+    }
+
+    fn refresh_computer(&self, state: &State) {
+        self.inner.computer.set_sensitive(state.computer_switch.is_some());
+        self.inner.computer.set_active(state.computer_switch == Some(true));
     }
 
     fn refresh_kernel(&self, state: &State) {
@@ -500,7 +508,7 @@ fn model_combo(
 }
 
 #[allow(clippy::too_many_lines)]
-fn general_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
+fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::SwitchRow) {
     let page = page("general", "General", icons::SETTINGS);
     let defaults = group(&page, "Project defaults");
     model_combo(
@@ -539,22 +547,22 @@ fn general_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
     );
 
     let computer = group(&page, "Computer use");
-    let row = adw::ActionRow::builder()
-        .title("Computer use")
-        .subtitle("Lets agents see and act in the apps listed in computer.apps of the global settings.json. A thread opened before the change keeps the tools it opened with; a thread that has them still checks the setting at each step.")
+    let computer_row = adw::SwitchRow::builder()
+        .title("Computer use for new threads")
+        .subtitle("Lets agents see and act in the apps listed in computer.apps of the global settings.json. A thread gets the tools when it opens with this on; turning it off stops every thread from using them.")
+        .sensitive(false)
         .build();
-    for (label, enabled) in [("Turn On for New Threads", true), ("Turn Off", false)] {
-        let button = gtk::Button::builder().label(label).valign(gtk::Align::Center).build();
-        let app = app.clone();
-        button.connect_clicked(move |_| {
-            if let Some(app) = app.upgrade() {
-                let request = app.core.request();
-                app.core.run(|studio| studio.set_computer_use(request, enabled));
-            }
-        });
-        row.add_suffix(&button);
-    }
-    computer.add(&row);
+    let weak = app.clone();
+    computer_row.connect_active_notify(move |row| {
+        let Some(app) = weak.upgrade() else { return };
+        let on = row.is_active();
+        if app.state.borrow().computer_switch == Some(on) {
+            return;
+        }
+        let request = app.core.request();
+        app.core.run(|studio| studio.set_computer_use(request, on));
+    });
+    computer.add(&computer_row);
 
     let organization = group(&page, "Organization");
     switch(
@@ -881,7 +889,7 @@ fn general_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
             settings.context_window_meter = value;
         },
     );
-    page
+    (page, computer_row)
 }
 
 #[allow(clippy::too_many_lines)]

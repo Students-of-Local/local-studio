@@ -92,15 +92,14 @@ pub struct State {
     pub usage_period: Option<UsagePeriod>,
     pub pending: Vec<PendingSend>,
     pub computer: HashMap<String, ComputerUse>,
+    pub computer_bar: Option<String>,
+    pub computer_switch: Option<bool>,
 }
 
 impl State {
     pub fn driving(&self) -> Option<(&str, &ComputerUse)> {
-        self.selected
-            .as_deref()
-            .and_then(|selected| self.computer.get_key_value(selected))
-            .or_else(|| self.computer.iter().min_by_key(|(thread, _)| thread.as_str()))
-            .map(|(thread, state)| (thread.as_str(), state))
+        let thread = self.computer_bar.as_deref()?;
+        self.computer.get(thread).map(|state| (thread, state))
     }
 
     pub fn row(&self, thread: &str) -> Option<&ThreadRow> {

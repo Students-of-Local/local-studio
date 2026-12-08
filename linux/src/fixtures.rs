@@ -187,11 +187,12 @@ pub fn stage(app: &Rc<App>, scene: &str) {
                     thread: FOCUSED.to_string(),
                     state: ComputerUse::Driving {
                         call: "call-8".to_string(),
-                        target: Some("Calculator".to_string()),
+                        label: "Using Calculator".to_string(),
                         since: crate::format::now_ms() - 12_000,
                         screen: Some(thumbnail()),
                     },
                 },
+                Update::ComputerBar { thread: Some(FOCUSED.to_string()) },
             ]);
         }
         "05-working-queue" => {

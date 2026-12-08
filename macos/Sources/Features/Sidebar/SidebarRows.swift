@@ -168,7 +168,7 @@ struct InboxRowView: View, Equatable {
         pending = inbox.isPending(row.id)
         project = inbox.project(row.project)
         fanOut = inbox.fanOut[row.id]
-        computer = inbox.computerTarget(row.id)
+        computer = inbox.computerLabel(row.id)
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {

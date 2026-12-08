@@ -780,13 +780,30 @@ impl Transcript {
                 call_id,
                 name,
                 kind: ToolKind::Computer,
-                state: ToolState::Pending | ToolState::Running,
+                state: ToolState::Running,
                 arguments,
                 started_at,
                 ..
-            } => {
+            } if computer::drives(name) => {
                 let target = serde_json::from_str(arguments).ok().and_then(|args| computer::target(name, &args));
                 Some((call_id.as_str(), target, started_at.or(item.created_at)))
+            }
+            _ => None,
+        })
+    }
+
+    pub(crate) fn drove_since(&self, at: i64) -> Option<String> {
+        self.items.iter().rev().find_map(|item| match &item.kind {
+            ItemKind::Tool {
+                name,
+                kind: ToolKind::Computer,
+                state: ToolState::Succeeded,
+                arguments,
+                started_at: Some(started),
+                ..
+            } if computer::drives(name) && *started >= at => {
+                let target = serde_json::from_str(arguments).ok().and_then(|args| computer::target(name, &args));
+                Some(computer::label(target.as_deref()))
             }
             _ => None,
         })

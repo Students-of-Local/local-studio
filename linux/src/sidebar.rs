@@ -568,9 +568,7 @@ impl Sidebar {
                         .then(|| state.run_start(&row.id, row.status_since))
                         .flatten(),
                     computer: match state.computer.get(&row.id) {
-                        Some(ComputerUse::Driving { target, .. }) => {
-                            Some(format!("Using {}", target.as_deref().unwrap_or("your computer")))
-                        }
+                        Some(ComputerUse::Driving { label, .. }) => Some(label.clone()),
                         Some(ComputerUse::Idle) | None => None,
                     },
                 })));

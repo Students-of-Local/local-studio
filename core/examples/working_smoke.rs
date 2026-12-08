@@ -6,8 +6,8 @@ use anyhow::{bail, Context};
 use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent};
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    Block, Connection, DaemonLaunch, Item, ItemKind, NotificationKind, PromptDraft, Studio, StudioConfig, ThreadRow,
-    ThreadStatus, ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
+    Block, Connection, DaemonLaunch, Item, ItemKind, NotificationKind, PromptDraft, Studio, StudioConfig, ThreadInfo,
+    ThreadRow, ThreadStatus, ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -123,6 +123,30 @@ fn observe(watch: &mut Watch, item: &Item) {
     }
 }
 
+fn on_info(watch: &mut Watch, thread: &str, info: &ThreadInfo) {
+    if watch.thread.as_deref() != Some(thread) || watch.finished {
+        return;
+    }
+    if info.busy {
+        watch.busy_infos += 1;
+        if let Some(problem) = watch.pending_idle.take() {
+            watch.idle_while_working.push(problem);
+        }
+        match info.run_started_at {
+            Some(start) if watch.starts.last() != Some(&start) => watch.starts.push(start),
+            Some(_) => {}
+            None => {
+                watch.idle_while_working.push("busy without a start time: the counter would vanish".to_string());
+            }
+        }
+    } else if watch.busy_infos > 0 {
+        watch.pending_idle = Some(format!(
+            "busy=false after {} busy updates, then busy again (start {:?})",
+            watch.busy_infos, info.run_started_at
+        ));
+    }
+}
+
 fn apply(watch: &mut Watch, update: Update) {
     match update {
         Update::Transcript { thread, op } if watch.thread.as_deref() == Some(thread.as_str()) => match op {
@@ -150,31 +174,7 @@ fn apply(watch: &mut Watch, update: Update) {
             }
         }
         Update::ThreadStarted { thread, .. } => watch.thread = Some(thread),
-        Update::Thread { thread, info } => {
-            if watch.thread.as_deref() != Some(thread.as_str()) || watch.finished {
-                return;
-            }
-            if info.busy {
-                watch.busy_infos += 1;
-                if let Some(problem) = watch.pending_idle.take() {
-                    watch.idle_while_working.push(problem);
-                }
-                match info.run_started_at {
-                    Some(start) if watch.starts.last() != Some(&start) => watch.starts.push(start),
-                    Some(_) => {}
-                    None => {
-                        watch
-                            .idle_while_working
-                            .push("busy without a start time: the counter would vanish".to_string());
-                    }
-                }
-            } else if watch.busy_infos > 0 {
-                watch.pending_idle = Some(format!(
-                    "busy=false after {} busy updates, then busy again (start {:?})",
-                    watch.busy_infos, info.run_started_at
-                ));
-            }
-        }
+        Update::Thread { thread, info } => on_info(watch, &thread, &info),
         Update::Notice { level, text } => println!("     notice {level:?}: {text}"),
         Update::Notification { thread, kind, .. } if watch.thread.as_deref() == Some(thread.as_str()) => match kind {
             NotificationKind::TurnDone => watch.done_notes += 1,
@@ -194,6 +194,8 @@ fn apply(watch: &mut Watch, update: Update) {
         | Update::MessageImage { .. }
         | Update::Notification { .. }
         | Update::ComputerUse { .. }
+        | Update::ComputerBar { .. }
+        | Update::ComputerSwitch { .. }
         | Update::GitStatus { .. }
         | Update::Branches { .. }
         | Update::Diff { .. }

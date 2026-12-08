@@ -204,7 +204,7 @@ enum ShellFixtures {
             model: ModelRef(provider: "openai-codex", id: "gpt-5", name: "GPT-5", reasoning: true),
             thinkingLevel: "medium", thinkingLevels: ["low", "medium", "high"],
             busy: true, runStartedAt: ago(3), compacting: false, retryAttempt: 0, queued: 0,
-            context: nil, branch: "swift/s1", worktree: nil, serviceTier: nil, serviceTiers: []
+            context: nil, branch: "swift/s1", worktree: nil, serviceTier: nil, serviceTiers: [], computer: .unknown
         )),
         .gitStatus(project: projects[0].id, status: GitStatus(
             branch: "swift/s1", upstream: "origin/swift/s1", ahead: 2, behind: 0, dirty: true,

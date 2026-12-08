@@ -73,14 +73,14 @@ impl ComputerBar {
     }
 
     pub fn render(&self, state: &State) {
-        let Some((thread, ComputerUse::Driving { target, since, screen, .. })) = state.driving() else {
+        let Some((thread, ComputerUse::Driving { label, since, screen, .. })) = state.driving() else {
             self.since.set(None);
             self.root.set_reveal_child(false);
             return;
         };
         let here = state.selected.as_deref() == Some(thread);
         let title = state.row(thread).map(|row| row.title.clone()).filter(|title| !title.is_empty());
-        self.target.set_label(&format!("Using {}", target.as_deref().unwrap_or("your computer")));
+        self.target.set_label(label);
         self.since.set(Some((*since, here)));
         self.detail.set_label(&elapsed(*since, here));
         self.detail.set_tooltip_text(title.as_deref());

@@ -38,6 +38,7 @@ use crate::workspace::{PreparedWorktree, Workspace};
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const TIMER_PERIOD: Duration = Duration::from_secs(15);
+const NOTICE_AFTER_MS: i64 = 5000;
 const EVENT_BURST: usize = 512;
 const NEW_THREAD_TITLE: &str = "New thread";
 const BODY_LIMIT: usize = 140;
@@ -465,6 +466,9 @@ impl Studio {
             daemon: None,
             daemon_pushed: None,
             computer: HashMap::new(),
+            computer_bar: None,
+            computer_switch: None,
+            notice_due: None,
         };
         runtime.spawn(actor.run(receiver));
         Ok(Arc::new(Self { commands, mailbox, workspace, _runtime: runtime }))
@@ -774,6 +778,15 @@ struct Actor {
     daemon: Option<DaemonFacts>,
     daemon_pushed: Option<Update>,
     computer: HashMap<String, ComputerUse>,
+    computer_bar: Option<String>,
+    computer_switch: Option<bool>,
+    notice_due: Option<Instant>,
+}
+
+struct Fresh {
+    model: Option<ModelKey>,
+    thinking_level: Option<String>,
+    computer: bool,
 }
 
 struct DaemonFacts {
@@ -877,6 +890,7 @@ impl Actor {
                     retry_at = Some(Instant::now() + RECONNECT_DELAY);
                 }
                 () = wait_until(retry_at) => {}
+                () = wait_until(self.notice_due) => self.notice_due = None,
                 _ = timer.tick() => self.on_timer(),
                 changed = self.settings.changed(), if settings_open => {
                     if changed.is_err() {
@@ -927,7 +941,14 @@ impl Actor {
             }
         }
         let waiting = std::mem::take(&mut self.models_waiting);
-        if !waiting.is_empty() {
+        if waiting.is_empty() {
+            match self.fresh_session().await {
+                Ok(fresh) => self.take_switch(fresh.computer),
+                Err(error) => self
+                    .mailbox
+                    .notice(NoticeLevel::Warning, format!("Could not read whether computer use is on: {error}")),
+            }
+        } else {
             self.fetch_models().await;
             for (request, message) in waiting.into_iter().flatten() {
                 self.mailbox.push(Update::RequestDone { request, message });
@@ -1206,17 +1227,23 @@ impl Actor {
                     self.mailbox.notice(NoticeLevel::Error, error);
                 }
             }
-            Command::SetComputerUse { request, enabled } => match self.set_computer_use(enabled).await {
-                Ok(()) => self.mailbox.push(Update::RequestDone {
-                    request,
-                    message: if enabled {
-                        "Computer use is on for threads opened from now on.".to_string()
-                    } else {
-                        "Computer use is off.".to_string()
-                    },
-                }),
-                Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
-            },
+            Command::SetComputerUse { request, enabled } => {
+                let result = self.set_computer_use(enabled).await;
+                if let Some(on) = self.computer_switch {
+                    self.mailbox.push(Update::ComputerSwitch { on });
+                }
+                match result {
+                    Ok(()) => self.mailbox.push(Update::RequestDone {
+                        request,
+                        message: if enabled {
+                            "Computer use is on for threads opened from now on.".to_string()
+                        } else {
+                            "Computer use is off.".to_string()
+                        },
+                    }),
+                    Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
+                }
+            }
             Command::RestartThread { thread } => {
                 if let Err(error) = self.restart_thread(&thread).await {
                     self.mailbox.notice(NoticeLevel::Error, format!("Could not restart the thread: {error}"));
@@ -1380,6 +1407,9 @@ impl Actor {
             }
         }
         let previous = std::mem::replace(&mut self.focused, thread.clone());
+        if let Some(update) = self.computer_bar() {
+            self.mailbox.push(update);
+        }
         if let Some(previous) = previous.filter(|previous| Some(previous) != thread.as_ref()) {
             self.release(&previous).await;
         }
@@ -1417,6 +1447,34 @@ impl Actor {
     }
 
     fn computer_use(&mut self, id: &str) -> Vec<Update> {
+        let mut batch = self.computer_state(id);
+        batch.extend(self.computer_bar());
+        batch
+    }
+
+    fn computer_bar(&mut self) -> Option<Update> {
+        let shown = self
+            .focused
+            .as_ref()
+            .filter(|focused| self.computer.contains_key(*focused))
+            .or_else(|| {
+                self.computer
+                    .iter()
+                    .filter_map(|(id, state)| match state {
+                        ComputerUse::Driving { since, .. } => Some((*since, id)),
+                        ComputerUse::Idle => None,
+                    })
+                    .max()
+                    .map(|(_, id)| id)
+            })
+            .cloned();
+        (shown != self.computer_bar).then(|| {
+            self.computer_bar.clone_from(&shown);
+            Update::ComputerBar { thread: shown }
+        })
+    }
+
+    fn computer_state(&mut self, id: &str) -> Vec<Update> {
         let title = self.title(id);
         let Some(thread) = self.threads.get_mut(id) else {
             return self
@@ -1436,7 +1494,7 @@ impl Actor {
                     };
                     ComputerUse::Driving {
                         call: call.to_string(),
-                        target,
+                        label: computer::label(target.as_deref()),
                         since,
                         screen: live.transcript.latest_screen().cloned(),
                     }
@@ -1446,21 +1504,39 @@ impl Actor {
             None if thread.reopen => return Vec::new(),
             None => ComputerUse::Idle,
         };
-        if previous.unwrap_or(&ComputerUse::Idle) == &next {
-            return Vec::new();
-        }
         let mut batch = Vec::new();
-        match &next {
-            ComputerUse::Driving { target, .. } => {
-                if !std::mem::replace(&mut thread.computer_noticed, true) {
-                    let what = target.as_deref().unwrap_or("your computer");
-                    batch.push(Update::Notification {
-                        thread: id.to_string(),
-                        kind: NotificationKind::ComputerInUse,
-                        title,
-                        body: format!("Local Studio is using {what}."),
-                    });
+        if !thread.computer_noticed {
+            let used = match &next {
+                ComputerUse::Driving { label, since, .. } => {
+                    let left = since + NOTICE_AFTER_MS - now_ms();
+                    if left > 0 {
+                        let due = Instant::now() + Duration::from_millis(left.unsigned_abs());
+                        self.notice_due = Some(self.notice_due.map_or(due, |known| known.min(due)));
+                        None
+                    } else {
+                        Some(label.clone())
+                    }
                 }
+                ComputerUse::Idle => thread
+                    .run_started_at
+                    .zip(thread.live.as_ref())
+                    .and_then(|(start, live)| live.transcript.drove_since(start)),
+            };
+            if let Some(label) = used {
+                thread.computer_noticed = true;
+                batch.push(Update::Notification {
+                    thread: id.to_string(),
+                    kind: NotificationKind::ComputerInUse,
+                    title,
+                    body: label,
+                });
+            }
+        }
+        if previous.unwrap_or(&ComputerUse::Idle) == &next {
+            return batch;
+        }
+        match &next {
+            ComputerUse::Driving { .. } => {
                 self.computer.insert(id.to_string(), next.clone());
             }
             ComputerUse::Idle => {
@@ -1502,7 +1578,11 @@ impl Actor {
         let head = threads::git_head(&live.state.cwd);
         info.branch = head.branch;
         info.worktree = head.worktree;
-        info.computer = live.computer;
+        info.computer = match (live.computer, self.computer_switch) {
+            (ComputerAccess::Offered, Some(true)) | (ComputerAccess::NotOffered, _) => live.computer,
+            (ComputerAccess::Offered, Some(false)) => ComputerAccess::NotOffered,
+            (ComputerAccess::Offered, None) | (ComputerAccess::Unknown, _) => ComputerAccess::Unknown,
+        };
         Some(info)
     }
 
@@ -2338,12 +2418,24 @@ impl Actor {
             rest: Map::default(),
         })
         .await?;
-        let open: Vec<String> =
-            self.threads.iter().filter(|(_, thread)| thread.live.is_some()).map(|(id, _)| id.clone()).collect();
-        for id in open {
-            self.read_computer_access(&id).await;
+        let on = self.fresh_session().await?.computer;
+        self.take_switch(on);
+        if on == enabled {
+            Ok(())
+        } else {
+            Err(format!("Eukhe still opens new threads with computer use {}.", if on { "on" } else { "off" }))
         }
-        Ok(())
+    }
+
+    fn take_switch(&mut self, on: bool) {
+        if self.computer_switch == Some(on) {
+            return;
+        }
+        self.computer_switch = Some(on);
+        self.mailbox.push(Update::ComputerSwitch { on });
+        if let Some(id) = self.focused.clone() {
+            self.emit_info(&id);
+        }
     }
 
     async fn read_computer_access(&mut self, id: &str) {
@@ -2425,9 +2517,12 @@ impl Actor {
         };
         let catalog =
             self.call(DaemonCommand::GetModelCatalog { id: None, active_session_id: active, rest: Map::default() });
-        let (catalog, default) = tokio::join!(catalog, self.daemon_default());
-        match default {
-            Ok((model, thinking_level)) => self.mailbox.push(Update::DaemonDefault { model, thinking_level }),
+        let (catalog, fresh) = tokio::join!(catalog, self.fresh_session());
+        match fresh {
+            Ok(Fresh { model, thinking_level, computer }) => {
+                self.mailbox.push(Update::DaemonDefault { model, thinking_level });
+                self.take_switch(computer);
+            }
             Err(error) => {
                 self.mailbox.push(Update::DaemonDefault { model: None, thinking_level: None });
                 self.mailbox
@@ -2447,7 +2542,7 @@ impl Actor {
         }
     }
 
-    async fn daemon_default(&self) -> Result<(Option<ModelKey>, Option<String>), String> {
+    async fn fresh_session(&self) -> Result<Fresh, String> {
         let created = self
             .call(DaemonCommand::Create {
                 id: None,
@@ -2471,8 +2566,17 @@ impl Actor {
         let state = self
             .call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: Map::default() })
             .await;
+        let tool = self
+            .call(DaemonCommand::GetToolDefinition {
+                id: None,
+                active_session_id: active.clone(),
+                name: computer::OBSERVE.to_string(),
+                rest: Map::default(),
+            })
+            .await;
         let killed = self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: Map::default() }).await;
         let state = state?;
+        let tool = tool?;
         killed?;
         let model = state
             .get("model")
@@ -2480,7 +2584,7 @@ impl Actor {
             .filter(|model| !model.provider.is_empty())
             .map(|model| ModelKey { provider: model.provider, model: model.id });
         let thinking_level = state.get("thinkingLevel").and_then(Value::as_str).map(str::to_string);
-        Ok((model, thinking_level))
+        Ok(Fresh { model, thinking_level, computer: tool.get("toolDefinition").is_some() })
     }
 
     async fn project_resources(&mut self, project: Option<String>) -> Result<Resources, String> {

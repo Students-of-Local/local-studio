@@ -107,6 +107,8 @@ fn apply(watch: &mut Watch, update: Update) {
         | Update::MessageImage { .. }
         | Update::Notification { .. }
         | Update::ComputerUse { .. }
+        | Update::ComputerBar { .. }
+        | Update::ComputerSwitch { .. }
         | Update::GitStatus { .. }
         | Update::Branches { .. }
         | Update::Diff { .. }

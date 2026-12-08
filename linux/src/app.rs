@@ -538,6 +538,14 @@ impl App {
                 dirty.sidebar = true;
                 dirty.computer = true;
             }
+            Update::ComputerBar { thread } => {
+                self.state.borrow_mut().computer_bar = thread;
+                dirty.computer = true;
+            }
+            Update::ComputerSwitch { on } => {
+                self.state.borrow_mut().computer_switch = Some(on);
+                dirty.settings = true;
+            }
             Update::GitStatus { project, status } => {
                 self.state.borrow_mut().git.insert(project, status);
                 dirty.header = true;

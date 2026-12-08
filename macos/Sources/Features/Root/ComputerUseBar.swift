@@ -5,8 +5,8 @@ struct ComputerUseBar: View {
     let store: StudioStore
 
     var body: some View {
-        if let driving = store.inbox.driving(preferring: store.conversation.selectedID),
-           case .driving(let call, let target, let since, let screen) = driving.state {
+        if let driving = store.inbox.driving,
+           case .driving(let call, let label, let since, let screen) = driving.state {
             let thread = driving.thread
             let here = thread == store.conversation.selectedID
             HStack(spacing: 10) {
@@ -23,7 +23,7 @@ struct ComputerUseBar: View {
                         .accessibilityLabel("Latest screenshot")
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Using \(target ?? "your computer")")
+                    Text(label)
                         .font(.system(size: 13, weight: .medium))
                         .lineLimit(1)
                     TimelineView(.periodic(from: .now, by: 1)) { context in

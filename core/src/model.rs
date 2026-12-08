@@ -287,7 +287,7 @@ pub enum ToolImage {
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum ComputerUse {
     Idle,
-    Driving { call: String, target: Option<String>, since: i64, screen: Option<ImageThumbnail> },
+    Driving { call: String, label: String, since: i64, screen: Option<ImageThumbnail> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -447,6 +447,8 @@ pub enum Update {
     MessageImage { request: String, mime_type: String, data: Vec<u8> },
     Notification { thread: String, kind: NotificationKind, title: String, body: String },
     ComputerUse { thread: String, state: ComputerUse },
+    ComputerBar { thread: Option<String> },
+    ComputerSwitch { on: bool },
     GitStatus { project: String, status: GitStatus },
     Branches { request: String, branches: Vec<Branch>, total: u32 },
     Diff { request: String, files: Vec<FileDiff> },

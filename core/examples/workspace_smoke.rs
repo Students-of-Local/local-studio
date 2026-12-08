@@ -292,6 +292,8 @@ impl Harness {
             | Update::Commands { .. }
             | Update::Notification { .. }
             | Update::ComputerUse { .. }
+            | Update::ComputerBar { .. }
+            | Update::ComputerSwitch { .. }
             | Update::ArchivedThreads { .. }
             | Update::ThreadSearch { .. }
             | Update::Daemon { .. }

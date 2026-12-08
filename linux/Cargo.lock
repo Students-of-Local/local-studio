@@ -333,13 +333,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "eukhe-bend"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.88#d046e4c3cb8973d0bf632079fe1c0f3997bae9ea"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.90#574427c2326f01f9c454d8ae877efd31a56ec904"
 dependencies = [
  "cc",
  "eukhe-theme",
@@ -350,7 +350,7 @@ dependencies = [
 [[package]]
 name = "eukhe-build-info"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.88#d046e4c3cb8973d0bf632079fe1c0f3997bae9ea"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.90#574427c2326f01f9c454d8ae877efd31a56ec904"
 dependencies = [
  "eukhe-bend",
  "thiserror 2.0.21",
@@ -360,7 +360,7 @@ dependencies = [
 [[package]]
 name = "eukhe-client"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.88#d046e4c3cb8973d0bf632079fe1c0f3997bae9ea"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.90#574427c2326f01f9c454d8ae877efd31a56ec904"
 dependencies = [
  "anyhow",
  "eukhe-bend",
@@ -376,7 +376,7 @@ dependencies = [
 [[package]]
 name = "eukhe-theme"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.88#d046e4c3cb8973d0bf632079fe1c0f3997bae9ea"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.90#574427c2326f01f9c454d8ae877efd31a56ec904"
 dependencies = [
  "serde",
  "serde_json",
@@ -386,7 +386,7 @@ dependencies = [
 [[package]]
 name = "eukhe-types"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.88#d046e4c3cb8973d0bf632079fe1c0f3997bae9ea"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.90#574427c2326f01f9c454d8ae877efd31a56ec904"
 dependencies = [
  "anyhow",
  "indexmap",
@@ -684,7 +684,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 9.0.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1349,7 +1349,7 @@ dependencies = [
 
 [[package]]
 name = "local-studio-gtk"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-channel",
  "gtk4",
@@ -1773,7 +1773,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2726,7 +2726,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

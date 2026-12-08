@@ -245,8 +245,25 @@ final class ConversationStore {
         return id
     }
 
+    func loadToolImage(call: String, index: Int) -> String? {
+        guard let thread else { return nil }
+        var request = ""
+        request = requests.issue { [weak self] outcome in
+            if case .failed(let message) = outcome {
+                self?.messageImageErrors[request] = message
+            }
+        }
+        let id = request
+        core.run { $0.loadToolImage(request: id, thread: thread, call: call, index: UInt32(index)) }
+        return id
+    }
+
     func openGallery(entry: String, thumbnails: [ImageThumbnail], index: Int) {
         gallery = ImageGallery(entry: entry, thumbnails: thumbnails, index: index)
+    }
+
+    func openGallery(call: String, thumbnails: [ImageThumbnail], blocks: [Int], index: Int) {
+        gallery = ImageGallery(entry: call, thumbnails: thumbnails, index: index, blocks: blocks)
     }
 
     func serviceTiers(settings: Settings?) -> [String] {
@@ -916,7 +933,8 @@ final class ConversationStore {
             thinkingLevel: thinkingLevel(settings: settings) ?? "", thinkingLevels: thinkingLevels(settings: settings),
             busy: true, runStartedAt: Int64(Date.now.timeIntervalSince1970 * 1000),
             compacting: false, retryAttempt: 0, queued: 0, context: nil, branch: nil, worktree: nil,
-            serviceTier: serviceTier(settings: settings), serviceTiers: serviceTiers(settings: settings)
+            serviceTier: serviceTier(settings: settings), serviceTiers: serviceTiers(settings: settings),
+            computer: .unknown
         )
     }
 
@@ -1079,7 +1097,7 @@ enum TimelineLayout {
                 switch entries[cursor].item.kind {
                 case .user, .turnSummary: cursor = -1
                 case .assistant, .tool: members.append(cursor)
-                case .notice, .compaction: break
+                case .notice, .compaction, .runReport: break
                 }
                 cursor -= 1
             }
@@ -1118,7 +1136,7 @@ enum TimelineLayout {
                 continue
             case .tool:
                 group.append(entry)
-            case .user, .assistant, .notice, .compaction:
+            case .user, .assistant, .notice, .compaction, .runReport:
                 flush()
                 rows.append(.entry(entry, hidesThinking: hidesThinking.contains(index)))
             }
@@ -1139,6 +1157,7 @@ extension ItemKind {
         case .turnSummary: 3
         case .notice: 4
         case .compaction: 5
+        case .runReport: 6
         }
     }
 }
@@ -1218,6 +1237,7 @@ struct ImageGallery: Identifiable {
     let entry: String
     let thumbnails: [ImageThumbnail]
     var index: Int
+    var blocks: [Int]?
 }
 
 @MainActor

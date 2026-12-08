@@ -151,6 +151,7 @@ struct InboxRowView: View, Equatable {
     private let pending: Bool
     private let project: Project?
     private let fanOut: FanOutPosition?
+    private let computer: String?
     @State private var hovering = false
 
     init(store: StudioStore, row: ThreadRow, variant: Variant, now: Date, jump: Int?) {
@@ -167,12 +168,14 @@ struct InboxRowView: View, Equatable {
         pending = inbox.isPending(row.id)
         project = inbox.project(row.project)
         fanOut = inbox.fanOut[row.id]
+        computer = inbox.computerLabel(row.id)
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.row == rhs.row && lhs.variant == rhs.variant && lhs.now == rhs.now && lhs.jump == rhs.jump
             && lhs.highlighted == rhs.highlighted && lhs.cursor == rhs.cursor && lhs.renaming == rhs.renaming
             && lhs.pending == rhs.pending && lhs.project == rhs.project && lhs.fanOut == rhs.fanOut
+            && lhs.computer == rhs.computer
     }
 
     var body: some View {
@@ -219,6 +222,7 @@ struct InboxRowView: View, Equatable {
         if let branch = row.branch { parts.append("Branch \(branch)") }
         if let pull = row.pullRequest { parts.append("Pull request \(pull.number), \(pull.state.lowercased())") }
         if let fanOut { parts.append("\(fanOut.index) of \(fanOut.count) models") }
+        if let computer { parts.append(computer) }
         return parts.joined(separator: ", ")
     }
 
@@ -234,6 +238,13 @@ struct InboxRowView: View, Equatable {
                 if row.pinned {
                     Image(systemName: "pin.fill")
                         .icon(.inline, .secondary)
+                        .accessibilityHidden(true)
+                }
+                if let computer {
+                    Image(systemName: "desktopcomputer")
+                        .icon(.inline)
+                        .foregroundStyle(Theme.working)
+                        .help(computer)
                         .accessibilityHidden(true)
                 }
                 trailing

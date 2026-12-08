@@ -17,7 +17,7 @@ struct TimelineRowView: View, Equatable {
             case .tools(let entries):
                 ToolGroupView(entries: entries, store: store)
             case .fold(let entry, let expanded):
-                TurnFoldRow(entry: entry, expanded: expanded) {
+                TurnFoldRow(entry: entry, expanded: expanded, store: store) {
                     store.conversation.toggleFold(entry.id)
                 }
             }
@@ -87,6 +87,8 @@ private struct TimelineEntryView: View {
             NoticeRow(level: level, text: text)
         case .compaction(let summary, let tokensBefore):
             CompactionDivider(summary: summary, tokensBefore: tokensBefore)
+        case .runReport(_, _, let text):
+            RunReportRow(text: text)
         case .tool, .turnSummary:
             EmptyView()
         }
@@ -446,7 +448,7 @@ private struct ToolGroupView: View {
                 if entry.isAgentCall {
                     AgentSpawnRow(entry: entry, store: store)
                 } else {
-                    ToolRow(entry: entry)
+                    ToolRow(entry: entry, store: store)
                 }
             }
         }
@@ -455,11 +457,12 @@ private struct ToolGroupView: View {
 
 private struct ToolRow: View {
     let entry: TimelineEntry
+    let store: StudioStore
     @State private var expanded = false
     @State private var hovering = false
 
     var body: some View {
-        if case .tool(_, let name, let kind, let summary, let arguments, let state, let output, let change, _, _) = entry.item.kind {
+        if case .tool(let call, let name, let kind, let summary, let arguments, let state, let output, let images, let change, _, _) = entry.item.kind {
             VStack(alignment: .leading, spacing: 4) {
                 Button {
                     expanded.toggle()
@@ -494,6 +497,18 @@ private struct ToolRow: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering = $0 }
+                if let note = note(kind: kind, state: state, output: output) {
+                    Text(note)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.secondaryText)
+                        .selectableText()
+                        .padding(.leading, 28)
+                }
+                if !images.isEmpty {
+                    ToolImages(id: entry.item.id, call: call, images: images, store: store)
+                        .padding(.leading, 28)
+                        .padding(.bottom, 4)
+                }
                 if expanded {
                     ToolOutput(text: detail(arguments: arguments, output: output, change: change), diff: change != nil && output.isEmpty, path: change?.path)
                         .padding(.leading, 24)
@@ -501,6 +516,12 @@ private struct ToolRow: View {
                 }
             }
         }
+    }
+
+    private func note(kind: ToolKind, state: ToolState, output: String) -> String? {
+        let refusal = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard kind == .computer, state == .failed, !refusal.isEmpty else { return nil }
+        return refusal
     }
 
     private func detail(arguments: String, output: String, change: FileChange?) -> String {
@@ -511,6 +532,43 @@ private struct ToolRow: View {
             return change.diff
         }
         return arguments
+    }
+}
+
+private struct ToolImages: View {
+    let id: UInt64
+    let call: String
+    let images: [ToolImage]
+    let store: StudioStore
+
+    var body: some View {
+        let shown = images.enumerated().compactMap { index, image -> (block: Int, thumbnail: ImageThumbnail)? in
+            if case .shown(let thumbnail) = image { (block: index, thumbnail: thumbnail) } else { nil }
+        }
+        let thumbnails = shown.map(\.thumbnail)
+        let blocks = shown.map(\.block)
+        VStack(alignment: .leading, spacing: 6) {
+            if !thumbnails.isEmpty {
+                ThumbnailGrid(id: id, thumbnails: thumbnails, blocks: blocks) { index in
+                    store.conversation.openGallery(call: call, thumbnails: thumbnails, blocks: blocks, index: index)
+                }
+            }
+            ForEach(images.indices, id: \.self) { index in
+                switch images[index] {
+                case .shown:
+                    EmptyView()
+                case .notLoaded:
+                    Button("Image not loaded · Load") {
+                        _ = store.conversation.loadToolImage(call: call, index: index)
+                    }
+                    .help("Load this image from the session")
+                case .unreadable:
+                    Text("Image could not be shown")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.secondaryText)
+                }
+            }
+        }
     }
 }
 
@@ -664,31 +722,46 @@ private struct ToolOutput: View {
 private struct TurnFoldRow: View {
     let entry: TimelineEntry
     let expanded: Bool
+    let store: StudioStore
     let toggle: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        if case .turnSummary(_, let duration, let tools) = entry.item.kind {
-            Button(action: toggle) {
-                HStack(spacing: 6) {
-                    Text("Worked for \(WorkDuration(milliseconds: duration).text)")
-                        .foregroundStyle(hovering ? Color.primary : Theme.secondaryText)
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .icon(.inline, .secondary)
-                        .accessibilityHidden(true)
-                    Rectangle()
-                        .fill(Theme.hairline)
-                        .frame(height: 1)
-                        .padding(.leading, 6)
+        if case .turnSummary(_, let duration, let tools, let newest) = entry.item.kind {
+            HStack(spacing: 8) {
+                fold(duration: duration, tools: tools)
+                if newest {
+                    Button("Diff") { store.panels.openTurnDiff() }
+                        .controlSize(.small)
+                        .help("Show what changed in the project since the last prompt started")
+                    Button("Undo") { store.confirmUndoTurn() }
+                        .controlSize(.small)
+                        .help("Put the whole project back to how it was when the last prompt started")
                 }
-                .font(.system(size: 12.5))
-                .frame(height: 22)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help(tools == 1 ? "1 tool call" : "\(tools) tool calls")
-            .onHover { hovering = $0 }
         }
+    }
+
+    private func fold(duration: UInt64, tools: UInt32) -> some View {
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                Text("Worked for \(WorkDuration(milliseconds: duration).text)")
+                    .foregroundStyle(hovering ? Color.primary : Theme.secondaryText)
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .icon(.inline, .secondary)
+                    .accessibilityHidden(true)
+                Rectangle()
+                    .fill(Theme.hairline)
+                    .frame(height: 1)
+                    .padding(.leading, 6)
+            }
+            .font(.system(size: 12.5))
+            .frame(height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(tools == 1 ? "1 tool call" : "\(tools) tool calls")
+        .onHover { hovering = $0 }
     }
 }
 
@@ -806,6 +879,27 @@ private struct NoticeRow: View {
         .font(.system(size: 12.5))
         .foregroundStyle(level.tint)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct RunReportRow: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: NoticeLevel.warning.symbol)
+                .icon(.inline)
+                .foregroundStyle(NoticeLevel.warning.tint)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.system(size: 12, design: .monospaced))
+                .selectableText()
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
     }
 }
 
@@ -948,6 +1042,7 @@ extension ToolKind {
         case .search: "magnifyingglass"
         case .web: "globe"
         case .agent: "person"
+        case .computer: "desktopcomputer"
         case .other: "wrench"
         }
     }

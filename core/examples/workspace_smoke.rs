@@ -291,6 +291,9 @@ impl Harness {
             | Update::DaemonDefault { .. }
             | Update::Commands { .. }
             | Update::Notification { .. }
+            | Update::ComputerUse { .. }
+            | Update::ComputerBar { .. }
+            | Update::ComputerSwitch { .. }
             | Update::ArchivedThreads { .. }
             | Update::ThreadSearch { .. }
             | Update::Daemon { .. }
@@ -298,7 +301,9 @@ impl Harness {
             | Update::Skills { .. }
             | Update::Subagents { .. }
             | Update::MessageImage { .. }
-            | Update::ProviderModels { .. } => {}
+            | Update::ProviderModels { .. }
+            | Update::TurnUndone { .. }
+            | Update::TurnDiff { .. } => {}
         }
     }
 }

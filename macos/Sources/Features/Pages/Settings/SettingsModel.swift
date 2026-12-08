@@ -92,6 +92,7 @@ enum SettingsGroup: Hashable {
     case about
     case diagnostics
     case legacy
+    case computerUse
     case theme
     case interface
     case typography
@@ -125,6 +126,7 @@ enum SettingsGroup: Hashable {
         case .about: "About"
         case .diagnostics: "Diagnostics"
         case .legacy: "Legacy"
+        case .computerUse: "Computer Use"
         case .theme: "Theme"
         case .interface: "Interface"
         case .typography: "Typography"
@@ -151,7 +153,7 @@ enum SettingsGroup: Hashable {
 
     var pane: SettingsPane {
         switch self {
-        case .projectDefaults, .organization, .behavior, .keyboard, .confirmations, .textGeneration, .about, .diagnostics, .legacy: .general
+        case .projectDefaults, .organization, .behavior, .keyboard, .confirmations, .textGeneration, .about, .diagnostics, .legacy, .computerUse: .general
         case .theme, .interface, .typography: .appearance
         case .shortcuts: .keybindings
         case .snapshotCapture, .snapshotFeedback: .snapshots
@@ -180,6 +182,7 @@ enum SettingKey: CaseIterable {
     case version
     case dataFolder, pythonKernel
     case contextMeter
+    case computerUse
     case colorScheme, themes
     case contrast, glassOpacity, diffColors, chatWidth, openLinks
     case interfaceFont, promptFont, codeFont, terminalFont, terminalScrollback, terminalCursorBlink, fontSmoothing, wordWrap
@@ -207,6 +210,7 @@ enum SettingKey: CaseIterable {
         case .version: .about
         case .dataFolder, .pythonKernel: .diagnostics
         case .contextMeter: .legacy
+        case .computerUse: .computerUse
         case .colorScheme, .themes: .theme
         case .contrast, .glassOpacity, .diffColors, .chatWidth, .openLinks: .interface
         case .interfaceFont, .promptFont, .codeFont, .terminalFont, .terminalScrollback, .terminalCursorBlink, .fontSmoothing, .wordWrap: .typography
@@ -265,6 +269,7 @@ enum SettingKey: CaseIterable {
         case .dataFolder: "Data folder"
         case .pythonKernel: "Python kernel"
         case .contextMeter: "Context window indicator"
+        case .computerUse: "Computer use for new threads"
         case .colorScheme: "Appearance"
         case .themes: "Themes"
         case .contrast: "Contrast"
@@ -347,6 +352,7 @@ enum SettingKey: CaseIterable {
         case .dataFolder, .dataLocation: "logs finder reveal storage"
         case .pythonKernel: "python ipython runtime install fetch eukhe"
         case .contextMeter: "legacy tokens"
+        case .computerUse: "screen desktop apps control observe act"
         case .colorScheme: "dark light system mode"
         case .themes: "theme palette colors import vs code editor"
         case .contrast: "accessibility"

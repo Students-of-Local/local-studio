@@ -106,9 +106,14 @@ fn apply(watch: &mut Watch, update: Update) {
         | Update::Subagents { .. }
         | Update::MessageImage { .. }
         | Update::Notification { .. }
+        | Update::ComputerUse { .. }
+        | Update::ComputerBar { .. }
+        | Update::ComputerSwitch { .. }
         | Update::GitStatus { .. }
         | Update::Branches { .. }
         | Update::Diff { .. }
+        | Update::TurnUndone { .. }
+        | Update::TurnDiff { .. }
         | Update::Files { .. }
         | Update::FileContent { .. }
         | Update::SearchResults { .. }

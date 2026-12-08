@@ -166,6 +166,7 @@ enum DiffScopeChoice: Hashable {
     case branch
     case latestTurn
     case turn(UInt64)
+    case sincePrompt
 
     var label: String {
         switch self {
@@ -173,6 +174,7 @@ enum DiffScopeChoice: Hashable {
         case .branch: "Branch changes"
         case .latestTurn: "Latest turn"
         case .turn(let turn): "Turn \(turn)"
+        case .sincePrompt: "Since last prompt"
         }
     }
 }
@@ -273,6 +275,8 @@ final class DiffModel {
     private(set) var gutterDigits = 2
     private(set) var collapsed: Set<String> = []
     private(set) var branches: [Branch] = []
+    private(set) var skipped: [String] = []
+    private(set) var noPrompt = false
 
     @ObservationIgnored private(set) var request: String?
     @ObservationIgnored private(set) var branchesRequest: String?
@@ -308,6 +312,7 @@ final class DiffModel {
     var emptyMessage: String {
         switch scope {
         case .latestTurn, .turn: "No completed turns yet."
+        case .sincePrompt: noPrompt ? "No prompt to compare with yet." : "No changes since the last prompt."
         case .workingTree, .branch: "No net changes in this selection."
         }
     }
@@ -326,6 +331,14 @@ final class DiffModel {
         case .turn(let turn):
             guard let thread else { return settleEmpty() }
             coreScope = .turn(thread: thread, turn: turn)
+        case .sincePrompt:
+            guard let thread else { return settleEmpty() }
+            phase = .loading
+            pendingScope = scopeKey
+            request = workspace.issue(.diff(self)) { studio, id in
+                studio.turnDiff(request: id, thread: thread)
+            }
+            return
         }
         phase = .loading
         let project = project
@@ -343,8 +356,10 @@ final class DiffModel {
         }
     }
 
-    func loaded(_ files: [FileDiff], request: String?) {
+    func loaded(_ files: [FileDiff], request: String?, skipped: [String] = [], noPrompt: Bool = false) {
         guard request == self.request else { return }
+        self.skipped = skipped
+        self.noPrompt = noPrompt
         if pendingScope != loadedScope {
             loadedScope = pendingScope
             self.files = []

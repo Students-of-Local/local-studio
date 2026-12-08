@@ -4,24 +4,27 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent};
+use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent, RequestRejected};
 use eukhe_client::saved_sessions;
 use eukhe_types::ai::{ServiceTier, UserContent, UserContentBlock};
 use eukhe_types::daemon::{
-    DaemonClientKind, DaemonCommand, DaemonSessionLifecycle, DaemonSessionSnapshot, DetachReason, ForkPosition,
-    PromptInput, SessionEvent, StreamingBehavior, WorkerLiveness, IDLE_SHUTDOWN_CAPABILITY,
+    DaemonClientKind, DaemonCommand, DaemonErrorInfo, DaemonSessionLifecycle, DaemonSessionSnapshot, DetachReason,
+    ForkPosition, PromptInput, SessionEvent, StreamingBehavior, WorkerLiveness, IDLE_SHUTDOWN_CAPABILITY,
 };
 use eukhe_types::session::AgentMessage;
+use eukhe_types::undo::{undo_text, DiffScope};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
+use crate::computer;
 use crate::daemon::{self, DaemonQuery};
 use crate::images;
 use crate::model::{
-    Block, Connection, DaemonMismatch, Delivery, ItemKind, ModelKey, ModelOption, NoticeLevel, NotificationKind,
-    PromptDraft, Subagent, ThreadInfo, ThreadRow, ThreadSettings, TranscriptOp, Update, WorktreeChoice,
+    Block, ComputerAccess, ComputerUse, Connection, DaemonMismatch, Delivery, ItemKind, ModelKey, ModelOption,
+    NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, ThreadInfo, ThreadRow, ThreadSettings,
+    TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
 use crate::oneshot::TextGen;
 use crate::session::{self, LiveState};
@@ -35,6 +38,7 @@ use crate::workspace::{PreparedWorktree, Workspace};
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const TIMER_PERIOD: Duration = Duration::from_secs(15);
+const NOTICE_AFTER_MS: i64 = 5000;
 const EVENT_BURST: usize = 512;
 const NEW_THREAD_TITLE: &str = "New thread";
 const BODY_LIMIT: usize = 140;
@@ -108,6 +112,21 @@ impl Mailbox {
 
     pub(crate) fn notice(&self, level: NoticeLevel, text: impl Into<String>) {
         self.push(Update::Notice { level, text: text.into() });
+    }
+
+    fn push_all(&self, batch: Vec<Update>) {
+        if batch.is_empty() {
+            return;
+        }
+        let was_empty = {
+            let mut updates = self.updates.lock().unwrap_or_else(PoisonError::into_inner);
+            let was_empty = updates.is_empty();
+            updates.extend(batch);
+            was_empty
+        };
+        if was_empty {
+            self.waker.wake();
+        }
     }
 
     fn push_threads(&self, threads: Vec<ThreadRow>) {
@@ -313,6 +332,10 @@ enum Command {
         thread: String,
         tier: Option<String>,
     },
+    SetComputerUse {
+        request: String,
+        enabled: bool,
+    },
     RestartThread {
         thread: String,
     },
@@ -325,6 +348,20 @@ enum Command {
         thread: String,
         entry: String,
         index: u32,
+    },
+    LoadToolImage {
+        request: String,
+        thread: String,
+        call: String,
+        index: u32,
+    },
+    UndoTurn {
+        request: String,
+        thread: String,
+    },
+    TurnDiff {
+        request: String,
+        thread: String,
     },
     Verify {
         thread: String,
@@ -428,6 +465,10 @@ impl Studio {
             interactive: true,
             daemon: None,
             daemon_pushed: None,
+            computer: HashMap::new(),
+            computer_bar: None,
+            computer_switch: None,
+            notice_due: None,
         };
         runtime.spawn(actor.run(receiver));
         Ok(Arc::new(Self { commands, mailbox, workspace, _runtime: runtime }))
@@ -598,6 +639,10 @@ impl Studio {
         self.send_command(Command::SetServiceTier { thread, tier });
     }
 
+    pub fn set_computer_use(&self, request: String, enabled: bool) {
+        self.send_command(Command::SetComputerUse { request, enabled });
+    }
+
     pub fn restart_thread(&self, thread: String) {
         self.send_command(Command::RestartThread { thread });
     }
@@ -608,6 +653,18 @@ impl Studio {
 
     pub fn load_message_image(&self, request: String, thread: String, entry: String, index: u32) {
         self.send_command(Command::LoadMessageImage { request, thread, entry, index });
+    }
+
+    pub fn load_tool_image(&self, request: String, thread: String, call: String, index: u32) {
+        self.send_command(Command::LoadToolImage { request, thread, call, index });
+    }
+
+    pub fn undo_turn(&self, request: String, thread: String) {
+        self.send_command(Command::UndoTurn { request, thread });
+    }
+
+    pub fn turn_diff(&self, request: String, thread: String) {
+        self.send_command(Command::TurnDiff { request, thread });
     }
 }
 
@@ -638,6 +695,7 @@ struct Live {
     transcript: Transcript,
     sending: Vec<String>,
     shown: HashMap<u64, Vec<Block>>,
+    computer: ComputerAccess,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -674,6 +732,7 @@ struct Thread {
     reopen: bool,
     resources: Option<Resources>,
     rlm_children: Vec<Subagent>,
+    computer_noticed: bool,
 }
 
 impl Thread {
@@ -718,6 +777,16 @@ struct Actor {
     interactive: bool,
     daemon: Option<DaemonFacts>,
     daemon_pushed: Option<Update>,
+    computer: HashMap<String, ComputerUse>,
+    computer_bar: Option<String>,
+    computer_switch: Option<bool>,
+    notice_due: Option<Instant>,
+}
+
+struct Fresh {
+    model: Option<ModelKey>,
+    thinking_level: Option<String>,
+    computer: bool,
 }
 
 struct DaemonFacts {
@@ -821,6 +890,7 @@ impl Actor {
                     retry_at = Some(Instant::now() + RECONNECT_DELAY);
                 }
                 () = wait_until(retry_at) => {}
+                () = wait_until(self.notice_due) => self.notice_due = None,
                 _ = timer.tick() => self.on_timer(),
                 changed = self.settings.changed(), if settings_open => {
                     if changed.is_err() {
@@ -871,7 +941,14 @@ impl Actor {
             }
         }
         let waiting = std::mem::take(&mut self.models_waiting);
-        if !waiting.is_empty() {
+        if waiting.is_empty() {
+            match self.fresh_session().await {
+                Ok(fresh) => self.take_switch(fresh.computer),
+                Err(error) => self
+                    .mailbox
+                    .notice(NoticeLevel::Warning, format!("Could not read whether computer use is on: {error}")),
+            }
+        } else {
             self.fetch_models().await;
             for (request, message) in waiting.into_iter().flatten() {
                 self.mailbox.push(Update::RequestDone { request, message });
@@ -1150,6 +1227,23 @@ impl Actor {
                     self.mailbox.notice(NoticeLevel::Error, error);
                 }
             }
+            Command::SetComputerUse { request, enabled } => {
+                let result = self.set_computer_use(enabled).await;
+                if let Some(on) = self.computer_switch {
+                    self.mailbox.push(Update::ComputerSwitch { on });
+                }
+                match result {
+                    Ok(()) => self.mailbox.push(Update::RequestDone {
+                        request,
+                        message: if enabled {
+                            "Computer use is on for threads opened from now on.".to_string()
+                        } else {
+                            "Computer use is off.".to_string()
+                        },
+                    }),
+                    Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
+                }
+            }
             Command::RestartThread { thread } => {
                 if let Err(error) = self.restart_thread(&thread).await {
                     self.mailbox.notice(NoticeLevel::Error, format!("Could not restart the thread: {error}"));
@@ -1174,6 +1268,27 @@ impl Actor {
             Command::LoadMessageImage { request, thread, entry, index } => {
                 let update = match self.message_image(&thread, &entry, index).await {
                     Ok((mime_type, data)) => Update::MessageImage { request, mime_type, data },
+                    Err(message) => Update::RequestFailed { request, message },
+                };
+                self.mailbox.push(update);
+            }
+            Command::LoadToolImage { request, thread, call, index } => {
+                let update = match self.tool_image(&thread, &call, index).await {
+                    Ok((mime_type, data)) => Update::MessageImage { request, mime_type, data },
+                    Err(message) => Update::RequestFailed { request, message },
+                };
+                self.mailbox.push(update);
+            }
+            Command::UndoTurn { request, thread } => {
+                let update = match self.undo_turn(&thread).await {
+                    Ok(outcome) => Update::TurnUndone { request, thread, outcome },
+                    Err(message) => Update::RequestFailed { request, message },
+                };
+                self.mailbox.push(update);
+            }
+            Command::TurnDiff { request, thread } => {
+                let update = match self.turn_diff(&thread).await {
+                    Ok(outcome) => Update::TurnDiff { request, thread, outcome },
                     Err(message) => Update::RequestFailed { request, message },
                 };
                 self.mailbox.push(update);
@@ -1292,6 +1407,9 @@ impl Actor {
             }
         }
         let previous = std::mem::replace(&mut self.focused, thread.clone());
+        if let Some(update) = self.computer_bar() {
+            self.mailbox.push(update);
+        }
         if let Some(previous) = previous.filter(|previous| Some(previous) != thread.as_ref()) {
             self.release(&previous).await;
         }
@@ -1315,16 +1433,118 @@ impl Actor {
         }
     }
 
-    fn emit_focus(&self, id: &str) {
+    fn emit_focus(&mut self, id: &str) {
         let Some(live) = self.threads.get(id).and_then(|thread| thread.live.as_ref()) else { return };
-        if let Some(info) = self.info(id) {
-            self.mailbox.push(Update::Thread { thread: id.to_string(), info });
-        }
-        self.mailbox.push(Update::Transcript {
+        let mut batch: Vec<Update> =
+            self.info(id).map(|info| Update::Thread { thread: id.to_string(), info }).into_iter().collect();
+        batch.push(Update::Transcript {
             thread: id.to_string(),
             op: crate::model::TranscriptOp::Reset { items: live.transcript.items().to_vec() },
         });
+        batch.extend(self.computer_use(id));
+        self.mailbox.push_all(batch);
         self.emit_queue(id);
+    }
+
+    fn computer_use(&mut self, id: &str) -> Vec<Update> {
+        let mut batch = self.computer_state(id);
+        batch.extend(self.computer_bar());
+        batch
+    }
+
+    fn computer_bar(&mut self) -> Option<Update> {
+        let shown = self
+            .focused
+            .as_ref()
+            .filter(|focused| self.computer.contains_key(*focused))
+            .or_else(|| {
+                self.computer
+                    .iter()
+                    .filter_map(|(id, state)| match state {
+                        ComputerUse::Driving { since, .. } => Some((*since, id)),
+                        ComputerUse::Idle => None,
+                    })
+                    .max()
+                    .map(|(_, id)| id)
+            })
+            .cloned();
+        (shown != self.computer_bar).then(|| {
+            self.computer_bar.clone_from(&shown);
+            Update::ComputerBar { thread: shown }
+        })
+    }
+
+    fn computer_state(&mut self, id: &str) -> Vec<Update> {
+        let title = self.title(id);
+        let Some(thread) = self.threads.get_mut(id) else {
+            return self
+                .computer
+                .remove(id)
+                .map(|_| Update::ComputerUse { thread: id.to_string(), state: ComputerUse::Idle })
+                .into_iter()
+                .collect();
+        };
+        let previous = self.computer.get(id);
+        let next = match thread.live.as_ref() {
+            Some(live) => match live.transcript.driving() {
+                Some((call, target, started_at)) => {
+                    let since = match previous {
+                        Some(ComputerUse::Driving { call: known, since, .. }) if known == call => *since,
+                        _ => started_at.unwrap_or_else(now_ms),
+                    };
+                    ComputerUse::Driving {
+                        call: call.to_string(),
+                        label: computer::label(target.as_deref()),
+                        since,
+                        screen: live.transcript.latest_screen().cloned(),
+                    }
+                }
+                None => ComputerUse::Idle,
+            },
+            None if thread.reopen => return Vec::new(),
+            None => ComputerUse::Idle,
+        };
+        let mut batch = Vec::new();
+        if !thread.computer_noticed {
+            let used = match &next {
+                ComputerUse::Driving { label, since, .. } => {
+                    let left = since + NOTICE_AFTER_MS - now_ms();
+                    if left > 0 {
+                        let due = Instant::now() + Duration::from_millis(left.unsigned_abs());
+                        self.notice_due = Some(self.notice_due.map_or(due, |known| known.min(due)));
+                        None
+                    } else {
+                        Some(label.clone())
+                    }
+                }
+                ComputerUse::Idle => thread
+                    .run_started_at
+                    .zip(thread.live.as_ref())
+                    .and_then(|(start, live)| live.transcript.drove_since(start)),
+            };
+            if let Some(label) = used {
+                thread.computer_noticed = true;
+                batch.push(Update::Notification {
+                    thread: id.to_string(),
+                    kind: NotificationKind::ComputerInUse,
+                    title,
+                    body: label,
+                });
+            }
+        }
+        if previous.unwrap_or(&ComputerUse::Idle) == &next {
+            return batch;
+        }
+        match &next {
+            ComputerUse::Driving { .. } => {
+                self.computer.insert(id.to_string(), next.clone());
+            }
+            ComputerUse::Idle => {
+                self.computer.remove(id);
+            }
+        }
+        batch.insert(0, Update::ComputerUse { thread: id.to_string(), state: next });
+        batch
     }
 
     fn emit_info(&self, id: &str) {
@@ -1358,6 +1578,11 @@ impl Actor {
         let head = threads::git_head(&live.state.cwd);
         info.branch = head.branch;
         info.worktree = head.worktree;
+        info.computer = match (live.computer, self.computer_switch) {
+            (ComputerAccess::Offered, Some(true)) | (ComputerAccess::NotOffered, _) => live.computer,
+            (ComputerAccess::Offered, Some(false)) => ComputerAccess::NotOffered,
+            (ComputerAccess::Offered, None) | (ComputerAccess::Unknown, _) => ComputerAccess::Unknown,
+        };
         Some(info)
     }
 
@@ -1411,6 +1636,43 @@ impl Actor {
         }
     }
 
+    async fn undo_turn(&mut self, id: &str) -> Result<UndoOutcome, String> {
+        let active = self.ensure_open(id).await?;
+        let client = self.client.clone().ok_or_else(|| "Not connected to the Eukhe daemon yet.".to_string())?;
+        match client.undo_turn(&active).await {
+            Ok(reply) => Ok(UndoOutcome::Restored {
+                text: undo_text(&reply),
+                paths: reply.restored,
+                left: reply.left,
+                not_undone: reply
+                    .not_undone
+                    .into_iter()
+                    .map(|effect| ReportLine { id: effect.id, what: effect.command })
+                    .collect(),
+            }),
+            Err(error) => match refusal(&error) {
+                Refusal::NothingToUndo => Ok(UndoOutcome::NothingToUndo),
+                Refusal::RunInProgress => Ok(UndoOutcome::RunInProgress),
+                Refusal::NothingToDiff | Refusal::Other => Err(format!("{error:#}")),
+            },
+        }
+    }
+
+    async fn turn_diff(&mut self, id: &str) -> Result<TurnDiffOutcome, String> {
+        let active = self.ensure_open(id).await?;
+        let client = self.client.clone().ok_or_else(|| "Not connected to the Eukhe daemon yet.".to_string())?;
+        match client.get_turn_diff(&active, DiffScope::Turn).await {
+            Ok(reply) => Ok(TurnDiffOutcome::Changes {
+                files: crate::workspace::parse_diff(&reply.diff),
+                skipped: reply.skipped,
+            }),
+            Err(error) => match refusal(&error) {
+                Refusal::NothingToDiff => Ok(TurnDiffOutcome::NothingToDiff),
+                Refusal::NothingToUndo | Refusal::RunInProgress | Refusal::Other => Err(format!("{error:#}")),
+            },
+        }
+    }
+
     async fn ensure_open(&mut self, id: &str) -> Result<String, String> {
         if let Some(active) = self.live_active(id) {
             return Ok(active);
@@ -1453,11 +1715,13 @@ impl Actor {
             }
         }
         let mut transcript = Transcript::default();
+        transcript.ledger(&attach.snapshot.state);
         transcript.reset(&attach.snapshot.messages, state.busy);
         let failed = transcript::ended_in_error(&attach.snapshot.messages);
         let settled = transcript.take_settled();
         let thread = self.threads.entry(id.to_string()).or_default();
         if let Some(old) = thread.live.take() {
+            transcript.keep_images(&old.transcript);
             self.by_active.remove(&old.active);
         }
         if let Some(file) = state.session_file.clone() {
@@ -1478,6 +1742,7 @@ impl Actor {
             transcript,
             sending: Vec::new(),
             shown: HashMap::new(),
+            computer: ComputerAccess::Unknown,
         });
         self.by_active.insert(attach.active_session_id.clone(), id.to_string());
         self.note_user_at(id, last_user_at);
@@ -1485,6 +1750,7 @@ impl Actor {
             self.workspace.record_turn_files(id.to_string(), turn.turn, turn.files);
         }
         self.fetch_entries(id, false).await;
+        self.read_computer_access(id).await;
         if self.settle_run(id) {
             self.report_end(id, failed);
             self.refresh_saved().await;
@@ -2083,6 +2349,7 @@ impl Actor {
             Ok(state) => {
                 if let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) {
                     live.state.merge(&state);
+                    live.transcript.ledger(&state);
                 }
                 self.emit_info(id);
                 self.dirty = true;
@@ -2116,14 +2383,17 @@ impl Actor {
             live.transcript.take_settled();
         }
         self.fetch_entries(id, false).await;
+        let mut batch = Vec::new();
         if self.focused.as_deref() == Some(id) {
             if let Some(live) = self.threads.get(id).and_then(|thread| thread.live.as_ref()) {
-                self.mailbox.push(Update::Transcript {
+                batch.push(Update::Transcript {
                     thread: id.to_string(),
                     op: crate::model::TranscriptOp::Reset { items: live.transcript.items().to_vec() },
                 });
             }
         }
+        batch.extend(self.computer_use(id));
+        self.mailbox.push_all(batch);
     }
 
     async fn reload_context(&mut self, id: &str) {
@@ -2134,6 +2404,59 @@ impl Actor {
         let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) else { return };
         if live.state.context != context {
             live.state.context = context;
+            self.emit_info(id);
+        }
+    }
+
+    async fn set_computer_use(&mut self, enabled: bool) -> Result<(), String> {
+        let active = self.utility_session().await?;
+        self.call(DaemonCommand::Cvar {
+            id: None,
+            active_session_id: active,
+            line: format!("set computer.enabled {enabled}"),
+            global: true,
+            rest: Map::default(),
+        })
+        .await?;
+        let on = self.fresh_session().await?.computer;
+        self.take_switch(on);
+        if on == enabled {
+            Ok(())
+        } else {
+            Err(format!("Eukhe still opens new threads with computer use {}.", if on { "on" } else { "off" }))
+        }
+    }
+
+    fn take_switch(&mut self, on: bool) {
+        if self.computer_switch == Some(on) {
+            return;
+        }
+        self.computer_switch = Some(on);
+        self.mailbox.push(Update::ComputerSwitch { on });
+        if let Some(id) = self.focused.clone() {
+            self.emit_info(&id);
+        }
+    }
+
+    async fn read_computer_access(&mut self, id: &str) {
+        let Some(active) = self.live_active(id) else { return };
+        let command = DaemonCommand::GetToolDefinition {
+            id: None,
+            active_session_id: active,
+            name: computer::OBSERVE.to_string(),
+            rest: Map::default(),
+        };
+        let access = match self.call(command).await {
+            Ok(data) if data.get("toolDefinition").is_some() => ComputerAccess::Offered,
+            Ok(_) => ComputerAccess::NotOffered,
+            Err(error) => {
+                self.mailbox.notice(NoticeLevel::Warning, error);
+                ComputerAccess::Unknown
+            }
+        };
+        let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) else { return };
+        if live.computer != access {
+            live.computer = access;
             self.emit_info(id);
         }
     }
@@ -2194,9 +2517,12 @@ impl Actor {
         };
         let catalog =
             self.call(DaemonCommand::GetModelCatalog { id: None, active_session_id: active, rest: Map::default() });
-        let (catalog, default) = tokio::join!(catalog, self.daemon_default());
-        match default {
-            Ok((model, thinking_level)) => self.mailbox.push(Update::DaemonDefault { model, thinking_level }),
+        let (catalog, fresh) = tokio::join!(catalog, self.fresh_session());
+        match fresh {
+            Ok(Fresh { model, thinking_level, computer }) => {
+                self.mailbox.push(Update::DaemonDefault { model, thinking_level });
+                self.take_switch(computer);
+            }
             Err(error) => {
                 self.mailbox.push(Update::DaemonDefault { model: None, thinking_level: None });
                 self.mailbox
@@ -2216,7 +2542,7 @@ impl Actor {
         }
     }
 
-    async fn daemon_default(&self) -> Result<(Option<ModelKey>, Option<String>), String> {
+    async fn fresh_session(&self) -> Result<Fresh, String> {
         let created = self
             .call(DaemonCommand::Create {
                 id: None,
@@ -2240,8 +2566,17 @@ impl Actor {
         let state = self
             .call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: Map::default() })
             .await;
+        let tool = self
+            .call(DaemonCommand::GetToolDefinition {
+                id: None,
+                active_session_id: active.clone(),
+                name: computer::OBSERVE.to_string(),
+                rest: Map::default(),
+            })
+            .await;
         let killed = self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: Map::default() }).await;
         let state = state?;
+        let tool = tool?;
         killed?;
         let model = state
             .get("model")
@@ -2249,7 +2584,7 @@ impl Actor {
             .filter(|model| !model.provider.is_empty())
             .map(|model| ModelKey { provider: model.provider, model: model.id });
         let thinking_level = state.get("thinkingLevel").and_then(Value::as_str).map(str::to_string);
-        Ok((model, thinking_level))
+        Ok(Fresh { model, thinking_level, computer: tool.get("toolDefinition").is_some() })
     }
 
     async fn project_resources(&mut self, project: Option<String>) -> Result<Resources, String> {
@@ -2734,6 +3069,49 @@ impl Actor {
         Ok((image.mime_type.clone(), bytes))
     }
 
+    async fn tool_image(&mut self, id: &str, call: &str, index: u32) -> Result<(String, Vec<u8>), String> {
+        let active = self.ensure_open(id).await?;
+        let data =
+            self.call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: Map::default() }).await?;
+        let messages = Messages::deserialize(&data).map_err(|error| format!("Unreadable transcript: {error}"))?;
+        let at = usize::try_from(index).unwrap_or(usize::MAX);
+        let image = messages
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| match message {
+                AgentMessage::ToolResult(result) if result.tool_call_id == call => Some(&result.content),
+                AgentMessage::ToolResult(_)
+                | AgentMessage::User(_)
+                | AgentMessage::Assistant(_)
+                | AgentMessage::BashExecution(_)
+                | AgentMessage::Custom(_)
+                | AgentMessage::BranchSummary(_)
+                | AgentMessage::CompactionSummary(_) => None,
+            })
+            .ok_or_else(|| "That tool call is no longer in the conversation.".to_string())?
+            .iter()
+            .filter_map(|block| match block {
+                UserContentBlock::Image(image) => Some(image),
+                UserContentBlock::Text(_) | UserContentBlock::Raw(_) => None,
+            })
+            .nth(at)
+            .ok_or_else(|| "That image is not in the tool result.".to_string())?;
+        let bytes = images::decode_base64(&image.data)
+            .filter(|bytes| !bytes.is_empty())
+            .ok_or_else(|| "The image data is unreadable.".to_string())?;
+        let loaded = transcript::tool_image(image);
+        let shown =
+            self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()?.transcript.show_image(call, at, loaded));
+        let mut batch = Vec::new();
+        if let (Some(op), true) = (shown, self.focused.as_deref() == Some(id)) {
+            batch.push(Update::Transcript { thread: id.to_string(), op });
+        }
+        batch.extend(self.computer_use(id));
+        self.mailbox.push_all(batch);
+        Ok((image.mime_type.clone(), bytes))
+    }
+
     async fn refresh_saved(&mut self) {
         let command = DaemonCommand::ListSavedSessions {
             id: None,
@@ -3044,6 +3422,7 @@ impl Actor {
                 thread.open_run();
                 thread.run_started_at = thread.run_started_at.or(Some(now));
                 thread.failed_at = None;
+                thread.computer_noticed = false;
             }
             SessionEvent::MessageStart { message: AgentMessage::User(user), .. } => {
                 user_at = Some(i64::try_from(user.timestamp).unwrap_or(now));
@@ -3060,9 +3439,9 @@ impl Actor {
             _ => {}
         }
         self.note_user_at(&id, user_at);
-        for op in ops {
-            self.mailbox.push(Update::Transcript { thread: id.clone(), op });
-        }
+        let mut batch: Vec<Update> = ops.into_iter().map(|op| Update::Transcript { thread: id.clone(), op }).collect();
+        batch.extend(self.computer_use(&id));
+        self.mailbox.push_all(batch);
         if changed {
             self.emit_info(&id);
             self.dirty = true;
@@ -3197,6 +3576,19 @@ impl Actor {
     }
 
     fn flush(&mut self) {
+        let mut ids: Vec<String> = self.computer.keys().cloned().collect();
+        ids.extend(
+            self.threads
+                .iter()
+                .filter(|(_, thread)| thread.live.as_ref().is_some_and(|live| live.transcript.driving().is_some()))
+                .map(|(id, _)| id.clone()),
+        );
+        ids.sort();
+        ids.dedup();
+        for id in ids {
+            let batch = self.computer_use(&id);
+            self.mailbox.push_all(batch);
+        }
         if !self.dirty {
             return;
         }
@@ -3213,6 +3605,38 @@ impl Actor {
             self.last_rows = Some(rows.clone());
             self.mailbox.push_threads(rows);
         }
+    }
+}
+
+enum Refusal {
+    NothingToUndo,
+    NothingToDiff,
+    RunInProgress,
+    Other,
+}
+
+fn refusal(error: &anyhow::Error) -> Refusal {
+    let info = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<RequestRejected>())
+        .and_then(|rejected| rejected.error_info.as_ref());
+    match info {
+        Some(DaemonErrorInfo::NothingToUndo) => Refusal::NothingToUndo,
+        Some(DaemonErrorInfo::NothingToDiff) => Refusal::NothingToDiff,
+        Some(DaemonErrorInfo::RunInProgress) => Refusal::RunInProgress,
+        Some(
+            DaemonErrorInfo::MissingSessionCwd { .. }
+            | DaemonErrorInfo::SessionImportFileNotFound { .. }
+            | DaemonErrorInfo::SessionAlreadyActive { .. }
+            | DaemonErrorInfo::SessionRecovering { .. }
+            | DaemonErrorInfo::CommandResultUncertain { .. }
+            | DaemonErrorInfo::ModelProviderUnauthenticated { .. }
+            | DaemonErrorInfo::WorkerOverloaded
+            | DaemonErrorInfo::DaemonBusy
+            | DaemonErrorInfo::PrefixRefused
+            | DaemonErrorInfo::Unknown,
+        )
+        | None => Refusal::Other,
     }
 }
 

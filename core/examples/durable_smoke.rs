@@ -118,9 +118,14 @@ impl Harness {
             | Update::Subagents { .. }
             | Update::MessageImage { .. }
             | Update::Notification { .. }
+            | Update::ComputerUse { .. }
+            | Update::ComputerBar { .. }
+            | Update::ComputerSwitch { .. }
             | Update::GitStatus { .. }
             | Update::Branches { .. }
             | Update::Diff { .. }
+            | Update::TurnUndone { .. }
+            | Update::TurnDiff { .. }
             | Update::Files { .. }
             | Update::FileContent { .. }
             | Update::SearchResults { .. }
@@ -185,7 +190,8 @@ fn answered(items: &[Item]) -> bool {
         | ItemKind::Tool { .. }
         | ItemKind::TurnSummary { .. }
         | ItemKind::Notice { .. }
-        | ItemKind::Compaction { .. } => false,
+        | ItemKind::Compaction { .. }
+        | ItemKind::RunReport { .. } => false,
     })
 }
 

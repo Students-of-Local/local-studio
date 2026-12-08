@@ -15,11 +15,12 @@ enum ShellConfirmation: Equatable {
     case archive([String])
     case unpin([String])
     case restartDaemon(UInt32)
+    case undoPrompt(String)
 
     var threads: [String] {
         switch self {
         case .delete(let ids), .stopAndDelete(let ids), .archive(let ids), .unpin(let ids): ids
-        case .restartDaemon: []
+        case .restartDaemon, .undoPrompt: []
         }
     }
 }

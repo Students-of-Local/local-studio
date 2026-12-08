@@ -90,6 +90,32 @@ final class StudioStore {
         notice = StudioNotice(level: level, text: text)
     }
 
+    func confirmUndoTurn() {
+        guard let thread = conversation.thread else { return }
+        shell.confirmation = .undoPrompt(thread)
+    }
+
+    func undoTurn(_ thread: String) {
+        let request = requests.issue { [weak self] outcome in
+            if case .failed(let message) = outcome {
+                self?.post(.error, message)
+            }
+        }
+        core.run { $0.undoTurn(request: request, thread: thread) }
+    }
+
+    func setComputerUse(_ on: Bool) {
+        let request = requests.issue { [weak self] outcome in
+            switch outcome {
+            case .done(let message):
+                self?.post(.info, message)
+            case .failed(let message):
+                self?.post(.error, message)
+            }
+        }
+        core.run { $0.setComputerUse(request: request, enabled: on) }
+    }
+
     func dismissNotice() {
         notice = nil
     }
@@ -164,6 +190,12 @@ final class StudioStore {
             conversation.setMessageImage(request: request, mimeType: mimeType, data: data)
         case .notification(let thread, let kind, let title, let body):
             inbox.notify(thread: thread, kind: kind, title: title, body: body)
+        case .computerUse(let thread, let state):
+            inbox.setComputerUse(thread: thread, state: state)
+        case .computerBar(let thread):
+            inbox.setComputerBar(thread)
+        case .computerSwitch(let on):
+            inbox.setComputerSwitch(on)
         case .gitStatus(let project, let status):
             workspace.setGitStatus(project: project, status: status)
         case .branches(let request, let branches, let total):
@@ -172,6 +204,20 @@ final class StudioStore {
         case .diff(let request, let files):
             requests.settle(request)
             workspace.setDiff(request: request, files: files)
+        case .turnUndone(let request, _, let outcome):
+            requests.settle(request)
+            switch outcome {
+            case .restored(_, _, _, let text):
+                post(.info, text.trimmingCharacters(in: .whitespacesAndNewlines))
+            case .nothingToUndo:
+                post(.info, "Nothing to undo.")
+            case .runInProgress:
+                post(.warning, "A run is going. Undo works once it ends.")
+            }
+            panels.reloadTurnDiff()
+        case .turnDiff(let request, _, let outcome):
+            requests.settle(request)
+            workspace.setTurnDiff(request: request, outcome: outcome)
         case .files(let request, let entries):
             requests.settle(request)
             workspace.setFiles(request: request, entries: entries)

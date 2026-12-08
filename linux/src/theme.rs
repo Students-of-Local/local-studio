@@ -112,6 +112,8 @@ window, dialog { font-size: 13px; }
 .ls-thumb { border-radius: 10px; }
 .ls-thumb-button { padding: 0; border-radius: 10px; }
 .ls-banner-error { background: alpha(#f87171, 0.14); }
+.ls-computer-bar { padding: 8px 12px; background: alpha(var(--accent-bg-color), 0.12); border-bottom: 1px solid var(--border-color); }
+.ls-computer-screen { border-radius: 6px; }
 .ls-drop-target { box-shadow: inset 0 0 0 2px alpha(var(--accent-bg-color), 0.7); border-radius: 10px; }
 .ls-diff-tree { border-right: 1px solid var(--border-color); }
 .ls-palette-group { font-size: 11px; font-weight: 700; color: alpha(currentColor, 0.5); padding: 10px 12px 4px 12px; }

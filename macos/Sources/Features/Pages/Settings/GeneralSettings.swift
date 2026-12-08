@@ -64,6 +64,15 @@ private struct GeneralSettingsForm: View {
                     }
                 }
             }
+            SettingsSection(.computerUse, footer: "Lets agents see and act in the apps listed in computer.apps of the global settings.json. A thread gets the tools when it opens with this on; turning it off stops every thread from using them.") {
+                SettingRow(.computerUse) {
+                    Toggle(SettingKey.computerUse.title, isOn: Binding(
+                        get: { store.inbox.computerSwitch ?? false },
+                        set: { store.setComputerUse($0) }
+                    ))
+                    .disabled(store.inbox.computerSwitch == nil)
+                }
+            }
             SettingsSection(.legacy) {
                 SettingRow(.contextMeter) {
                     Toggle(SettingKey.contextMeter.title, isOn: bind(\.contextWindowMeter))

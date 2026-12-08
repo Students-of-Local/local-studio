@@ -194,6 +194,7 @@ extension StudioStore {
         case .archive(let ids): inbox.setArchived(ids, true)
         case .unpin(let ids): inbox.setPinned(ids, false)
         case .restartDaemon: core.run { $0.restartDaemon(force: true) }
+        case .undoPrompt(let thread): undoTurn(thread)
         }
     }
 

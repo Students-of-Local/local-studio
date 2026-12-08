@@ -23,6 +23,7 @@ enum ThumbnailCache {
 struct ThumbnailGrid: View {
     let id: UInt64
     let thumbnails: [ImageThumbnail]
+    var blocks: [Int]?
     let open: (Int) -> Void
 
     var body: some View {
@@ -31,7 +32,7 @@ struct ThumbnailGrid: View {
             ForEach(Array(stride(from: 0, to: thumbnails.count, by: columns)), id: \.self) { start in
                 GridRow {
                     ForEach(start..<min(start + columns, thumbnails.count), id: \.self) { index in
-                        ThumbnailTile(key: "\(id)-\(index)", thumbnail: thumbnails[index], single: columns == 1) { open(index) }
+                        ThumbnailTile(key: "\(id)-\(blocks?[index] ?? index)", thumbnail: thumbnails[index], single: columns == 1) { open(index) }
                     }
                 }
             }
@@ -88,7 +89,7 @@ struct ImageGalleryView: View {
         VStack(spacing: 0) {
             ZStack {
                 Theme.canvas
-                if let image = fullImage(index) ?? ThumbnailCache.image("gallery-\(gallery.entry)-\(index)", data: gallery.thumbnails[index].data) {
+                if let image = fullImage(index) ?? ThumbnailCache.image("gallery-\(gallery.entry)-\(block(index))", data: gallery.thumbnails[index].data) {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFit()
@@ -138,8 +139,17 @@ struct ImageGalleryView: View {
     }
 
     private func load(_ index: Int) {
-        guard requests[index] == nil, let request = store.conversation.loadMessageImage(entry: gallery.entry, index: index) else { return }
+        guard requests[index] == nil else { return }
+        let conversation = store.conversation
+        let request = gallery.blocks == nil
+            ? conversation.loadMessageImage(entry: gallery.entry, index: index)
+            : conversation.loadToolImage(call: gallery.entry, index: block(index))
+        guard let request else { return }
         requests[index] = request
+    }
+
+    private func block(_ index: Int) -> Int {
+        gallery.blocks?[index] ?? index
     }
 
     private func step(_ delta: Int) {

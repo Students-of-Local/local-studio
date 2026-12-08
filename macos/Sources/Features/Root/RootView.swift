@@ -143,6 +143,7 @@ struct RootView: View {
         case .archive: return "Archive \(noun)?"
         case .unpin: return "Unpin \(noun)?"
         case .restartDaemon: return "Restart the Eukhe daemon?"
+        case .undoPrompt: return "Undo the last prompt?"
         }
     }
 
@@ -154,6 +155,8 @@ struct RootView: View {
         case .unpin: "The thread moves back to the Active list."
         case .restartDaemon(let busy):
             "\(busy) Eukhe sessions are running. Restarting stops their runs; their threads stay saved and reopen on the new daemon."
+        case .undoPrompt:
+            "Every file in the project goes back to how it was when the newest prompt not yet undone started. That takes back the agent’s changes and also anything you or another thread changed in the project since then; Diff shows exactly what. Steps listed in a run report stay done."
         }
     }
 
@@ -164,12 +167,13 @@ struct RootView: View {
         case .archive: "Archive"
         case .unpin: "Unpin"
         case .restartDaemon: "Restart"
+        case .undoPrompt: "Undo"
         }
     }
 
     private func confirmationRole(_ confirmation: ShellConfirmation) -> ButtonRole? {
         switch confirmation {
-        case .delete, .stopAndDelete, .restartDaemon: .destructive
+        case .delete, .stopAndDelete, .restartDaemon, .undoPrompt: .destructive
         case .archive, .unpin: nil
         }
     }
@@ -268,6 +272,7 @@ struct NoticeStack: View {
     var body: some View {
         VStack(spacing: 8) {
             ToastLayer(store: store)
+            ComputerUseBar(store: store)
             DaemonNotice(store: store)
             KernelNotice(store: store)
         }

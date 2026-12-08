@@ -108,6 +108,15 @@ pub struct ThreadInfo {
     pub worktree: Option<String>,
     pub service_tier: Option<String>,
     pub service_tiers: Vec<String>,
+    pub computer: ComputerAccess,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ComputerAccess {
+    Offered,
+    NotOffered,
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +149,7 @@ pub struct SlashCommand {
 pub enum NotificationKind {
     TurnDone,
     Failed,
+    ComputerInUse,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,6 +262,7 @@ pub enum ToolKind {
     Search,
     Web,
     Agent,
+    Computer,
     Other,
 }
 
@@ -262,6 +273,21 @@ pub struct ImageThumbnail {
     pub data: Vec<u8>,
     pub width: u32,
     pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ToolImage {
+    Shown { thumbnail: ImageThumbnail },
+    NotLoaded,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ComputerUse {
+    Idle,
+    Driving { call: String, label: String, since: i64, screen: Option<ImageThumbnail> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,6 +305,28 @@ pub enum NoticeLevel {
     Info,
     Warning,
     Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ReportLine {
+    pub id: String,
+    pub what: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum UndoOutcome {
+    Restored { paths: Vec<String>, left: u64, not_undone: Vec<ReportLine>, text: String },
+    NothingToUndo,
+    RunInProgress,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum TurnDiffOutcome {
+    Changes { files: Vec<FileDiff>, skipped: Vec<String> },
+    NothingToDiff,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,6 +352,7 @@ pub enum ItemKind {
         arguments: String,
         state: ToolState,
         output: String,
+        images: Vec<ToolImage>,
         file_change: Option<FileChange>,
         started_at: Option<i64>,
         ended_at: Option<i64>,
@@ -312,6 +361,7 @@ pub enum ItemKind {
         turn: u64,
         duration_ms: u64,
         tool_count: u32,
+        newest: bool,
     },
     Notice {
         level: NoticeLevel,
@@ -320,6 +370,11 @@ pub enum ItemKind {
     Compaction {
         summary: String,
         tokens_before: u64,
+    },
+    RunReport {
+        ran: Vec<ReportLine>,
+        unknown: Vec<ReportLine>,
+        text: String,
     },
 }
 
@@ -391,9 +446,14 @@ pub enum Update {
     Subagents { thread: String, agents: Vec<Subagent> },
     MessageImage { request: String, mime_type: String, data: Vec<u8> },
     Notification { thread: String, kind: NotificationKind, title: String, body: String },
+    ComputerUse { thread: String, state: ComputerUse },
+    ComputerBar { thread: Option<String> },
+    ComputerSwitch { on: bool },
     GitStatus { project: String, status: GitStatus },
     Branches { request: String, branches: Vec<Branch>, total: u32 },
     Diff { request: String, files: Vec<FileDiff> },
+    TurnUndone { request: String, thread: String, outcome: UndoOutcome },
+    TurnDiff { request: String, thread: String, outcome: TurnDiffOutcome },
     Files { request: String, entries: Vec<FileEntry> },
     FileContent { request: String, path: String, content: FileContent },
     SearchResults { request: String, results: Vec<SearchHit> },

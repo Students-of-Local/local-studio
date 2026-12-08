@@ -50,7 +50,6 @@ const RELINK_DELAY: Duration = Duration::from_secs(1);
 const RELINK_ATTEMPTS: u32 = 20;
 const PROBE_TIMEOUT_MS: u64 = 5_000;
 const KILL_TIMEOUT_MS: u64 = 15_000;
-const DELIVERY_SLACK_MS: i64 = 2_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -669,6 +668,26 @@ struct Live {
     shown: HashMap<u64, Vec<Block>>,
 }
 
+#[derive(Default, Clone, Copy)]
+enum Run {
+    #[default]
+    Idle,
+    Sent {
+        at: i64,
+        after: Option<i64>,
+    },
+    Open,
+}
+
+impl Run {
+    fn owed(self) -> bool {
+        match self {
+            Run::Idle => false,
+            Run::Sent { .. } | Run::Open => true,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Thread {
     path: Option<String>,
@@ -678,13 +697,20 @@ struct Thread {
     prompt: Option<String>,
     run_started_at: Option<i64>,
     failed_at: Option<i64>,
-    pending_run: bool,
-    pending_at: Option<i64>,
+    run: Run,
     stopping: Option<Instant>,
     reopen: bool,
-    ended_by_events: bool,
     resources: Option<Resources>,
     rlm_children: Vec<Subagent>,
+}
+
+impl Thread {
+    fn open_run(&mut self) {
+        if !self.run.owed() {
+            self.run = Run::Open;
+            self.failed_at = None;
+        }
+    }
 }
 
 struct Actor {
@@ -892,10 +918,9 @@ impl Actor {
         self.daemon_pushed = None;
         for thread in self.threads.values_mut() {
             if let Some(live) = thread.live.take() {
-                thread.reopen = live.state.busy || thread.pending_run;
+                thread.reopen = live.state.busy || thread.run.owed();
             }
-            thread.pending_run = false;
-            thread.pending_at = None;
+            thread.run = Run::Idle;
             thread.stopping = None;
             thread.run_started_at = None;
         }
@@ -949,7 +974,7 @@ impl Actor {
                 .iter()
                 .filter(|(_, thread)| {
                     let busy = thread.live.as_ref().is_some_and(|live| live.state.busy);
-                    (busy || thread.pending_run) && thread.stopping.is_none() && !starting(thread)
+                    (busy || thread.run.owed()) && thread.stopping.is_none() && !starting(thread)
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
@@ -1516,6 +1541,7 @@ impl Actor {
         let mut transcript = Transcript::default();
         transcript.ledger(&attach.snapshot.state);
         transcript.reset(&attach.snapshot.messages, state.busy);
+        let failed = transcript::ended_in_error(&attach.snapshot.messages);
         let settled = transcript.take_settled();
         let thread = self.threads.entry(id.to_string()).or_default();
         if let Some(old) = thread.live.take() {
@@ -1547,7 +1573,10 @@ impl Actor {
             self.workspace.record_turn_files(id.to_string(), turn.turn, turn.files);
         }
         self.fetch_entries(id, false).await;
-        self.settle_pending(id);
+        if self.settle_run(id) {
+            self.report_end(id, failed);
+            self.refresh_saved().await;
+        }
         if self.focused.as_deref() == Some(id) {
             self.emit_focus(id);
         }
@@ -1598,7 +1627,7 @@ impl Actor {
         let Some(thread) = self.threads.get(id) else { return };
         let Some(live) = thread.live.as_ref() else { return };
         if live.state.busy
-            || thread.pending_run
+            || thread.run.owed()
             || live.state.queue.len() > 0
             || self.titles.values().any(|title| title == id)
         {
@@ -1783,9 +1812,15 @@ impl Actor {
             Delivery::Steer => StreamingBehavior::Steer,
             Delivery::Queue | Delivery::Default => StreamingBehavior::FollowUp,
         };
+        let before = self.threads.get(id).map(|thread| (thread.run, thread.failed_at)).unwrap_or_default();
         if let Some(thread) = self.threads.get_mut(id) {
-            thread.pending_run = true;
-            thread.pending_at = Some(now_ms());
+            if !thread.run.owed() {
+                thread.failed_at = None;
+            }
+            thread.run = match thread.live.as_ref() {
+                Some(live) if live.state.busy => Run::Open,
+                live => Run::Sent { at: now_ms(), after: live.and_then(|live| live.transcript.last_user_at()) },
+            };
             if thread.run_started_at.is_none() {
                 thread.run_started_at = Some(now_ms());
             }
@@ -1807,8 +1842,7 @@ impl Actor {
         };
         if let Err(error) = self.call(command).await {
             if let Some(thread) = self.threads.get_mut(id) {
-                thread.pending_run = false;
-                thread.pending_at = None;
+                (thread.run, thread.failed_at) = before;
                 thread.run_started_at = None;
             }
             self.emit_info(id);
@@ -2069,9 +2103,10 @@ impl Actor {
             .to_string();
         let cwd = state.get("cwd").and_then(Value::as_str).map(str::to_string);
         let path = state.get("sessionFile").and_then(Value::as_str).map(str::to_string);
+        let run = self.handed_over(id);
         if let Some(original) = self.threads.get_mut(id) {
             original.live = None;
-            original.pending_run = false;
+            original.run = run;
             original.run_started_at = None;
         }
         self.by_active.remove(&active);
@@ -2358,8 +2393,28 @@ impl Actor {
     fn running(&self, id: &str) -> bool {
         self.threads
             .get(id)
-            .is_some_and(|thread| thread.pending_run || thread.live.as_ref().is_some_and(|live| live.state.busy))
+            .is_some_and(|thread| thread.run.owed() || thread.live.as_ref().is_some_and(|live| live.state.busy))
             || self.roster_for(id).is_some_and(|row| row.running)
+    }
+
+    fn handed_over(&self, id: &str) -> Run {
+        let owed = self.threads.get(id).is_some_and(|thread| thread.run.owed());
+        if owed && self.roster_for(id).is_some_and(|row| row.running) {
+            Run::Open
+        } else {
+            Run::Idle
+        }
+    }
+
+    fn drop_row(&mut self, agent: &str) {
+        let Some(row) = self.roster.remove(agent) else { return };
+        if let Some(thread) = self.threads.get_mut(&row.session_id).filter(|thread| thread.live.is_none()) {
+            thread.run = Run::Idle;
+        }
+    }
+
+    fn end_run(&mut self, id: &str) -> bool {
+        self.threads.get_mut(id).is_some_and(|thread| std::mem::take(&mut thread.run).owed())
     }
 
     fn daemon_active(&self, id: &str) -> Option<String> {
@@ -2399,8 +2454,7 @@ impl Actor {
             if let Some(live) = thread.live.take() {
                 self.by_active.remove(&live.active);
             }
-            thread.pending_run = false;
-            thread.pending_at = None;
+            thread.run = Run::Idle;
             thread.stopping = None;
             thread.run_started_at = None;
         }
@@ -2446,40 +2500,35 @@ impl Actor {
     }
 
     async fn resync(&mut self, id: &str, active: &str) {
-        let was = self.running(id);
         if let Err(error) = self.attach(id, active).await {
             self.run_lost(id, &error).await;
             return;
         }
         self.emit_info(id);
-        if !self.running(id) {
-            if was {
-                let failed = self.threads.get(id).is_some_and(|thread| thread.failed_at.is_some());
-                self.run_finished(id, failed);
-                self.refresh_saved().await;
-            }
-            self.release(id).await;
-        }
+        self.release(id).await;
     }
 
-    fn settle_pending(&mut self, id: &str) {
-        let Some(thread) = self.threads.get_mut(id) else { return };
-        let Some(live) = thread.live.as_ref() else { return };
+    fn settle_run(&mut self, id: &str) -> bool {
+        let Some(thread) = self.threads.get_mut(id) else { return false };
+        let Some(live) = thread.live.as_ref() else { return false };
         if live.state.busy {
-            return;
+            thread.open_run();
+            return false;
         }
-        if !thread.pending_run {
-            thread.run_started_at = None;
-            return;
-        }
-        let sent = thread.pending_at.unwrap_or_else(now_ms);
-        if live.transcript.last_user_at().is_some_and(|at| at >= sent - DELIVERY_SLACK_MS) {
-            thread.pending_run = false;
-            thread.pending_at = None;
-            thread.run_started_at = None;
-            self.dirty = true;
-            return;
-        }
+        let delivered = live.transcript.last_user_at();
+        let sent = match thread.run {
+            Run::Idle => {
+                thread.run_started_at = None;
+                return false;
+            }
+            Run::Sent { at, after } if delivered <= after => at,
+            Run::Sent { .. } | Run::Open => {
+                thread.run = Run::Idle;
+                thread.run_started_at = None;
+                self.dirty = true;
+                return true;
+            }
+        };
         let held = live.state.queue.len() > 0;
         let left = pending_left(sent);
         if held || left.is_some() {
@@ -2487,10 +2536,9 @@ impl Actor {
                 left.unwrap_or(START_GRACE),
                 Command::Verify { thread: id.to_string(), attempt: 0, relink: false },
             );
-            return;
+            return false;
         }
-        thread.pending_run = false;
-        thread.pending_at = None;
+        thread.run = Run::Idle;
         thread.run_started_at = None;
         thread.failed_at = Some(now_ms());
         let title = self.title(id);
@@ -2498,6 +2546,7 @@ impl Actor {
         self.mailbox.notice(NoticeLevel::Error, format!("“{title}”: {body}"));
         self.mailbox.push(Update::Notification { thread: id.to_string(), kind: NotificationKind::Failed, title, body });
         self.dirty = true;
+        false
     }
 
     async fn verify(&mut self, id: &str, attempt: u32, relink: bool) {
@@ -2532,6 +2581,7 @@ impl Actor {
                         if let Some(live) = thread.live.as_mut() {
                             live.state.merge(&state);
                         }
+                        thread.open_run();
                         thread.run_started_at = thread.run_started_at.or(Some(now_ms()));
                     }
                     self.emit_info(id);
@@ -2660,7 +2710,7 @@ impl Actor {
             self.by_active.remove(&active);
             if let Some(thread) = self.threads.get_mut(id) {
                 thread.live = None;
-                thread.pending_run = false;
+                thread.run = Run::Idle;
                 thread.run_started_at = None;
             }
             self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: Map::default() }).await?;
@@ -2851,11 +2901,14 @@ impl Actor {
         let children_before = self.children.len();
         let mut children_changed = false;
         if resync {
-            self.roster.clear();
+            let agents: Vec<String> = self.roster.keys().cloned().collect();
+            for agent in &agents {
+                self.drop_row(agent);
+            }
             self.children.clear();
         }
         for agent in removed {
-            self.roster.remove(agent);
+            self.drop_row(agent);
             children_changed |= self.children.remove(agent).is_some();
         }
         let entries = match changed {
@@ -2865,13 +2918,13 @@ impl Actor {
         for entry in entries {
             let Some(agent) = entry.get("agentId").and_then(Value::as_str).map(str::to_string) else { continue };
             if let Some(child) = threads::child_row(&agent, &entry) {
-                self.roster.remove(&agent);
+                self.drop_row(&agent);
                 children_changed |= self.children.get(&agent) != Some(&child);
                 self.children.insert(agent, child);
                 continue;
             }
             let Some(row) = threads::roster_row(&entry) else {
-                self.roster.remove(&agent);
+                self.drop_row(&agent);
                 continue;
             };
             if row.active_session_id.is_some() && row.active_session_id == self.utility {
@@ -2885,23 +2938,16 @@ impl Actor {
                 .zip(row.worker.as_ref())
                 .is_some_and(|(old, new)| old != new);
             let id = row.session_id.clone();
-            let thread = self.threads.get_mut(&id);
-            let attached = thread.as_ref().is_some_and(|thread| thread.live.is_some());
-            let ended_by_events = thread.is_some_and(|thread| {
-                let ended = thread.ended_by_events;
-                if transitions && was_running != row.running {
-                    thread.ended_by_events = false;
-                }
-                ended
-            });
-            if transitions && !attached {
-                if !was_running && row.running {
+            let attached = self.threads.get(&id).is_some_and(|thread| thread.live.is_some());
+            if !attached && !was_running && row.running {
+                self.threads.entry(id.clone()).or_default().open_run();
+                if transitions {
                     self.store.update(&id, |flags| flags.settled_at = None);
                     self.save();
                 }
-                if was_running && !row.running && !ended_by_events {
-                    self.run_finished(&id, row.failed);
-                }
+            }
+            if !attached && was_running && !row.running && self.end_run(&id) && transitions {
+                self.run_finished(&id, row.failed);
             }
             let flipped = was_running != row.running;
             let stopped = was_running && !row.running;
@@ -2913,7 +2959,7 @@ impl Actor {
             self.roster.insert(agent, row);
             let unsure = self.threads.get(&id).is_some_and(|thread| {
                 let busy = thread.live.as_ref().is_some_and(|live| live.state.busy);
-                (busy || thread.pending_run) && thread.stopping.is_none() && !starting(thread)
+                (busy || thread.run.owed()) && thread.stopping.is_none() && !starting(thread)
             });
             if attached && restarted {
                 self.later(RELINK_DELAY, Command::Verify { thread: id.clone(), attempt: 0, relink: true });
@@ -2936,6 +2982,23 @@ impl Actor {
             }
         }
         self.dirty = true;
+    }
+
+    fn report_end(&mut self, id: &str, failed: bool) {
+        let Some(thread) = self.threads.get_mut(id) else { return };
+        if thread.failed_at.is_none() {
+            if failed {
+                thread.failed_at = Some(now_ms());
+            }
+            self.run_finished(id, failed);
+        } else if self.focused.as_deref() != Some(id) {
+            let now = now_ms();
+            self.store.update(id, |flags| {
+                flags.unread = true;
+                flags.done_at = Some(now);
+            });
+            self.save();
+        }
     }
 
     fn run_finished(&mut self, id: &str, failed: bool) {
@@ -2979,9 +3042,10 @@ impl Actor {
                     self.utility = None;
                 }
                 let Some(id) = self.by_active.remove(&active_session_id) else { return };
+                let run = self.handed_over(&id);
                 if let Some(thread) = self.threads.get_mut(&id) {
                     thread.live = None;
-                    thread.pending_run = false;
+                    thread.run = run;
                     thread.run_started_at = None;
                 }
                 if self.focused.as_deref() == Some(id.as_str()) && reason != "replaced" {
@@ -3106,6 +3170,7 @@ impl Actor {
         let mut user_at = None;
         match event {
             SessionEvent::AgentStart => {
+                thread.open_run();
                 thread.run_started_at = thread.run_started_at.or(Some(now));
                 thread.failed_at = None;
             }
@@ -3167,26 +3232,15 @@ impl Actor {
     }
 
     async fn agent_end(&mut self, id: &str) {
-        let failed = self.threads.get(id).is_some_and(|thread| thread.failed_at.is_some());
-        if let Some(thread) = self.threads.get_mut(id) {
-            thread.pending_run = false;
-            thread.ended_by_events = true;
-        }
+        let owed = self.end_run(id);
         if !self.running(id) {
             if let Some(thread) = self.threads.get_mut(id) {
                 thread.run_started_at = None;
             }
         }
         self.fetch_entries(id, true).await;
-        if !failed {
-            self.run_finished(id, false);
-        } else if self.focused.as_deref() != Some(id) {
-            let now = now_ms();
-            self.store.update(id, |flags| {
-                flags.unread = true;
-                flags.done_at = Some(now);
-            });
-            self.save();
+        if owed {
+            self.report_end(id, false);
         }
         self.reload_context(id).await;
         if self.focused.as_deref() == Some(id) {
@@ -3246,7 +3300,7 @@ impl Actor {
             title: self.title(id),
             activity_at,
             working: live.is_some_and(|live| live.state.busy)
-                || thread.is_some_and(|thread| thread.pending_run)
+                || thread.is_some_and(|thread| thread.run.owed())
                 || roster.is_some_and(|row| row.running),
             run_started_at: thread.and_then(|thread| thread.run_started_at),
             failed_at: thread
@@ -3451,9 +3505,10 @@ fn truncate(text: &str, limit: usize) -> String {
 }
 
 fn starting(thread: &Thread) -> bool {
-    thread.pending_run
-        && !thread.live.as_ref().is_some_and(|live| live.state.busy)
-        && thread.pending_at.is_some_and(|at| pending_left(at).is_some())
+    match thread.run {
+        Run::Sent { at, .. } => !thread.live.as_ref().is_some_and(|live| live.state.busy) && pending_left(at).is_some(),
+        Run::Idle | Run::Open => false,
+    }
 }
 
 fn pending_left(sent: i64) -> Option<Duration> {

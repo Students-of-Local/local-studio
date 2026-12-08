@@ -653,15 +653,24 @@ fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Resul
         .context("the turn has no reply")?;
     let ItemKind::RunReport { ran, unknown, text } = &items[at].kind else { bail!("no run report") };
     println!("     report {ran:?} {unknown:?} {text:?}");
+    let listed = ran.clone();
+    let ids: BTreeSet<&str> = listed.iter().map(|line| line.id.as_str()).collect();
     ensure!(
-        ran.len() == 1 && ran[0].what.contains("kept.txt") && text.contains("kept.txt") && unknown.is_empty(),
-        "the run report does not list exactly the step that wrote outside the project: {ran:?} {unknown:?} {text:?}"
+        !listed.is_empty()
+            && listed.iter().all(|line| line.what.contains("kept.txt") && !line.what.contains("undo.txt"))
+            && ids.len() == listed.len()
+            && text.contains("kept.txt")
+            && unknown.is_empty(),
+        "the run report does not list the write outside the project, each time it ran and nothing else: {ran:?} {unknown:?} {text:?}"
     );
     ensure!(
         user < reply && reply < at && at == items.len() - 1 && items[at].turn == items[user].turn,
         "the run report is not the last row of its turn, after the reply: user {user} reply {reply} report {at}"
     );
-    println!("ok   the run report lists the one irreversible step, after its turn's reply");
+    println!(
+        "ok   the run report lists only the write outside the project ({} time(s)), after its turn's reply",
+        listed.len()
+    );
     let newest = offered(items);
     ensure!(
         newest == [items[user].turn] && newest != inside,
@@ -687,8 +696,8 @@ fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Resul
     file_holds(work, "again.txt", MARK)?;
     file_holds(&outside, "kept.txt", KEPT)?;
     ensure!(
-        not_undone.len() == 1 && not_undone[0].what.contains("kept.txt"),
-        "the undo does not name the step it could not take back: {not_undone:?}"
+        not_undone == listed,
+        "the undo does not name exactly the steps the run report listed as the ones it cannot take back: {not_undone:?}, report {listed:?}"
     );
     ensure!(report_at(harness.view.items(thread)) == Some(at), "the run report left the transcript after the undo");
     println!("ok   undo took back exactly what the diff showed, the hand-written file included, kept the turn before and named the step it cannot undo");

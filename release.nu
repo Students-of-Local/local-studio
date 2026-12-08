@@ -1,5 +1,7 @@
 #!/usr/bin/env nu
 
+const WEB_SCENE = "25-browser-panel"
+
 def platform []: nothing -> string {
     match [$nu.os-info.name $nu.os-info.arch] {
         ["macos" "aarch64"] => "macos-arm64"
@@ -39,9 +41,22 @@ def linux [repo: path, version: string, asset: path, epoch: string] {
     rm -r $stage
     mkdir $stage
     ^tar -xzf $asset -C $stage
-    let shown = (^unshare --user --map-root-user --mount sh -c "mount -t tmpfs none /nix && exec \"$0\" --version" ($stage | path join "local-studio" "local-studio") | str trim)
-    rm -r $stage
+    let started = ($stage | path join "local-studio" "local-studio")
+    let home = ($stage | path join "home")
+    let shots = ($stage | path join "shots")
+    mkdir $home
+    let machine = ["-i" "PATH=/usr/local/bin:/usr/bin:/bin" $"HOME=($home)" "G_DEBUG=fatal-criticals"]
+    let hidden = ["unshare" "--user" "--map-root-user" "--mount" "sh" "-c" "mount -t tmpfs none /nix && exec \"$@\"" "sh" $started]
+    let shown = (^env ...$machine ...$hidden --version | str trim)
     require-version $shown $"local-studio ($version)" $"($asset) unpacked on a machine with an empty /nix"
+    let display = (which xvfb-run | get 0.path)
+    let bus = (which dbus-run-session | get 0.path)
+    let session = (which dbus-daemon | get 0.path | path expand | path dirname | path dirname | path join "share" "dbus-1" "session.conf")
+    ^env ...$machine $display -a $bus --config-file $session -- ...$hidden --snapshot $shots $WEB_SCENE
+    if not ($shots | path join $"($WEB_SCENE).png" | path exists) {
+        error make { msg: $"($asset) unpacked on a machine with an empty /nix did not render ($WEB_SCENE), the scene with the WebKit panel" }
+    }
+    rm -r $stage
 }
 
 def macos [repo: path, version: string, asset: path, untagged: bool] {

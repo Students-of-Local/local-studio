@@ -32,9 +32,7 @@
             }
           )
         );
-    in
-    {
-      devShells = forAllSystems (
+      perSystem = forAllSystems (
         pkgs:
         let
           rust = pkgs.rust-bin.stable."1.98.1".minimal.override {
@@ -55,9 +53,46 @@
             pkgs.gtk4
             pkgs.gsettings-desktop-schemas
           ];
+          data = "${
+            lib.concatMapStringsSep ":" (pkg: "${pkg}/share/gsettings-schemas/${pkg.name}") schemas
+          }:${pkgs.adwaita-icon-theme}/share:${pkgs.hicolor-icon-theme}/share";
+          modules = "${pkgs.glib-networking}/lib/gio/modules";
+          bundled = path: "$here${path}";
         in
         {
-          default = pkgs.mkShell {
+          launcher = pkgs.writeScript "local-studio" ''
+            #!/bin/sh
+            here=$(dirname "$(readlink -f "$0")")
+            export XDG_DATA_DIRS="${data}:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+            export GIO_EXTRA_MODULES="${modules}"
+            export FONTCONFIG_FILE="${fonts}"
+            export GST_PLUGIN_SYSTEM_PATH_1_0="${
+              lib.makeSearchPathOutput "out" "lib/gstreamer-1.0" [
+                pkgs.gst_all_1.gstreamer
+                pkgs.gst_all_1.gst-plugins-base
+                pkgs.gst_all_1.gst-plugins-good
+              ]
+            }"
+            set -- "$here/bundle/local-studio" "$@"
+            if [ -d /nix/store ]; then
+              set -- --overlay-src /nix/store --overlay-src "$here/nix/store" --ro-overlay /nix/store "$@"
+            else
+              set -- --ro-bind "$here/nix" /nix "$@"
+            fi
+            for entry in /*; do
+              set -- --dev-bind-try "$entry" "$entry" "$@"
+            done
+            exec "${bundled pkgs.stdenv.cc.bintools.dynamicLinker}" --library-path "${
+              lib.concatMapStringsSep ":" (pkg: bundled "${lib.getLib pkg}/lib") [
+                pkgs.libselinux
+                pkgs.libcap
+                pkgs.pcre2
+                pkgs.stdenv.cc.cc.libgcc
+                pkgs.glibc
+              ]
+            }" "${bundled "${pkgs.bubblewrap}/bin/bwrap"}" "$@"
+          '';
+          shell = pkgs.mkShell {
             packages = [
               rust
               pkgs.pkg-config
@@ -84,15 +119,17 @@
               pkgs.gsettings-desktop-schemas
             ];
             env.FONTCONFIG_FILE = "${fonts}";
-            env.GIO_EXTRA_MODULES = "${pkgs.glib-networking}/lib/gio/modules";
+            env.GIO_EXTRA_MODULES = modules;
             env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-Clinker-features=-lld";
             shellHook = ''
-              export XDG_DATA_DIRS="${
-                lib.concatMapStringsSep ":" (pkg: "${pkg}/share/gsettings-schemas/${pkg.name}") schemas
-              }:${pkgs.adwaita-icon-theme}/share:${pkgs.hicolor-icon-theme}/share''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+              export XDG_DATA_DIRS="${data}''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
             '';
           };
         }
       );
+    in
+    {
+      devShells = lib.mapAttrs (_: system: { default = system.shell; }) perSystem;
+      packages = lib.mapAttrs (_: system: { inherit (system) launcher; }) perSystem;
     };
 }

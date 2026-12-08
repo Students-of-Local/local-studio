@@ -1,9 +1,5 @@
 #!/usr/bin/env nu
 
-const loaders = {
-    linux-x64: "/lib64/ld-linux-x86-64.so.2"
-}
-
 def platform []: nothing -> string {
     match [$nu.os-info.name $nu.os-info.arch] {
         ["macos" "aarch64"] => "macos-arm64"
@@ -18,23 +14,27 @@ def require-version [shown: string, version: string, what: string] {
     }
 }
 
-def linux [repo: path, version: string, system: string, asset: path, epoch: string] {
+def linux [repo: path, version: string, asset: path, epoch: string] {
     let package = ($repo | path join "linux")
     let target = if ($env.CARGO_TARGET_DIR? | is-not-empty) { $env.CARGO_TARGET_DIR | path expand } else { $package | path join "target" }
     ^cargo build --release --locked --manifest-path ($package | path join "Cargo.toml")
     ^nu ($package | path join "bundle.nu") --profile release
-    let built = ($target | path join "release" "local-studio")
-    let bundle = ($target | path join "release" "bundle")
-    let app = ($bundle | path join "local-studio")
-    let loader = (^patchelf --print-interpreter $built | str trim)
-    let libraries = (^patchelf --print-rpath $built | str trim)
-    ^patchelf --set-interpreter ($loaders | get $system) --remove-rpath $app
-    let store = ([(^patchelf --print-interpreter $app) (^patchelf --print-rpath $app)] | where { |line| $line | str contains "/nix/store" })
-    if ($store | is-not-empty) {
-        error make { msg: $"($app) still loads from /nix/store: ($store | str join ' ')" }
-    }
-    require-version (^$loader --library-path $libraries $app --version | str trim) $"local-studio ($version)" $app
-    ^tar --sort=name $"--mtime=@($epoch)" --owner=0 --group=0 --numeric-owner --transform "s,^\\.,local-studio," -C $bundle -cf - . | ^gzip -n -9 | save --raw $asset
+    let release = ($target | path join "release")
+    let app = ($release | path join "bundle" "local-studio")
+    let launcher = (^nix build $"($package)#launcher" --no-link --print-out-paths | str trim)
+    let roots = ((^patchelf --print-rpath $app | str trim | split row ":") ++ [(^patchelf --print-interpreter $app | str trim) $launcher])
+    let closure = (^nix-store --query --requisites ...$roots | lines | sort | each { |path| $path | str substring 1.. })
+    let stage = ($release | path join "stage")
+    rm -r -f $stage
+    mkdir $stage
+    cp $launcher ($stage | path join "local-studio")
+    ^tar --sort=name $"--mtime=@($epoch)" --owner=0 --group=0 --numeric-owner --hard-dereference --mode=u+w --transform "s,^,local-studio/,S" -cf - -C $stage local-studio -C $release bundle -C / ...$closure | ^gzip -n -9 | save --raw $asset
+    rm -r $stage
+    mkdir $stage
+    ^tar -xzf $asset -C $stage
+    let shown = (^unshare --user --map-root-user --mount sh -c "mount -t tmpfs none /nix && exec \"$0\" --version" ($stage | path join "local-studio" "local-studio") | str trim)
+    rm -r $stage
+    require-version $shown $"local-studio ($version)" $"($asset) unpacked on a machine with an empty /nix"
 }
 
 def macos [repo: path, version: string, asset: path, untagged: bool] {
@@ -84,7 +84,7 @@ def main [--untagged] {
     let asset = ($dist | path join $name)
     match $system {
         "macos-arm64" => { macos $repo $version $asset $untagged }
-        _ => { linux $repo $version $system $asset (^git -C $repo log -1 --format=%ct | str trim) }
+        _ => { linux $repo $version $asset (^git -C $repo log -1 --format=%ct | str trim) }
     }
     $"(open --raw $asset | hash sha256)  ($name)\n" | save -f ($dist | path join "SHA256SUMS")
     print $dist

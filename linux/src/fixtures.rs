@@ -335,7 +335,7 @@ fn threads() -> Vec<ThreadRow> {
         row(FOCUSED, "local-studio", "GTK sidebar inbox with shelves", Shelf::Active, ThreadStatus::Idle, 2),
         row("t-reconnect", "eukhe", "Daemon reconnect after worker crash", Shelf::Active, ThreadStatus::Working, 6),
         row("t-done", "dashboards", "Fleet chart uses the shared palette", Shelf::Active, ThreadStatus::Done, 14),
-        row("t-failed", "eukhe", "Bend proof for queue ordering", Shelf::Active, ThreadStatus::Failed, 38),
+        row("t-failed", "eukhe", "Anneal proof for queue ordering", Shelf::Active, ThreadStatus::Failed, 38),
         row("t-idle", "local-studio", "Composer model picker favorites", Shelf::Active, ThreadStatus::Idle, 95),
         row("t-snooze-1", "dashboards", "Revisit GPU memory bar colors", Shelf::Snoozed, ThreadStatus::Idle, 600),
         row("t-snooze-2", "eukhe", "Bump tokio after the 1.48 release", Shelf::Snoozed, ThreadStatus::Idle, 1_440),

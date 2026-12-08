@@ -5,15 +5,17 @@ use eukhe.nu
 const ZERO = "0000000000000000000000000000000000000000"
 const SINCE = "9997e4c1831142a259a258701fb25c42d443af95"
 const CHECKOUT = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
-const SKIPPABLE = [linux-clippy linux-build macos smokes]
+const SKIPPABLE = [linux-clippy linux-build macos smokes anneal]
 const BUILDS = [clippy linux-clippy linux-build macos smokes]
-const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build] }
+const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
 const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke]
 const COMPUTER = "computer_smoke"
 const HASHES = "eukhe.sha256"
+const ANNEAL_LOCK = "decide/anneal.lock"
+const ANNEAL_ROOTS = [owed becomes reports]
 const STOP_BOUND = 20
-const LINUX_PATHS = '^(linux|core)/|^Cargo\.toml$|^rust-toolchain\.toml$'
-const CORE_PATHS = '^core/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^eukhe\.(nu|sha256)$'
+const LINUX_PATHS = '^(linux|core|decide)/|^Cargo\.toml$|^rust-toolchain\.toml$'
+const CORE_PATHS = '^(core|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^eukhe\.(nu|sha256)$'
 const LAWS = {
     exact: "what lands is exactly the tree that was judged"
     ran: "no check counts as passed unless it ran"
@@ -27,7 +29,8 @@ def catalog []: nothing -> table {
         [comments sound [fast push full] ""]
         [workflows sound [fast push full] '^\.github/|^gate\.nu$']
         [fmt sound [fast push full] '\.rs$|(^|/)(rustfmt|Cargo)\.toml$|^rust-toolchain\.toml$']
-        [clippy sound [fast push full] '^(core|kit)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$']
+        [clippy sound [fast push full] '^(core|kit|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$']
+        [anneal sound [fast push full] '^decide/']
         [controller-typecheck sound [fast push full] '^controller/']
         [controller-test sound [push full] '^controller/']
         [linux-clippy sound [push full] $LINUX_PATHS]
@@ -200,10 +203,11 @@ def lexer [file: string]: nothing -> string {
     let kinds = match ($file | path parse | get extension) {
         "rs" => { str: r##'b?r(?<a>#*)".*?"\k<a>|b?"(?:\\.|[^"\\])*"|b?'(?:\\.[^'\n]*|[^'\\\n])''##, com: $slashes }
         "swift" => { str: r##'(?<a>#*)""".*?"""\k<a>|(?<b>#*)"(?:\\.|[^"\\\n])*"\k<b>'##, com: $slashes }
+        "lean" => { str: r##'"(?:\\.|[^"\\])*"'##, com: '--[^\n]*|/-.*?(?:-/|\z)', other: r##'[^"'`/#\w-]+'## }
         "nu" => { str: r##'r(?<a>#+)'.*?'\k<a>|"(?:\\.|[^"\\])*"|'[^']*'|`[^`]*`'##, com: '(?<![^\s])#[^\n]*' }
         _ => { str: r##'`(?:\\.|\$\{(?:[^{}`]|`(?:\\.|[^`\\])*`)*\}|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|(?<![\w)\]])(?<![\w)\]] )/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/'##, com: $slashes }
     }
-    ['(?s)(?<str>' $kinds.str ')|(?<com>' $kinds.com r##')|(?<other>\w+|[^"'`/#\w]+|.)'##] | str join
+    ['(?s)(?<str>' $kinds.str ')|(?<com>' $kinds.com r##')|(?<other>\w+|'## ($kinds.other? | default r##'[^"'`/#\w]+'##) r##'|.)'##] | str join
 }
 
 def commented [file: string, text: string]: nothing -> list<int> {
@@ -220,7 +224,7 @@ def commented [file: string, text: string]: nothing -> list<int> {
 }
 
 def added [repo: path, base: string, tree: string]: nothing -> table {
-    git $repo ["-c" "core.quotePath=false" "diff" "-U0" "--no-color" "--no-ext-diff" "--no-renames" $base $tree "--" "*.rs" "*.swift" "*.ts" "*.mjs" "*.nu"]
+    git $repo ["-c" "core.quotePath=false" "diff" "-U0" "--no-color" "--no-ext-diff" "--no-renames" $base $tree "--" "*.rs" "*.swift" "*.ts" "*.mjs" "*.nu" "*.lean"]
     | lines
     | reduce --fold { file: "", line: 0, hunk: false, rows: [] } { |text, state|
         if ($text starts-with "diff --git ") {
@@ -288,6 +292,54 @@ def check-macos [ctx: record]: nothing -> record {
         { dir: $ctx.tree, env: { CARGO_TARGET_DIR: $ctx.target }, run: ["env" "-u" "DEVELOPER_DIR" "nu" "macos/build.nu"] }
         { dir: ($ctx.tree | path join "macos"), env: { TOOLCHAIN_DIR: "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain" }, run: ["nix" "run" "nixpkgs#swiftlint" "--" "lint" "--strict"] }
     ]
+}
+
+def check-anneal [ctx: record]: nothing -> record {
+    if $nu.os-info.name != "linux" or $nu.os-info.arch != "x86_64" {
+        return { status: skip, note: "the Anneal toolchain is published for x86-64 Linux only" }
+    }
+    let pins = (open --raw ($ctx.tree | path join $ANNEAL_LOCK) | lines | where $it != "" | parse "{key} {value}" | transpose -r -d)
+    let version = $pins.cargo-anneal
+    if (which cargo-anneal | is-empty) {
+        return { status: skip, note: $"cargo-anneal is not on PATH: `cargo install cargo-anneal --version =($version) --locked`, then `cargo anneal setup`" }
+    }
+    let reported = (sh $ctx.tree {} ["cargo" "anneal" "--version"])
+    if ($reported.text | str trim) != $"cargo-anneal ($version)" {
+        return { status: fail, note: $"($ANNEAL_LOCK) pins cargo-anneal ($version), and PATH has: ($reported.text | str trim)" }
+    }
+    let cache = ($env.CARGO_HOME? | default ($nu.home-dir | path join ".cargo") | path join "registry" "cache")
+    let crates = (glob ($cache | path join "*" $"cargo-anneal-($version).crate"))
+    if ($crates | is-empty) {
+        return { status: fail, note: $"no cargo-anneal-($version).crate under ($cache): the source cargo-anneal was built from cannot be checked; reinstall it with `cargo install cargo-anneal --version =($version) --locked`" }
+    }
+    let crate = (open --raw $crates.0 | hash sha256)
+    if $crate != $pins.crate {
+        return { status: fail, note: $"($crates.0) hashes to ($crate), and ($ANNEAL_LOCK) pins ($pins.crate)" }
+    }
+    let manifest = (^tar -xzOf $crates.0 $"cargo-anneal-($version)/Cargo.toml" | from toml)
+    let archive = ($manifest.package.metadata.exocrate | where os == "linux" and arch == "x86_64" | get sha256 | str join " ")
+    if $archive != $pins.archive {
+        return { status: fail, note: $"cargo-anneal ($version) downloads the toolchain archive ($archive), and ($ANNEAL_LOCK) pins ($pins.archive)" }
+    }
+    let receipt = (home | path join "anneal-receipt.json")
+    rm -f $receipt
+    let run = (sh ($ctx.tree | path join "decide") {} ["cargo" "anneal" "verify" "--request" "anneal.json" "--receipt-out" $receipt])
+    if not $run.ok {
+        return { status: fail, note: $"cargo anneal verify --request decide/anneal.json\n($run.text)" }
+    }
+    let read = (open $receipt)
+    let missing = ($ANNEAL_ROOTS | where $it not-in ($read.selected | get path))
+    let wrong = ([
+        (if $read.status != "crate_verified" { $"status ($read.status), not crate_verified" })
+        (if $read.scope.kind != "crate" { $"scope ($read.scope.kind), not crate" })
+        (if ($read.taint_reasons | is-not-empty) { $"tainted: ($read.taint_reasons | str join ', ')" })
+        (if $read.capture_binary_sha256 != $pins.capture { $"capture binary ($read.capture_binary_sha256), and ($ANNEAL_LOCK) pins ($pins.capture)" })
+        (if ($missing | is-not-empty) { $"the receipt does not cover ($missing | str join ', ')" })
+    ] | compact)
+    if ($wrong | is-not-empty) {
+        return { status: fail, note: $"the Anneal receipt is not the one the law needs:\n($wrong | each { |line| $'  ($line)' } | str join "\n")" }
+    }
+    { status: pass, note: "" }
 }
 
 def computer [tree: path]: nothing -> bool {
@@ -408,6 +460,7 @@ def check [name: string, ctx: record]: nothing -> record {
         "linux-build" => (check-linux $ctx ["cargo" "build" "--locked"])
         "macos" => (check-macos $ctx)
         "smokes" => (check-smokes $ctx)
+        "anneal" => (check-anneal $ctx)
         "selftest" => (check-selftest $ctx)
         _ => { error make { msg: $"no check named ($name)" } }
     }
@@ -666,6 +719,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string]: noth
         { name: core-breaks-gtk, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit "core/src/workspace/api.rs" $preview "data: &[u8]) -> Option<TerminalFrame> {\n    terminal::preview(cols, rows, data)")] }
         { name: sidebar-order-flipped, mode: push, expect: [smokes], says: 'timed out waiting for: (both pinned in pin order|pinned reordered)|\norder_smoke\n', needs: [login], plant: [(edit "core/src/threads.rs" ".then_with(|| right_key.cmp(left_key))" ".then_with(|| left_key.cmp(right_key))")] }
         { name: wrong-screenshot-loaded, mode: push, expect: [smokes], says: '\ncomputer_smoke\n(?s:.*)is not the screenshot that call.s thumbnail was made from', needs: [login linux computer], plant: [(edit "core/src/studio.rs" "AgentMessage::ToolResult(result) if result.tool_call_id == call =>" "AgentMessage::ToolResult(result) if result.tool_call_id != call =>")] }
+        { name: run-end-reported-twice, mode: fast, expect: [anneal], says: 'VERIFICATION FAILED', needs: [anneal], plant: [(edit "decide/src/lib.rs" "        Seen::Ended | Seen::SnapshotDelivered | Seen::RosterIdle => match phase {\n            Phase::Idle => is_nothing(report)," "        Seen::Ended | Seen::SnapshotDelivered | Seen::RosterIdle => match phase {\n            Phase::Idle => is_finished(report),")] }
         { name: type-error-swift, mode: push, expect: [macos], needs: [macos], plant: [(edit "macos/Sources/Design/Clock.swift" "" "let gatePlant: Int = \"planted\"\n")] }
         { name: unpinned-eukhe-bin, mode: push, expect: [smokes], env: { EUKHE_BIN: $unpinned }, plant: [(edit $ts "" $right_type)] }
         { name: weakened-check, law: ran, mode: push, expect: [selftest], plant: [(edit "gate.nu" "def check-fmt [ctx: record]: nothing -> record {\n" "def check-fmt [ctx: record]: nothing -> record {\n    return { status: pass, note: \"\" }\n")] }
@@ -789,6 +843,7 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
                 "login" => (if ($agent | is-empty) { "runs only with LOCAL_STUDIO_SMOKE_AGENT set" })
                 "hashes" => (if ($hashes | is-empty) { "runs only on a tree that commits eukhe.sha256" })
                 "computer" => (if not $desktop { $"runs only on a tree that has ($COMPUTER)" })
+                "anneal" => (if (which cargo-anneal | is-empty) or $nu.os-info.name != "linux" { "runs only on x86-64 Linux with cargo-anneal installed" })
                 $os => (if $os != $nu.os-info.name { $"runs only on ($os)" })
             }
         } | compact | str join " and ")

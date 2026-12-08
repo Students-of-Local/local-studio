@@ -129,11 +129,17 @@ impl Watch {
 
     fn observed(&self, window: &str) -> Option<Seen<'_>> {
         let summary = format!("{APP}: {window}");
-        self.observes().into_iter().find(|seen| seen.summary == summary)
+        let mut rows = self.observes().into_iter().filter(|seen| seen.summary == summary);
+        let first = rows.next()?;
+        Some(if first.state == ToolState::Succeeded {
+            first
+        } else {
+            rows.find(|seen| seen.state == ToolState::Succeeded).unwrap_or(first)
+        })
     }
 
-    fn image(&self, window: &str) -> Option<&ToolImage> {
-        match self.observed(window)?.images {
+    fn image(&self, call: &str) -> Option<&ToolImage> {
+        match self.observes().into_iter().find(|seen| seen.call == call)?.images {
             [image] => Some(image),
             _ => None,
         }
@@ -477,11 +483,11 @@ fn reopened(config: StudioConfig, thread: &str, shots: &[Shot]) -> anyhow::Resul
         let [first, second] = shots else { bail!("expected one screenshot per test window") };
         session.show(thread);
         session.pump("reopened thread shows both observe calls", |watch| {
-            shots.iter().all(|shot| watch.observed(shot.window).is_some())
+            shots.iter().all(|shot| watch.observes().iter().any(|seen| seen.call == shot.call))
         })?;
         for shot in shots {
             ensure!(
-                matches!(session.watch.image(shot.window), Some(ToolImage::NotLoaded)),
+                matches!(session.watch.image(&shot.call), Some(ToolImage::NotLoaded)),
                 "after a reopen the {} screenshot is not marked as not loaded",
                 shot.window
             );
@@ -489,16 +495,16 @@ fn reopened(config: StudioConfig, thread: &str, shots: &[Shot]) -> anyhow::Resul
         println!("ok   reopened: the daemon left both screenshots out and both items say not loaded");
         session.load_own("image-reopened-2", thread, second)?;
         session.pump("the loaded item shows the thumbnail it had before the restart", |watch| {
-            matches!(watch.image(second.window), Some(ToolImage::Shown { thumbnail }) if *thumbnail == second.thumbnail)
+            matches!(watch.image(&second.call), Some(ToolImage::Shown { thumbnail }) if *thumbnail == second.thumbnail)
         })?;
         ensure!(
-            matches!(session.watch.image(first.window), Some(ToolImage::NotLoaded)),
+            matches!(session.watch.image(&first.call), Some(ToolImage::NotLoaded)),
             "loading one call's screenshot changed the other call's row"
         );
         println!("ok   the other call's screenshot is still marked not loaded");
         session.load_own("image-reopened-1", thread, first)?;
         session.pump("the other item shows its own thumbnail after its load", |watch| {
-            matches!(watch.image(first.window), Some(ToolImage::Shown { thumbnail }) if *thumbnail == first.thumbnail)
+            matches!(watch.image(&first.call), Some(ToolImage::Shown { thumbnail }) if *thumbnail == first.thumbnail)
         })
     })();
     session.studio.shutdown();

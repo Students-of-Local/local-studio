@@ -758,6 +758,22 @@ fn custom_level(custom: &eukhe_types::session::CustomMessage) -> NoticeLevel {
     }
 }
 
+pub(crate) fn ended_in_error(messages: &[AgentMessage]) -> bool {
+    messages
+        .iter()
+        .rev()
+        .find_map(|message| match message {
+            AgentMessage::Assistant(assistant) => Some(matches!(assistant.stop_reason, StopReason::Error)),
+            AgentMessage::User(_) => Some(false),
+            AgentMessage::ToolResult(_)
+            | AgentMessage::BashExecution(_)
+            | AgentMessage::Custom(_)
+            | AgentMessage::BranchSummary(_)
+            | AgentMessage::CompactionSummary(_) => None,
+        })
+        .unwrap_or(false)
+}
+
 fn ordered_for_display(messages: &[AgentMessage]) -> Vec<AgentMessage> {
     let mut ordered = messages.to_vec();
     let Some(position) = ordered.iter().position(|message| matches!(message, AgentMessage::CompactionSummary(_)))

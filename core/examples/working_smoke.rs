@@ -55,6 +55,12 @@ enum Progress {
     Answered,
 }
 
+#[derive(Clone, Copy)]
+enum EndSeen {
+    Snapshot,
+    Events,
+}
+
 #[derive(Default)]
 struct Watch {
     connection: Option<Connection>,
@@ -69,7 +75,7 @@ struct Watch {
     finished: bool,
     progress: Progress,
     began: bool,
-    end_snapshots: u32,
+    end_seen: Option<EndSeen>,
     done_notes: u32,
     failed_notes: u32,
     usage: Option<UsageReport>,
@@ -111,14 +117,19 @@ fn advance(progress: Progress, item: &Item) -> Progress {
 fn observe(watch: &mut Watch, item: &Item) {
     watch.began |= matches!(item.kind, ItemKind::User { .. });
     watch.progress = advance(watch.progress, item);
+    if watch.progress == Progress::Answered {
+        watch.end_seen.get_or_insert(EndSeen::Events);
+    }
 }
 
 fn apply(watch: &mut Watch, update: Update) {
     match update {
         Update::Transcript { thread, op } if watch.thread.as_deref() == Some(thread.as_str()) => match op {
             TranscriptOp::Reset { items } => {
-                if items.iter().fold(Progress::Started, advance) == Progress::Answered {
-                    watch.end_snapshots += 1;
+                if watch.progress != Progress::Answered
+                    && items.iter().fold(Progress::Started, advance) == Progress::Answered
+                {
+                    watch.end_seen.get_or_insert(EndSeen::Snapshot);
                 }
                 for item in &items {
                     observe(watch, item);
@@ -362,19 +373,24 @@ fn end_during_resync(studio: &Studio, signal: &Signal, socket: &Path, project: &
     for update in studio.tick() {
         apply(&mut watch, update);
     }
-    if watch.done_notes + watch.failed_notes + watch.end_snapshots != 0 {
+    if watch.done_notes + watch.failed_notes != 0 || watch.end_seen.is_some() {
         bail!("the core learned of the run's end while the supervisor (pid {}) was paused", observer.supervisor);
     }
     println!("ok   the run ended in its worker while the supervisor (pid {}) was paused", observer.supervisor);
     drop(paused);
     pump(studio, signal, &mut watch, "the core heard of the end", |watch| {
-        watch.end_snapshots + watch.done_notes + watch.failed_notes > 0
+        watch.end_seen.is_some() || watch.done_notes + watch.failed_notes > 0
     })?;
     settle(studio, signal, &mut watch);
-    if watch.end_snapshots == 0 {
-        bail!("no re-attach snapshot held the finished turn: the step did not land a resync at the run's end");
+    match watch.end_seen {
+        Some(EndSeen::Snapshot) => {
+            println!("ok   a re-attach snapshot showed the finished turn before any of its events did");
+        }
+        Some(EndSeen::Events) => {
+            bail!("the run's events showed its end before any re-attach snapshot: the step did not land a resync at the run's end");
+        }
+        None => bail!("no transcript update showed the finished turn: the step did not land a resync at the run's end"),
     }
-    println!("ok   a re-attach snapshot held the finished turn ({} snapshots)", watch.end_snapshots);
     one_finished_notification(&watch, "run ended during a resync")
 }
 

@@ -28,7 +28,7 @@ use crate::session::{self, LiveState};
 use crate::skills::Resources;
 use crate::store::{self, Store, StoredProject};
 use crate::threads::{self, ChildRow, Facts, GitHead, InboxPrefs, RosterRow, SavedRow, SearchDoc};
-use crate::transcript::Transcript;
+use crate::transcript::{self, Transcript};
 use crate::workspace::model::{FollowUpBehavior, NewThreadWorkspace, ResponseStreaming, Settings, TerminalFrame};
 use crate::workspace::{PreparedWorktree, Workspace};
 
@@ -674,6 +674,15 @@ struct Thread {
     reopen: bool,
     resources: Option<Resources>,
     rlm_children: Vec<Subagent>,
+}
+
+impl Thread {
+    fn open_run(&mut self) {
+        if !self.run.owed() {
+            self.run = Run::Open;
+            self.failed_at = None;
+        }
+    }
 }
 
 struct Actor {
@@ -1445,6 +1454,7 @@ impl Actor {
         }
         let mut transcript = Transcript::default();
         transcript.reset(&attach.snapshot.messages, state.busy);
+        let failed = transcript::ended_in_error(&attach.snapshot.messages);
         let settled = transcript.take_settled();
         let thread = self.threads.entry(id.to_string()).or_default();
         if let Some(old) = thread.live.take() {
@@ -1476,8 +1486,7 @@ impl Actor {
         }
         self.fetch_entries(id, false).await;
         if self.settle_run(id) {
-            let failed = self.threads.get(id).is_some_and(|thread| thread.failed_at.is_some());
-            self.run_finished(id, failed);
+            self.report_end(id, failed);
             self.refresh_saved().await;
         }
         if self.focused.as_deref() == Some(id) {
@@ -1715,8 +1724,11 @@ impl Actor {
             Delivery::Steer => StreamingBehavior::Steer,
             Delivery::Queue | Delivery::Default => StreamingBehavior::FollowUp,
         };
-        let before = self.threads.get(id).map(|thread| thread.run).unwrap_or_default();
+        let before = self.threads.get(id).map(|thread| (thread.run, thread.failed_at)).unwrap_or_default();
         if let Some(thread) = self.threads.get_mut(id) {
+            if !thread.run.owed() {
+                thread.failed_at = None;
+            }
             thread.run = match thread.live.as_ref() {
                 Some(live) if live.state.busy => Run::Open,
                 live => Run::Sent { at: now_ms(), after: live.and_then(|live| live.transcript.last_user_at()) },
@@ -1742,7 +1754,7 @@ impl Actor {
         };
         if let Err(error) = self.call(command).await {
             if let Some(thread) = self.threads.get_mut(id) {
-                thread.run = before;
+                (thread.run, thread.failed_at) = before;
                 thread.run_started_at = None;
             }
             self.emit_info(id);
@@ -2411,9 +2423,7 @@ impl Actor {
         let Some(thread) = self.threads.get_mut(id) else { return false };
         let Some(live) = thread.live.as_ref() else { return false };
         if live.state.busy {
-            if !thread.run.owed() {
-                thread.run = Run::Open;
-            }
+            thread.open_run();
             return false;
         }
         let delivered = live.transcript.last_user_at();
@@ -2482,9 +2492,7 @@ impl Actor {
                         if let Some(live) = thread.live.as_mut() {
                             live.state.merge(&state);
                         }
-                        if !thread.run.owed() {
-                            thread.run = Run::Open;
-                        }
+                        thread.open_run();
                         thread.run_started_at = thread.run_started_at.or(Some(now_ms()));
                     }
                     self.emit_info(id);
@@ -2803,7 +2811,7 @@ impl Actor {
             let id = row.session_id.clone();
             let attached = self.threads.get(&id).is_some_and(|thread| thread.live.is_some());
             if !attached && !was_running && row.running {
-                self.threads.entry(id.clone()).or_default().run = Run::Open;
+                self.threads.entry(id.clone()).or_default().open_run();
                 if transitions {
                     self.store.update(&id, |flags| flags.settled_at = None);
                     self.save();
@@ -2845,6 +2853,23 @@ impl Actor {
             }
         }
         self.dirty = true;
+    }
+
+    fn report_end(&mut self, id: &str, failed: bool) {
+        let Some(thread) = self.threads.get_mut(id) else { return };
+        if thread.failed_at.is_none() {
+            if failed {
+                thread.failed_at = Some(now_ms());
+            }
+            self.run_finished(id, failed);
+        } else if self.focused.as_deref() != Some(id) {
+            let now = now_ms();
+            self.store.update(id, |flags| {
+                flags.unread = true;
+                flags.done_at = Some(now);
+            });
+            self.save();
+        }
     }
 
     fn run_finished(&mut self, id: &str, failed: bool) {
@@ -3016,9 +3041,7 @@ impl Actor {
         let mut user_at = None;
         match event {
             SessionEvent::AgentStart => {
-                if !thread.run.owed() {
-                    thread.run = Run::Open;
-                }
+                thread.open_run();
                 thread.run_started_at = thread.run_started_at.or(Some(now));
                 thread.failed_at = None;
             }
@@ -3080,7 +3103,6 @@ impl Actor {
     }
 
     async fn agent_end(&mut self, id: &str) {
-        let failed = self.threads.get(id).is_some_and(|thread| thread.failed_at.is_some());
         let owed = self.end_run(id);
         if !self.running(id) {
             if let Some(thread) = self.threads.get_mut(id) {
@@ -3088,15 +3110,8 @@ impl Actor {
             }
         }
         self.fetch_entries(id, true).await;
-        if owed && !failed {
-            self.run_finished(id, false);
-        } else if owed && self.focused.as_deref() != Some(id) {
-            let now = now_ms();
-            self.store.update(id, |flags| {
-                flags.unread = true;
-                flags.done_at = Some(now);
-            });
-            self.save();
+        if owed {
+            self.report_end(id, false);
         }
         self.reload_context(id).await;
         if self.focused.as_deref() == Some(id) {

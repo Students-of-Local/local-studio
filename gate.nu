@@ -53,7 +53,7 @@ def target []: nothing -> path {
 }
 
 def --env scrub [] {
-    for name in ($env | columns | where { |name| $name starts-with "GIT_" }) {
+    for name in ($env | columns | where { |name| $name starts-with "GIT_" or ($name starts-with "EUKHE_" and $name != "EUKHE_BIN") }) {
         hide-env $name
     }
 }

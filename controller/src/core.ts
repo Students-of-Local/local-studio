@@ -5,8 +5,9 @@ import { randomBytes } from "node:crypto";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import controller from "../package.json" with { type: "json" };
 
-export const VERSION = "0.1.0";
+export const VERSION = controller.version;
 
 export const Config = Schema.Struct({
   id: Schema.String,

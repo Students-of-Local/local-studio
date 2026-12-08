@@ -94,6 +94,7 @@ def main [--untagged] {
         error make { msg: $"the tree is not the commit: commit or remove\n($dirty)" }
     }
     let version = (open ($repo | path join "Cargo.toml") | get workspace.package.version)
+    require-version (open ($repo | path join "controller" "package.json") | get version) $version "controller/package.json (the controller the app bundles)"
     let tags = (^git -C $repo tag --points-at HEAD | lines)
     if not $untagged and $"v($version)" not-in $tags {
         error make { msg: $"HEAD is not tagged v($version), the version in Cargo.toml \(tags here: ($tags | str join ' ')\): a release is cut from that tag; --untagged builds the same assets for a local look" }

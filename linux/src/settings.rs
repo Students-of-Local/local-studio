@@ -863,6 +863,13 @@ fn general_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
             settings.text_generation_model = model;
         },
     );
+    group(&page, "About").add(
+        &adw::ActionRow::builder()
+            .title("Version")
+            .subtitle(local_studio_core::VERSION)
+            .subtitle_selectable(true)
+            .build(),
+    );
     let legacy = group(&page, "Legacy features");
     switch(
         &legacy,

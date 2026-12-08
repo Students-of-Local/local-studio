@@ -17,17 +17,18 @@ jobs:
     timeout-minutes: 360
     permissions:
       contents: read
+    concurrency:
+      group: gate-real-model
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Every gate check on the pushed commit, skipping only what macOS builds
-        env:
-          BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || '' }}
+      - env:
           LOCAL_STUDIO_GATE_DIR: ${{ runner.tool_cache }}/local-studio-gate
           CARGO_TARGET_DIR: ${{ runner.tool_cache }}/local-studio-gate/target
-        run: nu gate.nu full --runner --base "${BASE}"
+        run: nu gate.nu full --runner
 
   macos-arm64:
     needs: linux-x64
@@ -35,14 +36,15 @@ jobs:
     timeout-minutes: 360
     permissions:
       contents: read
+    concurrency:
+      group: gate-real-model
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Every gate check on the pushed commit, skipping only what Linux builds
-        env:
-          BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || '' }}
+      - env:
           LOCAL_STUDIO_GATE_DIR: ${{ runner.tool_cache }}/local-studio-gate
           CARGO_TARGET_DIR: ${{ runner.tool_cache }}/local-studio-gate/target
-        run: nu gate.nu full --runner --base "${BASE}"
+        run: nu gate.nu full --runner

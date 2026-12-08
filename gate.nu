@@ -314,7 +314,7 @@ def materialize [repo: path, slot: path, tree: string]: nothing -> path {
     mkdir $dir
     cd $dir
     with-env { GIT_DIR: $repo, GIT_WORK_TREE: $dir, GIT_INDEX_FILE: ($slot | path join "index") } {
-        for command in [["read-tree" "--reset" "-u" $tree] ["checkout-index" "-a" "-f"] ["clean" "-f" "-d" "-q"] ["diff-files" "--quiet"]] {
+        for command in [["read-tree" "--reset" "-u" $tree] ["checkout-index" "-a" "-f" "-u"] ["clean" "-f" "-d" "-q"] ["diff-files" "--quiet"]] {
             let result = (do { ^git ...$command } | complete)
             if $result.exit_code != 0 {
                 error make { msg: $"($dir) does not hold tree ($tree) after git ($command | str join ' '): ($result.stderr)" }
@@ -342,6 +342,7 @@ def judge [mode: string, label: string, repo: path, rev: string, base: string, s
             continue
         }
         let start = (date now)
+        ^find $ctx.tree -type f -not -path "*/node_modules/*" -exec touch "{}" +
         let result = (try { check $entry.name $ctx } catch { |failure| { status: fail, note: $failure.msg } })
         let took = (((date now) - $start) / 1sec | math round)
         match $result.status {
@@ -453,6 +454,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string]: noth
     ]
     let flipped = ($hashes | lines | each { |line| edit "eukhe.sha256" $line $"(if ($line | str substring 0..<1) == '0' { '1' } else { '0' })($line | str substring 1..)" })
     let readers = if $nu.os-info.name == "macos" { [macos smokes] } else { [smokes] }
+    let unwrap = "\n#[must_use]\npub fn gate_plant(value: Option<u8>) -> u8 {\n    value.unwrap()\n}\n"
     let wrong_type = "export const gatePlant: number = \"planted\";\n"
     let right_type = "export const gatePlant: string = \"https://example.com/#planted\";\n"
     let rust = "linux/src/main.rs"
@@ -469,7 +471,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string]: noth
     [
         { name: misformatted-core, mode: fast, expect: [fmt], plant: [(edit "core/src/lib.rs" "" "pub const GATE_PLANT:   u8=1;\n")] }
         { name: misformatted-linux, mode: fast, expect: [fmt], plant: [(edit $rust "" "pub const GATE_PLANT:   u8=1;\n")] }
-        { name: unwrap-in-core, mode: fast, expect: [clippy], plant: [(edit "core/src/lib.rs" "" "\n#[must_use]\npub fn gate_plant(value: Option<u8>) -> u8 {\n    value.unwrap()\n}\n")] }
+        { name: unwrap-in-core, mode: fast, expect: [clippy], plant: [(edit "core/src/lib.rs" "" $unwrap)] }
         { name: comment-rust, mode: fast, expect: [comments], plant: [(edit $rust $entry $"($entry)    // planted\n")] }
         { name: comment-swift, mode: fast, expect: [comments], plant: [(edit "macos/Sources/Design/Clock.swift" "" "/* planted */\n")] }
         { name: comment-typescript, mode: fast, expect: [comments], plant: [(edit $ts "" "export const gatePlant = 1; // planted\n")] }
@@ -491,6 +493,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string]: noth
         { name: staged-clean-worktree-broken, law: exact, mode: fast, expect: [], plant: [(edit $ts "" $right_type)], after: [(edit $ts $right_type $wrong_type)] }
         { name: pushed-broken-head-fixed, law: exact, mode: push, expect: [controller-typecheck], plant: [(edit $ts "" $wrong_type)], after: [(edit $ts $wrong_type $right_type)] }
         { name: pushed-clean-head-broken, law: exact, mode: push, expect: [], plant: [(edit $ts "" $right_type)], after: [(edit $ts $right_type $wrong_type)] }
+        { name: built-from-another-tree, law: exact, mode: push, expect: [clippy], plant: [(edit "core/src/lib.rs" "" $unwrap)], elsewhere: [(edit "core/src/lib.rs" "" "\npub const GATE_PLANT: u8 = 1;\n")] }
         { name: controller-wrong-status, mode: push, expect: [controller-test], plant: [(edit $ts "httpError(400, \"SELF_PEER\"" "httpError(409, \"SELF_PEER\"")] }
         { name: gtk-missing-method, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit $rust "" "\npub fn gate_plant(window: &gtk::Window) {\n    window.gate_plant_missing();\n}\n")] }
         { name: linux-fails-only-when-built, mode: push, expect: [linux-build], needs: [linux], plant: [(edit $rust $entry $"($entry)    gate_plant::<u8>\(\);\n") (edit $rust "" "\nfn gate_plant<T>() {\n    const { assert!(std::mem::size_of::<T>() == 0) }\n}\n")] }
@@ -542,9 +545,19 @@ def try-plant [hooks: path, clone: path, base: string, plant: record, accept: li
         ^git add -A
         ^git ...$commit "after"
     }
-    with-env { LOCAL_STUDIO_GATE_ACCEPT_SKIP: ($accept | where $it not-in ($plant.refuse? | default []) | str join ",") } {
-        $"refs/heads/plant ($pushed) refs/heads/plant ($base)\n" | ^($hooks | path join "pre-push") selftest selftest | complete
+    let push = { ||
+        with-env { LOCAL_STUDIO_GATE_ACCEPT_SKIP: ($accept | where $it not-in ($plant.refuse? | default []) | str join ",") } {
+            $"refs/heads/plant ($pushed) refs/heads/plant ($base)\n" | ^($hooks | path join "pre-push") selftest selftest | complete
+        }
     }
+    if ($plant.elsewhere? | is-not-empty) {
+        do $push
+        ^git reset -q --hard $base
+        apply $clone $plant.elsewhere
+        ^git add -A
+        ^($hooks | path join "pre-commit") | complete
+    }
+    do $push
 }
 
 def "main selftest" [...only: string, --at: string = "HEAD"] {

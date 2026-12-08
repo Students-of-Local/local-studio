@@ -25,6 +25,8 @@ jobs:
       - name: Every gate check on the pushed commit, skipping only what macOS builds
         env:
           BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || '' }}
+          LOCAL_STUDIO_GATE_DIR: ${{ runner.tool_cache }}/local-studio-gate
+          CARGO_TARGET_DIR: ${{ runner.tool_cache }}/local-studio-gate/target
         run: nu gate.nu full --runner --base "${BASE}"
 
   macos-arm64:
@@ -41,4 +43,6 @@ jobs:
       - name: Every gate check on the pushed commit, skipping only what Linux builds
         env:
           BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || '' }}
+          LOCAL_STUDIO_GATE_DIR: ${{ runner.tool_cache }}/local-studio-gate
+          CARGO_TARGET_DIR: ${{ runner.tool_cache }}/local-studio-gate/target
         run: nu gate.nu full --runner --base "${BASE}"

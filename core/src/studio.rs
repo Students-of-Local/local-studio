@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use decide::{Phase, Report, Seen};
 use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent};
 use eukhe_client::saved_sessions;
 use eukhe_types::ai::{ServiceTier, UserContent, UserContentBlock};
@@ -641,23 +642,9 @@ struct Live {
 }
 
 #[derive(Default, Clone, Copy)]
-enum Run {
-    #[default]
-    Idle,
-    Sent {
-        at: i64,
-        after: Option<i64>,
-    },
-    Open,
-}
-
-impl Run {
-    fn owed(self) -> bool {
-        match self {
-            Run::Idle => false,
-            Run::Sent { .. } | Run::Open => true,
-        }
-    }
+struct Sent {
+    at: i64,
+    after: Option<i64>,
 }
 
 #[derive(Default)]
@@ -669,7 +656,8 @@ struct Thread {
     prompt: Option<String>,
     run_started_at: Option<i64>,
     failed_at: Option<i64>,
-    run: Run,
+    run: Phase,
+    sent: Sent,
     stopping: Option<Instant>,
     reopen: bool,
     resources: Option<Resources>,
@@ -677,11 +665,17 @@ struct Thread {
 }
 
 impl Thread {
-    fn open_run(&mut self) {
-        if !self.run.owed() {
-            self.run = Run::Open;
+    fn owed(&self) -> bool {
+        decide::owed(self.run)
+    }
+
+    fn step(&mut self, seen: Seen) -> Report {
+        let was = self.run;
+        self.run = decide::next(was, seen);
+        if !decide::owed(was) && decide::owed(self.run) {
             self.failed_at = None;
         }
+        decide::report(was, seen)
     }
 }
 
@@ -890,9 +884,9 @@ impl Actor {
         self.daemon_pushed = None;
         for thread in self.threads.values_mut() {
             if let Some(live) = thread.live.take() {
-                thread.reopen = live.state.busy || thread.run.owed();
+                thread.reopen = live.state.busy || thread.owed();
             }
-            thread.run = Run::Idle;
+            thread.run = Phase::Idle;
             thread.stopping = None;
             thread.run_started_at = None;
         }
@@ -946,7 +940,7 @@ impl Actor {
                 .iter()
                 .filter(|(_, thread)| {
                     let busy = thread.live.as_ref().is_some_and(|live| live.state.busy);
-                    (busy || thread.run.owed()) && thread.stopping.is_none() && !starting(thread)
+                    (busy || thread.owed()) && thread.stopping.is_none() && !starting(thread)
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
@@ -1539,7 +1533,7 @@ impl Actor {
         let Some(thread) = self.threads.get(id) else { return };
         let Some(live) = thread.live.as_ref() else { return };
         if live.state.busy
-            || thread.run.owed()
+            || thread.owed()
             || live.state.queue.len() > 0
             || self.titles.values().any(|title| title == id)
         {
@@ -1724,15 +1718,16 @@ impl Actor {
             Delivery::Steer => StreamingBehavior::Steer,
             Delivery::Queue | Delivery::Default => StreamingBehavior::FollowUp,
         };
-        let before = self.threads.get(id).map(|thread| (thread.run, thread.failed_at)).unwrap_or_default();
+        let before = self.threads.get(id).map(|thread| (thread.run, thread.failed_at, thread.sent)).unwrap_or_default();
         if let Some(thread) = self.threads.get_mut(id) {
-            if !thread.run.owed() {
-                thread.failed_at = None;
-            }
-            thread.run = match thread.live.as_ref() {
-                Some(live) if live.state.busy => Run::Open,
-                live => Run::Sent { at: now_ms(), after: live.and_then(|live| live.transcript.last_user_at()) },
+            let seen = match thread.live.as_ref() {
+                Some(live) if live.state.busy => Seen::SentWhileBusy,
+                live => {
+                    thread.sent = Sent { at: now_ms(), after: live.and_then(|live| live.transcript.last_user_at()) };
+                    Seen::Sent
+                }
             };
+            thread.step(seen);
             if thread.run_started_at.is_none() {
                 thread.run_started_at = Some(now_ms());
             }
@@ -1754,7 +1749,7 @@ impl Actor {
         };
         if let Err(error) = self.call(command).await {
             if let Some(thread) = self.threads.get_mut(id) {
-                (thread.run, thread.failed_at) = before;
+                (thread.run, thread.failed_at, thread.sent) = before;
                 thread.run_started_at = None;
             }
             self.emit_info(id);
@@ -2015,10 +2010,10 @@ impl Actor {
             .to_string();
         let cwd = state.get("cwd").and_then(Value::as_str).map(str::to_string);
         let path = state.get("sessionFile").and_then(Value::as_str).map(str::to_string);
-        let run = self.handed_over(id);
+        let seen = self.handed_over(id);
         if let Some(original) = self.threads.get_mut(id) {
             original.live = None;
-            original.run = run;
+            original.step(seen);
             original.run_started_at = None;
         }
         self.by_active.remove(&active);
@@ -2304,28 +2299,27 @@ impl Actor {
     fn running(&self, id: &str) -> bool {
         self.threads
             .get(id)
-            .is_some_and(|thread| thread.run.owed() || thread.live.as_ref().is_some_and(|live| live.state.busy))
+            .is_some_and(|thread| thread.owed() || thread.live.as_ref().is_some_and(|live| live.state.busy))
             || self.roster_for(id).is_some_and(|row| row.running)
     }
 
-    fn handed_over(&self, id: &str) -> Run {
-        let owed = self.threads.get(id).is_some_and(|thread| thread.run.owed());
-        if owed && self.roster_for(id).is_some_and(|row| row.running) {
-            Run::Open
+    fn handed_over(&self, id: &str) -> Seen {
+        if self.roster_for(id).is_some_and(|row| row.running) {
+            Seen::HandedOverRunning
         } else {
-            Run::Idle
+            Seen::HandedOverIdle
         }
     }
 
     fn drop_row(&mut self, agent: &str) {
         let Some(row) = self.roster.remove(agent) else { return };
         if let Some(thread) = self.threads.get_mut(&row.session_id).filter(|thread| thread.live.is_none()) {
-            thread.run = Run::Idle;
+            thread.step(Seen::RowGone);
         }
     }
 
-    fn end_run(&mut self, id: &str) -> bool {
-        self.threads.get_mut(id).is_some_and(|thread| std::mem::take(&mut thread.run).owed())
+    fn step(&mut self, id: &str, seen: Seen) -> Report {
+        self.threads.get_mut(id).map_or(Report::Nothing, |thread| thread.step(seen))
     }
 
     fn daemon_active(&self, id: &str) -> Option<String> {
@@ -2365,7 +2359,7 @@ impl Actor {
             if let Some(live) = thread.live.take() {
                 self.by_active.remove(&live.active);
             }
-            thread.run = Run::Idle;
+            thread.run = Phase::Idle;
             thread.stopping = None;
             thread.run_started_at = None;
         }
@@ -2422,42 +2416,50 @@ impl Actor {
     fn settle_run(&mut self, id: &str) -> bool {
         let Some(thread) = self.threads.get_mut(id) else { return false };
         let Some(live) = thread.live.as_ref() else { return false };
-        if live.state.busy {
-            thread.open_run();
-            return false;
-        }
-        let delivered = live.transcript.last_user_at();
-        let sent = match thread.run {
-            Run::Idle => {
-                thread.run_started_at = None;
-                return false;
-            }
-            Run::Sent { at, after } if delivered <= after => at,
-            Run::Sent { .. } | Run::Open => {
-                thread.run = Run::Idle;
+        let left = pending_left(thread.sent.at);
+        let seen = if live.state.busy {
+            Seen::SnapshotBusy
+        } else if live.transcript.last_user_at() > thread.sent.after {
+            Seen::SnapshotDelivered
+        } else if live.state.queue.len() > 0 || left.is_some() {
+            Seen::SnapshotWaiting
+        } else {
+            Seen::SnapshotNeverStarted
+        };
+        let waiting = matches!(seen, Seen::SnapshotWaiting);
+        match thread.step(seen) {
+            Report::Finished => {
                 thread.run_started_at = None;
                 self.dirty = true;
-                return true;
+                true
             }
-        };
-        let held = live.state.queue.len() > 0;
-        let left = pending_left(sent);
-        if held || left.is_some() {
-            self.later(
-                left.unwrap_or(START_GRACE),
-                Command::Verify { thread: id.to_string(), attempt: 0, relink: false },
-            );
-            return false;
+            Report::NeverStarted => {
+                thread.run_started_at = None;
+                thread.failed_at = Some(now_ms());
+                let title = self.title(id);
+                let body = format!("The run never started: Eukhe did not begin it within {} s.", START_GRACE.as_secs());
+                self.mailbox.notice(NoticeLevel::Error, format!("“{title}”: {body}"));
+                self.mailbox.push(Update::Notification {
+                    thread: id.to_string(),
+                    kind: NotificationKind::Failed,
+                    title,
+                    body,
+                });
+                self.dirty = true;
+                false
+            }
+            Report::Nothing => {
+                match thread.run {
+                    Phase::Idle => thread.run_started_at = None,
+                    Phase::Sent if waiting => self.later(
+                        left.unwrap_or(START_GRACE),
+                        Command::Verify { thread: id.to_string(), attempt: 0, relink: false },
+                    ),
+                    Phase::Sent | Phase::Open => {}
+                }
+                false
+            }
         }
-        thread.run = Run::Idle;
-        thread.run_started_at = None;
-        thread.failed_at = Some(now_ms());
-        let title = self.title(id);
-        let body = format!("The run never started: Eukhe did not begin it within {} s.", START_GRACE.as_secs());
-        self.mailbox.notice(NoticeLevel::Error, format!("“{title}”: {body}"));
-        self.mailbox.push(Update::Notification { thread: id.to_string(), kind: NotificationKind::Failed, title, body });
-        self.dirty = true;
-        false
     }
 
     async fn verify(&mut self, id: &str, attempt: u32, relink: bool) {
@@ -2492,7 +2494,7 @@ impl Actor {
                         if let Some(live) = thread.live.as_mut() {
                             live.state.merge(&state);
                         }
-                        thread.open_run();
+                        thread.step(Seen::SnapshotBusy);
                         thread.run_started_at = thread.run_started_at.or(Some(now_ms()));
                     }
                     self.emit_info(id);
@@ -2621,7 +2623,7 @@ impl Actor {
             self.by_active.remove(&active);
             if let Some(thread) = self.threads.get_mut(id) {
                 thread.live = None;
-                thread.run = Run::Idle;
+                thread.run = Phase::Idle;
                 thread.run_started_at = None;
             }
             self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: Map::default() }).await?;
@@ -2811,13 +2813,18 @@ impl Actor {
             let id = row.session_id.clone();
             let attached = self.threads.get(&id).is_some_and(|thread| thread.live.is_some());
             if !attached && !was_running && row.running {
-                self.threads.entry(id.clone()).or_default().open_run();
+                self.threads.entry(id.clone()).or_default().step(Seen::RosterRunning);
                 if transitions {
                     self.store.update(&id, |flags| flags.settled_at = None);
                     self.save();
                 }
             }
-            if !attached && was_running && !row.running && self.end_run(&id) && transitions {
+            if !attached
+                && was_running
+                && !row.running
+                && matches!(self.step(&id, Seen::RosterIdle), Report::Finished)
+                && transitions
+            {
                 self.run_finished(&id, row.failed);
             }
             let flipped = was_running != row.running;
@@ -2830,7 +2837,7 @@ impl Actor {
             self.roster.insert(agent, row);
             let unsure = self.threads.get(&id).is_some_and(|thread| {
                 let busy = thread.live.as_ref().is_some_and(|live| live.state.busy);
-                (busy || thread.run.owed()) && thread.stopping.is_none() && !starting(thread)
+                (busy || thread.owed()) && thread.stopping.is_none() && !starting(thread)
             });
             if attached && restarted {
                 self.later(RELINK_DELAY, Command::Verify { thread: id.clone(), attempt: 0, relink: true });
@@ -2913,10 +2920,10 @@ impl Actor {
                     self.utility = None;
                 }
                 let Some(id) = self.by_active.remove(&active_session_id) else { return };
-                let run = self.handed_over(&id);
+                let seen = self.handed_over(&id);
                 if let Some(thread) = self.threads.get_mut(&id) {
                     thread.live = None;
-                    thread.run = run;
+                    thread.step(seen);
                     thread.run_started_at = None;
                 }
                 if self.focused.as_deref() == Some(id.as_str()) && reason != "replaced" {
@@ -3041,7 +3048,7 @@ impl Actor {
         let mut user_at = None;
         match event {
             SessionEvent::AgentStart => {
-                thread.open_run();
+                thread.step(Seen::Started);
                 thread.run_started_at = thread.run_started_at.or(Some(now));
                 thread.failed_at = None;
             }
@@ -3103,14 +3110,14 @@ impl Actor {
     }
 
     async fn agent_end(&mut self, id: &str) {
-        let owed = self.end_run(id);
+        let finished = matches!(self.step(id, Seen::Ended), Report::Finished);
         if !self.running(id) {
             if let Some(thread) = self.threads.get_mut(id) {
                 thread.run_started_at = None;
             }
         }
         self.fetch_entries(id, true).await;
-        if owed {
+        if finished {
             self.report_end(id, false);
         }
         self.reload_context(id).await;
@@ -3171,7 +3178,7 @@ impl Actor {
             title: self.title(id),
             activity_at,
             working: live.is_some_and(|live| live.state.busy)
-                || thread.is_some_and(|thread| thread.run.owed())
+                || thread.is_some_and(Thread::owed)
                 || roster.is_some_and(|row| row.running),
             run_started_at: thread.and_then(|thread| thread.run_started_at),
             failed_at: thread
@@ -3345,8 +3352,10 @@ fn truncate(text: &str, limit: usize) -> String {
 
 fn starting(thread: &Thread) -> bool {
     match thread.run {
-        Run::Sent { at, .. } => !thread.live.as_ref().is_some_and(|live| live.state.busy) && pending_left(at).is_some(),
-        Run::Idle | Run::Open => false,
+        Phase::Sent => {
+            !thread.live.as_ref().is_some_and(|live| live.state.busy) && pending_left(thread.sent.at).is_some()
+        }
+        Phase::Idle | Phase::Open => false,
     }
 }
 

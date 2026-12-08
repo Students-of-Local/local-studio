@@ -380,6 +380,9 @@ fn main() -> anyhow::Result<()> {
     )?;
     std::env::set_var("LOCAL_STUDIO_DATA_DIR", &data);
     std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent_dir);
+    let temp = std::path::absolute(root.join("tmp"))?;
+    std::fs::create_dir_all(&temp)?;
+    std::env::set_var("TMPDIR", &temp);
     let socket = root.join("d.sock");
     let config = StudioConfig {
         socket_path: Some(socket.to_string_lossy().into_owned()),
@@ -624,7 +627,7 @@ fn undo(harness: &mut Harness, request: &str, thread: &str) -> anyhow::Result<Un
 fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Result<()> {
     let outside = std::path::absolute(work)?.parent().context("the project has no parent")?.join("outside");
     std::fs::create_dir_all(&outside)?;
-    let command = format!("echo {UNDONE} > undo.txt && echo {KEPT} > {}", outside.join("kept.txt").display());
+    let command = format!("echo {UNDONE} > undo.txt && echo {KEPT} > ../outside/kept.txt");
     let before = harness.view.items(thread).to_vec();
     ensure!(report_at(&before).is_none(), "a turn that only wrote inside the project got a run report: {before:#?}");
     let inside = offered(&before);

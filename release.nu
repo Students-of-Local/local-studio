@@ -22,8 +22,9 @@ def linux [repo: path, version: string, asset: path, epoch: string] {
     let release = ($target | path join "release")
     let app = ($release | path join "bundle" "local-studio")
     let launcher = (^nix build $"($package)#launcher" --no-link --print-out-paths | str trim)
-    let roots = ((^patchelf --print-rpath $app | str trim | split row ":") ++ [(^patchelf --print-interpreter $app | str trim) $launcher])
-    let closure = (^nix-store --query --requisites ...$roots | lines | sort | each { |path| $path | str substring 1.. })
+    let linked = (^patchelf --print-rpath $app | str trim | split row ":" | where { |path| $path starts-with "/nix/store/" })
+    let requisites = (^nix-store --query --requisites ...$linked (^patchelf --print-interpreter $app | str trim) $launcher)
+    let closure = ($requisites | lines | sort | each { |path| $path | str substring 1.. })
     let stage = ($release | path join "stage")
     rm -r -f $stage
     mkdir $stage

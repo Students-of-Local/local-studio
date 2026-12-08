@@ -190,6 +190,7 @@ impl Harness {
                 self.view.turn_diffs.insert(request, outcome);
             }
             Update::Thread { .. }
+            | Update::ComputerUse { .. }
             | Update::Subagents { .. }
             | Update::GitStatus { .. }
             | Update::Branches { .. }

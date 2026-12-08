@@ -11,38 +11,121 @@ def platform []: nothing -> string {
     }
 }
 
-def fetch [tag: string, cache: path]: nothing -> path {
-    let version = ($tag | str replace "eukhe-v" "")
-    let dir = ($cache | path join $tag)
-    let binary = ($dir | path join "eukhe")
-    if ($binary | path exists) {
-        return $binary
+const platforms = ["darwin-arm64" "linux-x64" "linux-arm64"]
+
+export def pins [repo: path]: nothing -> record<archive: string, archive_sha256: string, binary_sha256: string> {
+    let pinned = (tag $repo)
+    let version = ($pinned | str replace "eukhe-v" "")
+    let expected = ($platforms | each { |name| [$"eukhe-($version)-($name).tar.gz" $"eukhe-($version)-($name)/eukhe"] } | flatten)
+    let lines = (open --raw ($repo | path join "eukhe.sha256") | lines)
+    let rows = ($lines | parse --regex '^(?<hash>[0-9a-f]{64})  (?<file>\S+)$')
+    if ($rows | length) != ($lines | length) or ($rows | get file) != $expected {
+        error make { msg: $"eukhe.sha256 does not list exactly the archives and binaries of ($pinned), the tag pinned in Cargo.toml: after a pin bump, run `nu -c 'use eukhe.nu; eukhe pin .'` and commit eukhe.sha256" }
     }
-    let name = $"eukhe-($version)-(platform).tar.gz"
-    let base = $"https://github.com/gildrb/eukhe/releases/download/($tag)"
-    let partial = $"($dir).partial"
-    rm -r -f $partial
-    mkdir $partial
-    let archive = ($partial | path join $name)
-    print -e $"fetching ($base)/($name)"
-    http get --raw $"($base)/($name)" | save -f $archive
-    let expected = (http get --raw $"($base)/SHA256SUMS" | decode utf-8 | lines | parse "{hash}  {file}" | where file == $name | get hash.0?)
-    let actual = (open --raw $archive | hash sha256)
-    if $expected == null or $expected != $actual {
-        rm -r -f $partial
-        error make { msg: $"($name): sha256 ($actual) does not match the release's SHA256SUMS \(($expected)\)" }
+    let stem = $"eukhe-($version)-(platform)"
+    {
+        archive: $"($stem).tar.gz"
+        archive_sha256: ($rows | where file == $"($stem).tar.gz" | get hash.0)
+        binary_sha256: ($rows | where file == $"($stem)/eukhe" | get hash.0)
     }
-    ^tar -xzf $archive -C $partial
-    rm $archive
-    mv $partial $dir
-    $binary
 }
 
-export def binary [repo: path, cache: path]: nothing -> path {
+export def pin [repo: path] {
+    let pinned = (tag $repo)
+    let version = ($pinned | str replace "eukhe-v" "")
+    let scratch = (mktemp -d)
+    let lines = try {
+        $platforms | each { |name|
+            let stem = $"eukhe-($version)-($name)"
+            let archive = ($scratch | path join $"($stem).tar.gz")
+            http get --raw $"https://github.com/gildrb/eukhe/releases/download/($pinned)/($stem).tar.gz" | save $archive
+            ^gh attestation verify $archive --repo gildrb/eukhe
+            [$"(open --raw $archive | hash sha256)  ($stem).tar.gz" $"(^tar -xzOf $archive eukhe | hash sha256)  ($stem)/eukhe"]
+        } | flatten
+    } catch { |err|
+        rm -r -f $scratch
+        error make { msg: $"eukhe.sha256 is unchanged: ($err.msg)" }
+    }
+    rm -r -f $scratch
+    $"($lines | str join "\n")\n" | save -f ($repo | path join "eukhe.sha256")
+}
+
+def tree [root: path]: nothing -> list<string> {
+    glob ($root | path join "**")
+    | where { |entry| $entry != $root }
+    | each { |entry|
+        let info = (ls -l -D $entry | first)
+        let content = match $info.type {
+            "file" => (open --raw $entry | hash sha256)
+            "symlink" => $info.target
+            _ => ""
+        }
+        $"($entry | path relative-to $root) ($info.type) ($info.mode) ($content)"
+    }
+    | sort
+}
+
+def fetch [repo: path, cache: path]: nothing -> path {
+    let pinned = (tag $repo)
+    let pin = (pins $repo)
+    mkdir $cache
+    let archive = ($cache | path join $pin.archive)
+    let cached = ($archive | path exists)
+    let source = if $cached { $archive } else {
+        let url = $"https://github.com/gildrb/eukhe/releases/download/($pinned)/($pin.archive)"
+        let download = (mktemp --tmpdir-path $cache $"($pin.archive).XXXXXX")
+        print -e $"fetching ($url)"
+        http get --raw $url | save -f $download
+        $download
+    }
+    let actual = (open --raw $source | hash sha256)
+    if $actual != $pin.archive_sha256 {
+        if not $cached {
+            rm -f $source
+        }
+        error make { msg: $"($source) has sha256 ($actual), not the one committed in eukhe.sha256 \(($pin.archive_sha256)\)(if $cached { ': remove it to fetch the archive again' })" }
+    }
+    if not $cached {
+        mv -f $source $archive
+    }
+    let dir = ($cache | path join $pinned)
+    let fresh = (mktemp -d --tmpdir-path $cache $"($pinned).XXXXXX")
+    let unpacked = (^tar -xpzf $archive -C $fresh | complete)
+    let problem = if $unpacked.exit_code != 0 {
+        $"($archive) does not unpack: ($unpacked.stderr)"
+    } else {
+        let inside = (open --raw ($fresh | path join "eukhe") | hash sha256)
+        if $inside != $pin.binary_sha256 {
+            $"($pin.archive): the eukhe inside has sha256 ($inside), not the one committed in eukhe.sha256 \(($pin.binary_sha256)\)"
+        } else {
+            if not ($dir | path exists) {
+                mv $fresh $dir
+                let nested = ($dir | path join ($fresh | path basename))
+                if ($nested | path exists) {
+                    mv $nested $fresh
+                }
+            }
+            if ($fresh | path exists) and (tree $dir) != (tree $fresh) {
+                $"($dir) is not what ($archive) unpacks to: remove it to unpack the archive again"
+            }
+        }
+    }
+    rm -r -f $fresh
+    if $problem != null {
+        error make { msg: $problem }
+    }
+    $dir | path join "eukhe"
+}
+
+export def binary [repo: path, cache: path, --release]: nothing -> path {
     if ($env.EUKHE_BIN? | is-not-empty) {
+        if $release {
+            error make { msg: $"EUKHE_BIN is set \(($env.EUKHE_BIN)\): a release build bundles only the eukhe pinned in eukhe.sha256; unset it" }
+        }
+        print -e $"warning: EUKHE_BIN is set: bundling ($env.EUKHE_BIN) UNVERIFIED instead of the eukhe pinned in eukhe.sha256 \(development only\)"
         return ($env.EUKHE_BIN | path expand)
     }
-    fetch (tag $repo) $cache
+    fetch $repo $cache
 }
 
 export def sidecars [eukhe: path]: nothing -> list<path> {

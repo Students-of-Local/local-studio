@@ -142,6 +142,7 @@ final class InboxStore {
     private(set) var projectScripts: [String: [ProjectScript]] = [:]
     private(set) var projectSettings: [String: (settings: ProjectSettings, effective: Settings)] = [:]
     private(set) var fanOut: [String: FanOutPosition] = [:]
+    private(set) var computer: [String: ComputerUse] = [:]
 
     func setProjectScripts(project: String, scripts: [ProjectScript]) {
         projectScripts[project] = scripts
@@ -257,6 +258,28 @@ final class InboxStore {
 
     func notify(thread: String, kind: NotificationKind, title: String, body: String) {
         notifier.deliver(thread: thread, kind: kind, title: title, body: body)
+    }
+
+    func setComputerUse(thread: String, state: ComputerUse) {
+        switch state {
+        case .idle:
+            computer[thread] = nil
+        case .driving:
+            computer[thread] = state
+        }
+    }
+
+    func driving(preferring selected: String?) -> (thread: String, state: ComputerUse)? {
+        if let selected, let state = computer[selected] {
+            return (selected, state)
+        }
+        guard let thread = computer.keys.min() else { return nil }
+        return computer[thread].map { (thread, $0) }
+    }
+
+    func computerTarget(_ thread: String) -> String? {
+        guard case .driving(_, let target, _, _) = computer[thread] else { return nil }
+        return "Using \(target ?? "your computer")"
     }
 
     func thread(_ id: String?) -> ThreadRow? {

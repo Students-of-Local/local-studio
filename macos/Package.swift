@@ -3,7 +3,7 @@ import Foundation
 import PackageDescription
 
 let packageDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-let infoPlist = packageDirectory.appendingPathComponent("LocalStudio-Info.plist").path
+let infoPlist = packageDirectory.appendingPathComponent("Generated/Info.plist").path
 let kitLibrary = packageDirectory.appendingPathComponent("Generated/lib").path
 
 let package = Package(

@@ -258,6 +258,7 @@ impl Harness {
             | Update::Subagents { .. }
             | Update::MessageImage { .. }
             | Update::Notification { .. }
+            | Update::ComputerUse { .. }
             | Update::GitStatus { .. }
             | Update::Branches { .. }
             | Update::Diff { .. }

@@ -933,7 +933,8 @@ final class ConversationStore {
             thinkingLevel: thinkingLevel(settings: settings) ?? "", thinkingLevels: thinkingLevels(settings: settings),
             busy: true, runStartedAt: Int64(Date.now.timeIntervalSince1970 * 1000),
             compacting: false, retryAttempt: 0, queued: 0, context: nil, branch: nil, worktree: nil,
-            serviceTier: serviceTier(settings: settings), serviceTiers: serviceTiers(settings: settings)
+            serviceTier: serviceTier(settings: settings), serviceTiers: serviceTiers(settings: settings),
+            computer: .unknown
         )
     }
 

@@ -98,6 +98,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         switch kind {
         case .turnDone: return "\(name) finished"
         case .failed: return "\(name) failed"
+        case .computerInUse: return "\(name) is using your computer"
         }
     }
 }

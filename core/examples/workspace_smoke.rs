@@ -291,6 +291,7 @@ impl Harness {
             | Update::DaemonDefault { .. }
             | Update::Commands { .. }
             | Update::Notification { .. }
+            | Update::ComputerUse { .. }
             | Update::ArchivedThreads { .. }
             | Update::ThreadSearch { .. }
             | Update::Daemon { .. }

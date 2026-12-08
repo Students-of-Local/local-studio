@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
 use local_studio_core::{
-    Connection, DaemonMismatch, GitStatus, KernelState, Keybinding, LocalDashboard, LocalEngine, LocalSnapshot,
-    ModelKey, ModelOption, Project, ProjectScript, ProjectSettings, ProviderStatus, QueuedMessage, Settings,
-    SetupStage, Subagent, ThreadInfo, ThreadRow, UsagePeriod, UsageReport,
+    ComputerUse, Connection, DaemonMismatch, GitStatus, KernelState, Keybinding, LocalDashboard, LocalEngine,
+    LocalSnapshot, ModelKey, ModelOption, Project, ProjectScript, ProjectSettings, ProviderStatus, QueuedMessage,
+    Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsagePeriod, UsageReport,
 };
 
 #[derive(Clone, Default)]
@@ -91,9 +91,18 @@ pub struct State {
     pub usage: Option<UsageReport>,
     pub usage_period: Option<UsagePeriod>,
     pub pending: Vec<PendingSend>,
+    pub computer: HashMap<String, ComputerUse>,
 }
 
 impl State {
+    pub fn driving(&self) -> Option<(&str, &ComputerUse)> {
+        self.selected
+            .as_deref()
+            .and_then(|selected| self.computer.get_key_value(selected))
+            .or_else(|| self.computer.iter().min_by_key(|(thread, _)| thread.as_str()))
+            .map(|(thread, state)| (thread.as_str(), state))
+    }
+
     pub fn row(&self, thread: &str) -> Option<&ThreadRow> {
         self.threads.iter().find(|row| row.id == thread).or_else(|| self.archived.iter().find(|row| row.id == thread))
     }

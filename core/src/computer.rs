@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 const WINDOWS: &str = "computer_windows";
-const OBSERVE: &str = "computer_observe";
+pub(crate) const OBSERVE: &str = "computer_observe";
 const ACT: &str = "computer_act";
 
 pub(crate) fn is_tool(name: &str) -> bool {

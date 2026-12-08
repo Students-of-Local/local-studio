@@ -175,6 +175,14 @@ fn install_global(app: &Rc<App>) {
         app.select_thread(Some(id));
     });
     app.application.add_action(&open);
+    let stop = gio::SimpleAction::new("thread-stop", Some(glib::VariantTy::STRING));
+    let weak = Rc::downgrade(app);
+    stop.connect_activate(move |_, parameter| {
+        if let (Some(app), Some(id)) = (weak.upgrade(), parameter.and_then(glib::Variant::get::<String>)) {
+            app.core.run(|studio| studio.abort(id));
+        }
+    });
+    app.application.add_action(&stop);
 
     for (action, accels) in [
         ("win.new-thread", &["<Control>n"][..]),

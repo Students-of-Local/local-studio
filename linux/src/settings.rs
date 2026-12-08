@@ -538,6 +538,24 @@ fn general_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
         },
     );
 
+    let computer = group(&page, "Computer use");
+    let row = adw::ActionRow::builder()
+        .title("Computer use")
+        .subtitle("Lets agents see and act in the apps listed in computer.apps of the global settings.json. A thread opened before the change keeps the tools it opened with; a thread that has them still checks the setting at each step.")
+        .build();
+    for (label, enabled) in [("Turn On for New Threads", true), ("Turn Off", false)] {
+        let button = gtk::Button::builder().label(label).valign(gtk::Align::Center).build();
+        let app = app.clone();
+        button.connect_clicked(move |_| {
+            if let Some(app) = app.upgrade() {
+                let request = app.core.request();
+                app.core.run(|studio| studio.set_computer_use(request, enabled));
+            }
+        });
+        row.add_suffix(&button);
+    }
+    computer.add(&row);
+
     let organization = group(&page, "Organization");
     switch(
         &organization,

@@ -2,13 +2,13 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use local_studio_core::{
-    Block, ColorScheme, Connection, ContextUsage, DiffHunk, DiffLine, DiffLineKind, FileChange, FileDiff, GitStatus,
-    Item, ItemKind, Keybinding, LocalController, LocalEndpoint, LocalEngineState, LocalGpu, LocalHardware, LocalJob,
-    LocalMachineStatus, LocalModelUsage, LocalRecipe, LocalRegistry, LocalRegistryMatch, LocalSnapshot, LocalUsage,
-    ModelKey, ModelOption, ModelRef, NoticeLevel, Project, ProviderCredential, ProviderKind, ProviderStatus,
-    QueuedMessage, RegistryModel, RegistryVariant, ReportLine, Settings, Shelf, ThreadInfo, ThreadRow, ThreadStatus,
-    TokenHistory, ToolImage, ToolKind, ToolState, TranscriptOp, UndoOutcome, Update, UsageDay, UsagePeriod,
-    UsageReport,
+    Block, ColorScheme, ComputerAccess, ComputerUse, Connection, ContextUsage, DiffHunk, DiffLine, DiffLineKind,
+    FileChange, FileDiff, GitStatus, Item, ItemKind, Keybinding, LocalController, LocalEndpoint, LocalEngineState,
+    LocalGpu, LocalHardware, LocalJob, LocalMachineStatus, LocalModelUsage, LocalRecipe, LocalRegistry,
+    LocalRegistryMatch, LocalSnapshot, LocalUsage, ModelKey, ModelOption, ModelRef, NoticeLevel, Project,
+    ProviderCredential, ProviderKind, ProviderStatus, QueuedMessage, RegistryModel, RegistryVariant, ReportLine,
+    Settings, Shelf, ThreadInfo, ThreadRow, ThreadStatus, TokenHistory, ToolImage, ToolKind, ToolState, TranscriptOp,
+    UndoOutcome, Update, UsageDay, UsagePeriod, UsageReport,
 };
 
 use crate::app::{App, Dirty};
@@ -25,7 +25,7 @@ pub fn scenes() -> Vec<&'static str> {
     all
 }
 
-pub const SCENES: [&str; 62] = [
+pub const SCENES: [&str; 63] = [
     "01-empty",
     "02-new-thread",
     "03-conversation",
@@ -88,6 +88,7 @@ pub const SCENES: [&str; 62] = [
     "60-run-report",
     "61-prompt-undone",
     "62-computer-use",
+    "63-computer-driving",
 ];
 
 pub const FOCUSED: &str = "t-sidebar";
@@ -174,6 +175,24 @@ pub fn stage(app: &Rc<App>, scene: &str) {
                 thread: FOCUSED.to_string(),
                 op: TranscriptOp::Reset { items: computer_transcript() },
             }]);
+        }
+        "63-computer-driving" => {
+            conversation(app, true);
+            let mut items = computer_transcript();
+            items.pop();
+            items.push(computer(8, "computer_act", ToolState::Running, "", Vec::new()));
+            app.apply(vec![
+                Update::Transcript { thread: FOCUSED.to_string(), op: TranscriptOp::Reset { items } },
+                Update::ComputerUse {
+                    thread: FOCUSED.to_string(),
+                    state: ComputerUse::Driving {
+                        call: "call-8".to_string(),
+                        target: Some("Calculator".to_string()),
+                        since: crate::format::now_ms() - 12_000,
+                        screen: Some(thumbnail()),
+                    },
+                },
+            ]);
         }
         "05-working-queue" => {
             conversation(app, true);
@@ -482,6 +501,7 @@ fn info(live: bool) -> ThreadInfo {
         worktree: None,
         service_tier: None,
         service_tiers: Vec::new(),
+        computer: ComputerAccess::Offered,
     }
 }
 

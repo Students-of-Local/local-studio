@@ -14,6 +14,12 @@ struct ThreadHeaderBar: View {
             breadcrumb
             Spacer(minLength: 12)
             if store.shell.route == .thread {
+                if store.conversation.info?.computer == .offered {
+                    Image(systemName: "desktopcomputer")
+                        .icon(.control, .secondary)
+                        .help("This thread can use the computer")
+                        .accessibilityLabel("This thread can use the computer")
+                }
                 if let project = store.focusedProject, store.inbox.project(project) != nil {
                     ProjectScriptsControl(store: store, project: project)
                         .id(project)

@@ -3,7 +3,7 @@ use eukhe_types::daemon::{SessionActionSnapshot, SessionEvent};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::model::{ContextUsage, ModelOption, ModelRef, QueuedMessage, ThreadInfo};
+use crate::model::{ComputerAccess, ContextUsage, ModelOption, ModelRef, QueuedMessage, ThreadInfo};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct LiveState {
@@ -184,6 +184,7 @@ impl LiveState {
             worktree: None,
             service_tier: self.service_tier.clone(),
             service_tiers: self.service_tiers.clone(),
+            computer: ComputerAccess::Unknown,
         }
     }
 }

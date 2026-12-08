@@ -5,8 +5,8 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::gio;
 use local_studio_core::{
-    ChatWidth, Connection, Delivery, FollowUpBehavior, Item, ItemKind, NotificationKind, NotificationMode, PromptDraft,
-    Shelf, ThreadSettings, TranscriptOp, Update,
+    ChatWidth, ComputerUse, Connection, Delivery, FollowUpBehavior, Item, ItemKind, NotificationKind, NotificationMode,
+    PromptDraft, Shelf, ThreadSettings, TranscriptOp, Update,
 };
 
 use crate::branches::BranchBar;
@@ -68,11 +68,21 @@ pub struct Dirty {
     pub usage: bool,
     pub settings: bool,
     pub page: bool,
+    pub computer: bool,
 }
 
 impl Dirty {
     pub fn all() -> Self {
-        Self { sidebar: true, header: true, composer: true, local: true, usage: true, settings: true, page: true }
+        Self {
+            sidebar: true,
+            header: true,
+            composer: true,
+            local: true,
+            usage: true,
+            settings: true,
+            page: true,
+            computer: true,
+        }
     }
 }
 
@@ -223,6 +233,7 @@ impl App {
             content_view.add_top_bar(&banner);
             content_view.add_top_bar(&banners.notice);
             content_view.add_top_bar(&banners.provider);
+            content_view.add_top_bar(&banners.computer.root);
             content_view.set_content(Some(&stack));
             split.set_sidebar(Some(&sidebar_overlay));
             split.set_content(Some(&content_view));
@@ -512,6 +523,21 @@ impl App {
                 }
             }
             Update::Notification { thread, kind, title, body } => self.notify(&thread, kind, &title, &body),
+            Update::ComputerUse { thread, state } => {
+                let mut current = self.state.borrow_mut();
+                match state {
+                    ComputerUse::Idle => {
+                        current.computer.remove(&thread);
+                        drop(current);
+                        self.application.withdraw_notification(&format!("computer:{thread}"));
+                    }
+                    ComputerUse::Driving { .. } => {
+                        current.computer.insert(thread, state);
+                    }
+                }
+                dirty.sidebar = true;
+                dirty.computer = true;
+            }
             Update::GitStatus { project, status } => {
                 self.state.borrow_mut().git.insert(project, status);
                 dirty.header = true;
@@ -665,6 +691,9 @@ impl App {
             let state = self.state.borrow();
             if dirty.sidebar {
                 self.sidebar.render(&state);
+            }
+            if dirty.computer || dirty.page {
+                self.banners.computer.render(&state);
             }
             if dirty.header || dirty.page {
                 self.header.render(&state);
@@ -1037,16 +1066,23 @@ impl App {
             let notification = gio::Notification::new(title);
             notification.set_body(Some(body));
             notification.set_priority(match kind {
-                NotificationKind::Failed => gio::NotificationPriority::High,
+                NotificationKind::Failed | NotificationKind::ComputerInUse => gio::NotificationPriority::High,
                 NotificationKind::TurnDone => gio::NotificationPriority::Normal,
             });
             notification.set_default_action_and_target_value("app.open-thread", Some(&thread.to_variant()));
-            self.application.send_notification(Some(thread), &notification);
+            let id = match kind {
+                NotificationKind::ComputerInUse => {
+                    notification.add_button_with_target_value("Stop", "app.thread-stop", Some(&thread.to_variant()));
+                    format!("computer:{thread}")
+                }
+                NotificationKind::TurnDone | NotificationKind::Failed => thread.to_string(),
+            };
+            self.application.send_notification(Some(&id), &notification);
         }
         if matches!(mode, NotificationMode::Sound | NotificationMode::NotificationsAndSound) {
             crate::sound::play(match kind {
                 NotificationKind::TurnDone => crate::sound::Sound::Completion,
-                NotificationKind::Failed => crate::sound::Sound::Input,
+                NotificationKind::Failed | NotificationKind::ComputerInUse => crate::sound::Sound::Input,
             });
         }
     }

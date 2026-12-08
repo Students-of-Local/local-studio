@@ -18,12 +18,13 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
+use crate::computer;
 use crate::daemon::{self, DaemonQuery};
 use crate::images;
 use crate::model::{
-    Block, Connection, DaemonMismatch, Delivery, ItemKind, ModelKey, ModelOption, NoticeLevel, NotificationKind,
-    PromptDraft, ReportLine, Subagent, ThreadInfo, ThreadRow, ThreadSettings, TranscriptOp, TurnDiffOutcome,
-    UndoOutcome, Update, WorktreeChoice,
+    Block, ComputerAccess, ComputerUse, Connection, DaemonMismatch, Delivery, ItemKind, ModelKey, ModelOption,
+    NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, ThreadInfo, ThreadRow, ThreadSettings,
+    TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
 use crate::oneshot::TextGen;
 use crate::session::{self, LiveState};
@@ -110,6 +111,21 @@ impl Mailbox {
 
     pub(crate) fn notice(&self, level: NoticeLevel, text: impl Into<String>) {
         self.push(Update::Notice { level, text: text.into() });
+    }
+
+    fn push_all(&self, batch: Vec<Update>) {
+        if batch.is_empty() {
+            return;
+        }
+        let was_empty = {
+            let mut updates = self.updates.lock().unwrap_or_else(PoisonError::into_inner);
+            let was_empty = updates.is_empty();
+            updates.extend(batch);
+            was_empty
+        };
+        if was_empty {
+            self.waker.wake();
+        }
     }
 
     fn push_threads(&self, threads: Vec<ThreadRow>) {
@@ -315,6 +331,10 @@ enum Command {
         thread: String,
         tier: Option<String>,
     },
+    SetComputerUse {
+        request: String,
+        enabled: bool,
+    },
     RestartThread {
         thread: String,
     },
@@ -444,6 +464,7 @@ impl Studio {
             interactive: true,
             daemon: None,
             daemon_pushed: None,
+            computer: HashMap::new(),
         };
         runtime.spawn(actor.run(receiver));
         Ok(Arc::new(Self { commands, mailbox, workspace, _runtime: runtime }))
@@ -614,6 +635,10 @@ impl Studio {
         self.send_command(Command::SetServiceTier { thread, tier });
     }
 
+    pub fn set_computer_use(&self, request: String, enabled: bool) {
+        self.send_command(Command::SetComputerUse { request, enabled });
+    }
+
     pub fn restart_thread(&self, thread: String) {
         self.send_command(Command::RestartThread { thread });
     }
@@ -666,6 +691,7 @@ struct Live {
     transcript: Transcript,
     sending: Vec<String>,
     shown: HashMap<u64, Vec<Block>>,
+    computer: ComputerAccess,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -702,6 +728,7 @@ struct Thread {
     reopen: bool,
     resources: Option<Resources>,
     rlm_children: Vec<Subagent>,
+    computer_noticed: bool,
 }
 
 impl Thread {
@@ -746,6 +773,7 @@ struct Actor {
     interactive: bool,
     daemon: Option<DaemonFacts>,
     daemon_pushed: Option<Update>,
+    computer: HashMap<String, ComputerUse>,
 }
 
 struct DaemonFacts {
@@ -1178,6 +1206,17 @@ impl Actor {
                     self.mailbox.notice(NoticeLevel::Error, error);
                 }
             }
+            Command::SetComputerUse { request, enabled } => match self.set_computer_use(enabled).await {
+                Ok(()) => self.mailbox.push(Update::RequestDone {
+                    request,
+                    message: if enabled {
+                        "Computer use is on for threads opened from now on.".to_string()
+                    } else {
+                        "Computer use is off.".to_string()
+                    },
+                }),
+                Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
+            },
             Command::RestartThread { thread } => {
                 if let Err(error) = self.restart_thread(&thread).await {
                     self.mailbox.notice(NoticeLevel::Error, format!("Could not restart the thread: {error}"));
@@ -1364,16 +1403,72 @@ impl Actor {
         }
     }
 
-    fn emit_focus(&self, id: &str) {
+    fn emit_focus(&mut self, id: &str) {
         let Some(live) = self.threads.get(id).and_then(|thread| thread.live.as_ref()) else { return };
-        if let Some(info) = self.info(id) {
-            self.mailbox.push(Update::Thread { thread: id.to_string(), info });
-        }
-        self.mailbox.push(Update::Transcript {
+        let mut batch: Vec<Update> =
+            self.info(id).map(|info| Update::Thread { thread: id.to_string(), info }).into_iter().collect();
+        batch.push(Update::Transcript {
             thread: id.to_string(),
             op: crate::model::TranscriptOp::Reset { items: live.transcript.items().to_vec() },
         });
+        batch.extend(self.computer_use(id));
+        self.mailbox.push_all(batch);
         self.emit_queue(id);
+    }
+
+    fn computer_use(&mut self, id: &str) -> Vec<Update> {
+        let title = self.title(id);
+        let Some(thread) = self.threads.get_mut(id) else {
+            return self
+                .computer
+                .remove(id)
+                .map(|_| Update::ComputerUse { thread: id.to_string(), state: ComputerUse::Idle })
+                .into_iter()
+                .collect();
+        };
+        let previous = self.computer.get(id);
+        let next = match thread.live.as_ref() {
+            Some(live) => match live.transcript.driving() {
+                Some((call, target, started_at)) => {
+                    let since = match previous {
+                        Some(ComputerUse::Driving { call: known, since, .. }) if known == call => *since,
+                        _ => started_at.unwrap_or_else(now_ms),
+                    };
+                    ComputerUse::Driving {
+                        call: call.to_string(),
+                        target,
+                        since,
+                        screen: live.transcript.latest_screen().cloned(),
+                    }
+                }
+                None => ComputerUse::Idle,
+            },
+            None if thread.reopen => return Vec::new(),
+            None => ComputerUse::Idle,
+        };
+        if previous.unwrap_or(&ComputerUse::Idle) == &next {
+            return Vec::new();
+        }
+        let mut batch = Vec::new();
+        match &next {
+            ComputerUse::Driving { target, .. } => {
+                if !std::mem::replace(&mut thread.computer_noticed, true) {
+                    let what = target.as_deref().unwrap_or("your computer");
+                    batch.push(Update::Notification {
+                        thread: id.to_string(),
+                        kind: NotificationKind::ComputerInUse,
+                        title,
+                        body: format!("Local Studio is using {what}."),
+                    });
+                }
+                self.computer.insert(id.to_string(), next.clone());
+            }
+            ComputerUse::Idle => {
+                self.computer.remove(id);
+            }
+        }
+        batch.insert(0, Update::ComputerUse { thread: id.to_string(), state: next });
+        batch
     }
 
     fn emit_info(&self, id: &str) {
@@ -1407,6 +1502,7 @@ impl Actor {
         let head = threads::git_head(&live.state.cwd);
         info.branch = head.branch;
         info.worktree = head.worktree;
+        info.computer = live.computer;
         Some(info)
     }
 
@@ -1566,6 +1662,7 @@ impl Actor {
             transcript,
             sending: Vec::new(),
             shown: HashMap::new(),
+            computer: ComputerAccess::Unknown,
         });
         self.by_active.insert(attach.active_session_id.clone(), id.to_string());
         self.note_user_at(id, last_user_at);
@@ -1573,6 +1670,7 @@ impl Actor {
             self.workspace.record_turn_files(id.to_string(), turn.turn, turn.files);
         }
         self.fetch_entries(id, false).await;
+        self.read_computer_access(id).await;
         if self.settle_run(id) {
             self.report_end(id, failed);
             self.refresh_saved().await;
@@ -2205,14 +2303,17 @@ impl Actor {
             live.transcript.take_settled();
         }
         self.fetch_entries(id, false).await;
+        let mut batch = Vec::new();
         if self.focused.as_deref() == Some(id) {
             if let Some(live) = self.threads.get(id).and_then(|thread| thread.live.as_ref()) {
-                self.mailbox.push(Update::Transcript {
+                batch.push(Update::Transcript {
                     thread: id.to_string(),
                     op: crate::model::TranscriptOp::Reset { items: live.transcript.items().to_vec() },
                 });
             }
         }
+        batch.extend(self.computer_use(id));
+        self.mailbox.push_all(batch);
     }
 
     async fn reload_context(&mut self, id: &str) {
@@ -2223,6 +2324,47 @@ impl Actor {
         let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) else { return };
         if live.state.context != context {
             live.state.context = context;
+            self.emit_info(id);
+        }
+    }
+
+    async fn set_computer_use(&mut self, enabled: bool) -> Result<(), String> {
+        let active = self.utility_session().await?;
+        self.call(DaemonCommand::Cvar {
+            id: None,
+            active_session_id: active,
+            line: format!("set computer.enabled {enabled}"),
+            global: true,
+            rest: Map::default(),
+        })
+        .await?;
+        let open: Vec<String> =
+            self.threads.iter().filter(|(_, thread)| thread.live.is_some()).map(|(id, _)| id.clone()).collect();
+        for id in open {
+            self.read_computer_access(&id).await;
+        }
+        Ok(())
+    }
+
+    async fn read_computer_access(&mut self, id: &str) {
+        let Some(active) = self.live_active(id) else { return };
+        let command = DaemonCommand::GetToolDefinition {
+            id: None,
+            active_session_id: active,
+            name: computer::OBSERVE.to_string(),
+            rest: Map::default(),
+        };
+        let access = match self.call(command).await {
+            Ok(data) if data.get("toolDefinition").is_some() => ComputerAccess::Offered,
+            Ok(_) => ComputerAccess::NotOffered,
+            Err(error) => {
+                self.mailbox.notice(NoticeLevel::Warning, error);
+                ComputerAccess::Unknown
+            }
+        };
+        let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) else { return };
+        if live.computer != access {
+            live.computer = access;
             self.emit_info(id);
         }
     }
@@ -2857,9 +2999,12 @@ impl Actor {
         let loaded = transcript::tool_image(image);
         let shown =
             self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()?.transcript.show_image(call, at, loaded));
+        let mut batch = Vec::new();
         if let (Some(op), true) = (shown, self.focused.as_deref() == Some(id)) {
-            self.mailbox.push(Update::Transcript { thread: id.to_string(), op });
+            batch.push(Update::Transcript { thread: id.to_string(), op });
         }
+        batch.extend(self.computer_use(id));
+        self.mailbox.push_all(batch);
         Ok((image.mime_type.clone(), bytes))
     }
 
@@ -3173,6 +3318,7 @@ impl Actor {
                 thread.open_run();
                 thread.run_started_at = thread.run_started_at.or(Some(now));
                 thread.failed_at = None;
+                thread.computer_noticed = false;
             }
             SessionEvent::MessageStart { message: AgentMessage::User(user), .. } => {
                 user_at = Some(i64::try_from(user.timestamp).unwrap_or(now));
@@ -3189,9 +3335,9 @@ impl Actor {
             _ => {}
         }
         self.note_user_at(&id, user_at);
-        for op in ops {
-            self.mailbox.push(Update::Transcript { thread: id.clone(), op });
-        }
+        let mut batch: Vec<Update> = ops.into_iter().map(|op| Update::Transcript { thread: id.clone(), op }).collect();
+        batch.extend(self.computer_use(&id));
+        self.mailbox.push_all(batch);
         if changed {
             self.emit_info(&id);
             self.dirty = true;
@@ -3326,6 +3472,19 @@ impl Actor {
     }
 
     fn flush(&mut self) {
+        let mut ids: Vec<String> = self.computer.keys().cloned().collect();
+        ids.extend(
+            self.threads
+                .iter()
+                .filter(|(_, thread)| thread.live.as_ref().is_some_and(|live| live.transcript.driving().is_some()))
+                .map(|(id, _)| id.clone()),
+        );
+        ids.sort();
+        ids.dedup();
+        for id in ids {
+            let batch = self.computer_use(&id);
+            self.mailbox.push_all(batch);
+        }
         if !self.dirty {
             return;
         }

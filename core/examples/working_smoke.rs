@@ -179,6 +179,7 @@ fn apply(watch: &mut Watch, update: Update) {
         Update::Notification { thread, kind, .. } if watch.thread.as_deref() == Some(thread.as_str()) => match kind {
             NotificationKind::TurnDone => watch.done_notes += 1,
             NotificationKind::Failed => watch.failed_notes += 1,
+            NotificationKind::ComputerInUse => {}
         },
         Update::ArchivedThreads { .. }
         | Update::ThreadSearch { .. }
@@ -192,6 +193,7 @@ fn apply(watch: &mut Watch, update: Update) {
         | Update::Subagents { .. }
         | Update::MessageImage { .. }
         | Update::Notification { .. }
+        | Update::ComputerUse { .. }
         | Update::GitStatus { .. }
         | Update::Branches { .. }
         | Update::Diff { .. }

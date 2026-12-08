@@ -774,6 +774,40 @@ impl Transcript {
             .collect()
     }
 
+    pub(crate) fn driving(&self) -> Option<(&str, Option<String>, Option<i64>)> {
+        self.items.iter().rev().find_map(|item| match &item.kind {
+            ItemKind::Tool {
+                call_id,
+                name,
+                kind: ToolKind::Computer,
+                state: ToolState::Pending | ToolState::Running,
+                arguments,
+                started_at,
+                ..
+            } => {
+                let target = serde_json::from_str(arguments).ok().and_then(|args| computer::target(name, &args));
+                Some((call_id.as_str(), target, started_at.or(item.created_at)))
+            }
+            _ => None,
+        })
+    }
+
+    pub(crate) fn latest_screen(&self) -> Option<&ImageThumbnail> {
+        let images = self.items.iter().rev().find_map(|item| match &item.kind {
+            ItemKind::Tool {
+                kind: ToolKind::Computer,
+                state: ToolState::Succeeded | ToolState::Failed,
+                images,
+                ..
+            } if !images.is_empty() => Some(images),
+            _ => None,
+        })?;
+        match images.last()? {
+            ToolImage::Shown { thumbnail } => Some(thumbnail),
+            ToolImage::NotLoaded | ToolImage::Unreadable => None,
+        }
+    }
+
     fn live_card(&self, call_id: &str) -> Option<usize> {
         self.items.iter().rposition(|item| {
             matches!(&item.kind, ItemKind::Tool { call_id: id, state, .. } if id == call_id && *state != ToolState::Aborted)

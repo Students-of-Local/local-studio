@@ -106,6 +106,7 @@ fn apply(watch: &mut Watch, update: Update) {
         | Update::Subagents { .. }
         | Update::MessageImage { .. }
         | Update::Notification { .. }
+        | Update::ComputerUse { .. }
         | Update::GitStatus { .. }
         | Update::Branches { .. }
         | Update::Diff { .. }

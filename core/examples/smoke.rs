@@ -29,6 +29,9 @@ const COMPOSER: &str = "smoke-composer";
 const TYPED: &str = "Then reply with only the wo";
 const ASTRAY: &str = "Then reply with only the zq";
 const AUTOCOMPLETE_FILE: &str = "autocomplete.json";
+const TOKENS: &str = "Ignore these: digitword9 camelNotes https://example.com/urlpath. Reply with only the word ok.";
+const SEEDED: [(&str, u64); 3] = [("alphaone", 32), ("alphatwo", 14), ("alphazed", 4)];
+const FILLERS: usize = 30_000;
 
 fn bash_prompt(command: &str) -> String {
     format!("Use the bash tool to run exactly this command once: `{command}`. Then reply with only the word done.")
@@ -504,6 +507,8 @@ fn drive(config: &StudioConfig, work: &Path) -> anyhow::Result<()> {
     let outcome = first_run(&mut harness, work).and_then(|mut ids| curate(&mut harness, &mut ids).map(|()| ids));
     harness.studio.shutdown();
     let ids = outcome?;
+    learned_only_typed_prose()?;
+    seed_model()?;
     let mut restarted = Harness::new(config.clone())?;
     let outcome = second_run(&mut restarted, &ids);
     restarted.studio.shutdown();
@@ -929,6 +934,12 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
             && idle(view, &first)
     })?;
     set_autocomplete(harness, true)?;
+    for text in [TOKENS.to_string(), pasted()] {
+        studio.send("send-hygiene".to_string(), first.clone(), prompt(&text), Delivery::Queue);
+        harness.pump_until("a prompt with code-shaped tokens answered", |view| {
+            !reply_to(view.items(&first), &text).trim().is_empty() && idle(view, &first)
+        })?;
+    }
     let seen = reply_to(harness.view.items(&first), IMAGE);
     ensure!(seen.to_lowercase().contains("blue"), "the model did not see the blue image: {seen:?}");
     println!("ok   the model saw the attached image ({})", seen.trim());
@@ -1098,6 +1109,95 @@ fn autocomplete_switch(harness: &mut Harness) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn pasted() -> String {
+    let mut text = vec!["pasteline pasteline"; 45].join("\n");
+    text.push_str("\nReply with only the word ok.");
+    text
+}
+
+fn model_path() -> anyhow::Result<PathBuf> {
+    let data = std::env::var_os("LOCAL_STUDIO_DATA_DIR").context("LOCAL_STUDIO_DATA_DIR is not set")?;
+    Ok(Path::new(&data).join(AUTOCOMPLETE_FILE))
+}
+
+fn seed_model() -> anyhow::Result<()> {
+    let path = model_path()?;
+    let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let words = file["words"].as_object_mut().context("autocomplete.json holds no words")?;
+    for (word, count) in SEEDED {
+        words.insert(word.to_string(), count.into());
+    }
+    for index in 0..FILLERS {
+        words.insert(format!("filler{index}"), 1.into());
+    }
+    std::fs::write(&path, serde_json::to_vec(&file)?)?;
+    println!("     autocomplete.json seeded with {} entries", words_len(&file));
+    Ok(())
+}
+
+fn words_len(file: &serde_json::Value) -> usize {
+    file["words"].as_object().map_or(0, serde_json::Map::len)
+}
+
+fn entries(file: &serde_json::Value) -> usize {
+    let nested = |key: &str| {
+        file[key]
+            .as_object()
+            .map_or(0, |maps| maps.values().filter_map(|map| map.as_object()).map(serde_json::Map::len).sum())
+    };
+    words_len(file) + nested("pairs") + nested("triples")
+}
+
+fn inode() -> anyhow::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(std::fs::metadata(model_path()?)?.ino())
+}
+
+fn no_temp_files() -> anyhow::Result<()> {
+    let dir = model_path()?.parent().context("no data dir")?.to_path_buf();
+    for entry in std::fs::read_dir(dir)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        ensure!(
+            !(name.contains(AUTOCOMPLETE_FILE)
+                && Path::new(&name).extension().is_some_and(|extension| extension == "tmp")),
+            "a temporary model file was left: {name}"
+        );
+    }
+    Ok(())
+}
+
+fn bounded() -> anyhow::Result<()> {
+    let file = learned_file()?;
+    let count = entries(&file);
+    ensure!(count <= 20_000, "autocomplete.json holds {count} entries after the restart, over 20 000");
+    let words = file["words"].as_object().context("autocomplete.json holds no words")?;
+    ensure!(!words.keys().any(|word| word.starts_with("filler")), "words seen once survived the bound");
+    let halved: Vec<Option<u64>> =
+        SEEDED.iter().map(|(word, _)| words.get(*word).and_then(serde_json::Value::as_u64)).collect();
+    let expected: Vec<Option<u64>> = SEEDED.iter().map(|(_, count)| Some(count / 2)).collect();
+    ensure!(halved == expected, "the bound did not halve every count once: {halved:?}, expected {expected:?}");
+    println!("ok   a model over 20 000 entries was halved once on load: {count} entries, no word seen once left");
+    Ok(())
+}
+
+fn refusal_halves(harness: &mut Harness) -> anyhow::Result<()> {
+    let shown = suggestion(harness, "Alph")?.context("no ghost for the seeded words")?;
+    ensure!(shown.text == "aone", "the seeded words gave {:?}, expected the heaviest, alphaone", shown.text);
+    let before = inode()?;
+    ensure!(suggestion(harness, "Alphx")?.is_none(), "a ghost showed for a word nobody sent");
+    ensure!(inode()? != before, "the refusal was written into the old file, not a new one renamed over it");
+    no_temp_files()?;
+    let after = suggestion(harness, "Alph")?;
+    ensure!(
+        after.is_none(),
+        "after one refusal of alphaone (16 to 8 against 7 and 2) the ghost should go, got {after:?}"
+    );
+    println!(
+        "ok   one refusal halves a word's weight: 16 + 7 + 2 showed alphaone, 8 + 7 + 2 shows nothing; saved by rename"
+    );
+    Ok(())
+}
+
 fn learned_file() -> anyhow::Result<serde_json::Value> {
     let data = std::env::var_os("LOCAL_STUDIO_DATA_DIR").context("LOCAL_STUDIO_DATA_DIR is not set")?;
     let bytes = std::fs::read(Path::new(&data).join(AUTOCOMPLETE_FILE))?;
@@ -1126,7 +1226,32 @@ fn learned_only_typed_prose() -> anyhow::Result<()> {
     let file = learned_file()?;
     let words = file["words"].as_object().context("autocomplete.json holds no words")?;
     ensure!(words.contains_key("word"), "autocomplete.json lost the learned word: {file}");
-    for skipped in ["echo", "smoke", "txt", "please", "hello", "template", "skill", "fills", "image", "color"] {
+    for kept in ["ignore", "these"] {
+        ensure!(
+            words.contains_key(kept),
+            "autocomplete did not learn {kept:?} from the prompt with code-shaped tokens: {file}"
+        );
+    }
+    for skipped in [
+        "echo",
+        "smoke",
+        "txt",
+        "please",
+        "hello",
+        "template",
+        "skill",
+        "fills",
+        "image",
+        "color",
+        "digitword",
+        "camel",
+        "notes",
+        "camelnotes",
+        "https",
+        "example",
+        "urlpath",
+        "pasteline",
+    ] {
         ensure!(!words.contains_key(skipped), "autocomplete learned {skipped:?}, which it must skip: {file}");
     }
     println!("ok   autocomplete learned no code, no slash command and nothing sent while it was off");
@@ -1151,10 +1276,11 @@ fn second_run(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
         view.models.is_some() && view.hidden.contains(&ids.hidden)
     })?;
     let answer = learned(harness, "after a restart")?;
+    bounded()?;
+    refusal_halves(harness)?;
     no_stale_suggestion(harness, &answer)?;
     feedback(harness)?;
     autocomplete_switch(harness)?;
-    learned_only_typed_prose()?;
     harness.studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
     harness.pump_until("usage report loaded", |view| view.usage.is_some())?;
     real_model::check_usage(harness.view.usage.as_ref().context("usage")?)

@@ -81,6 +81,7 @@ fn run(path: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, rec
     }
     let counts = if counts.version > VERSION { Counts::default() } else { counts };
     let mut engine = Engine { path: path.to_path_buf(), counts, shown: HashMap::new(), dirty: false };
+    engine.bound();
     while let Ok(first) = receiver.recv() {
         let mut batch = vec![first];
         batch.extend(receiver.try_iter());
@@ -297,10 +298,15 @@ impl Engine {
                 }
             }
         }
+        self.bound();
+        self.dirty = true;
+    }
+
+    fn bound(&mut self) {
         while self.counts.entries() > ENTRIES {
             self.counts.age();
+            self.dirty = true;
         }
-        self.dirty = true;
     }
 
     fn suggest(&mut self, composer: &str, before: &str, after: &str) -> Option<Suggestion> {

@@ -37,6 +37,7 @@ enum Phase {
     FollowUp,
     Rejected,
     Workspace,
+    Commands,
     Terminal,
     Typing,
     Chat,
@@ -291,6 +292,14 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
             let hits = app.sidebar.hit_count() > 0;
             if mention && file && hits {
                 println!("ok   @ mention, Files surface and thread search answered through the core");
+                phase.set(Phase::Commands);
+                app.composer.type_text(app, "/gui");
+            }
+        }
+        Phase::Commands => {
+            if app.composer.extras.suggestions().iter().any(|item| item == "/guide") {
+                println!("ok   the slash menu offers the core's /guide");
+                app.composer.set_text("");
                 phase.set(Phase::Terminal);
                 app.drawer.add(app, crate::drawer::Layout::SideBySide);
             }

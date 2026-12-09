@@ -218,7 +218,23 @@ def Holds (p : Program) (w : World) : Prop :=
 def runEndsOnce (p : Program) : Prop :=
   Decided p ∧ ∀ w, Reach p w → Holds p w
 
-def specs : Specs := ⟨fun _ _ => True, runEndsOnce⟩
+def word32 (n : BitVec 32) : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 n.toNat⟩
+
+def word64 (n : BitVec 64) : Val := .scalar ⟨.i64, false, BitVec.ofNat 128 n.toNat⟩
+
+def Returns (p : Program) (name : String) (args : List Val) (out : Val) : Prop :=
+  ∃ index body, bodyNamed p.bodies 0 name = some (index, body) ∧
+    SatisfiesPost (entryProgForBody p index) { args := args } (fun o => o = .returned ⟨out, ⟨[]⟩⟩) ∧
+    Behavior (entryProgForBody p index) { args := args } (.returned ⟨out, ⟨[]⟩⟩)
+
+def countsExactly (p : Program) : Prop :=
+  (∀ count : BitVec 32, Returns p "rust-path-v1::counted" [word32 count]
+    (.scalar ⟨.i32, false, BitVec.ofNat 128
+      (if count.toNat < 4294967295 then count.toNat + 1 else count.toNat)⟩)) ∧
+  (∀ best total : BitVec 64, Returns p "rust-path-v1::clears" [word64 best, word64 total]
+    (.bool (decide (total.toNat < 2 * best.toNat))))
+
+def specs : Specs := ⟨fun _ _ => True, fun p => runEndsOnce p ∧ countsExactly p⟩
 
 end Spec
 

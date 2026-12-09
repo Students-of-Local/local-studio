@@ -15,7 +15,7 @@ const ANNEAL_LOCK = "decide/anneal.lock"
 const ANNEAL_REQUEST = "decide/anneal.json"
 const SPEC = "decide/proof/Spec.lean"
 const PINS = { spec: [$SPEC], request: [$ANNEAL_REQUEST "decide/Cargo.toml"] }
-const ANNEAL_ROOTS = [owed becomes reports]
+const ANNEAL_ROOTS = [owed becomes reports counted clears]
 const GLUE = '(?m)^#\[cfg\(not\(anneal\)\)\](?=\n(?:#\[derive\((?:Clone|Copy|Default)(?:, (?:Clone|Copy|Default))*\)\]\n)?pub struct Run\(|\nimpl Run \{)|^ *#\[cfg_attr\(not\(anneal\), (?:derive\((?:Clone|Copy|Default)(?:, (?:Clone|Copy|Default))*\)|default)\)\]$'
 const STOP_BOUND = 20
 const LINUX_PATHS = '^(linux|core|decide)/|^Cargo\.toml$|^rust-toolchain\.toml$'
@@ -799,7 +799,23 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
             (edit "decide/proof/Proof.lean" "  | .sent, .snapshotNeverStarted => .neverStarted\n" "")
             (edit "decide/proof/Proof.lean" "⟨false, false, true, 0, true, true, true, false, .idle, true, 0, false, 1, false, false, 0, 0, 1⟩" "⟨false, false, true, 0, true, true, true, false, .idle, true, 0, false, 1, false, false, 0, 0, 0⟩")
             (edit "decide/proof/Proof.lean" "⟨false, false, true, 0, true, true, true, false, .idle, false, 0, false, 1, false, false, 0, 0, 1⟩" "⟨false, false, true, 0, true, true, true, false, .idle, false, 0, false, 1, false, false, 0, 0, 0⟩")
-            (edit "decide/proof/Proof.lean" "  | 8, found =>\n    cases found\n    exact ⟨rfl, rfl, fun args valid _ =>\n      wfReportHelper 8 _ _ rfl (fun report => by cases report <;> exact True.intro) rfl args valid⟩\n  | _ + 9, found => cases found\n" "  | _ + 8, found => cases found\n")
+            (edit "decide/proof/Proof.lean" "  | 8, found =>\n    cases found\n    exact ⟨rfl, rfl, fun args valid _ =>\n      wfReportHelper 8 _ _ rfl (fun report => by cases report <;> exact True.intro) rfl args valid⟩\n  | 9, found =>" "  | 8, found =>")
+            (edit "decide/proof/Proof.lean" "  | 10, found =>" "  | 9, found =>")
+            (edit "decide/proof/Proof.lean" "  | _ + 11, found => cases found\n" "  | _ + 10, found => cases found\n")
+            (edit "decide/proof/Proof.lean" "Captured.body_9" "Captured.body_8")
+            (edit "decide/proof/Proof.lean" "Captured.body_10" "Captured.body_9")
+            (edit "decide/proof/Proof.lean" "(defId := 9)" "(defId := 8)")
+            (edit "decide/proof/Proof.lean" "⟨9, Captured.body_8, rfl," "⟨8, Captured.body_8, rfl,")
+            (edit "decide/proof/Proof.lean" "(defId := 10)" "(defId := 9)")
+            (edit "decide/proof/Proof.lean" "⟨10, Captured.body_9, rfl," "⟨9, Captured.body_9, rfl,")
+        ] }
+        { name: count-wraps-at-max, mode: fast, expect: [anneal], says: 'is not definitionally equal to the right-hand side\s*\|\s*4294967295', needs: [anneal], plant: [
+            (edit $lib "    (wide - (wide >> 32)) as u32\n" "    (wide - (wide >> 33)) as u32\n")
+            (edit "decide/proof/Proof.lean" "BitVec.ofNat 128 32" "BitVec.ofNat 128 33")
+            (edit "decide/proof/Proof.lean" "Nat.shiftRight n 32" "Nat.shiftRight n 33")
+            (edit "decide/proof/Proof.lean" "Nat.shiftRight (x.toNat + 1) 32" "Nat.shiftRight (x.toNat + 1) 33")
+            (edit "decide/proof/Proof.lean" "IntWidth.i64.bitWidth = 32" "IntWidth.i64.bitWidth = 33")
+            (edit "decide/proof/Proof.lean" "exact Nat.div_eq_of_lt small" "exact Nat.div_eq_of_lt (Nat.lt_trans small (by decide))")
         ] }
         { name: weakened-spec, mode: fast, expect: [pin], says: 'Spec\.lean hashes to', needs: [anneal], plant: $weakened }
         { name: weakened-spec-repinned, mode: fast, expect: [pin], says: 'without editing the RUN6 row', needs: [anneal], plant: ($weakened | append $repinned) }

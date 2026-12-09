@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::fmt::Write as _;
 use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
@@ -16,6 +17,8 @@ const QUOTE_MARGIN: i32 = 14;
 const CODE_INSET: i32 = 12;
 const CELL_GAP: i32 = 28;
 const HIDDEN: char = '\u{200B}';
+const HIDDEN_TEXT: &str = "\u{200B}";
+const HEADINGS: [&str; 4] = ["h1", "h2", "h3", "h4"];
 
 enum Kind {
     Text { prefix: String, skip: i32 },
@@ -60,7 +63,8 @@ impl Views {
             }
             if entry.text != text {
                 fill(&entry.view, &entry.doc, text);
-                entry.text = text.to_string();
+                entry.text.clear();
+                entry.text.push_str(text);
             }
             return entry.view.clone();
         }
@@ -100,7 +104,7 @@ fn create() -> (gtk::TextView, Rc<RefCell<Doc>>) {
         .build();
     view.add_css_class("ls-markdown");
     let buffer = view.buffer();
-    styles(&buffer, &crate::colors::current());
+    styles(&buffer, crate::colors::current());
     crate::highlight::ensure_tags(&buffer);
     let doc = Rc::new(RefCell::new(Doc::default()));
     let copied = Rc::clone(&doc);
@@ -118,9 +122,10 @@ fn create() -> (gtk::TextView, Rc<RefCell<Doc>>) {
         if presses != 1 || view.buffer().has_selection() {
             return;
         }
-        let Some(url) = link_at(&view, &clicked.borrow(), x, y) else { return };
+        let doc = clicked.borrow();
+        let Some(url) = link_at(&view, &doc, x, y) else { return };
         let window = view.root().and_downcast::<gtk::Window>();
-        gtk::UriLauncher::new(&url).launch(window.as_ref(), None::<&gio::Cancellable>, |_| {});
+        gtk::UriLauncher::new(url).launch(window.as_ref(), None::<&gio::Cancellable>, |_| {});
     });
     view.add_controller(click);
     let motion = gtk::EventControllerMotion::new();
@@ -134,11 +139,11 @@ fn create() -> (gtk::TextView, Rc<RefCell<Doc>>) {
     (view, doc)
 }
 
-fn link_at(view: &gtk::TextView, doc: &Doc, x: f64, y: f64) -> Option<String> {
-    #[allow(clippy::cast_possible_truncation)]
+fn link_at<'a>(view: &gtk::TextView, doc: &'a Doc, x: f64, y: f64) -> Option<&'a str> {
+    #[expect(clippy::cast_possible_truncation, reason = "a pointer position fits a buffer coordinate")]
     let (bx, by) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
     let iter = view.iter_at_location(bx, by)?;
-    doc.links.iter().find(|(tag, _)| iter.has_tag(tag)).map(|(_, url)| url.clone())
+    doc.links.iter().find(|(tag, _)| iter.has_tag(tag)).map(|(_, url)| url.as_str())
 }
 
 fn rgba(color: &str, alpha: f32) -> Option<gdk::RGBA> {
@@ -199,30 +204,40 @@ fn styles(buffer: &gtk::TextBuffer, colors: &Colors) {
     rule.set_paragraph_background_rgba(rgba(colors.muted, 0.45).as_ref());
 }
 
-struct Job {
+struct Job<'a> {
     start: i32,
     end: i32,
-    code: String,
-    language: Option<String>,
+    code: &'a str,
+    language: Option<&'a str>,
+}
+
+struct Start {
+    offset: i32,
+    tags: Vec<&'static str>,
+    table: Option<gtk::TextTag>,
 }
 
 struct Builder<'a> {
     view: &'a gtk::TextView,
     buffer: gtk::TextBuffer,
-    starts: Vec<(i32, Vec<String>)>,
+    starts: Vec<Start>,
     lines: Vec<Line>,
     links: Vec<(gtk::TextTag, String)>,
-    jobs: Vec<Job>,
+    jobs: Vec<Job<'a>>,
     group: usize,
     tables: usize,
 }
 
-impl Builder<'_> {
-    fn begin(&mut self, kind: Kind, tags: &[&str]) {
+impl<'a> Builder<'a> {
+    fn begin(&mut self, kind: Kind, tags: &[&'static str]) {
+        self.begin_with(kind, tags, None);
+    }
+
+    fn begin_with(&mut self, kind: Kind, tags: &[&'static str], table: Option<gtk::TextTag>) {
         if !self.starts.is_empty() {
             self.buffer.insert(&mut self.buffer.end_iter(), "\n");
         }
-        self.starts.push((self.buffer.char_count(), tags.iter().map(ToString::to_string).collect()));
+        self.starts.push(Start { offset: self.buffer.char_count(), tags: tags.to_vec(), table });
         self.lines.push(Line { group: self.group, kind });
     }
 
@@ -230,21 +245,17 @@ impl Builder<'_> {
         self.buffer.insert_with_tags_by_name(&mut self.buffer.end_iter(), text, tags);
     }
 
-    fn spans(&mut self, spans: &[Span], extra: &[&str]) {
+    fn spans(&mut self, spans: &[Span]) {
         for span in spans {
-            let mut tags = extra.to_vec();
-            if span.style.bold {
-                tags.push("bold");
-            }
-            if span.style.italic {
-                tags.push("italic");
-            }
-            if span.style.code {
-                tags.push("mono");
-            }
-            if span.link.is_some() {
-                tags.push("link");
-            }
+            let tags: Vec<&str> = [
+                (span.style.bold, "bold"),
+                (span.style.italic, "italic"),
+                (span.style.code, "mono"),
+                (span.link.is_some(), "link"),
+            ]
+            .into_iter()
+            .filter_map(|(on, tag)| on.then_some(tag))
+            .collect();
             let start = self.buffer.char_count();
             self.insert(&span.text, &tags);
             if let Some(url) = &span.link {
@@ -256,7 +267,7 @@ impl Builder<'_> {
         }
     }
 
-    fn block(&mut self, block: &Markdown, joined: bool) {
+    fn block(&mut self, block: &'a Markdown, joined: bool) {
         if !joined {
             if !self.starts.is_empty() {
                 self.begin(Kind::Spacer, &[if matches!(block, Markdown::Heading(..)) { "gap-wide" } else { "gap" }]);
@@ -266,40 +277,48 @@ impl Builder<'_> {
         match block {
             Markdown::Paragraph(spans) => {
                 self.begin(Kind::Text { prefix: String::new(), skip: 0 }, &[]);
-                self.spans(spans, &[]);
+                self.spans(spans);
             }
             Markdown::Heading(level, spans) => {
-                let name = format!("h{}", (*level).clamp(1, 4));
-                self.begin(Kind::Text { prefix: String::new(), skip: 0 }, &[name.as_str()]);
-                self.spans(spans, &[]);
+                let index = usize::from((*level).clamp(1, 4) - 1);
+                let name = HEADINGS.get(index).copied().unwrap_or("h4");
+                self.begin(Kind::Text { prefix: String::new(), skip: 0 }, &[name]);
+                self.spans(spans);
             }
             Markdown::Bullet(depth, marker, spans) => {
                 let name = self.item_tag(*depth);
                 let leader = format!("\t{marker}\t");
                 let skip = i32::try_from(leader.chars().count()).unwrap_or(0);
-                let tags: &[&str] = if joined { &[name.as_str(), "tight"] } else { &[name.as_str()] };
-                self.begin(Kind::Text { prefix: format!("{}{marker} ", "\t".repeat(*depth)), skip }, tags);
+                let tags: &[&'static str] = if joined { &[name, "tight"] } else { &[name] };
+                let mut prefix = "\t".repeat(*depth);
+                write!(prefix, "{marker} ").ok();
+                self.begin(Kind::Text { prefix, skip }, tags);
                 self.insert(&leader, &["muted"]);
-                self.spans(spans, &[]);
+                self.spans(spans);
             }
             Markdown::Quote(spans) => {
                 self.begin(Kind::Text { prefix: String::new(), skip: 0 }, &["quote", "muted"]);
-                self.spans(spans, &[]);
+                self.spans(spans);
             }
             Markdown::Code(language, code) => self.code(language.as_deref(), code),
             Markdown::Table(rows) => self.table(rows),
             Markdown::Rule => {
                 self.begin(Kind::Rule, &["rule"]);
-                self.insert(&HIDDEN.to_string(), &[]);
+                self.insert(HIDDEN_TEXT, &[]);
             }
         }
     }
 
-    fn item_tag(&self, depth: usize) -> String {
-        let name = format!("item-{depth}");
+    fn item_tag(&self, depth: usize) -> &'static str {
+        let name = match depth {
+            0 => "item-0",
+            1 => "item-1",
+            2 => "item-2",
+            _ => "item-3",
+        };
         let table = self.buffer.tag_table();
-        if table.lookup(&name).is_none() {
-            let tag = gtk::TextTag::new(Some(&name));
+        if table.lookup(name).is_none() {
+            let tag = gtk::TextTag::new(Some(name));
             let base = i32::try_from(depth).unwrap_or(0) * DEPTH_STEP;
             let mut tabs = pango::TabArray::new(2, true);
             tabs.set_tab(0, pango::TabAlign::Right, MARKER_STOP);
@@ -312,19 +331,19 @@ impl Builder<'_> {
         name
     }
 
-    fn code(&mut self, language: Option<&str>, code: &str) {
+    fn code(&mut self, language: Option<&'a str>, code: &'a str) {
         if let Some(language) = language {
             self.begin(Kind::Header, &["code-head"]);
             self.insert(language, &[]);
         }
-        let lines: Vec<&str> = code.split('\n').collect();
+        let count = code.split('\n').count();
         let mut start = 0;
-        for (index, line) in lines.iter().enumerate() {
+        for (index, line) in code.split('\n').enumerate() {
             let mut tags = vec!["code"];
             if index == 0 && language.is_none() {
                 tags.push("code-top");
             }
-            if index + 1 == lines.len() {
+            if index + 1 == count {
                 tags.push("code-bottom");
             }
             self.begin(Kind::Code, &tags);
@@ -334,7 +353,7 @@ impl Builder<'_> {
             self.insert(line, &[]);
         }
         let end = self.buffer.char_count();
-        self.jobs.push(Job { start, end, code: code.to_string(), language: language.map(str::to_string) });
+        self.jobs.push(Job { start, end, code, language });
     }
 
     fn table(&mut self, rows: &[Vec<Vec<Span>>]) {
@@ -349,7 +368,9 @@ impl Builder<'_> {
                 } else {
                     layout.set_text(&text);
                 }
-                widths[column] = widths[column].max(layout.pixel_size().0);
+                if let Some(width) = widths.get_mut(column) {
+                    *width = (*width).max(layout.pixel_size().0);
+                }
             }
         }
         let name = format!("table-{}", self.tables);
@@ -369,27 +390,30 @@ impl Builder<'_> {
         tag.set_tabs(Some(&tabs));
         for (index, row) in rows.iter().enumerate() {
             let header = index == 0;
-            let paragraph: &[&str] = if header { &[name.as_str(), "row", "row-head"] } else { &[name.as_str(), "row"] };
-            self.begin(Kind::Cell, paragraph);
+            let paragraph: &[&'static str] = if header { &["row", "row-head"] } else { &["row"] };
+            self.begin_with(Kind::Cell, paragraph, Some(tag.clone()));
             for (column, cell) in row.iter().enumerate() {
                 if column > 0 {
                     self.insert("\t", &[]);
                 }
-                self.spans(cell, &[]);
+                self.spans(cell);
             }
         }
     }
 
     fn finish(self, doc: &Rc<RefCell<Doc>>, generation: u64) {
         let buffer = &self.buffer;
-        if self.starts.last().is_some_and(|(start, _)| *start == buffer.char_count()) {
-            buffer.insert(&mut buffer.end_iter(), &HIDDEN.to_string());
+        if self.starts.last().is_some_and(|start| start.offset == buffer.char_count()) {
+            buffer.insert(&mut buffer.end_iter(), HIDDEN_TEXT);
         }
         let total = buffer.char_count();
-        for (index, (start, tags)) in self.starts.iter().enumerate() {
-            let end = self.starts.get(index + 1).map_or(total, |next| next.0);
-            let (from, to) = (buffer.iter_at_offset(*start), buffer.iter_at_offset(end));
-            for tag in tags {
+        for (index, start) in self.starts.iter().enumerate() {
+            let end = self.starts.get(index + 1).map_or(total, |next| next.offset);
+            let (from, to) = (buffer.iter_at_offset(start.offset), buffer.iter_at_offset(end));
+            if let Some(table) = &start.table {
+                buffer.apply_tag(table, &from, &to);
+            }
+            for tag in &start.tags {
                 buffer.apply_tag_by_name(tag, &from, &to);
             }
         }
@@ -408,7 +432,7 @@ impl Builder<'_> {
                     crate::highlight::paint_segments(&buffer, start, &segments);
                 }
             };
-            if let Some(segments) = crate::highlight::segments(&job.code, job.language.as_deref(), None, ready) {
+            if let Some(segments) = crate::highlight::segments(job.code, job.language, None, ready) {
                 crate::highlight::paint_segments(buffer, job.start, &segments);
             }
         }
@@ -437,16 +461,24 @@ fn fill(view: &gtk::TextView, doc: &Rc<RefCell<Doc>>, text: &str) {
         group: 0,
         tables: 0,
     };
-    let mut previous: Option<Markdown> = None;
-    for block in format::markdown(text) {
+    let blocks = format::markdown(text);
+    let mut previous: Option<&Markdown> = None;
+    for block in &blocks {
         let joined = matches!(
-            (&previous, &block),
+            (previous, block),
             (Some(Markdown::Bullet(..)), Markdown::Bullet(..)) | (Some(Markdown::Quote(_)), Markdown::Quote(_))
         );
-        builder.block(&block, joined);
+        builder.block(block, joined);
         previous = Some(block);
     }
     builder.finish(doc, generation);
+}
+
+fn separate(result: &mut String, previous: &mut Option<usize>, group: usize) {
+    if let Some(previous) = *previous {
+        result.push_str(if previous == group { "\n" } else { "\n\n" });
+    }
+    *previous = Some(group);
 }
 
 fn copy_text(buffer: &gtk::TextBuffer, doc: &Doc) -> Option<String> {
@@ -454,7 +486,8 @@ fn copy_text(buffer: &gtk::TextBuffer, doc: &Doc) -> Option<String> {
     let (from, to) = (start.offset(), end.offset());
     let first = start.line();
     let last = if end.starts_line() && end.line() > first { end.line() - 1 } else { end.line() };
-    let mut parts: Vec<(usize, String)> = Vec::new();
+    let mut result = String::new();
+    let mut previous = None;
     for number in first..=last {
         let Some(info) = usize::try_from(number).ok().and_then(|index| doc.lines.get(index)) else { continue };
         let Some(begin) = buffer.iter_at_line(number) else { continue };
@@ -472,26 +505,28 @@ fn copy_text(buffer: &gtk::TextBuffer, doc: &Doc) -> Option<String> {
         };
         match &info.kind {
             Kind::Spacer | Kind::Header | Kind::Rule => {}
-            Kind::Code => parts.push((info.group, slice(line_start))),
+            Kind::Code => {
+                separate(&mut result, &mut previous, info.group);
+                result.push_str(&slice(line_start));
+            }
             Kind::Cell => {
-                let cells: Vec<String> = slice(line_start).split('\t').map(|cell| cell.trim().to_string()).collect();
-                parts.push((info.group, cells.join("\t")));
+                separate(&mut result, &mut previous, info.group);
+                for (index, cell) in slice(line_start).split('\t').enumerate() {
+                    if index > 0 {
+                        result.push('\t');
+                    }
+                    result.push_str(cell.trim());
+                }
             }
             Kind::Text { prefix, skip } => {
                 let content = line_start + skip;
-                let lead = if from < content { prefix.as_str() } else { "" };
-                parts.push((info.group, format!("{lead}{}", slice(content))));
+                separate(&mut result, &mut previous, info.group);
+                if from < content {
+                    result.push_str(prefix);
+                }
+                result.push_str(&slice(content));
             }
         }
-    }
-    let mut result = String::new();
-    let mut previous = None;
-    for (group, text) in parts {
-        if let Some(previous) = previous {
-            result.push_str(if previous == group { "\n" } else { "\n\n" });
-        }
-        result.push_str(&text);
-        previous = Some(group);
     }
     Some(result)
 }

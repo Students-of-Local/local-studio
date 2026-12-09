@@ -547,7 +547,7 @@ impl App {
                 if self.take_request(&request) == Some(Target::CommitFiles) {
                     crate::commit::files_loaded(&files);
                 } else {
-                    self.panel.diff.loaded(&request, &files);
+                    self.panel.diff.loaded(&request, files);
                 }
             }
             Update::TurnUndone { request: _, thread: _, outcome } => {
@@ -556,7 +556,7 @@ impl App {
                     self.panel.refresh("diff", false);
                 }
             }
-            Update::TurnDiff { request, thread: _, outcome } => self.panel.diff.turn_loaded(&request, &outcome),
+            Update::TurnDiff { request, thread: _, outcome } => self.panel.diff.turn_loaded(&request, outcome),
             Update::TerminalOpened { request, terminal } => {
                 self.drawer.opened(&request, &terminal);
             }

@@ -750,7 +750,7 @@ impl Vim {
 
 pub fn vim_feed(app: &Rc<App>, keys: &str) {
     let view = app.composer.view();
-    app.composer.vim.feed(&view, keys);
+    app.composer.vim.feed(view, keys);
 }
 
 fn translate(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<(char, bool)> {

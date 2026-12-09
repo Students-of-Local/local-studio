@@ -1,16 +1,37 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use local_studio_core::{
-    DiffColors, DiffLayout, DiffLine, DiffLineKind, DiffScope, FileDiff, Settings, TurnDiffOutcome,
+    CodeSegment, DiffColors, DiffLayout, DiffLine, DiffLineKind, DiffScope, FileDiff, Settings, TurnDiffOutcome,
 };
 
 use crate::app::{App, Target};
 
-const SCOPES: [&str; 4] = ["Working tree", "Branch changes", "Latest turn", "Since last prompt"];
-const SINCE_PROMPT: u32 = 3;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    WorkingTree,
+    Branch,
+    LatestTurn,
+    SincePrompt,
+}
+
+const SCOPES: [(Scope, &str); 4] = [
+    (Scope::WorkingTree, "Working tree"),
+    (Scope::Branch, "Branch changes"),
+    (Scope::LatestTurn, "Latest turn"),
+    (Scope::SincePrompt, "Since last prompt"),
+];
+
+fn scope_at(index: u32) -> Scope {
+    usize::try_from(index).ok().and_then(|index| SCOPES.get(index)).map_or(Scope::WorkingTree, |(scope, _)| *scope)
+}
+
+fn scope_index(wanted: Scope) -> u32 {
+    (0..).zip(SCOPES).find(|(_, (scope, _))| *scope == wanted).map_or(0, |(index, _)| index)
+}
 
 pub struct DiffView {
     pub root: gtk::Box,
@@ -34,16 +55,16 @@ pub struct DiffView {
     collapsed: RefCell<HashSet<String>>,
     headers: RefCell<Vec<(i32, String)>>,
     request: RefCell<Option<String>>,
-    message: RefCell<Option<String>>,
+    message: RefCell<Option<&'static str>>,
     syncing: Cell<bool>,
     diff_colors: Cell<DiffColors>,
     app: Weak<App>,
 }
 
 impl DiffView {
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one diff panel layout built in place")]
     pub fn new(app: &Weak<App>) -> Self {
-        let scope = gtk::DropDown::from_strings(&SCOPES);
+        let scope = gtk::DropDown::from_strings(&SCOPES.map(|(_, label)| label));
         scope.add_css_class("flat");
         let bases = gtk::StringList::new(&["Default branch"]);
         let base = gtk::DropDown::new(Some(bases.clone()), None::<gtk::Expression>);
@@ -146,7 +167,7 @@ impl DiffView {
             message: RefCell::new(None),
             syncing: Cell::new(false),
             diff_colors: Cell::new(DiffColors::RedGreen),
-            app: app.clone(),
+            app: Weak::clone(app),
         };
         diff.install_tags(DiffColors::RedGreen);
         for view in [&diff.stacked, &diff.left, &diff.right] {
@@ -157,16 +178,17 @@ impl DiffView {
     }
 
     fn connect(&self, app: &Weak<App>) {
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         self.scope.connect_selected_notify(move |scope| {
             let Some(app) = weak.upgrade() else { return };
-            app.panel.diff.base.set_visible(scope.selected() == 1);
-            if scope.selected() == 1 {
+            let branch = scope_at(scope.selected()) == Scope::Branch;
+            app.panel.diff.base.set_visible(branch);
+            if branch {
                 DiffView::load_bases(&app);
             }
             app.panel.diff.refresh(&app);
         });
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         self.base.connect_selected_notify(move |_| {
             if let Some(app) = weak.upgrade() {
                 if !app.panel.diff.syncing.get() {
@@ -174,7 +196,7 @@ impl DiffView {
                 }
             }
         });
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         self.split.connect_toggled(move |button| {
             let Some(app) = weak.upgrade() else { return };
             if app.panel.diff.syncing.get() {
@@ -184,7 +206,7 @@ impl DiffView {
             update_setting(&app, |settings| settings.diff_layout = layout);
             app.panel.diff.render();
         });
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         self.whitespace.connect_toggled(move |button| {
             let Some(app) = weak.upgrade() else { return };
             if app.panel.diff.syncing.get() {
@@ -194,7 +216,7 @@ impl DiffView {
             update_setting(&app, |settings| settings.hide_whitespace = hide);
             app.panel.diff.refresh(&app);
         });
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         self.wrap.connect_toggled(move |button| {
             let Some(app) = weak.upgrade() else { return };
             let mode = if button.is_active() { gtk::WrapMode::WordChar } else { gtk::WrapMode::None };
@@ -202,7 +224,7 @@ impl DiffView {
                 view.set_wrap_mode(mode);
             }
         });
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         self.collapse.connect_toggled(move |button| {
             let Some(app) = weak.upgrade() else { return };
             if app.panel.diff.syncing.get() {
@@ -219,13 +241,13 @@ impl DiffView {
         });
         let shown = self.tree_box.clone();
         self.tree_toggle.connect_toggled(move |button| shown.set_visible(button.is_active()));
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         self.tree.connect_row_activated(move |_, row| {
             let Some(app) = weak.upgrade() else { return };
             let index = usize::try_from(row.index()).unwrap_or(0);
-            let path = app.panel.diff.files.borrow().get(index).map(|file| file.path.clone());
-            if let Some(path) = path {
-                app.panel.diff.reveal(&path);
+            let files = app.panel.diff.files.borrow();
+            if let Some(file) = files.get(index) {
+                app.panel.diff.reveal(&file.path);
             }
         });
         self.connect_clicks(app);
@@ -234,15 +256,15 @@ impl DiffView {
     fn connect_clicks(&self, app: &Weak<App>) {
         for view in [&self.stacked, &self.left, &self.right] {
             let click = gtk::GestureClick::new();
-            let weak = app.clone();
+            let weak = Weak::clone(app);
             let clicked = view.downgrade();
             click.connect_released(move |_, _, x, y| {
                 let (Some(app), Some(view)) = (weak.upgrade(), clicked.upgrade()) else { return };
-                #[allow(clippy::cast_possible_truncation)]
+                #[expect(clippy::cast_possible_truncation, reason = "a pointer position fits a buffer coordinate")]
                 let (bx, by) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
                 let Some(iter) = view.iter_at_location(bx, by) else { return };
                 let line = iter.line();
-                let headers = app.panel.diff.headers.borrow().clone();
+                let headers = app.panel.diff.headers.borrow();
                 if let Some((_, path)) = headers.iter().find(|(header, _)| *header == line) {
                     {
                         let mut collapsed = app.panel.diff.collapsed.borrow_mut();
@@ -250,6 +272,7 @@ impl DiffView {
                             collapsed.insert(path.clone());
                         }
                     }
+                    drop(headers);
                     app.panel.diff.render();
                     return;
                 }
@@ -258,7 +281,7 @@ impl DiffView {
                 let Some(start) = buffer.iter_at_line(line) else { return };
                 let mut end = start;
                 end.forward_to_line_end();
-                let text = buffer.text(&start, &end, false).to_string();
+                let text = buffer.text(&start, &end, false);
                 if text.trim().is_empty() || text.starts_with("@@") {
                     return;
                 }
@@ -361,10 +384,8 @@ impl DiffView {
 
     pub fn bases_loaded(&self, names: Vec<String>) {
         self.syncing.set(true);
-        let mut labels = vec!["Default branch".to_string()];
-        labels.extend(names.iter().cloned());
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        self.bases.splice(0, self.bases.n_items(), &refs);
+        let labels: Vec<&str> = std::iter::once("Default branch").chain(names.iter().map(String::as_str)).collect();
+        self.bases.splice(0, self.bases.n_items(), &labels);
         self.base.set_selected(0);
         self.base_names.replace(names);
         self.syncing.set(false);
@@ -379,16 +400,16 @@ impl DiffView {
             self.message("Open a project thread to see its changes.");
             return;
         };
-        let scope = match (self.scope.selected(), thread) {
-            (1, _) => {
+        let scope = match (scope_at(self.scope.selected()), thread) {
+            (Scope::Branch, _) => {
                 let base = usize::try_from(self.base.selected())
                     .ok()
                     .and_then(|index| index.checked_sub(1))
                     .and_then(|index| self.base_names.borrow().get(index).cloned());
                 DiffScope::Branch { base }
             }
-            (2, Some(thread)) => DiffScope::LatestTurn { thread },
-            (SINCE_PROMPT, Some(thread)) => {
+            (Scope::LatestTurn, Some(thread)) => DiffScope::LatestTurn { thread },
+            (Scope::SincePrompt, Some(thread)) => {
                 let request = app.core.request();
                 self.request.replace(Some(request.clone()));
                 if app.core.is_live() {
@@ -397,11 +418,11 @@ impl DiffView {
                 }
                 return;
             }
-            (2 | SINCE_PROMPT, None) => {
+            (Scope::LatestTurn | Scope::SincePrompt, None) => {
                 self.message("No completed turns yet.");
                 return;
             }
-            _ => DiffScope::WorkingTree,
+            (Scope::WorkingTree, _) => DiffScope::WorkingTree,
         };
         let request = app.core.request();
         self.request.replace(Some(request.clone()));
@@ -413,10 +434,10 @@ impl DiffView {
     }
 
     pub fn select_turn(&self) {
-        self.scope.set_selected(SINCE_PROMPT);
+        self.scope.set_selected(scope_index(Scope::SincePrompt));
     }
 
-    pub fn turn_loaded(&self, request: &str, outcome: &TurnDiffOutcome) {
+    pub fn turn_loaded(&self, request: &str, outcome: TurnDiffOutcome) {
         if self.request.borrow().as_deref() != Some(request) {
             return;
         }
@@ -425,21 +446,28 @@ impl DiffView {
                 self.show(files);
                 if !skipped.is_empty() {
                     self.summary.set_label(&format!("{} · {} not compared", self.summary.label(), skipped.len()));
-                    self.summary.set_tooltip_text(Some(&format!("Not compared: {}", skipped.join(", "))));
+                    let mut tooltip = String::from("Not compared: ");
+                    for (index, path) in skipped.iter().enumerate() {
+                        if index > 0 {
+                            tooltip.push_str(", ");
+                        }
+                        tooltip.push_str(path);
+                    }
+                    self.summary.set_tooltip_text(Some(&tooltip));
                 }
             }
             TurnDiffOutcome::NothingToDiff => self.message("No prompt to compare with yet."),
         }
     }
 
-    pub fn loaded(&self, request: &str, files: &[FileDiff]) {
+    pub fn loaded(&self, request: &str, files: Vec<FileDiff>) {
         if self.request.borrow().as_deref() != Some(request) {
             return;
         }
         self.show(files);
     }
 
-    pub fn show(&self, files: &[FileDiff]) {
+    pub fn show(&self, files: Vec<FileDiff>) {
         self.summary.set_tooltip_text(None);
         let collapse_default = self.app.upgrade().is_some_and(|app| app.state.borrow().settings.diff_files_collapsed);
         self.collapsed.replace(if collapse_default && files.len() > 3 {
@@ -450,18 +478,14 @@ impl DiffView {
         self.syncing.set(true);
         self.collapse.set_active(!self.collapsed.borrow().is_empty());
         self.syncing.set(false);
-        self.files.replace(files.to_vec());
-        self.message.replace(if files.is_empty() {
-            Some("No net changes in this selection.".to_string())
-        } else {
-            None
-        });
+        self.message.replace(files.is_empty().then_some("No net changes in this selection."));
+        self.files.replace(files);
         self.render();
     }
 
-    pub fn message(&self, text: &str) {
+    pub fn message(&self, text: &'static str) {
         self.files.borrow_mut().clear();
-        self.message.replace(Some(text.to_string()));
+        self.message.replace(Some(text));
         self.render();
     }
 
@@ -472,7 +496,7 @@ impl DiffView {
             view.buffer().set_text("");
         }
         self.headers.borrow_mut().clear();
-        if let Some(message) = self.message.borrow().as_ref() {
+        if let Some(message) = *self.message.borrow() {
             self.summary.set_label("");
             let buffer = self.stacked.buffer();
             buffer.insert_with_tags_by_name(&mut buffer.end_iter(), message, &["empty"]);
@@ -492,8 +516,8 @@ impl DiffView {
         for file in files.iter() {
             let open = !collapsed.contains(&file.path);
             let name = match &file.old_path {
-                Some(old) if old != &file.path => format!("{old} → {}", file.path),
-                _ => file.path.clone(),
+                Some(old) if old != &file.path => Cow::Owned(format!("{old} → {}", file.path)),
+                _ => Cow::Borrowed(file.path.as_str()),
             };
             let header = format!(
                 "{} {name}   +{} −{}  {}\n",
@@ -525,21 +549,21 @@ impl DiffView {
             let mut sides = self.sides(file);
             for hunk in &file.hunks {
                 if split {
-                    push(&self.left, &format!("{}\n", hunk.header), Some("hunk"));
-                    push(&self.right, &format!("{}\n", hunk.header), Some("hunk"));
+                    push_line(&self.left, &hunk.header, Some("hunk"));
+                    push_line(&self.right, &hunk.header, Some("hunk"));
                     self.split_lines(&hunk.lines, &mut sides);
                 } else {
-                    push(&self.stacked, &format!("{}\n", hunk.header), Some("hunk"));
+                    push_line(&self.stacked, &hunk.header, Some("hunk"));
                     for line in &hunk.lines {
                         let (prefix, tag, segments) = match line.kind {
-                            DiffLineKind::Added => ("+", Some("add"), sides.next_new()),
-                            DiffLineKind::Removed => ("-", Some("del"), sides.next_old()),
+                            DiffLineKind::Added => ("+", Some("add"), sides.new.next()),
+                            DiffLineKind::Removed => ("-", Some("del"), sides.old.next()),
                             DiffLineKind::Context => {
-                                sides.next_old();
-                                (" ", None, sides.next_new())
+                                sides.old.next();
+                                (" ", None, sides.new.next())
                             }
                         };
-                        push_code(&self.stacked, prefix, &line.text, segments.as_deref(), tag);
+                        push_code(&self.stacked, prefix, &line.text, segments, tag);
                     }
                 }
             }
@@ -556,7 +580,7 @@ impl DiffView {
                 .collect()
         };
         let refresh = || {
-            let weak = self.app.clone();
+            let weak = Weak::clone(&self.app);
             move |_: crate::highlight::Lines| {
                 if let Some(app) = weak.upgrade() {
                     app.panel.diff.render();
@@ -565,50 +589,42 @@ impl DiffView {
         };
         let path = Some(file.path.as_str());
         Sides {
-            old: crate::highlight::lines(&lines(DiffLineKind::Removed), None, path, refresh()),
-            new: crate::highlight::lines(&lines(DiffLineKind::Added), None, path, refresh()),
-            old_index: 0,
-            new_index: 0,
+            old: Side {
+                lines: crate::highlight::lines(&lines(DiffLineKind::Removed), None, path, refresh()),
+                index: 0,
+            },
+            new: Side { lines: crate::highlight::lines(&lines(DiffLineKind::Added), None, path, refresh()), index: 0 },
         }
     }
 
     fn split_lines(&self, lines: &[DiffLine], sides: &mut Sides) {
-        let mut index = 0;
-        while index < lines.len() {
-            if lines[index].kind == DiffLineKind::Context {
-                let old = sides.next_old();
-                let new = sides.next_new();
-                push_code(&self.left, " ", &lines[index].text, old.as_deref(), None);
-                push_code(&self.right, " ", &lines[index].text, new.as_deref(), None);
-                index += 1;
+        let mut rest = lines;
+        while let Some((first, tail)) = rest.split_first() {
+            if first.kind == DiffLineKind::Context {
+                push_code(&self.left, " ", &first.text, sides.old.next(), None);
+                push_code(&self.right, " ", &first.text, sides.new.next(), None);
+                rest = tail;
                 continue;
             }
-            let removed: Vec<&DiffLine> =
-                lines[index..].iter().take_while(|line| line.kind == DiffLineKind::Removed).collect();
-            index += removed.len();
-            let added: Vec<&DiffLine> =
-                lines[index..].iter().take_while(|line| line.kind == DiffLineKind::Added).collect();
-            index += added.len();
+            let (removed, after) =
+                rest.split_at(rest.iter().take_while(|line| line.kind == DiffLineKind::Removed).count());
+            let (added, after) =
+                after.split_at(after.iter().take_while(|line| line.kind == DiffLineKind::Added).count());
+            rest = after;
             for row in 0..removed.len().max(added.len()) {
                 match removed.get(row) {
-                    Some(line) => {
-                        let segments = sides.next_old();
-                        push_code(&self.left, "-", &line.text, segments.as_deref(), Some("del"));
-                    }
+                    Some(line) => push_code(&self.left, "-", &line.text, sides.old.next(), Some("del")),
                     None => push(&self.left, "\n", Some("blank")),
                 }
                 match added.get(row) {
-                    Some(line) => {
-                        let segments = sides.next_new();
-                        push_code(&self.right, "+", &line.text, segments.as_deref(), Some("add"));
-                    }
+                    Some(line) => push_code(&self.right, "+", &line.text, sides.new.next(), Some("add")),
                     None => push(&self.right, "\n", Some("blank")),
                 }
             }
         }
     }
 
-    pub fn set_fixture(&self, files: &[FileDiff], split: bool) {
+    pub fn set_fixture(&self, files: Vec<FileDiff>, split: bool) {
         self.syncing.set(true);
         self.split.set_active(split);
         self.tree_toggle.set_active(true);
@@ -619,38 +635,34 @@ impl DiffView {
 }
 
 struct Sides {
-    old: Option<crate::highlight::Lines>,
-    new: Option<crate::highlight::Lines>,
-    old_index: usize,
-    new_index: usize,
+    old: Side,
+    new: Side,
 }
 
-impl Sides {
-    fn next_old(&mut self) -> Option<Vec<local_studio_core::CodeSegment>> {
-        let found = self.old.as_ref().and_then(|lines| lines.get(self.old_index).cloned());
-        self.old_index += 1;
-        found
-    }
+struct Side {
+    lines: Option<crate::highlight::Lines>,
+    index: usize,
+}
 
-    fn next_new(&mut self) -> Option<Vec<local_studio_core::CodeSegment>> {
-        let found = self.new.as_ref().and_then(|lines| lines.get(self.new_index).cloned());
-        self.new_index += 1;
-        found
+impl Side {
+    fn next(&mut self) -> Option<&[CodeSegment]> {
+        let index = self.index;
+        self.index += 1;
+        self.lines.as_ref().and_then(|lines| lines.get(index)).map(Vec::as_slice)
     }
 }
 
-fn push_code(
-    view: &gtk::TextView,
-    prefix: &str,
-    text: &str,
-    segments: Option<&[local_studio_core::CodeSegment]>,
-    tag: Option<&str>,
-) {
+fn push_code(view: &gtk::TextView, prefix: &str, text: &str, segments: Option<&[CodeSegment]>, tag: Option<&str>) {
     push(view, prefix, tag);
     match segments {
         Some(segments) => crate::highlight::insert(&view.buffer(), segments, tag),
         None => push(view, text, tag),
     }
+    push(view, "\n", tag);
+}
+
+fn push_line(view: &gtk::TextView, text: &str, tag: Option<&str>) {
+    push(view, text, tag);
     push(view, "\n", tag);
 }
 
@@ -684,7 +696,7 @@ fn comment_popover(app: &Rc<App>, view: &gtk::TextView, path: &str, line: &str, 
     column.append(&hint);
     let popover = gtk::Popover::builder().child(&column).build();
     popover.set_parent(view);
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(clippy::cast_possible_truncation, reason = "a pointer position fits a pixel rectangle")]
     popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(at.0 as i32, at.1 as i32, 1, 1)));
     let (weak, path, line, closing) = (Rc::downgrade(app), path.to_string(), line.to_string(), popover.clone());
     entry.connect_activate(move |entry| {

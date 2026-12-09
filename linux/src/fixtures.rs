@@ -215,7 +215,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "08-diff-panel" => {
             conversation(app, false);
             app.panel.show("diff");
-            app.panel.diff.set_fixture(&diff_files_public(), false);
+            app.panel.diff.set_fixture(diff_files_public(), false);
         }
         "09-terminal-drawer" => {
             conversation(app, false);

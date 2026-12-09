@@ -126,7 +126,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             conversation(app, false);
             app.panel.show("files");
             app.panel.show("diff");
-            app.panel.diff.set_fixture(&crate::fixtures::diff_files_public(), true);
+            app.panel.diff.set_fixture(crate::fixtures::diff_files_public(), true);
             app.set_panel_maximized(true);
         }
         "30-go-to-file" => {

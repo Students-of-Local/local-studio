@@ -97,7 +97,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "50-review-comment" => {
             conversation(app, false);
             app.panel.show("diff");
-            app.panel.diff.set_fixture(&crate::fixtures::diff_files_public(), false);
+            app.panel.diff.set_fixture(crate::fixtures::diff_files_public(), false);
             app.composer.extras.add_context(
                 "Review comment on linux/src/theme.rs",
                 "+.ls-thread.selected { background: alpha(var(--accent-bg-color), 0.16); }\n\nUse the hairline token here too.",
@@ -120,7 +120,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "55-gildrb-diff-split" => {
             gildrb(app, local_studio_core::ColorScheme::Dark);
             app.drawer.reset();
-            app.panel.diff.set_fixture(&crate::fixtures::diff_files_public(), true);
+            app.panel.diff.set_fixture(crate::fixtures::diff_files_public(), true);
             app.set_panel_maximized(true);
         }
         "51-palette-grouped" => {
@@ -148,7 +148,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "59-kernel-banner" => {
             conversation(app, false);
             app.panel.show("diff");
-            app.panel.diff.set_fixture(&crate::fixtures::diff_files_public(), false);
+            app.panel.diff.set_fixture(crate::fixtures::diff_files_public(), false);
             let message = "Eukhe could not fetch its Python kernel (network unreachable)".to_string();
             app.banners.render_kernel(Some(&local_studio_core::KernelState::Failed { message }), true);
         }
@@ -172,7 +172,7 @@ fn gildrb(app: &Rc<App>, scheme: local_studio_core::ColorScheme) {
     };
     app.apply(vec![Update::Settings { settings }]);
     app.panel.show("diff");
-    app.panel.diff.set_fixture(&crate::fixtures::diff_files_public(), false);
+    app.panel.diff.set_fixture(crate::fixtures::diff_files_public(), false);
     app.drawer.fixture(
         &["\x1b[38;5;3m~/code/local-studio\x1b[0m on \x1b[35m linux/gtk\x1b[0m\r\n\x1b[1m❯\x1b[0m cargo test\r\n   \x1b[32mCompiling\x1b[0m local-studio-gtk v0.1.0\r\n\x1b[31merror\x1b[0m: 1 warning treated as error\r\n\x1b[33mwarning\x1b[0m: unused import\r\n\x1b[36minfo\x1b[0m: retrying with \x1b[34m--offline\x1b[0m\r\n\x1b[1m❯\x1b[0m "],
         crate::drawer::Layout::Stacked,

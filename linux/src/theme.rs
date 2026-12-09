@@ -336,7 +336,7 @@ pub fn apply(settings: &local_studio_core::Settings) {
     });
     LISTENERS.with(|listeners| {
         for listener in listeners.borrow().iter() {
-            listener(&colors);
+            listener(colors);
         }
     });
     if let Some(gtk_settings) = gtk::Settings::default() {

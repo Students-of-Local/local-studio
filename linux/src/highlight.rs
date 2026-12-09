@@ -13,8 +13,8 @@ use crate::colors::Syntax;
 const ASYNC_BYTES: usize = 2 * 1024;
 const CACHE_LIMIT: usize = 256;
 
-pub type Segments = Rc<Vec<CodeSegment>>;
-pub type Lines = Rc<Vec<Vec<CodeSegment>>>;
+pub type Segments = Rc<[CodeSegment]>;
+pub type Lines = Rc<[Vec<CodeSegment>]>;
 
 const KINDS: [SyntaxKind; 14] = [
     SyntaxKind::Plain,
@@ -33,12 +33,8 @@ const KINDS: [SyntaxKind; 14] = [
     SyntaxKind::Variable,
 ];
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Key {
-    hash: u64,
-    language: Option<String>,
-    path: Option<String>,
-}
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Key(u64);
 
 #[derive(Default)]
 struct Store {
@@ -55,7 +51,9 @@ thread_local! {
 fn key(text: &impl Hash, language: Option<&str>, path: Option<&str>) -> Key {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
-    Key { hash: hasher.finish(), language: language.map(str::to_string), path: path.map(str::to_string) }
+    language.hash(&mut hasher);
+    path.hash(&mut hasher);
+    Key(hasher.finish())
 }
 
 pub fn color(kind: SyntaxKind, syntax: &Syntax) -> &'static str {
@@ -76,8 +74,23 @@ pub fn color(kind: SyntaxKind, syntax: &Syntax) -> &'static str {
     }
 }
 
-fn tag_name(kind: SyntaxKind) -> String {
-    format!("syntax-{kind:?}")
+fn tag_name(kind: SyntaxKind) -> &'static str {
+    match kind {
+        SyntaxKind::Plain => "syntax-Plain",
+        SyntaxKind::Comment => "syntax-Comment",
+        SyntaxKind::Keyword => "syntax-Keyword",
+        SyntaxKind::Operator => "syntax-Operator",
+        SyntaxKind::String => "syntax-String",
+        SyntaxKind::Function => "syntax-Function",
+        SyntaxKind::Type => "syntax-Type",
+        SyntaxKind::Property => "syntax-Property",
+        SyntaxKind::Constant => "syntax-Constant",
+        SyntaxKind::Number => "syntax-Number",
+        SyntaxKind::Parameter => "syntax-Parameter",
+        SyntaxKind::Builtin => "syntax-Builtin",
+        SyntaxKind::Punctuation => "syntax-Punctuation",
+        SyntaxKind::Variable => "syntax-Variable",
+    }
 }
 
 pub fn segments(
@@ -92,11 +105,11 @@ pub fn segments(
     }
     let (language, path) = (language.map(str::to_owned), path.map(str::to_owned));
     if code.len() <= ASYNC_BYTES {
-        let found = Rc::new(local_studio_core::highlight(code, language, path));
+        let found: Segments = local_studio_core::highlight(code, language, path).into();
         remember_segments(key, &found);
         return Some(found);
     }
-    if !STORE.with(|store| store.borrow_mut().pending.insert(key.clone())) {
+    if !STORE.with(|store| store.borrow_mut().pending.insert(key)) {
         return None;
     }
     let code = code.to_owned();
@@ -105,7 +118,7 @@ pub fn segments(
         let result = handle.await;
         STORE.with(|store| store.borrow_mut().pending.remove(&key));
         if let Ok(found) = result {
-            let found = Rc::new(found);
+            let found: Segments = found.into();
             remember_segments(key, &found);
             ready(found);
         }
@@ -126,11 +139,11 @@ pub fn lines(
     let bytes: usize = lines.iter().map(String::len).sum();
     let (language, path) = (language.map(str::to_owned), path.map(str::to_owned));
     if bytes <= ASYNC_BYTES {
-        let found = Rc::new(local_studio_core::highlight_lines(lines, language, path));
+        let found: Lines = local_studio_core::highlight_lines(lines, language, path).into();
         remember_lines(key, &found);
         return Some(found);
     }
-    if !STORE.with(|store| store.borrow_mut().pending.insert(key.clone())) {
+    if !STORE.with(|store| store.borrow_mut().pending.insert(key)) {
         return None;
     }
     let owned = lines.to_vec();
@@ -139,7 +152,7 @@ pub fn lines(
         let result = handle.await;
         STORE.with(|store| store.borrow_mut().pending.remove(&key));
         if let Ok(found) = result {
-            let found = Rc::new(found);
+            let found: Lines = found.into();
             remember_lines(key, &found);
             ready(found);
         }
@@ -169,9 +182,9 @@ fn remember_lines(key: Key, found: &Lines) {
 
 pub fn ensure_tags(buffer: &gtk::TextBuffer) {
     let table = buffer.tag_table();
-    if table.lookup(&tag_name(SyntaxKind::Plain)).is_none() {
+    if table.lookup(tag_name(SyntaxKind::Plain)).is_none() {
         for kind in KINDS {
-            let tag = gtk::TextTag::new(Some(&tag_name(kind)));
+            let tag = gtk::TextTag::new(Some(tag_name(kind)));
             if kind == SyntaxKind::Comment {
                 tag.set_style(gtk::pango::Style::Italic);
             }
@@ -189,18 +202,18 @@ pub fn ensure_tags(buffer: &gtk::TextBuffer) {
 fn paint(buffer: &gtk::TextBuffer, syntax: &Syntax) {
     let table = buffer.tag_table();
     for kind in KINDS {
-        if let Some(tag) = table.lookup(&tag_name(kind)) {
+        if let Some(tag) = table.lookup(tag_name(kind)) {
             tag.set_foreground(Some(color(kind, syntax)));
         }
     }
 }
 
 pub fn recolor(syntax: &Syntax) {
-    let buffers: Vec<gtk::TextBuffer> =
-        STORE.with(|store| store.borrow().buffers.iter().filter_map(glib::WeakRef::upgrade).collect());
-    for buffer in buffers {
-        paint(&buffer, syntax);
-    }
+    STORE.with(|store| {
+        for buffer in store.borrow().buffers.iter().filter_map(glib::WeakRef::upgrade) {
+            paint(&buffer, syntax);
+        }
+    });
 }
 
 pub fn insert(buffer: &gtk::TextBuffer, segments: &[CodeSegment], extra: Option<&str>) {
@@ -208,8 +221,8 @@ pub fn insert(buffer: &gtk::TextBuffer, segments: &[CodeSegment], extra: Option<
         let mut end = buffer.end_iter();
         let name = tag_name(segment.kind);
         match extra {
-            Some(extra) => buffer.insert_with_tags_by_name(&mut end, &segment.text, &[extra, &name]),
-            None => buffer.insert_with_tags_by_name(&mut end, &segment.text, &[&name]),
+            Some(extra) => buffer.insert_with_tags_by_name(&mut end, &segment.text, &[extra, name]),
+            None => buffer.insert_with_tags_by_name(&mut end, &segment.text, &[name]),
         }
     }
 }
@@ -221,7 +234,7 @@ pub fn fill(buffer: &gtk::TextBuffer, segments: &[CodeSegment]) {
 }
 
 pub fn paint_plain(buffer: &gtk::TextBuffer, start: i32, end: i32) {
-    buffer.apply_tag_by_name(&tag_name(SyntaxKind::Plain), &buffer.iter_at_offset(start), &buffer.iter_at_offset(end));
+    buffer.apply_tag_by_name(tag_name(SyntaxKind::Plain), &buffer.iter_at_offset(start), &buffer.iter_at_offset(end));
 }
 
 pub fn paint_segments(buffer: &gtk::TextBuffer, start: i32, segments: &[CodeSegment]) {
@@ -230,7 +243,7 @@ pub fn paint_segments(buffer: &gtk::TextBuffer, start: i32, segments: &[CodeSegm
         let end = offset + i32::try_from(segment.text.chars().count()).unwrap_or(0);
         if segment.kind != SyntaxKind::Plain {
             let name = tag_name(segment.kind);
-            buffer.apply_tag_by_name(&name, &buffer.iter_at_offset(offset), &buffer.iter_at_offset(end));
+            buffer.apply_tag_by_name(name, &buffer.iter_at_offset(offset), &buffer.iter_at_offset(end));
         }
         offset = end;
     }

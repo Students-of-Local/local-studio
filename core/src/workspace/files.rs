@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::io::{BufRead, BufReader, Read};
@@ -54,12 +55,14 @@ pub(crate) fn resolve(root: &Path, relative: &str) -> Result<PathBuf, String> {
 }
 
 fn relative_of(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
+    let mut relative = String::new();
+    for component in path.strip_prefix(root).unwrap_or(path).components() {
+        if !relative.is_empty() {
+            relative.push('/');
+        }
+        relative.push_str(&component.as_os_str().to_string_lossy());
+    }
+    relative
 }
 
 fn walker(dir: &Path) -> WalkBuilder {
@@ -96,12 +99,12 @@ pub(crate) fn list_directory(project: &str, relative: &str) -> Result<Vec<FileEn
             size,
         });
     }
-    entries.sort_by(|left, right| {
-        right.directory.cmp(&left.directory).then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-    });
+    #[expect(clippy::disallowed_methods, reason = "a sort key that ignores case")]
+    entries.sort_by_cached_key(|entry| (!entry.directory, entry.name.to_lowercase()));
     Ok(entries)
 }
 
+#[expect(clippy::disallowed_methods, reason = "a file extension is a lookup key that ignores case")]
 fn image_mime(path: &Path) -> Option<&'static str> {
     let extension = path.extension()?.to_string_lossy().to_lowercase();
     Some(match extension.as_str() {
@@ -118,6 +121,7 @@ fn image_mime(path: &Path) -> Option<&'static str> {
     })
 }
 
+#[expect(clippy::disallowed_methods, reason = "a file name is a lookup key that ignores case")]
 pub(crate) fn language(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
     let special = match name.as_str() {
@@ -219,42 +223,43 @@ fn is_boundary(previous: Option<char>, current: char) -> bool {
     }
 }
 
-fn fuzzy_score(query: &[char], path: &str) -> Option<i64> {
+#[expect(clippy::disallowed_methods, reason = "a case-insensitive search key")]
+fn lowered(text: &str) -> String {
+    text.to_lowercase()
+}
+
+fn fuzzy_score(query: &[char], needle: &str, path: &str) -> Option<i64> {
     if query.is_empty() {
         return Some(-i64::try_from(path.len()).unwrap_or(i64::MAX));
     }
     let name_start = path.rfind('/').map_or(0, |index| index + 1);
-    let characters: Vec<(usize, char)> = path.char_indices().collect();
     let mut score: i64 = 0;
-    let mut query_index = 0;
+    let mut wanted = query.iter().peekable();
     let mut last_match: Option<usize> = None;
     let mut previous: Option<char> = None;
-    for (position, (byte_index, character)) in characters.iter().enumerate() {
-        if query_index < query.len() && character.to_lowercase().eq(query[query_index].to_lowercase()) {
+    for (position, (byte_index, character)) in path.char_indices().enumerate() {
+        if wanted.next_if(|next| character.to_lowercase().eq(next.to_lowercase())).is_some() {
             score += 1;
             if last_match.is_some_and(|last| last + 1 == position) {
                 score += 6;
             }
-            if is_boundary(previous, *character) {
+            if is_boundary(previous, character) {
                 score += 8;
             }
-            if *byte_index >= name_start {
+            if byte_index >= name_start {
                 score += 3;
-                if *byte_index == name_start {
+                if byte_index == name_start {
                     score += 6;
                 }
             }
             last_match = Some(position);
-            query_index += 1;
         }
-        previous = Some(*character);
+        previous = Some(character);
     }
-    if query_index < query.len() {
+    if wanted.peek().is_some() {
         return None;
     }
-    let name = &path[name_start..];
-    let needle: String = query.iter().collect::<String>().to_lowercase();
-    if name.to_lowercase().contains(&needle) {
+    if lowered(path.get(name_start..).unwrap_or_default()).contains(needle) {
         score += 25;
     }
     Some(score * 16 - i64::try_from(path.len()).unwrap_or(i64::MAX))
@@ -264,6 +269,7 @@ pub(crate) fn search_files(project: &str, query: &str, limit: u32) -> Result<Vec
     let root = root(project)?;
     let limit = if limit == 0 { DEFAULT_LIMIT } else { limit as usize };
     let query: Vec<char> = query.chars().filter(|character| !character.is_whitespace()).collect();
+    let needle = lowered(&query.iter().collect::<String>());
     let mut best: BinaryHeap<Reverse<(i64, Reverse<String>, bool)>> = BinaryHeap::new();
     let started = Instant::now();
     for (visited, entry) in walker(&root).build().enumerate() {
@@ -276,7 +282,7 @@ pub(crate) fn search_files(project: &str, query: &str, limit: u32) -> Result<Vec
         }
         let relative = relative_of(&root, entry.path());
         let directory = entry.file_type().is_some_and(|kind| kind.is_dir());
-        let Some(score) = fuzzy_score(&query, &relative) else { continue };
+        let Some(score) = fuzzy_score(&query, &needle, &relative) else { continue };
         best.push(Reverse((score, Reverse(relative), directory)));
         if best.len() > limit {
             best.pop();
@@ -312,7 +318,7 @@ pub(crate) fn search_text(project: &str, query: &str, limit: u32) -> Result<Vec<
         return Ok(Vec::new());
     }
     let case_sensitive = query.chars().any(char::is_uppercase);
-    let needle = if case_sensitive { query.to_string() } else { query.to_lowercase() };
+    let needle = if case_sensitive { Cow::Borrowed(query) } else { Cow::Owned(lowered(query)) };
     let started = Instant::now();
     let mut hits = Vec::new();
     for entry in walker(&root).build() {
@@ -339,11 +345,8 @@ pub(crate) fn search_text(project: &str, query: &str, limit: u32) -> Result<Vec<
         let text = String::from_utf8_lossy(&bytes);
         let relative = relative_of(&root, entry.path());
         for (index, line) in text.lines().enumerate() {
-            let found = if case_sensitive {
-                line.contains(needle.as_str())
-            } else {
-                line.to_lowercase().contains(needle.as_str())
-            };
+            let found =
+                if case_sensitive { line.contains(needle.as_ref()) } else { lowered(line).contains(needle.as_ref()) };
             if found {
                 hits.push(SearchHit {
                     relative: relative.clone(),

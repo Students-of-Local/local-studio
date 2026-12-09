@@ -34,7 +34,8 @@ impl SetupCard {
             button.add_css_class("ls-small-toggle");
             let (weak, thread) = (app.clone(), Rc::clone(&thread));
             button.connect_clicked(move |_| {
-                let (Some(app), Some(thread)) = (weak.upgrade(), thread.borrow().clone()) else { return };
+                let thread = thread.borrow();
+                let (Some(app), Some(thread)) = (weak.upgrade(), thread.as_deref()) else { return };
                 if skip {
                     app.core.run(|studio| studio.skip_worktree_setup(thread));
                 } else {

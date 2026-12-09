@@ -219,11 +219,11 @@ impl Studio {
         self.workspace.update_project_settings(project, settings);
     }
 
-    pub fn cancel_worktree_setup(&self, thread: String) {
+    pub fn cancel_worktree_setup(&self, thread: &str) {
         self.workspace.cancel_worktree_setup(thread);
     }
 
-    pub fn skip_worktree_setup(&self, thread: String) {
+    pub fn skip_worktree_setup(&self, thread: &str) {
         self.workspace.skip_worktree_setup(thread);
     }
 

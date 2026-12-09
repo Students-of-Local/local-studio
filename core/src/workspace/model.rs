@@ -549,7 +549,7 @@ pub enum SnapshotSound {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(default, rename_all = "camelCase")]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools, reason = "each setting is its own switch in Settings")]
 pub struct Settings {
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
@@ -995,7 +995,7 @@ pub enum TerminalUnderline {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools, reason = "a cell carries the independent attributes of the terminal it shows")]
 pub struct TerminalStyle {
     pub foreground: TerminalColor,
     pub background: TerminalColor,
@@ -1058,7 +1058,7 @@ pub struct TerminalCursor {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools, reason = "a frame carries the independent terminal modes the GUI reads")]
 pub struct TerminalFrame {
     pub cols: u16,
     pub rows: u16,
@@ -1084,7 +1084,7 @@ pub struct TerminalSize {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools, reason = "each modifier key is held or not on its own")]
 pub struct TerminalMods {
     pub shift: bool,
     pub control: bool,

@@ -19,6 +19,7 @@ mod terminal;
 mod time;
 mod usage;
 mod watch;
+mod wire;
 mod writer;
 
 pub use self::api::terminal_preview;

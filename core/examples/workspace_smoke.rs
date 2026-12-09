@@ -644,9 +644,9 @@ fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
             })
         })?;
         if cancel {
-            harness.studio.cancel_worktree_setup(draft.to_string());
+            harness.studio.cancel_worktree_setup(draft);
         } else {
-            harness.studio.skip_worktree_setup(draft.to_string());
+            harness.studio.skip_worktree_setup(draft);
         }
         let id = draft.to_string();
         harness.pump_until(if cancel { "setup cancelled" } else { "work locally skips the setup" }, move |view| {

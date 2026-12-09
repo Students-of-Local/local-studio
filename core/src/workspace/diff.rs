@@ -169,16 +169,16 @@ fn split_header(header: &str) -> (Option<String>, Option<String>) {
     if let Some(rest) = header.strip_prefix("a/") {
         if rest.len() % 2 == 1 {
             let half = rest.len() / 2;
-            if rest.is_char_boundary(half) && rest.get(half..half + 3) == Some(" b/") {
-                let old = &rest[..half];
-                let new = &rest[half + 3..];
-                if old == new {
-                    return (Some(old.to_string()), Some(new.to_string()));
+            if rest.get(half..half + 3) == Some(" b/") {
+                if let (Some(old), Some(new)) = (rest.get(..half), rest.get(half + 3..)) {
+                    if old == new {
+                        return (Some(old.to_string()), Some(new.to_string()));
+                    }
                 }
             }
         }
-        if let Some(index) = rest.find(" b/") {
-            return (Some(rest[..index].to_string()), Some(rest[index + 3..].to_string()));
+        if let Some((old, new)) = rest.split_once(" b/") {
+            return (Some(old.to_string()), Some(new.to_string()));
         }
     }
     (None, None)
@@ -189,7 +189,7 @@ fn take_quoted(text: &str) -> (String, &str) {
     let mut chars = text.char_indices().skip(1);
     while let Some((index, character)) = chars.next() {
         match character {
-            '"' => return (String::from_utf8_lossy(&bytes).into_owned(), &text[index + 1..]),
+            '"' => return (String::from_utf8_lossy(&bytes).into_owned(), text.get(index + 1..).unwrap_or_default()),
             '\\' => {
                 let Some((_, escaped)) = chars.next() else { break };
                 match escaped {

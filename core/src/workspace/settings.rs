@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -5,6 +6,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use super::model::{Keybinding, Settings};
+use super::trimmed;
 
 const DEFAULT_KEYBINDINGS: &[(&str, &str, Option<&str>)] = &[
     ("sidebar.toggle", "cmd+b", None),
@@ -91,8 +93,8 @@ const DEFAULT_KEYBINDINGS: &[(&str, &str, Option<&str>)] = &[
     ("snapshot.capture", "cmd+option+shift+s", None),
 ];
 
-fn title_case_segment(segment: &str) -> String {
-    let mut spaced = String::new();
+fn push_title_case(out: &mut String, segment: &str) {
+    let mut spaced = String::with_capacity(segment.len() * 2);
     let mut previous: Option<char> = None;
     for character in segment.chars() {
         if character.is_uppercase()
@@ -103,15 +105,16 @@ fn title_case_segment(segment: &str) -> String {
         spaced.push(character);
         previous = Some(character);
     }
-    spaced
-        .split(['-', '_', ' '])
-        .filter(|word| !word.is_empty())
-        .map(|word| {
-            let mut chars = word.chars();
-            chars.next().map(|first| first.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    for (index, word) in spaced.split(['-', '_', ' ']).filter(|word| !word.is_empty()).enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
 }
 
 pub(crate) fn command_title(command: &str) -> String {
@@ -134,7 +137,14 @@ pub(crate) fn command_title(command: &str) -> String {
         "thread.recentPrevious" => return "Thread: Previous Recent".to_string(),
         _ => {}
     }
-    command.split('.').map(title_case_segment).collect::<Vec<_>>().join(": ")
+    let mut title = String::with_capacity(command.len() * 2);
+    for (index, segment) in command.split('.').enumerate() {
+        if index > 0 {
+            title.push_str(": ");
+        }
+        push_title_case(&mut title, segment);
+    }
+    title
 }
 
 pub(crate) fn is_known_command(command: &str) -> bool {
@@ -154,18 +164,23 @@ pub(crate) fn keybindings(overrides: &BTreeMap<String, Option<String>>) -> Vec<K
         .collect()
 }
 
+#[expect(clippy::disallowed_methods, reason = "a shortcut is a lookup key that ignores case")]
+fn lowered(shortcut: &str) -> String {
+    shortcut.trim().to_lowercase()
+}
+
 pub(crate) fn normalize_shortcut(shortcut: &str) -> Result<String, String> {
-    let lowered = shortcut.trim().to_lowercase();
+    let lowered = lowered(shortcut);
     if lowered.is_empty() {
         return Err("Shortcut is empty.".to_string());
     }
     let (body, plus_key) = match lowered.strip_suffix("++") {
-        Some(body) => (body.to_string(), true),
-        None if lowered == "+" => (String::new(), true),
-        None => (lowered.clone(), false),
+        Some(body) => (body, true),
+        None if lowered == "+" => ("", true),
+        None => (lowered.as_str(), false),
     };
     let mut modifiers = [false; 4];
-    let mut key: Option<String> = if plus_key { Some("+".to_string()) } else { None };
+    let mut key: Option<&str> = plus_key.then_some("+");
     for token in body.split('+').filter(|token| !token.is_empty()) {
         let index = match token {
             "cmd" | "command" | "meta" | "mod" | "⌘" => Some(0),
@@ -174,14 +189,14 @@ pub(crate) fn normalize_shortcut(shortcut: &str) -> Result<String, String> {
             "shift" | "⇧" => Some(3),
             _ => None,
         };
-        if let Some(index) = index {
-            modifiers[index] = true;
+        if let Some(modifier) = index.and_then(|index| modifiers.get_mut(index)) {
+            *modifier = true;
             continue;
         }
         if key.is_some() {
             return Err(format!("`{shortcut}` has more than one key."));
         }
-        let name = match token {
+        key = Some(match token {
             "enter" => "return",
             "esc" => "escape",
             "arrowup" => "up",
@@ -190,14 +205,16 @@ pub(crate) fn normalize_shortcut(shortcut: &str) -> Result<String, String> {
             "arrowright" => "right",
             "backspace" => "delete",
             other => other,
-        };
-        key = Some(name.to_string());
+        });
     }
     let key = key.ok_or_else(|| format!("`{shortcut}` has no key."))?;
-    let mut parts: Vec<&str> =
-        ["cmd", "ctrl", "option", "shift"].iter().zip(modifiers).filter(|(_, on)| *on).map(|(name, _)| *name).collect();
-    parts.push(&key);
-    Ok(parts.join("+"))
+    let mut normalized = String::with_capacity(lowered.len());
+    for (name, _) in ["cmd", "ctrl", "option", "shift"].iter().zip(modifiers).filter(|(_, on)| *on) {
+        normalized.push_str(name);
+        normalized.push('+');
+    }
+    normalized.push_str(key);
+    Ok(normalized)
 }
 
 pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> (T, Option<String>) {
@@ -216,7 +233,7 @@ pub(crate) fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Stri
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let file_name = path.file_name().map_or_else(|| "settings".into(), |name| name.to_string_lossy().into_owned());
+    let file_name = path.file_name().map_or(Cow::Borrowed("settings"), |name| name.to_string_lossy());
     let temporary: PathBuf = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
     std::fs::write(&temporary, bytes).map_err(|error| format!("could not write {}: {error}", temporary.display()))?;
     std::fs::rename(&temporary, path).map_err(|error| {
@@ -235,7 +252,9 @@ pub(crate) fn sanitize(mut settings: Settings) -> Settings {
     settings.terminal_font_size = settings.terminal_font_size.clamp(8, 24);
     settings.terminal_scrollback = settings.terminal_scrollback.min(1_000_000);
     settings.worktree_cleanup_after_days = settings.worktree_cleanup_after_days.map(|days| days.max(1));
-    settings.local_controller_url = settings.local_controller_url.trim().trim_end_matches('/').to_string();
-    settings.fleet_key = settings.fleet_key.trim().to_string();
+    settings.local_controller_url = trimmed(settings.local_controller_url);
+    let url_end = settings.local_controller_url.trim_end_matches('/').len();
+    settings.local_controller_url.truncate(url_end);
+    settings.fleet_key = trimmed(settings.fleet_key);
     settings
 }

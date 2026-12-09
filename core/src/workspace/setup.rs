@@ -122,11 +122,16 @@ impl Progress {
         while self.tail.len() > TAIL_LINES {
             self.tail.pop_front();
         }
-        let mut text: String = self.tail.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
+        let mut text = String::new();
+        for line in &self.tail {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(line);
+        }
         if text.len() > TAIL_CHARS {
-            let cut = text.len() - TAIL_CHARS;
-            let start = (cut..text.len()).find(|index| text.is_char_boundary(*index)).unwrap_or(text.len());
-            text = text[start..].to_string();
+            let start = text.ceil_char_boundary(text.len() - TAIL_CHARS);
+            text.drain(..start);
         }
         if let Some(stage) = self.stages.get_mut(index) {
             stage.output_tail = text;
@@ -244,17 +249,17 @@ async fn run_script(
 }
 
 impl Workspace {
-    pub(crate) fn cancel_worktree_setup(&self, thread: String) {
+    pub(crate) fn cancel_worktree_setup(&self, thread: &str) {
         self.signal_setup(thread, Signal::Cancel);
     }
 
-    pub(crate) fn skip_worktree_setup(&self, thread: String) {
+    pub(crate) fn skip_worktree_setup(&self, thread: &str) {
         self.signal_setup(thread, Signal::Local);
     }
 
-    fn signal_setup(&self, thread: String, signal: Signal) {
-        if !self.inner.setups.signal(&thread, signal) {
-            self.inner.mailbox.notice(NoticeLevel::Info, thread + " has no worktree setup running.");
+    fn signal_setup(&self, thread: &str, signal: Signal) {
+        if !self.inner.setups.signal(thread, signal) {
+            self.inner.mailbox.notice(NoticeLevel::Info, format!("{thread} has no worktree setup running."));
         }
     }
 

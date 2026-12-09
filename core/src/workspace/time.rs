@@ -65,7 +65,8 @@ pub(crate) fn parse_rfc3339_ms(text: &str) -> Option<i64> {
     } else if let Some(index) = time.rfind(['+', '-']) {
         let (clock, offset) = time.split_at(index);
         let sign = if offset.starts_with('-') { -1 } else { 1 };
-        let (hours, minutes) = offset[1..].split_once(':').unwrap_or((&offset[1..], "0"));
+        let offset = offset.get(1..).unwrap_or_default();
+        let (hours, minutes) = offset.split_once(':').unwrap_or((offset, "0"));
         (clock, sign * (number(hours)? * 3_600_000 + number(minutes)? * 60_000))
     } else {
         (time, 0)

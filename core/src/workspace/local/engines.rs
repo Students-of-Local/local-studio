@@ -107,7 +107,7 @@ impl Engines {
         Some(value)
     }
 
-    pub(super) fn targets(&self, agent: Option<&Path>, gateways: &[String]) -> Vec<Target> {
+    pub(super) fn targets(&self, agent: Option<&Path>, gateways: &[&str]) -> Vec<Target> {
         let files = providers::read_files(agent);
         files
             .customs()
@@ -115,9 +115,9 @@ impl Engines {
                 if entry.api() == Some(ProviderApi::Anthropic) {
                     return None;
                 }
-                let base = normalize(entry.base_url()?);
+                let base = normalize(entry.base_url()?).to_string();
                 let url = Url::parse(&base).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
-                if !private_host(&url) || gateways.iter().any(|gateway| base.starts_with(gateway.as_str())) {
+                if !private_host(&url) || gateways.iter().any(|gateway| base.starts_with(gateway)) {
                     return None;
                 }
                 let secret = files

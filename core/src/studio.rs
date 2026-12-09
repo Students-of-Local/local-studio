@@ -229,6 +229,7 @@ enum Command {
         project: Option<String>,
         prompt: PromptDraft,
         settings: ThreadSettings,
+        learn: Option<String>,
     },
     StartThreads {
         draft: String,
@@ -236,12 +237,14 @@ enum Command {
         prompt: PromptDraft,
         settings: ThreadSettings,
         models: Vec<ModelKey>,
+        learn: Option<String>,
     },
     Send {
         request: String,
         thread: String,
         prompt: PromptDraft,
         delivery: Delivery,
+        learn: Option<String>,
     },
     Abort {
         thread: String,
@@ -531,7 +534,8 @@ impl Studio {
     }
 
     pub fn start_thread(&self, draft: String, project: Option<String>, prompt: PromptDraft, settings: ThreadSettings) {
-        self.send_command(Command::StartThread { draft, project, prompt, settings });
+        let learn = self.learned(&prompt);
+        self.send_command(Command::StartThread { draft, project, prompt, settings, learn });
     }
 
     pub fn start_threads(
@@ -542,11 +546,17 @@ impl Studio {
         settings: ThreadSettings,
         models: Vec<ModelKey>,
     ) {
-        self.send_command(Command::StartThreads { draft, project, prompt, settings, models });
+        let learn = self.learned(&prompt);
+        self.send_command(Command::StartThreads { draft, project, prompt, settings, models, learn });
     }
 
     pub fn send(&self, request: String, thread: String, prompt: PromptDraft, delivery: Delivery) {
-        self.send_command(Command::Send { request, thread, prompt, delivery });
+        let learn = self.learned(&prompt);
+        self.send_command(Command::Send { request, thread, prompt, delivery, learn });
+    }
+
+    fn learned(&self, prompt: &PromptDraft) -> Option<String> {
+        self.workspace.autocomplete_on().then(|| prompt.text.clone())
     }
 
     pub fn suggest(&self, composer: String, before: String, after: String) {
@@ -1117,22 +1127,19 @@ impl Actor {
                 self.projects_changed();
             }
             Command::SelectThread { thread } => self.select(thread).await,
-            Command::StartThread { draft, project, prompt, settings } => {
-                let text = prompt.text.clone();
+            Command::StartThread { draft, project, prompt, settings, learn } => {
                 if self.start_thread(&draft, project, prompt, settings, None).await {
-                    self.learn(text);
+                    self.learn(learn);
                 }
             }
-            Command::StartThreads { draft, project, prompt, settings, models } => {
-                let text = prompt.text.clone();
+            Command::StartThreads { draft, project, prompt, settings, models, learn } => {
                 if self.start_threads(&draft, project, prompt, settings, models).await {
-                    self.learn(text);
+                    self.learn(learn);
                 }
             }
-            Command::Send { request, thread, prompt, delivery } => {
-                let text = prompt.text.clone();
+            Command::Send { request, thread, prompt, delivery, learn } => {
                 match self.send_prompt(&thread, prompt, delivery).await {
-                    Ok(()) => self.learn(text),
+                    Ok(()) => self.learn(learn),
                     Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
                 }
             }
@@ -1878,8 +1885,10 @@ impl Actor {
         }
     }
 
-    fn learn(&self, prompt: String) {
-        self.autocomplete.send(Ask::Learn { prompt }).ok();
+    fn learn(&self, prompt: Option<String>) {
+        if let Some(prompt) = prompt {
+            self.autocomplete.send(Ask::Learn { prompt }).ok();
+        }
     }
 
     async fn create_thread(

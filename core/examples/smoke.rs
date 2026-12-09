@@ -392,7 +392,6 @@ fn main() -> anyhow::Result<()> {
     )?;
     std::env::set_var("LOCAL_STUDIO_DATA_DIR", &data);
     std::fs::create_dir_all(&data)?;
-    std::fs::write(data.join(AUTOCOMPLETE_FILE), "{ broken")?;
     std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent_dir);
     let temp = std::path::absolute(root.join("tmp"))?;
     std::fs::create_dir_all(&temp)?;
@@ -503,6 +502,8 @@ const IMAGE: &str = "What color fills this image? Reply with one word.";
 const FAN: &str = "Reply with only the word fan.";
 
 fn drive(config: &StudioConfig, work: &Path) -> anyhow::Result<()> {
+    newer_model(config)?;
+    std::fs::write(model_path()?, "{ broken")?;
     let mut harness = Harness::new(config.clone())?;
     let outcome = first_run(&mut harness, work).and_then(|mut ids| curate(&mut harness, &mut ids).map(|()| ids));
     harness.studio.shutdown();
@@ -513,6 +514,34 @@ fn drive(config: &StudioConfig, work: &Path) -> anyhow::Result<()> {
     let outcome = second_run(&mut restarted, &ids);
     restarted.studio.shutdown();
     outcome
+}
+
+fn newer_model(config: &StudioConfig) -> anyhow::Result<()> {
+    let path = model_path()?;
+    let mut file = serde_json::json!({ "version": 2, "words": {} });
+    let words = file["words"].as_object_mut().context("no words")?;
+    for index in 0..=20_000 {
+        words.insert(format!("filler{index}"), 1.into());
+    }
+    let written = serde_json::to_vec(&file)?;
+    std::fs::write(&path, &written)?;
+    let mut harness = Harness::new(config.clone())?;
+    let outcome = newer_model_off(&mut harness);
+    harness.studio.shutdown();
+    outcome?;
+    ensure!(std::fs::read(&path)? == written, "a model file of a newer version was rewritten");
+    println!("ok   a model file of a newer version is reported once, left as it is, and autocomplete stays off");
+    Ok(())
+}
+
+fn newer_model_off(harness: &mut Harness) -> anyhow::Result<()> {
+    harness.pump_until("a newer autocomplete.json was reported", |view| {
+        view.notices.iter().any(|notice| notice.contains("Autocomplete is off"))
+    })?;
+    ensure!(suggestion(harness, "fill")?.is_none(), "autocomplete suggested from a model file of a newer version");
+    let told = harness.view.notices.iter().filter(|notice| notice.contains("Autocomplete")).count();
+    ensure!(told == 1, "a newer autocomplete.json was reported {told} times, not once: {:?}", harness.view.notices);
+    Ok(())
 }
 
 fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {

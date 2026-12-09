@@ -8,7 +8,7 @@ use tokio::sync::watch;
 use crate::model::{NoticeLevel, Suggestion};
 use crate::studio::Mailbox;
 use crate::workspace::model::Settings;
-use crate::workspace::settings::{load_json, save_json};
+use crate::workspace::settings::save_json;
 
 const FILE: &str = "autocomplete.json";
 const VERSION: u32 = 1;
@@ -25,6 +25,17 @@ pub(crate) enum Ask {
     Suggest { composer: String, before: String, after: String },
     Accept { composer: String },
     Learn { prompt: String },
+}
+
+#[derive(Deserialize)]
+struct Stamp {
+    #[serde(default)]
+    version: u32,
+}
+
+enum Unreadable {
+    Broken(String),
+    Newer(u32),
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -74,14 +85,45 @@ pub(crate) fn spawn(data_dir: &Path, mailbox: Arc<Mailbox>, settings: watch::Rec
     asks
 }
 
-fn run(path: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, receiver: &mpsc::Receiver<Ask>) {
-    let (counts, problem): (Counts, _) = load_json(path);
-    if let Some(problem) = problem {
-        mailbox.notice(NoticeLevel::Warning, format!("Autocomplete starts over: {problem}"));
+fn load(path: &Path) -> Result<Counts, Unreadable> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Counts::default()),
+        Err(error) => return Err(Unreadable::Broken(format!("could not read {}: {error}", path.display()))),
+    };
+    let invalid = |error: serde_json::Error| {
+        Unreadable::Broken(format!("{} is invalid and was ignored: {error}", path.display()))
+    };
+    let Stamp { version } = serde_json::from_slice(&bytes).map_err(invalid)?;
+    if version > VERSION {
+        return Err(Unreadable::Newer(version));
     }
-    let counts = if counts.version > VERSION { Counts::default() } else { counts };
-    let mut engine = Engine { path: path.to_path_buf(), counts, shown: HashMap::new(), dirty: false };
-    engine.bound();
+    serde_json::from_slice(&bytes).map_err(invalid)
+}
+
+fn run(path: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, receiver: &mpsc::Receiver<Ask>) {
+    let counts = match load(path) {
+        Ok(counts) => Some(counts),
+        Err(Unreadable::Broken(problem)) => {
+            mailbox.notice(NoticeLevel::Warning, format!("Autocomplete starts over: {problem}"));
+            Some(Counts::default())
+        }
+        Err(Unreadable::Newer(version)) => {
+            mailbox.notice(
+                NoticeLevel::Warning,
+                format!(
+                    "Autocomplete is off: {} was written by a newer Local Studio (version {version}) and was left as it is",
+                    path.display()
+                ),
+            );
+            None
+        }
+    };
+    let mut engine =
+        counts.map(|counts| Engine { path: path.to_path_buf(), counts, shown: HashMap::new(), dirty: false });
+    if let Some(engine) = engine.as_mut() {
+        engine.bound();
+    }
     while let Ok(first) = receiver.recv() {
         let mut batch = vec![first];
         batch.extend(receiver.try_iter());
@@ -90,7 +132,7 @@ fn run(path: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, rec
             .enumerate()
             .filter_map(|(index, ask)| match ask {
                 Ask::Suggest { composer, .. } => Some((composer.as_str(), index)),
-                _ => None,
+                Ask::Accept { .. } | Ask::Learn { .. } => None,
             })
             .collect();
         let on = settings.borrow().autocomplete;
@@ -98,15 +140,26 @@ fn run(path: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, rec
         for (index, ask) in batch.iter().enumerate() {
             match ask {
                 Ask::Suggest { composer, before, after } if newest.get(composer.as_str()) == Some(&index) => {
-                    let suggestion = if on { engine.suggest(composer, before, after) } else { None };
+                    let suggestion =
+                        engine.as_mut().filter(|_| on).and_then(|engine| engine.suggest(composer, before, after));
                     answers.push((composer.clone(), suggestion));
                 }
-                Ask::Accept { composer } if on => engine.accept(composer),
-                Ask::Learn { prompt } if on => engine.learn(prompt),
-                Ask::Suggest { .. } | Ask::Accept { .. } | Ask::Learn { .. } => {}
+                Ask::Accept { composer } => {
+                    if let Some(engine) = engine.as_mut().filter(|_| on) {
+                        engine.accept(composer);
+                    }
+                }
+                Ask::Learn { prompt } => {
+                    if let Some(engine) = engine.as_mut() {
+                        engine.learn(prompt);
+                    }
+                }
+                Ask::Suggest { .. } => {}
             }
         }
-        engine.save(mailbox);
+        if let Some(engine) = engine.as_mut() {
+            engine.save(mailbox);
+        }
         for (composer, suggestion) in answers {
             mailbox.push_suggestion(composer, suggestion);
         }

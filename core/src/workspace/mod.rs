@@ -165,6 +165,10 @@ impl Workspace {
         self.inner.settings.subscribe()
     }
 
+    pub(crate) fn autocomplete_on(&self) -> bool {
+        self.inner.settings.borrow().autocomplete
+    }
+
     fn current_settings(&self) -> Settings {
         self.inner.settings.borrow().clone()
     }

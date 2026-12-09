@@ -245,8 +245,25 @@ final class ConversationStore {
         return id
     }
 
+    func loadToolImage(call: String, index: Int) -> String? {
+        guard let thread else { return nil }
+        var request = ""
+        request = requests.issue { [weak self] outcome in
+            if case .failed(let message) = outcome {
+                self?.messageImageErrors[request] = message
+            }
+        }
+        let id = request
+        core.run { $0.loadToolImage(request: id, thread: thread, call: call, index: UInt32(index)) }
+        return id
+    }
+
     func openGallery(entry: String, thumbnails: [ImageThumbnail], index: Int) {
         gallery = ImageGallery(entry: entry, thumbnails: thumbnails, index: index)
+    }
+
+    func openGallery(call: String, thumbnails: [ImageThumbnail], blocks: [Int], index: Int) {
+        gallery = ImageGallery(entry: call, thumbnails: thumbnails, index: index, blocks: blocks)
     }
 
     func serviceTiers(settings: Settings?) -> [String] {
@@ -1219,6 +1236,7 @@ struct ImageGallery: Identifiable {
     let entry: String
     let thumbnails: [ImageThumbnail]
     var index: Int
+    var blocks: [Int]?
 }
 
 @MainActor

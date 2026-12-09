@@ -252,6 +252,7 @@ pub enum ToolKind {
     Search,
     Web,
     Agent,
+    Computer,
     Other,
 }
 
@@ -262,6 +263,14 @@ pub struct ImageThumbnail {
     pub data: Vec<u8>,
     pub width: u32,
     pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ToolImage {
+    Shown { thumbnail: ImageThumbnail },
+    NotLoaded,
+    Unreadable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,6 +335,7 @@ pub enum ItemKind {
         arguments: String,
         state: ToolState,
         output: String,
+        images: Vec<ToolImage>,
         file_change: Option<FileChange>,
         started_at: Option<i64>,
         ended_at: Option<i64>,

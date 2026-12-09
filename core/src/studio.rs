@@ -328,6 +328,12 @@ enum Command {
         entry: String,
         index: u32,
     },
+    LoadToolImage {
+        request: String,
+        thread: String,
+        call: String,
+        index: u32,
+    },
     UndoTurn {
         request: String,
         thread: String,
@@ -618,6 +624,10 @@ impl Studio {
 
     pub fn load_message_image(&self, request: String, thread: String, entry: String, index: u32) {
         self.send_command(Command::LoadMessageImage { request, thread, entry, index });
+    }
+
+    pub fn load_tool_image(&self, request: String, thread: String, call: String, index: u32) {
+        self.send_command(Command::LoadToolImage { request, thread, call, index });
     }
 
     pub fn undo_turn(&self, request: String, thread: String) {
@@ -1196,6 +1206,13 @@ impl Actor {
                 };
                 self.mailbox.push(update);
             }
+            Command::LoadToolImage { request, thread, call, index } => {
+                let update = match self.tool_image(&thread, &call, index).await {
+                    Ok((mime_type, data)) => Update::MessageImage { request, mime_type, data },
+                    Err(message) => Update::RequestFailed { request, message },
+                };
+                self.mailbox.push(update);
+            }
             Command::UndoTurn { request, thread } => {
                 let update = match self.undo_turn(&thread).await {
                     Ok(outcome) => Update::TurnUndone { request, thread, outcome },
@@ -1528,6 +1545,7 @@ impl Actor {
         let settled = transcript.take_settled();
         let thread = self.threads.entry(id.to_string()).or_default();
         if let Some(old) = thread.live.take() {
+            transcript.keep_images(&old.transcript);
             self.by_active.remove(&old.active);
         }
         if let Some(file) = state.session_file.clone() {
@@ -2802,6 +2820,46 @@ impl Actor {
             .nth(usize::try_from(index).unwrap_or(usize::MAX))
             .ok_or_else(|| "That image is not in the message.".to_string())?;
         let bytes = images::decode_base64(&image.data).ok_or_else(|| "The image data is unreadable.".to_string())?;
+        Ok((image.mime_type.clone(), bytes))
+    }
+
+    async fn tool_image(&mut self, id: &str, call: &str, index: u32) -> Result<(String, Vec<u8>), String> {
+        let active = self.ensure_open(id).await?;
+        let data =
+            self.call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: Map::default() }).await?;
+        let messages = Messages::deserialize(&data).map_err(|error| format!("Unreadable transcript: {error}"))?;
+        let at = usize::try_from(index).unwrap_or(usize::MAX);
+        let image = messages
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| match message {
+                AgentMessage::ToolResult(result) if result.tool_call_id == call => Some(&result.content),
+                AgentMessage::ToolResult(_)
+                | AgentMessage::User(_)
+                | AgentMessage::Assistant(_)
+                | AgentMessage::BashExecution(_)
+                | AgentMessage::Custom(_)
+                | AgentMessage::BranchSummary(_)
+                | AgentMessage::CompactionSummary(_) => None,
+            })
+            .ok_or_else(|| "That tool call is no longer in the conversation.".to_string())?
+            .iter()
+            .filter_map(|block| match block {
+                UserContentBlock::Image(image) => Some(image),
+                UserContentBlock::Text(_) | UserContentBlock::Raw(_) => None,
+            })
+            .nth(at)
+            .ok_or_else(|| "That image is not in the tool result.".to_string())?;
+        let bytes = images::decode_base64(&image.data)
+            .filter(|bytes| !bytes.is_empty())
+            .ok_or_else(|| "The image data is unreadable.".to_string())?;
+        let loaded = transcript::tool_image(image);
+        let shown =
+            self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()?.transcript.show_image(call, at, loaded));
+        if let (Some(op), true) = (shown, self.focused.as_deref() == Some(id)) {
+            self.mailbox.push(Update::Transcript { thread: id.to_string(), op });
+        }
         Ok((image.mime_type.clone(), bytes))
     }
 

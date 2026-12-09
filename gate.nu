@@ -12,6 +12,8 @@ const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke st
 const COMPUTER = "computer_smoke"
 const HASHES = "eukhe.sha256"
 const ANNEAL_LOCK = "decide/anneal.lock"
+const ANNEAL_REQUEST = "decide/anneal.json"
+const SPEC = "decide/proof/Spec.lean"
 const ANNEAL_ROOTS = [owed becomes reports]
 const STOP_BOUND = 20
 const LINUX_PATHS = '^(linux|core|decide)/|^Cargo\.toml$|^rust-toolchain\.toml$'
@@ -88,20 +90,60 @@ def held [repo: path, rev: string, file: string]: nothing -> string {
     if $found.exit_code == 0 { $found.stdout } else { "" }
 }
 
-def rehashed [ctx: record]: nothing -> list<string> {
-    let steps = if $ctx.mode == "fast" { [{ old: "HEAD", new: $ctx.id, name: "the staged tree" }] } else {
-        git $ctx.repo ["log" "--format=%H %P" $"($ctx.base)..($ctx.rev)" "--" $HASHES] | lines | each { |line|
-            let ids = ($line | split row " ")
-            $ids | skip 1 | each { |parent| { old: $parent, new: $ids.0, name: ($ids.0 | str substring 0..<10) } }
-        } | flatten
+def commits [ctx: record, paths: list<string>]: nothing -> list<record> {
+    if $ctx.mode == "fast" {
+        return [{ old: "HEAD", new: $ctx.id, name: "the staged tree" }]
     }
+    git $ctx.repo ["log" "--format=%H %P" $"($ctx.base)..($ctx.rev)" "--" ...$paths] | lines | each { |line|
+        let ids = ($line | split row " ")
+        $ids | skip 1 | each { |parent| { old: $parent, new: $ids.0, name: ($ids.0 | str substring 0..<10) } }
+    } | flatten
+}
+
+def rehashed [ctx: record]: nothing -> list<string> {
     let pin = { |rev| try { held $ctx.repo $rev "Cargo.toml" | from toml | get workspace.dependencies.eukhe-client.tag } catch { "" } }
-    $steps | each { |step|
+    commits $ctx [$HASHES] | each { |step|
         let before = (held $ctx.repo $step.old $HASHES)
         if ($before | is-not-empty) and $before != (held $ctx.repo $step.new $HASHES) and (do $pin $step.old) == (do $pin $step.new) {
             $"  ($step.name) changes ($HASHES) and leaves the pin at (do $pin $step.new)"
         }
     } | compact
+}
+
+def spec-pin [lock: string]: nothing -> string {
+    $lock | lines | parse "{key} {value}" | where key == "spec" | get value.0? | default ""
+}
+
+def respecced [ctx: record]: nothing -> list<string> {
+    let row = { |rev| held $ctx.repo $rev "spec/README.md" | parse --regex '(?m)^(?<row>\| RUN6 \|.*)$' | get row.0? | default "" }
+    commits $ctx [$SPEC $ANNEAL_LOCK] | each { |step|
+        let after = (held $ctx.repo $step.new $SPEC)
+        if (spec-pin (held $ctx.repo $step.old $ANNEAL_LOCK) | is-not-empty) and (held $ctx.repo $step.old $SPEC) != $after {
+            let repinned = (spec-pin (held $ctx.repo $step.new $ANNEAL_LOCK)) == ($after | hash sha256)
+            let reworded = (do $row $step.old) != (do $row $step.new)
+            if not ($repinned and $reworded) {
+                $"  ($step.name) changes ($SPEC)(if not $repinned { $' without re-pinning it in ($ANNEAL_LOCK)' })(if not $reworded { ' without editing the RUN6 row of spec/README.md' })"
+            }
+        }
+    } | compact
+}
+
+def check-spec [ctx: record]: nothing -> record {
+    let request = (open ($ctx.tree | path join $ANNEAL_REQUEST))
+    let specs = ($request.proof.sources | where role == "specification" | each { |source| $"decide/($request.proof.source_root)/($source.path)" })
+    if $specs != [$SPEC] {
+        return { status: fail, note: $"($ANNEAL_REQUEST) must name ($SPEC) as its one specification, and names: ($specs | str join ', ')" }
+    }
+    let pinned = (spec-pin (open --raw ($ctx.tree | path join $ANNEAL_LOCK)))
+    let actual = (open --raw ($ctx.tree | path join $SPEC) | hash sha256)
+    if $pinned != $actual {
+        return { status: fail, note: $"($SPEC) hashes to ($actual), and ($ANNEAL_LOCK) pins (if ($pinned | is-empty) { 'no spec' } else { $pinned }): it is the statement README.md RUN6 is proven against, so it changes only in a commit that re-pins it and edits the RUN6 row" }
+    }
+    let moved = (respecced $ctx)
+    if ($moved | is-not-empty) {
+        return { status: fail, note: $"($SPEC) is the statement README.md RUN6 is proven against: a commit that changes it re-pins its sha256 in ($ANNEAL_LOCK) and edits the RUN6 row of spec/README.md:\n($moved | str join "\n")" }
+    }
+    { status: pass, note: "" }
 }
 
 def check-pin [ctx: record]: nothing -> record {
@@ -139,7 +181,7 @@ def check-pin [ctx: record]: nothing -> record {
     if ($moved | is-not-empty) {
         return { status: fail, note: $"the hashes of a published Eukhe release never change, so ($HASHES) changes only in the commit that moves the pin in Cargo.toml:\n($moved | str join "\n")" }
     }
-    { status: pass, note: "" }
+    check-spec $ctx
 }
 
 export def version-of [repo: path]: nothing -> string {
@@ -675,7 +717,7 @@ def flow-plant [name: string, says: string, find: string, put: string]: nothing 
     { name: $name, mode: fast, expect: [workflows], says: $"planted\\.yml ($says)", plant: [(edit ".github/workflows/planted.yml" "" (second-flow | str replace $find $put))] }
 }
 
-def plants [tag: string, revision: string, unpinned: path, hashes: string, version: string]: nothing -> list<record> {
+def plants [tag: string, revision: string, unpinned: path, hashes: string, version: string, spec: string]: nothing -> list<record> {
     let mac = if $nu.os-info.name == "macos" { [macos] } else { [] }
     let flow = ".github/workflows/gate.yml"
     let bumped = [
@@ -685,6 +727,13 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
     ]
     let flipped = ($hashes | lines | each { |line| edit "eukhe.sha256" $line $"(if ($line | str substring 0..<1) == '0' { '1' } else { '0' })($line | str substring 1..)" })
     let unwrap = "\n#[must_use]\npub fn gate_plant(value: Option<u8>) -> u8 {\n    value.unwrap()\n}\n"
+    let bound = "  w.finished + w.neverStarted ≤ 1 ∧\n"
+    let looser = "  w.finished + w.neverStarted ≤ 2 ∧\n"
+    let weakened = [
+        (edit $SPEC $bound $looser)
+        (edit "decide/proof/Proof.lean" "decide (w.finished + w.neverStarted ≤ 1) &&" "decide (w.finished + w.neverStarted ≤ 2) &&")
+    ]
+    let repinned = (edit $ANNEAL_LOCK $"spec ($spec | hash sha256)" $"spec ($spec | str replace $bound $looser | hash sha256)")
     let wrong_type = "export const gatePlant: number = \"planted\";\n"
     let right_type = "export const gatePlant: string = \"https://example.com/#planted\";\n"
     let rust = "linux/src/main.rs"
@@ -735,6 +784,8 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: sidebar-order-flipped, mode: push, expect: [smokes], says: 'timed out waiting for: (both pinned in pin order|pinned reordered)|\norder_smoke\n', needs: [login], plant: [(edit "core/src/threads.rs" ".then_with(|| right_key.cmp(left_key))" ".then_with(|| left_key.cmp(right_key))")] }
         { name: wrong-screenshot-loaded, mode: push, expect: [smokes], says: '\ncomputer_smoke\n(?s:.*)is not the screenshot that call.s thumbnail was made from', needs: [login linux computer], plant: [(edit "core/src/studio.rs" "AgentMessage::ToolResult(result) if result.tool_call_id == call =>" "AgentMessage::ToolResult(result) if result.tool_call_id != call =>")] }
         { name: run-end-never-finished, mode: fast, expect: [anneal], says: 'VERIFICATION FAILED', needs: [anneal], plant: [(edit "decide/src/lib.rs" "            Phase::Idle => is_nothing(report),\n            Phase::Sent | Phase::Open => is_finished(report),\n        },\n        Seen::SnapshotWaiting" "            Phase::Idle => is_nothing(report),\n            Phase::Sent | Phase::Open => is_never_started(report),\n        },\n        Seen::SnapshotWaiting")] }
+        { name: weakened-spec, mode: fast, expect: [pin], says: 'Spec\.lean hashes to', needs: [anneal], plant: $weakened }
+        { name: weakened-spec-repinned, mode: fast, expect: [pin], says: 'without editing the RUN6 row', needs: [anneal], plant: ($weakened | append $repinned) }
         { name: version-out-of-sync, mode: fast, expect: [version], says: 'controller/package\.json holds version', plant: [(edit "controller/package.json" $"\"version\": \"($version)\"" $"\"version\": \"($version)9\"")] }
         { name: type-error-swift, mode: push, expect: [macos], needs: [macos], plant: [(edit "macos/Sources/Design/Clock.swift" "" "let gatePlant: Int = \"planted\"\n")] }
         { name: unpinned-eukhe-bin, mode: push, expect: [smokes], env: { EUKHE_BIN: $unpinned }, plant: [(edit $ts "" $right_type)] }
@@ -836,8 +887,9 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
     ^chmod +x $unpinned
     let hashes = (held $repo $base $HASHES)
     let version = (git $repo ["show" $"($base):Cargo.toml"] | from toml | get workspace.package.version)
+    let spec = (held $repo $base $SPEC)
     let desktop = (held $repo $base $"core/examples/($COMPUTER).rs" | is-not-empty)
-    let all = (plants $tag $revision $unpinned $hashes $version)
+    let all = (plants $tag $revision $unpinned $hashes $version $spec)
     let unknown = ($only | where $it not-in $all.name)
     if ($unknown | is-not-empty) {
         error make { msg: $"no selftest plant named ($unknown | str join ', '); there are: ($all.name | str join ', ')" }

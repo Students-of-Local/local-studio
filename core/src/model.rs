@@ -108,6 +108,15 @@ pub struct ThreadInfo {
     pub worktree: Option<String>,
     pub service_tier: Option<String>,
     pub service_tiers: Vec<String>,
+    pub computer: ComputerAccess,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ComputerAccess {
+    Offered,
+    NotOffered,
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +149,7 @@ pub struct SlashCommand {
 pub enum NotificationKind {
     TurnDone,
     Failed,
+    ComputerInUse,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,6 +281,13 @@ pub enum ToolImage {
     Shown { thumbnail: ImageThumbnail },
     NotLoaded,
     Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ComputerUse {
+    Idle,
+    Driving { call: String, label: String, since: i64, screen: Option<ImageThumbnail> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,6 +446,9 @@ pub enum Update {
     Subagents { thread: String, agents: Vec<Subagent> },
     MessageImage { request: String, mime_type: String, data: Vec<u8> },
     Notification { thread: String, kind: NotificationKind, title: String, body: String },
+    ComputerUse { thread: String, state: ComputerUse },
+    ComputerBar { thread: Option<String> },
+    ComputerSwitch { on: bool },
     GitStatus { project: String, status: GitStatus },
     Branches { request: String, branches: Vec<Branch>, total: u32 },
     Diff { request: String, files: Vec<FileDiff> },

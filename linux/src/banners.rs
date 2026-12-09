@@ -1,14 +1,116 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use adw::prelude::*;
-use local_studio_core::{DaemonMismatch, KernelState};
+use gtk::{gdk, glib};
+use local_studio_core::{ComputerUse, DaemonMismatch, KernelState};
 
 use crate::format;
+use crate::icons;
 use crate::state::State;
+
+const SCREEN_HEIGHT: i32 = 56;
+
+pub struct ComputerBar {
+    pub root: gtk::Revealer,
+    screen: gtk::Picture,
+    target: gtk::Label,
+    detail: gtk::Label,
+    open: gtk::Button,
+    stop: gtk::Button,
+    since: Rc<Cell<Option<(i64, bool)>>>,
+}
+
+impl ComputerBar {
+    fn new() -> Self {
+        let screen = gtk::Picture::new();
+        screen.set_content_fit(gtk::ContentFit::Contain);
+        screen.set_can_shrink(true);
+        screen.set_size_request(SCREEN_HEIGHT * 16 / 10, SCREEN_HEIGHT);
+        screen.add_css_class("ls-computer-screen");
+        icons::describe(&screen, "Latest screenshot");
+        let target = gtk::Label::new(None);
+        target.add_css_class("heading");
+        target.set_xalign(0.0);
+        target.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let detail = gtk::Label::new(None);
+        detail.add_css_class("ls-meta");
+        detail.set_xalign(0.0);
+        detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        text.set_valign(gtk::Align::Center);
+        text.set_hexpand(true);
+        text.append(&target);
+        text.append(&detail);
+        let open = gtk::Button::with_label("Open Thread");
+        open.set_action_name(Some("app.open-thread"));
+        open.set_valign(gtk::Align::Center);
+        let stop = gtk::Button::with_label("Stop");
+        stop.add_css_class("destructive-action");
+        stop.set_action_name(Some("app.thread-stop"));
+        stop.set_valign(gtk::Align::Center);
+        icons::describe(&stop, "Stop using the computer");
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        row.add_css_class("ls-computer-bar");
+        row.append(&icons::styled(icons::COMPUTER, "status-working"));
+        row.append(&screen);
+        row.append(&text);
+        row.append(&open);
+        row.append(&stop);
+        let root = gtk::Revealer::new();
+        root.set_child(Some(&row));
+        let since: Rc<Cell<Option<(i64, bool)>>> = Rc::new(Cell::new(None));
+        let ticking = Rc::clone(&since);
+        let label = detail.downgrade();
+        glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
+            let Some(label) = label.upgrade() else { return glib::ControlFlow::Break };
+            if let Some((since, here)) = ticking.get() {
+                label.set_label(&elapsed(since, here));
+            }
+            glib::ControlFlow::Continue
+        });
+        Self { root, screen, target, detail, open, stop, since }
+    }
+
+    pub fn render(&self, state: &State) {
+        let Some((thread, ComputerUse::Driving { label, since, screen, .. })) = state.driving() else {
+            self.since.set(None);
+            self.root.set_reveal_child(false);
+            return;
+        };
+        let here = state.selected.as_deref() == Some(thread);
+        let title = state.row(thread).map(|row| row.title.clone()).filter(|title| !title.is_empty());
+        self.target.set_label(label);
+        self.since.set(Some((*since, here)));
+        self.detail.set_label(&elapsed(*since, here));
+        self.detail.set_tooltip_text(title.as_deref());
+        let texture =
+            screen.as_ref().and_then(|screen| gdk::Texture::from_bytes(&glib::Bytes::from(&screen.data)).ok());
+        self.screen.set_visible(texture.is_some());
+        self.screen.set_paintable(texture.as_ref());
+        let target = Some(thread.to_variant());
+        self.open.set_action_target_value(target.as_ref());
+        self.open.set_visible(!here);
+        self.stop.set_action_target_value(target.as_ref());
+        self.root.set_reveal_child(true);
+    }
+}
+
+fn elapsed(since: i64, here: bool) -> String {
+    let running = format::duration(u64::try_from(format::now_ms() - since).unwrap_or(0));
+    if here {
+        format!("This thread · {running}")
+    } else {
+        format!("Another thread · {running}")
+    }
+}
 
 pub struct Banners {
     pub notice: adw::Banner,
     pub provider: adw::Banner,
     pub kernel: adw::Banner,
     pub daemon: adw::Banner,
+    pub computer: ComputerBar,
 }
 
 impl Banners {
@@ -26,7 +128,7 @@ impl Banners {
         });
         let daemon = adw::Banner::builder().button_label("Restart Daemon").action_name("win.restart-daemon").build();
         daemon.add_css_class("ls-banner-error");
-        Self { notice, provider, kernel, daemon }
+        Self { notice, provider, kernel, daemon, computer: ComputerBar::new() }
     }
 
     pub fn render_daemon(&self, mismatch: Option<&DaemonMismatch>) {

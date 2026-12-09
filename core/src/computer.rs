@@ -1,11 +1,19 @@
 use serde_json::Value;
 
 const WINDOWS: &str = "computer_windows";
-const OBSERVE: &str = "computer_observe";
+pub(crate) const OBSERVE: &str = "computer_observe";
 const ACT: &str = "computer_act";
 
 pub(crate) fn is_tool(name: &str) -> bool {
     matches!(name, WINDOWS | OBSERVE | ACT)
+}
+
+pub(crate) fn drives(name: &str) -> bool {
+    matches!(name, OBSERVE | ACT)
+}
+
+pub(crate) fn label(target: Option<&str>) -> String {
+    format!("Using {}", target.unwrap_or("your computer"))
 }
 
 pub(crate) fn target(name: &str, args: &Value) -> Option<String> {

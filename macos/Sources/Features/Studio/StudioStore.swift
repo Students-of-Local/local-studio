@@ -104,6 +104,18 @@ final class StudioStore {
         core.run { $0.undoTurn(request: request, thread: thread) }
     }
 
+    func setComputerUse(_ on: Bool) {
+        let request = requests.issue { [weak self] outcome in
+            switch outcome {
+            case .done(let message):
+                self?.post(.info, message)
+            case .failed(let message):
+                self?.post(.error, message)
+            }
+        }
+        core.run { $0.setComputerUse(request: request, enabled: on) }
+    }
+
     func dismissNotice() {
         notice = nil
     }
@@ -178,6 +190,12 @@ final class StudioStore {
             conversation.setMessageImage(request: request, mimeType: mimeType, data: data)
         case .notification(let thread, let kind, let title, let body):
             inbox.notify(thread: thread, kind: kind, title: title, body: body)
+        case .computerUse(let thread, let state):
+            inbox.setComputerUse(thread: thread, state: state)
+        case .computerBar(let thread):
+            inbox.setComputerBar(thread)
+        case .computerSwitch(let on):
+            inbox.setComputerSwitch(on)
         case .gitStatus(let project, let status):
             workspace.setGitStatus(project: project, status: status)
         case .branches(let request, let branches, let total):

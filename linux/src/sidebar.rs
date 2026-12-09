@@ -4,7 +4,7 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use local_studio_core::{Shelf, ThreadRow, ThreadSearchHit, ThreadStatus};
+use local_studio_core::{ComputerUse, Shelf, ThreadRow, ThreadSearchHit, ThreadStatus};
 
 use crate::actions;
 use crate::app::{App, Dirty, Target};
@@ -26,6 +26,7 @@ struct Card {
     hint: Option<u8>,
     when: String,
     since: Option<i64>,
+    computer: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -566,6 +567,10 @@ impl Sidebar {
                     since: (row.status == ThreadStatus::Working)
                         .then(|| state.run_start(&row.id, row.status_since))
                         .flatten(),
+                    computer: match state.computer.get(&row.id) {
+                        Some(ComputerUse::Driving { label, .. }) => Some(label.clone()),
+                        Some(ComputerUse::Idle) | None => None,
+                    },
                 })));
             }
             if rows.len() > limit {
@@ -1034,6 +1039,12 @@ fn thread_widget(app: &Weak<App>, card: &Card) -> gtk::Widget {
     if let Some(group) = &row.fan_out {
         let marker = icons::image(icons::SPLIT);
         marker.set_tooltip_text(Some(&format!("Part of a model comparison ({group})")));
+        top.append(&marker);
+    }
+    if let Some(using) = &card.computer {
+        let marker = icons::styled(icons::COMPUTER, "status-working");
+        icons::describe(&marker, using);
+        marker.set_tooltip_text(Some(using));
         top.append(&marker);
     }
     if row.live_agents > 0 {

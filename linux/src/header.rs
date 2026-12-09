@@ -1,5 +1,7 @@
 use adw::prelude::*;
 
+use local_studio_core::ComputerAccess;
+
 use crate::actions;
 use crate::icons;
 use crate::state::{Page, State};
@@ -21,6 +23,7 @@ pub struct Header {
     git: adw::SplitButton,
     open: adw::SplitButton,
     scripts: gtk::MenuButton,
+    computer: gtk::Image,
 }
 
 impl Header {
@@ -96,6 +99,9 @@ impl Header {
         bar.pack_end(&scripts);
         bar.pack_end(&open);
         bar.pack_end(&branch);
+        let computer = icons::image(icons::COMPUTER);
+        computer.set_visible(false);
+        bar.pack_end(&computer);
         Self {
             bar,
             toggle,
@@ -113,6 +119,7 @@ impl Header {
             git,
             open,
             scripts,
+            computer,
         }
     }
 
@@ -145,6 +152,21 @@ impl Header {
                 menu.append_item(&item);
             }
             self.scripts.set_menu_model(Some(&menu));
+        }
+    }
+
+    fn render_computer(&self, state: &State, on_thread: bool) {
+        let access = state.selected.as_ref().and(state.info.as_ref()).map(|info| info.computer);
+        let note = match access {
+            Some(ComputerAccess::Offered) => Some("This thread can use the computer"),
+            Some(ComputerAccess::Unknown) => Some("Unknown whether this thread can use the computer"),
+            Some(ComputerAccess::NotOffered) | None => None,
+        };
+        self.computer.set_visible(on_thread && note.is_some());
+        if let Some(note) = note {
+            icons::describe(&self.computer, note);
+            self.computer.set_tooltip_text(Some(note));
+            self.computer.set_opacity(if access == Some(ComputerAccess::Offered) { 1.0 } else { 0.5 });
         }
     }
 
@@ -187,6 +209,7 @@ impl Header {
             None => "New thread".to_string(),
         };
         self.title.set_label(&title);
+        self.render_computer(state, on_thread);
         let menu = match state.selected.as_deref() {
             Some(thread) => Some(actions::thread_menu(state, thread)),
             None if !state.projects.is_empty() => Some(actions::draft_menu(state)),

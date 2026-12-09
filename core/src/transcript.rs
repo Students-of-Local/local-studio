@@ -774,6 +774,57 @@ impl Transcript {
             .collect()
     }
 
+    pub(crate) fn driving(&self) -> Option<(&str, Option<String>, Option<i64>)> {
+        self.items.iter().rev().find_map(|item| match &item.kind {
+            ItemKind::Tool {
+                call_id,
+                name,
+                kind: ToolKind::Computer,
+                state: ToolState::Running,
+                arguments,
+                started_at,
+                ..
+            } if computer::drives(name) => {
+                let target = serde_json::from_str(arguments).ok().and_then(|args| computer::target(name, &args));
+                Some((call_id.as_str(), target, started_at.or(item.created_at)))
+            }
+            _ => None,
+        })
+    }
+
+    pub(crate) fn drove_since(&self, at: i64) -> Option<String> {
+        self.items.iter().rev().find_map(|item| match &item.kind {
+            ItemKind::Tool {
+                name,
+                kind: ToolKind::Computer,
+                state: ToolState::Succeeded,
+                arguments,
+                started_at: Some(started),
+                ..
+            } if computer::drives(name) && *started >= at => {
+                let target = serde_json::from_str(arguments).ok().and_then(|args| computer::target(name, &args));
+                Some(computer::label(target.as_deref()))
+            }
+            _ => None,
+        })
+    }
+
+    pub(crate) fn latest_screen(&self) -> Option<&ImageThumbnail> {
+        let images = self.items.iter().rev().find_map(|item| match &item.kind {
+            ItemKind::Tool {
+                kind: ToolKind::Computer,
+                state: ToolState::Succeeded | ToolState::Failed,
+                images,
+                ..
+            } if !images.is_empty() => Some(images),
+            _ => None,
+        })?;
+        match images.last()? {
+            ToolImage::Shown { thumbnail } => Some(thumbnail),
+            ToolImage::NotLoaded | ToolImage::Unreadable => None,
+        }
+    }
+
     fn live_card(&self, call_id: &str) -> Option<usize> {
         self.items.iter().rposition(|item| {
             matches!(&item.kind, ItemKind::Tool { call_id: id, state, .. } if id == call_id && *state != ToolState::Aborted)

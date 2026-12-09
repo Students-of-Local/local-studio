@@ -258,6 +258,9 @@ impl Harness {
             | Update::Subagents { .. }
             | Update::MessageImage { .. }
             | Update::Notification { .. }
+            | Update::ComputerUse { .. }
+            | Update::ComputerBar { .. }
+            | Update::ComputerSwitch { .. }
             | Update::GitStatus { .. }
             | Update::Branches { .. }
             | Update::Diff { .. }

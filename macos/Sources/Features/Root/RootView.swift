@@ -272,6 +272,7 @@ struct NoticeStack: View {
     var body: some View {
         VStack(spacing: 8) {
             ToastLayer(store: store)
+            ComputerUseBar(store: store)
             DaemonNotice(store: store)
             KernelNotice(store: store)
         }

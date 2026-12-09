@@ -16,6 +16,7 @@ mod transcript;
 mod workspace;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const GUIDE: &str = include_str!("../../docs/guide.md");
 
 pub use highlight::{highlight, highlight_lines, CodeSegment, SyntaxKind};
 pub use model::{

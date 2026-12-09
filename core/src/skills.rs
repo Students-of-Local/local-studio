@@ -5,6 +5,13 @@ use serde_json::Value;
 
 use crate::model::{CommandKind, SkillEntry, SkillSource, SlashCommand};
 
+const APP_COMMANDS: [(&str, &str); 2] = [
+    ("model", "Switch the response model for this thread"),
+    (GUIDE_COMMAND, "Give this thread the Local Studio guide, then your text"),
+];
+
+const GUIDE_COMMAND: &str = "guide";
+
 const SESSION_COMMANDS: [(&str, &str); 6] = [
     ("compact", "Compact the conversation context"),
     ("refine", "Refine the last answer"),
@@ -68,12 +75,15 @@ impl Resources {
     }
 
     pub(crate) fn commands(&self) -> Vec<SlashCommand> {
-        let mut commands: Vec<SlashCommand> = vec![SlashCommand {
-            name: "model".to_string(),
-            description: "Switch the response model for this thread".to_string(),
-            source: "app".to_string(),
-            kind: CommandKind::Command,
-        }];
+        let mut commands: Vec<SlashCommand> = APP_COMMANDS
+            .iter()
+            .map(|(name, description)| SlashCommand {
+                name: (*name).to_string(),
+                description: (*description).to_string(),
+                source: "app".to_string(),
+                kind: CommandKind::Command,
+            })
+            .collect();
         commands.extend(SESSION_COMMANDS.iter().map(|(name, description)| SlashCommand {
             name: (*name).to_string(),
             description: (*description).to_string(),
@@ -97,9 +107,12 @@ impl Resources {
 
     pub(crate) fn expand(&self, text: &str) -> String {
         if let Some((name, args)) = parse_slash_command(text) {
+            if name == GUIDE_COMMAND {
+                return with_args(guide_block(), &args);
+            }
             if let Some(skill_name) = name.strip_prefix("skill:") {
                 if let Some(block) = self.skills.iter().find(|skill| skill.name == skill_name).and_then(skill_block) {
-                    return if args.trim().is_empty() { block } else { format!("{block}\n\n{args}") };
+                    return with_args(block, &args);
                 }
                 return text.to_string();
             }
@@ -130,16 +143,29 @@ impl Resources {
     }
 }
 
+fn with_args(block: String, args: &str) -> String {
+    if args.trim().is_empty() {
+        block
+    } else {
+        format!("{block}\n\n{args}")
+    }
+}
+
+fn block(name: &str, location: &str, base: &str, body: &str) -> String {
+    format!(
+        "<skill name=\"{name}\" location=\"{location}\">\nReferences are relative to {base}.\n\n{}\n</skill>",
+        body.trim()
+    )
+}
+
+fn guide_block() -> String {
+    block(GUIDE_COMMAND, "docs/guide.md", "the root of the Local Studio repository", crate::GUIDE)
+}
+
 fn skill_block(skill: &Resource) -> Option<String> {
     let content = std::fs::read_to_string(&skill.file_path).ok()?;
     let base = Path::new(&skill.file_path).parent().map(|dir| dir.display().to_string()).unwrap_or_default();
-    Some(format!(
-        "<skill name=\"{}\" location=\"{}\">\nReferences are relative to {}.\n\n{}\n</skill>",
-        skill.name,
-        skill.file_path,
-        base,
-        strip_frontmatter(&content).trim()
-    ))
+    Some(block(&skill.name, &skill.file_path, &base, &strip_frontmatter(&content)))
 }
 
 fn source(info: Option<&Value>) -> SkillSource {

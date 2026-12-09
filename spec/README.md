@@ -146,7 +146,7 @@ Checked today, but serving no law. The owner decides: name the law they serve, o
 | A terminal is a real PTY: echo, resize and reflow, colour, selection text, Ctrl+C, scrollback, exit on close. | `workspace_smoke.rs:terminal`, `reflow_and_scroll` |
 | Project scripts import from `local-studio.json`, run in a terminal, and project overrides change settings for that project only; the setup script runs before the thread starts. | `workspace_smoke.rs:project_scripts_and_settings`, `worktree_setup` |
 | Commit messages and pull request text come from the text model and follow the writing instructions and template. | `workspace_smoke.rs:text_generation_and_cleanup` |
-| Thread search, pin order, archive, skills and commands lists, image attachments, fan-out threads. | `smoke.rs:round_two`, `curate`, `round_four_resources`, `round_four_sessions` |
+| Thread search, pin order, archive, skills and commands lists, image attachments, fan-out threads. The app command `/guide` is listed, and `/guide <text>` reaches the model as the whole of `docs/guide.md` in a skill block followed by the text. | `smoke.rs:round_two`, `curate`, `round_four_resources` (`/guide`: the sent user item must start with the block, contain `local_studio_core::GUIDE` and end with the text, and get a reply), `round_four_sessions` |
 | Syntax highlighting kinds and line state. | `smoke.rs:check_highlight` |
 | The Python kernel is fetched on a launch without one and not fetched again. | `linux/src/smoke.rs:kernel`, `macos/Sources/App/KernelSmoke.swift:checkKernel` |
 | A git action that cannot be done safely is refused with its reason, not attempted: push with no remote, a second publish, a diverged pull. | `workspace_smoke.rs:terminal_and_commit`, `forge` |
@@ -154,6 +154,8 @@ Checked today, but serving no law. The owner decides: name the law they serve, o
 | The controller the app started stops when the app quits. | `workspace_smoke.rs:drive`: a connect to its port after `shutdown` must fail |
 | A send the core rejects removes its bubble and puts the text back in the composer. | `linux/src/smoke.rs:follow_up`. Linux only |
 | Composer keys (Ctrl+T, vim `dw`/`dd`/`u`), menus and shortcuts, copy as text, RTF and HTML, diff panel rendering. | `linux/src/smoke.rs:keys`, `macos/Sources/App/ShellSmoke.swift`, `macos/Sources/Features/Conversation/ConversationSmoke.swift:copyChecks`, `macos/Sources/Features/Panels/PanelSmoke.swift:verify` |
+
+Not checked, and serving no law: `local-studio guide` (Linux) prints `docs/guide.md`. It prints `local_studio_core::GUIDE`, the same `include_str!` the `/guide` command sends; it was run by hand and no smoke runs it. What the guide cites is held to the tree by the gate's `guide` check (`gate.md` G11).
 
 ## Unchecked
 

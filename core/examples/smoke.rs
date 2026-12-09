@@ -489,6 +489,7 @@ struct Ids {
 
 const REWIND: &str = "Reply with only the word rewound.";
 const IMAGE: &str = "What color fills this image? Reply with one word.";
+const GUIDED: &str = "Reply with only the word guided.";
 const FAN: &str = "Reply with only the word fan.";
 
 fn drive(config: &StudioConfig, work: &Path) -> anyhow::Result<()> {
@@ -875,6 +876,7 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
                 ("skill:smoke-skill", CommandKind::Skill),
                 ("smoke-template", CommandKind::Template),
                 ("compact", CommandKind::Command),
+                ("guide", CommandKind::Command),
             ]
             .iter()
             .all(|(name, kind)| commands.iter().any(|command| command.name == *name && command.kind == *kind))
@@ -893,6 +895,15 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
     harness.pump_until("prompt template expanded with its argument and answered", |view| {
         user_texts(view, &first).iter().any(|text| text == "Template says hello")
             && !reply_to(view.items(&first), "Template says hello").trim().is_empty()
+            && idle(view, &first)
+    })?;
+    studio.send("send-guide".to_string(), first.clone(), prompt(&format!("/guide {GUIDED}")), Delivery::Queue);
+    harness.pump_until("guide command expanded to docs/guide.md before sending and answered", |view| {
+        user_texts(view, &first).iter().any(|text| {
+            text.starts_with("<skill name=\"guide\" location=\"docs/guide.md\">")
+                && text.contains(local_studio_core::GUIDE.trim())
+                && text.ends_with(GUIDED)
+        }) && !reply_to(view.items(&first), GUIDED).trim().is_empty()
             && idle(view, &first)
     })?;
     let mut png = Vec::new();

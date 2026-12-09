@@ -72,7 +72,7 @@ use gtk::{gio, glib};
 use crate::app::App;
 
 const USAGE: &str =
-    "usage: local-studio [--version | --smoke | --smoke-kernel [install|installed] | --smoke-providers | --snapshot <dir> [name-filter]]";
+    "usage: local-studio [--version | guide | --smoke | --smoke-kernel [install|installed] | --smoke-providers | --snapshot <dir> [name-filter]]";
 
 #[derive(Clone)]
 enum Mode {
@@ -103,9 +103,16 @@ fn parse() -> Result<Mode, String> {
 }
 
 fn main() -> glib::ExitCode {
-    if std::env::args().nth(1).as_deref() == Some("--version") {
-        println!("local-studio {}", local_studio_core::VERSION);
-        return glib::ExitCode::SUCCESS;
+    match std::env::args().nth(1).as_deref() {
+        Some("--version") => {
+            println!("local-studio {}", local_studio_core::VERSION);
+            return glib::ExitCode::SUCCESS;
+        }
+        Some("guide") => {
+            print!("{}", local_studio_core::GUIDE);
+            return glib::ExitCode::SUCCESS;
+        }
+        _ => {}
     }
     let mode = match parse() {
         Ok(mode) => mode,

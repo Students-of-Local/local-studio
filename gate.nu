@@ -14,6 +14,7 @@ const HASHES = "eukhe.sha256"
 const ANNEAL_LOCK = "decide/anneal.lock"
 const ANNEAL_REQUEST = "decide/anneal.json"
 const SPEC = "decide/proof/Spec.lean"
+const GUIDE = "docs/guide.md"
 const PINS = { spec: [$SPEC], request: [$ANNEAL_REQUEST "decide/Cargo.toml"] }
 const ANNEAL_ROOTS = [owed becomes reports]
 const GLUE = '(?m)^#\[cfg\(not\(anneal\)\)\](?=\n(?:#\[derive\((?:Clone|Copy|Default)(?:, (?:Clone|Copy|Default))*\)\]\n)?pub struct Run\(|\nimpl Run \{)|^ *#\[cfg_attr\(not\(anneal\), (?:derive\((?:Clone|Copy|Default)(?:, (?:Clone|Copy|Default))*\)|default)\)\]$'
@@ -33,6 +34,7 @@ def catalog []: nothing -> table {
         [version sound [fast push full] '^Cargo\.toml$|^controller/package\.json$']
         [comments sound [fast push full] ""]
         [workflows sound [fast push full] '^\.github/|^gate\.nu$']
+        [guide sound [fast push full] ""]
         [fmt sound [fast push full] '\.rs$|(^|/)(rustfmt|Cargo)\.toml$|^rust-toolchain\.toml$']
         [clippy sound [fast push full] '^(core|kit|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$']
         [anneal sound [fast push full] '^decide/']
@@ -330,6 +332,27 @@ def check-comments [ctx: record]: nothing -> record {
     { status: fail, note: $"added lines hold code comments \(AGENTS.md: add no code comments):\n($found | each { |row| $'  ($row.file):($row.line): ($row.text | str trim)' } | str join "\n")" }
 }
 
+def check-guide [ctx: record]: nothing -> record {
+    let text = (open --raw ($ctx.tree | path join $GUIDE) | decode utf-8)
+    let exists = { |path| $ctx.tree | path join $path | path exists }
+    let modes = (open --raw ($ctx.tree | path join "gate.nu") | decode utf-8 | parse --regex 'def "main (?<mode>[\w-]+)"' | get mode)
+    let paths = ($text | parse --regex '`(?<path>[\w.-]+/[\w./-]*?)(?::(?<name>[\w-]+))?`' | each { |cite|
+        if not (do $exists $cite.path) {
+            $"  `($cite.path)` does not exist"
+        } else if ($cite.name | is-not-empty) and not ((open --raw ($ctx.tree | path join $cite.path) | decode utf-8) =~ ('(?<![\w-])' + $cite.name + '(?![\w-])')) {
+            $"  `($cite.path)` has no `($cite.name)`"
+        }
+    })
+    let gate = ($text | parse --regex '\bnu gate\.nu (?<mode>[a-z]+)' | where mode not-in $modes | each { |cite| $"  `nu gate.nu ($cite.mode)` is no mode of gate.nu" })
+    let examples = ($text | parse --regex '--example (?<name>\w+)' | where { |cite| not (do $exists $"core/examples/($cite.name).rs") } | each { |cite| $"  `--example ($cite.name)`: core/examples/($cite.name).rs does not exist" })
+    let scripts = ($text | parse --regex '\bnu (?<script>[\w./-]+\.nu)\b' | where { |cite| not (do $exists $cite.script) } | each { |cite| $"  `nu ($cite.script)` does not exist" })
+    let wrong = ($paths | append $gate | append $examples | append $scripts | compact | uniq)
+    if ($wrong | is-empty) {
+        return { status: pass, note: "" }
+    }
+    { status: fail, note: $"($GUIDE) cites what the tree does not have; fix the guide with the change that moved it:\n($wrong | str join "\n")" }
+}
+
 def check-fmt [ctx: record]: nothing -> record {
     verdict [
         { dir: $ctx.tree, run: ["cargo" "fmt" "--all" "--check"] }
@@ -518,6 +541,7 @@ def check [name: string, ctx: record]: nothing -> record {
         "version" => (check-version $ctx)
         "comments" => (check-comments $ctx)
         "workflows" => (check-workflows $ctx)
+        "guide" => (check-guide $ctx)
         "fmt" => (check-fmt $ctx)
         "clippy" => (check-clippy $ctx)
         "controller-typecheck" => (check-controller $ctx "typecheck")
@@ -792,6 +816,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         (flow-plant workflow-accepts-skip "accepts a skip" "full --runner" "full --accept-skip smokes")
         { name: workflow-skips-the-gate, mode: fast, expect: [workflows], says: 'gate\.yml is not the workflow', plant: [(edit $flow "run: nu gate.nu full --runner" "run: \"true\"")] }
         { name: hashes-dropped, mode: fast, expect: [pin], says: 'eukhe\.sha256 is gone', needs: [hashes], plant: [(gone "eukhe.sha256") (edit "eukhe.nu" "export def pins [" "def pins [")] }
+        { name: guide-cites-gone, mode: fast, expect: [guide], says: '`core/examples/gone_smoke\.rs` does not exist', plant: [(edit $GUIDE "" "\nRun `core/examples/gone_smoke.rs`.\n")] }
         { name: comment-shaped-text, mode: fast, expect: [], plant: $texts }
         { name: never-started-unreported, mode: fast, expect: [anneal], says: 'proposition allW holdsB reach = true is false', needs: [anneal], plant: [
             (edit $lib "            Phase::Idle => is_nothing(report),\n            Phase::Sent => is_never_started(report),\n" "            Phase::Idle | Phase::Sent => is_nothing(report),\n")
@@ -840,6 +865,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
             (edit $ts "" $right_type)
             (edit "eukhe.nu" "" $helper)
             (edit ".github/workflows/planted.yml" "" (second-flow))
+            (edit $GUIDE "" "\nSee `core/src/lib.rs:GATE_PLANT`.\n")
         ] }
     ]
 }

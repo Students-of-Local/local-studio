@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,6 +11,7 @@ use local_studio_core::{
     SyntaxKind, ThreadRow, ThreadSearchHit, ThreadSettings, ThreadStatus, ToolState, TranscriptOp, TurnDiffOutcome,
     UndoOutcome, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
+use serde::{Deserialize, Serialize};
 
 #[path = "support/daemon.rs"]
 mod daemon;
@@ -21,6 +22,7 @@ use daemon::{stop_daemon, Signal};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(150);
 const MARK: &str = "smoke-ok";
+const SHOUTED_MARK: &str = "SMOKE-OK";
 const RENAMED: &str = "Renamed smoke";
 const STEER: &str = "Also include the word steered in your final reply.";
 const UNDONE: &str = "undo-me";
@@ -66,7 +68,7 @@ struct View {
     search: Option<Vec<ThreadSearchHit>>,
     archived: Option<Vec<ThreadRow>>,
     statuses: HashMap<String, Vec<ThreadStatus>>,
-    notifications: Vec<String>,
+    notifications: Vec<NotificationKind>,
     usage: Option<UsageReport>,
     undone: HashMap<String, UndoOutcome>,
     turn_diffs: HashMap<String, TurnDiffOutcome>,
@@ -81,8 +83,8 @@ impl View {
         self.transcripts.get(thread).map_or(&[], Vec::as_slice)
     }
 
-    fn thread(&self, draft: &str) -> Option<String> {
-        self.started.get(draft).cloned()
+    fn thread(&self, draft: &str) -> Option<&str> {
+        self.started.get(draft).map(String::as_str)
     }
 }
 
@@ -139,7 +141,7 @@ impl Harness {
                 println!("     started {draft} -> {thread}");
                 self.view.started.insert(draft, thread);
             }
-            Update::Transcript { thread, op } => self.transcript(&thread, op)?,
+            Update::Transcript { thread, op } => self.transcript(thread, op)?,
             Update::ComposerText { thread, text } => self.view.composer.push((thread, text)),
             Update::Suggestion { composer, suggestion } => self.view.suggestions.push((composer, suggestion)),
             Update::Models { models, hidden, .. } => {
@@ -148,7 +150,7 @@ impl Harness {
             }
             Update::Notification { thread, kind, title, body } => {
                 println!("     notification {kind:?} {title}: {body}");
-                self.view.notifications.push(format!("{kind:?}"));
+                self.view.notifications.push(kind);
                 if kind == NotificationKind::TurnDone {
                     *self.view.done_by_thread.entry(thread).or_default() += 1;
                 }
@@ -209,8 +211,11 @@ impl Harness {
         Ok(())
     }
 
-    fn transcript(&mut self, thread: &str, op: TranscriptOp) -> anyhow::Result<()> {
-        let items = self.view.transcripts.entry(thread.to_string()).or_default();
+    fn transcript(&mut self, thread: String, op: TranscriptOp) -> anyhow::Result<()> {
+        if let TranscriptOp::Reset { .. } = op {
+            *self.view.resets.entry(thread.clone()).or_default() += 1;
+        }
+        let items = self.view.transcripts.entry(thread).or_default();
         let partial = match &op {
             TranscriptOp::Insert { item, .. } | TranscriptOp::Update { item, .. } => {
                 matches!(&item.kind, ItemKind::Assistant { streaming: true, blocks, .. } if blocks.iter().any(|block| matches!(block, Block::Text { .. })))
@@ -221,10 +226,7 @@ impl Harness {
             self.view.partial_text = true;
         }
         match op {
-            TranscriptOp::Reset { items: fresh } => {
-                *self.view.resets.entry(thread.to_string()).or_default() += 1;
-                *items = fresh;
-            }
+            TranscriptOp::Reset { items: fresh } => *items = fresh,
             TranscriptOp::Insert { index, item } => {
                 let index = usize::try_from(index)?;
                 if index > items.len() {
@@ -252,7 +254,7 @@ fn shape(items: &[Item]) -> Vec<(u64, Option<i64>, ItemKind)> {
 }
 
 fn answer_text(items: &[Item]) -> String {
-    items
+    let texts = items
         .iter()
         .filter_map(|item| match &item.kind {
             ItemKind::Assistant { blocks, .. } => Some(blocks),
@@ -267,9 +269,19 @@ fn answer_text(items: &[Item]) -> String {
         .filter_map(|block| match block {
             Block::Text { text } => Some(text.as_str()),
             Block::Thinking { .. } => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+        });
+    let mut answer = String::new();
+    for (index, text) in texts.enumerate() {
+        if index > 0 {
+            answer.push('\n');
+        }
+        answer.push_str(text);
+    }
+    answer
+}
+
+fn contains_ignoring_case(text: &str, needle: &str) -> bool {
+    text.as_bytes().windows(needle.len()).any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 fn reply_to(items: &[Item], prompt: &str) -> String {
@@ -278,7 +290,7 @@ fn reply_to(items: &[Item], prompt: &str) -> String {
     else {
         return String::new();
     };
-    answer_text(&items[start + 1..])
+    answer_text(items.get(start + 1..).unwrap_or_default())
 }
 
 fn finished_tool(items: &[Item]) -> bool {
@@ -329,8 +341,8 @@ fn idle(view: &View, thread: &str) -> bool {
     view.row(thread).is_some_and(|row| !matches!(row.status, ThreadStatus::Working))
 }
 
-fn prompt(text: &str) -> PromptDraft {
-    PromptDraft { text: text.to_string(), images: Vec::new(), files: Vec::new() }
+fn prompt(text: impl Into<String>) -> PromptDraft {
+    PromptDraft { text: text.into(), images: Vec::new(), files: Vec::new() }
 }
 
 fn settings() -> ThreadSettings {
@@ -381,7 +393,7 @@ fn main() -> anyhow::Result<()> {
         controller_main: None,
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
     };
-    let outcome = drive(&config, &work);
+    let outcome = drive(config, &work);
     let stopped = stop_daemon(&socket);
     outcome?;
     stopped?;
@@ -403,10 +415,21 @@ fn expect_kinds(label: &str, segments: &[CodeSegment], expected: &[(&str, Syntax
     Ok(())
 }
 
+fn covers(segments: &[CodeSegment], text: &str) -> bool {
+    let mut rest = text;
+    segments.iter().all(|segment| match rest.strip_prefix(segment.text.as_str()) {
+        Some(after) => {
+            rest = after;
+            true
+        }
+        None => false,
+    }) && rest.is_empty()
+}
+
 fn check_highlight() -> anyhow::Result<()> {
     let rust = "use std::fmt;\n// note\npub fn add(left: i32, name: &str) -> Option<String> {\n    let total = 42;\n    println!(\"sum {}\", total);\n    self.count += 1;\n    None\n}\n";
-    let segments = highlight(rust, Some("rs".to_string()), None);
-    if segments.iter().map(|segment| segment.text.as_str()).collect::<String>() != rust {
+    let segments = highlight(rust, Some("rs".to_owned()), None);
+    if !covers(&segments, rust) {
         bail!("rust highlight does not cover the input");
     }
     expect_kinds(
@@ -429,7 +452,7 @@ fn check_highlight() -> anyhow::Result<()> {
         ],
     )?;
     let typescript = "// greet\nexport interface User { name: string; age: number }\nconst greet = (user: User): string => `hi ${user.name}`;\nconsole.log(greet({ name: \"a\", age: 3 }), true);\n";
-    let segments = highlight(typescript, Some("ts".to_string()), None);
+    let segments = highlight(typescript, Some("ts".to_owned()), None);
     expect_kinds(
         "typescript",
         &segments,
@@ -449,15 +472,12 @@ fn check_highlight() -> anyhow::Result<()> {
         ],
     )?;
     let unknown = "frobnicate the widgets\n";
-    let segments = highlight(unknown, Some("zzz-unknown".to_string()), None);
-    if segments != [CodeSegment { text: unknown.to_string(), kind: SyntaxKind::Plain }] {
+    let segments = highlight(unknown, Some("zzz-unknown".to_owned()), None);
+    if !matches!(segments.as_slice(), [CodeSegment { text, kind: SyntaxKind::Plain }] if text == unknown) {
         bail!("unknown language was not plain: {segments:?}");
     }
-    let lines = highlight_lines(
-        &["/* open".to_string(), "still */ let x = 1;".to_string()],
-        None,
-        Some("web/app.js".to_string()),
-    );
+    let lines =
+        highlight_lines(&["/* open".to_owned(), "still */ let x = 1;".to_owned()], None, Some("web/app.js".to_owned()));
     let continued = lines.get(1).and_then(|line| line.first()).map(|segment| (segment.text.as_str(), segment.kind));
     if continued != Some(("still */", SyntaxKind::Comment)) {
         bail!("highlight_lines lost the comment state: {lines:?}");
@@ -478,8 +498,8 @@ const REWIND: &str = "Reply with only the word rewound.";
 const IMAGE: &str = "What color fills this image? Reply with one word.";
 const FAN: &str = "Reply with only the word fan.";
 
-fn drive(config: &StudioConfig, work: &Path) -> anyhow::Result<()> {
-    newer_model(config)?;
+fn drive(config: StudioConfig, work: &Path) -> anyhow::Result<()> {
+    newer_model(&config)?;
     std::fs::write(model_path()?, "{ broken")?;
     let mut harness = Harness::new(config.clone())?;
     let outcome = first_run(&mut harness, work).and_then(|mut ids| curate(&mut harness, &mut ids).map(|()| ids));
@@ -487,7 +507,7 @@ fn drive(config: &StudioConfig, work: &Path) -> anyhow::Result<()> {
     let ids = outcome?;
     learned_only_typed_prose()?;
     seed_model()?;
-    let mut restarted = Harness::new(config.clone())?;
+    let mut restarted = Harness::new(config)?;
     let outcome = second_run(&mut restarted, &ids);
     restarted.studio.shutdown();
     outcome
@@ -495,10 +515,9 @@ fn drive(config: &StudioConfig, work: &Path) -> anyhow::Result<()> {
 
 fn newer_model(config: &StudioConfig) -> anyhow::Result<()> {
     let path = model_path()?;
-    let mut file = serde_json::json!({ "version": 2, "words": {} });
-    let words = file["words"].as_object_mut().context("no words")?;
+    let mut file = ModelFile { version: 2, ..ModelFile::default() };
     for index in 0..=20_000 {
-        words.insert(format!("filler{index}"), 1.into());
+        file.words.insert(format!("filler{index}"), 1);
     }
     let written = serde_json::to_vec(&file)?;
     std::fs::write(&path, &written)?;
@@ -526,20 +545,20 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     harness.pump_until("daemon launched and connected", |view| matches!(view.connection, Some(Connection::Ready)))?;
     studio.add_project(work.to_string_lossy().into_owned());
     harness.pump_until("project added", |view| view.projects.len() == 1)?;
-    let project = harness.view.projects[0].id.clone();
+    let project = std::mem::take(&mut harness.view.projects).into_iter().next().context("project")?.id;
     harness.pump_until("a broken autocomplete.json was reported and set aside", |view| {
         view.notices.iter().any(|notice| notice.contains("Autocomplete starts over"))
     })?;
     ensure!(suggestion(harness, TYPED)?.is_none(), "autocomplete suggested before it learned anything");
     println!("ok   autocomplete suggests nothing before any prompt was sent");
-    studio.start_thread("draft-1".to_string(), Some(project.clone()), prompt(&first_prompt()), settings());
+    studio.start_thread("draft-1".to_owned(), Some(project.clone()), prompt(first_prompt()), settings());
     harness.pump_until("first thread started", |view| view.thread("draft-1").is_some())?;
-    let first = harness.view.thread("draft-1").context("no first thread")?;
+    let first = harness.view.started.remove("draft-1").context("no first thread")?;
     studio.select_thread(Some(first.clone()));
     studio.start_thread(
-        "draft-2".to_string(),
+        "draft-2".to_owned(),
         Some(project.clone()),
-        prompt(&bash_prompt("echo smoke-ok > again.txt && cat again.txt")),
+        prompt(bash_prompt("echo smoke-ok > again.txt && cat again.txt")),
         settings(),
     );
     harness.pump_until("second thread started while the first runs", |view| {
@@ -549,7 +568,7 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
                 .get(&first)
                 .is_some_and(|history| history.iter().any(|status| matches!(status, ThreadStatus::Working)))
     })?;
-    let second = harness.view.thread("draft-2").context("no second thread")?;
+    let second = harness.view.started.remove("draft-2").context("no second thread")?;
     harness.pump_until("focused turn streamed a real tool card, a turn summary and the reply", |view| {
         turn_done(view, &first) && idle(view, &first)
     })?;
@@ -564,9 +583,8 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     println!("ok   both real bash calls ran unasked and wrote their files");
     check_summary_covers_tools(harness.view.items(&first))?;
     println!("ok   turn summary covers every tool span of its turn");
-    let rows = harness.view.threads.clone();
     for id in [&first, &second] {
-        let row = rows.iter().find(|row| &row.id == id).context("thread row missing")?;
+        let row = harness.view.threads.iter().find(|row| &row.id == id).context("thread row missing")?;
         println!(
             "     row {} {:?} {:?} project={:?} title={:?} history={:?}",
             row.id,
@@ -580,7 +598,7 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
             bail!("thread {id} is not an Active row of the project: {row:?}");
         }
     }
-    let first_history = harness.view.statuses.get(&first).cloned().unwrap_or_default();
+    let first_history = harness.view.statuses.get(&first).map_or(&[][..], Vec::as_slice);
     if !first_history.contains(&ThreadStatus::Working) {
         bail!("the first thread never showed Working: {first_history:?}");
     }
@@ -594,9 +612,9 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
         bail!("the background thread's transcript lacks its turn: {:#?}", harness.view.items(&second));
     }
     check_summary_covers_tools(harness.view.items(&second))?;
-    let before = harness.view.resets.get(&first).copied().unwrap_or(0);
+    let before = harness.view.resets.get(&first).copied().unwrap_or_default();
     studio.select_thread(Some(first.clone()));
-    harness.pump_until("first thread reopened", |view| view.resets.get(&first).copied().unwrap_or(0) > before)?;
+    harness.pump_until("first thread reopened", |view| view.resets.get(&first).is_some_and(|count| *count > before))?;
     harness.pump_until("user entries resolved", |view| {
         view.items(&first).iter().any(|item| matches!(&item.kind, ItemKind::User { entry: Some(_), .. }))
     })?;
@@ -622,48 +640,49 @@ fn offered(items: &[Item]) -> Vec<u64> {
 }
 
 fn turn_diff(harness: &mut Harness, request: &str, thread: &str) -> anyhow::Result<Vec<(String, Vec<String>)>> {
-    harness.studio.turn_diff(request.to_string(), thread.to_string());
+    harness.studio.turn_diff(request.to_owned(), thread.to_owned());
     harness.pump_until(&format!("turn diff {request} answered"), |view| view.turn_diffs.contains_key(request))?;
-    match harness.view.turn_diffs.get(request) {
+    match harness.view.turn_diffs.remove(request) {
         Some(TurnDiffOutcome::Changes { files, .. }) => Ok(files
-            .iter()
+            .into_iter()
             .map(|file| {
                 let added = file
                     .hunks
-                    .iter()
-                    .flat_map(|hunk| &hunk.lines)
+                    .into_iter()
+                    .flat_map(|hunk| hunk.lines)
                     .filter(|line| line.kind == DiffLineKind::Added)
-                    .map(|line| line.text.clone())
+                    .map(|line| line.text)
                     .collect();
-                (file.path.clone(), added)
+                (file.path, added)
             })
             .collect()),
         other => bail!("turn diff {request} answered {other:?}"),
     }
 }
 
-fn file(path: &str, added: &str) -> (String, Vec<String>) {
-    (path.to_string(), vec![added.to_string()])
+fn is_diff(changed: &[(String, Vec<String>)], expected: &[(&str, &str)]) -> bool {
+    changed.len() == expected.len()
+        && changed.iter().zip(expected).all(|((path, added), (want_path, want))| path == want_path && *added == [*want])
 }
 
 fn undo(harness: &mut Harness, request: &str, thread: &str) -> anyhow::Result<UndoOutcome> {
-    harness.studio.undo_turn(request.to_string(), thread.to_string());
+    harness.studio.undo_turn(request.to_owned(), thread.to_owned());
     harness.pump_until(&format!("undo {request} answered"), |view| view.undone.contains_key(request))?;
-    harness.view.undone.get(request).cloned().context("no undo outcome")
+    harness.view.undone.remove(request).context("no undo outcome")
 }
 
 fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Result<()> {
     let outside = std::path::absolute(work)?.parent().context("the project has no parent")?.join("outside");
     std::fs::create_dir_all(&outside)?;
     let command = format!("echo {UNDONE} > undo.txt && echo {KEPT} > ../outside/kept.txt");
-    let before = harness.view.items(thread).to_vec();
-    ensure!(report_at(&before).is_none(), "a turn that only wrote inside the project got a run report: {before:#?}");
-    let inside = offered(&before);
+    let before = harness.view.items(thread);
+    ensure!(report_at(before).is_none(), "a turn that only wrote inside the project got a run report: {before:#?}");
+    let inside = offered(before);
     ensure!(
         inside.len() == 1,
         "a turn that only wrote inside the project does not offer Undo and Diff on its summary: {inside:?}"
     );
-    harness.studio.send("send-report".to_string(), thread.to_string(), prompt(&bash_prompt(&command)), Delivery::Queue);
+    harness.studio.send("send-report".to_owned(), thread.to_owned(), prompt(bash_prompt(&command)), Delivery::Queue);
     harness.pump_until("a run report arrived for the turn that wrote outside the project", |view| {
         report_at(view.items(thread)).is_some() && idle(view, thread)
     })?;
@@ -679,7 +698,8 @@ fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Resul
         .iter()
         .rposition(|item| matches!(&item.kind, ItemKind::Assistant { blocks, .. } if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty()))))
         .context("the turn has no reply")?;
-    let ItemKind::RunReport { ran, unknown, text } = &items[at].kind else { bail!("no run report") };
+    let (Some(user_item), Some(report)) = (items.get(user), items.get(at)) else { bail!("no run report") };
+    let ItemKind::RunReport { ran, unknown, text } = &report.kind else { bail!("no run report") };
     println!("     report {ran:?} {unknown:?} {text:?}");
     let listed = ran.clone();
     let ids: BTreeSet<&str> = listed.iter().map(|line| line.id.as_str()).collect();
@@ -692,7 +712,7 @@ fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Resul
         "the run report does not list the write outside the project, each time it ran and nothing else: {ran:?} {unknown:?} {text:?}"
     );
     ensure!(
-        user < reply && reply < at && at == items.len() - 1 && items[at].turn == items[user].turn,
+        user < reply && reply < at && at + 1 == items.len() && report.turn == user_item.turn,
         "the run report is not the last row of its turn, after the reply: user {user} reply {reply} report {at}"
     );
     println!(
@@ -701,14 +721,14 @@ fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Resul
     );
     let newest = offered(items);
     ensure!(
-        newest == [items[user].turn] && newest != inside,
+        newest == [user_item.turn] && newest != inside,
         "Undo and Diff are not offered on the newest prompt's turn alone: {newest:?}, before the prompt {inside:?}"
     );
     println!("ok   Undo and Diff moved from the turn before to the newest prompt's turn");
     std::fs::write(work.join("mine.txt"), format!("{MINE}\n"))?;
     let changed = turn_diff(harness, "diff-1", thread)?;
     ensure!(
-        changed == [file("mine.txt", MINE), file("undo.txt", UNDONE)],
+        is_diff(&changed, &[("mine.txt", MINE), ("undo.txt", UNDONE)]),
         "the turn diff is not exactly what changed in the project since the prompt started: {changed:?}"
     );
     println!("ok   the turn diff is the turn's file plus a file written by hand since, and nothing older");
@@ -731,7 +751,7 @@ fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Resul
     println!("ok   undo took back exactly what the diff showed, the hand-written file included, kept the turn before and named the step it cannot undo");
     let earlier = turn_diff(harness, "diff-2", thread)?;
     ensure!(
-        earlier == [file("again.txt", MARK), file("smoke.txt", MARK)],
+        is_diff(&earlier, &[("again.txt", MARK), ("smoke.txt", MARK)]),
         "after the undo the turn diff is not the project since the prompt before: {earlier:?}"
     );
     let UndoOutcome::Restored { paths, left, .. } = undo(harness, "undo-2", thread)? else {
@@ -754,7 +774,7 @@ fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Resul
 fn catalog(harness: &mut Harness) -> anyhow::Result<ModelKey> {
     harness.studio.load_models();
     harness.pump_until("model catalog loaded", |view| view.models.is_some())?;
-    let models = harness.view.models.clone().unwrap_or_default();
+    let models = harness.view.models.as_deref().unwrap_or_default();
     println!(
         "     {} models from {:?}",
         models.len(),
@@ -777,58 +797,57 @@ fn catalog(harness: &mut Harness) -> anyhow::Result<ModelKey> {
 
 fn round_two(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     let studio = Arc::clone(&harness.studio);
-    let (first, second) = (ids.first.clone(), ids.second.clone());
-    studio.search_threads("search-1".to_string(), MARK.to_uppercase(), 10);
+    let (first, second) = (ids.first.as_str(), ids.second.as_str());
+    studio.search_threads("search-1".to_owned(), SHOUTED_MARK.to_owned(), 10);
     harness.pump_until("thread content search found both threads", |view| {
         view.search.as_ref().is_some_and(|hits| {
-            [&first, &second].iter().all(|id| {
+            [first, second].iter().all(|id| {
                 hits.iter()
-                    .any(|hit| &hit.thread == *id && hit.snippet.to_lowercase().contains(MARK) && hit.project.is_some())
+                    .any(|hit| hit.thread == *id && contains_ignoring_case(&hit.snippet, MARK) && hit.project.is_some())
             })
         })
     })?;
-    studio.search_threads("search-2".to_string(), "no such words anywhere".to_string(), 10);
+    studio.search_threads("search-2".to_owned(), "no such words anywhere".to_owned(), 10);
     harness.pump_until("search without a match is empty", |view| view.search.as_ref().is_some_and(Vec::is_empty))?;
-    studio.set_pinned(first.clone(), true);
-    studio.set_pinned(second.clone(), true);
-    harness.pump_until("both pinned in pin order", |view| pinned_order(view) == [first.clone(), second.clone()])?;
-    studio.reorder_pinned(vec![second.clone(), first.clone()]);
-    harness.pump_until("pinned reordered", |view| pinned_order(view) == [second.clone(), first.clone()])?;
-    studio.set_pinned(second.clone(), false);
-    studio.set_auto_settle(first.clone(), false);
+    studio.set_pinned(first.to_owned(), true);
+    studio.set_pinned(second.to_owned(), true);
+    harness.pump_until("both pinned in pin order", |view| pinned(view).eq([first, second]))?;
+    studio.reorder_pinned(vec![second.to_owned(), first.to_owned()]);
+    harness.pump_until("pinned reordered", |view| pinned(view).eq([second, first]))?;
+    studio.set_pinned(second.to_owned(), false);
+    studio.set_auto_settle(first.to_owned(), false);
     harness.pump_until("auto-settle opt-out shows on the row", |view| {
-        view.row(&first).is_some_and(|row| !row.auto_settle) && view.row(&second).is_some_and(|row| row.auto_settle)
+        view.row(first).is_some_and(|row| !row.auto_settle) && view.row(second).is_some_and(|row| row.auto_settle)
     })?;
     studio.set_hidden_model(ids.hidden.provider.clone(), ids.hidden.model.clone(), true);
     harness.pump_until("hidden model listed", |view| view.hidden.contains(&ids.hidden))?;
     Ok(())
 }
 
-fn pinned_order(view: &View) -> Vec<String> {
-    view.threads.iter().filter(|row| row.shelf == Shelf::Pinned).map(|row| row.id.clone()).collect()
+fn pinned(view: &View) -> impl Iterator<Item = &str> + '_ {
+    view.threads.iter().filter(|row| row.shelf == Shelf::Pinned).map(|row| row.id.as_str())
 }
 
 fn curate(harness: &mut Harness, ids: &mut Ids) -> anyhow::Result<()> {
     let studio = Arc::clone(&harness.studio);
-    let first = ids.first.clone();
-    let second = ids.second.clone();
     round_two(harness, ids)?;
-    studio.set_pinned(first.clone(), true);
-    studio.rename_thread(first.clone(), RENAMED.to_string());
-    studio.set_settled(second.clone(), true);
+    let (first, second) = (ids.first.as_str(), ids.second.as_str());
+    studio.set_pinned(first.to_owned(), true);
+    studio.rename_thread(first.to_owned(), RENAMED.to_owned());
+    studio.set_settled(second.to_owned(), true);
     harness.pump_until("pin, rename and settle applied", |view| {
-        view.row(&first).is_some_and(|row| row.pinned && row.shelf == Shelf::Pinned && row.title == RENAMED)
-            && view.row(&second).is_some_and(|row| row.shelf == Shelf::Settled)
+        view.row(first).is_some_and(|row| row.pinned && row.shelf == Shelf::Pinned && row.title == RENAMED)
+            && view.row(second).is_some_and(|row| row.shelf == Shelf::Settled)
     })?;
-    studio.set_archived(second.clone(), true);
-    harness.pump_until("archived thread left the inbox", |view| view.row(&second).is_none())?;
-    studio.list_archived("archive-1".to_string());
+    studio.set_archived(second.to_owned(), true);
+    harness.pump_until("archived thread left the inbox", |view| view.row(second).is_none())?;
+    studio.list_archived("archive-1".to_owned());
     harness.pump_until("archive lists the thread", |view| {
         view.archived.as_ref().is_some_and(|rows| rows.iter().any(|row| row.id == second && row.archived))
     })?;
     let entry = harness
         .view
-        .items(&first)
+        .items(first)
         .iter()
         .find_map(|item| match &item.kind {
             ItemKind::User { entry, .. } => entry.clone(),
@@ -840,24 +859,27 @@ fn curate(harness: &mut Harness, ids: &mut Ids) -> anyhow::Result<()> {
             | ItemKind::RunReport { .. } => None,
         })
         .context("the user message has no entry id")?;
-    studio.edit_from_here(first.clone(), entry);
+    studio.edit_from_here(first.to_owned(), entry);
     let original = first_prompt();
     harness.pump_until("edit from here rewound and filled the composer", |view| {
-        view.composer.iter().any(|(thread, text)| thread == &first && *text == original)
-            && view.items(&first).is_empty()
+        view.composer.iter().any(|(thread, text)| thread == first && *text == original) && view.items(first).is_empty()
     })?;
-    studio.send("send-rewind".to_string(), first.clone(), prompt(REWIND), Delivery::Queue);
+    studio.send("send-rewind".to_owned(), first.to_owned(), prompt(REWIND), Delivery::Queue);
     harness.pump_until("rewound thread answered the new prompt", |view| {
-        !reply_to(view.items(&first), REWIND).trim().is_empty() && idle(view, &first)
+        !reply_to(view.items(first), REWIND).trim().is_empty() && idle(view, first)
     })?;
-    let texts = user_texts(&harness.view, &first);
-    ensure!(texts == [REWIND], "the rewound thread still carries the old prompt: {texts:?}");
+    ensure!(
+        user_texts(&harness.view, first).eq([REWIND]),
+        "the rewound thread still carries the old prompt: {:?}",
+        user_texts(&harness.view, first).collect::<Vec<_>>()
+    );
     println!("ok   the rewound thread holds only the new prompt and its answer");
-    studio.regenerate_title(first.clone());
+    studio.regenerate_title(first.to_owned());
     harness.pump_until("title regenerated by a model side question", |view| {
-        view.row(&first).is_some_and(|row| row.title != RENAMED && !row.title.trim().is_empty())
+        view.row(first).is_some_and(|row| row.title != RENAMED && !row.title.trim().is_empty())
     })?;
-    ids.title = harness.view.row(&first).map(|row| row.title.clone()).unwrap_or_default();
+    let title = harness.view.row(first).map(|row| row.title.clone()).unwrap_or_default();
+    ids.title = title;
     println!("     generated title {:?}", ids.title);
     println!("     {} Threads updates, notifications {:?}", harness.view.thread_updates, harness.view.notifications);
     round_four(harness, ids)
@@ -869,31 +891,28 @@ fn round_four(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     round_four_sessions(harness, ids)
 }
 
-fn user_texts(view: &View, thread: &str) -> Vec<String> {
-    view.items(thread)
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ItemKind::User { text, .. } => Some(text.clone()),
-            ItemKind::Assistant { .. }
-            | ItemKind::Tool { .. }
-            | ItemKind::TurnSummary { .. }
-            | ItemKind::Notice { .. }
-            | ItemKind::Compaction { .. }
-            | ItemKind::RunReport { .. } => None,
-        })
-        .collect()
+fn user_texts<'a>(view: &'a View, thread: &str) -> impl Iterator<Item = &'a str> {
+    view.items(thread).iter().filter_map(|item| match &item.kind {
+        ItemKind::User { text, .. } => Some(text.as_str()),
+        ItemKind::Assistant { .. }
+        | ItemKind::Tool { .. }
+        | ItemKind::TurnSummary { .. }
+        | ItemKind::Notice { .. }
+        | ItemKind::Compaction { .. }
+        | ItemKind::RunReport { .. } => None,
+    })
 }
 
 fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     let studio = Arc::clone(&harness.studio);
-    let first = ids.first.clone();
-    studio.list_skills("skills-1".to_string(), Some(ids.project.clone()));
+    let first = ids.first.as_str();
+    studio.list_skills("skills-1".to_owned(), Some(ids.project.clone()));
     harness.pump_until("skills listed with their source", |view| {
         view.skills.as_ref().is_some_and(|skills| {
             skills.iter().any(|skill| skill.name == "smoke-skill" && skill.source == SkillSource::Personal)
         })
     })?;
-    studio.list_commands("commands-1".to_string(), Some(ids.project.clone()));
+    studio.list_commands("commands-1".to_owned(), Some(ids.project.clone()));
     harness.pump_until("commands listed by kind", |view| {
         view.commands.as_ref().is_some_and(|commands| {
             [
@@ -905,53 +924,54 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
             .all(|(name, kind)| commands.iter().any(|command| command.name == *name && command.kind == *kind))
         })
     })?;
-    studio.send("send-skill".to_string(), first.clone(), prompt("/skill:smoke-skill please"), Delivery::Queue);
+    studio.send("send-skill".to_owned(), first.to_owned(), prompt("/skill:smoke-skill please"), Delivery::Queue);
     harness.pump_until("skill command expanded before sending and answered", |view| {
-        user_texts(view, &first).iter().any(|text| {
+        user_texts(view, first).any(|text| {
             text.contains("<skill name=\"smoke-skill\"")
                 && text.contains("smoke-skill-body")
                 && text.ends_with("please")
-        }) && !reply_to(view.items(&first), "smoke-skill-body").trim().is_empty()
-            && idle(view, &first)
+        }) && !reply_to(view.items(first), "smoke-skill-body").trim().is_empty()
+            && idle(view, first)
     })?;
-    studio.send("send-template".to_string(), first.clone(), prompt("/smoke-template hello"), Delivery::Queue);
+    studio.send("send-template".to_owned(), first.to_owned(), prompt("/smoke-template hello"), Delivery::Queue);
     harness.pump_until("prompt template expanded with its argument and answered", |view| {
-        user_texts(view, &first).iter().any(|text| text == "Template says hello")
-            && !reply_to(view.items(&first), "Template says hello").trim().is_empty()
-            && idle(view, &first)
+        user_texts(view, first).any(|text| text == "Template says hello")
+            && !reply_to(view.items(first), "Template says hello").trim().is_empty()
+            && idle(view, first)
     })?;
     set_autocomplete(harness, false)?;
     let mut png = Vec::new();
     image::RgbaImage::from_pixel(640, 320, image::Rgba([40, 90, 200, 255]))
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
     studio.send(
-        "send-image".to_string(),
-        first.clone(),
+        "send-image".to_owned(),
+        first.to_owned(),
         PromptDraft {
-            text: IMAGE.to_string(),
-            images: vec![ImageAttachment { mime_type: "image/png".to_string(), data: png.clone() }],
+            text: IMAGE.to_owned(),
+            images: vec![ImageAttachment { mime_type: "image/png".to_owned(), data: png.clone() }],
             files: Vec::new(),
         },
         Delivery::Queue,
     );
     harness.pump_until("user image carried as a downscaled thumbnail and answered", |view| {
-        view.items(&first).iter().any(|item| matches!(&item.kind, ItemKind::User { thumbnails, entry: Some(_), .. } if thumbnails.len() == 1 && thumbnails[0].width == 512 && thumbnails[0].height == 256))
-            && !reply_to(view.items(&first), IMAGE).trim().is_empty()
-            && idle(view, &first)
+        view.items(first).iter().any(|item| matches!(&item.kind, ItemKind::User { thumbnails, entry: Some(_), .. } if matches!(thumbnails.as_slice(), [thumbnail] if thumbnail.width == 512 && thumbnail.height == 256)))
+            && !reply_to(view.items(first), IMAGE).trim().is_empty()
+            && idle(view, first)
     })?;
     set_autocomplete(harness, true)?;
-    for text in [TOKENS.to_string(), pasted()] {
-        studio.send("send-hygiene".to_string(), first.clone(), prompt(&text), Delivery::Queue);
+    let pasted = pasted();
+    for text in [TOKENS, pasted.as_str()] {
+        studio.send("send-hygiene".to_owned(), first.to_owned(), prompt(text), Delivery::Queue);
         harness.pump_until("a prompt with code-shaped tokens answered", |view| {
-            !reply_to(view.items(&first), &text).trim().is_empty() && idle(view, &first)
+            !reply_to(view.items(first), text).trim().is_empty() && idle(view, first)
         })?;
     }
-    let seen = reply_to(harness.view.items(&first), IMAGE);
-    ensure!(seen.to_lowercase().contains("blue"), "the model did not see the blue image: {seen:?}");
+    let seen = reply_to(harness.view.items(first), IMAGE);
+    ensure!(contains_ignoring_case(&seen, "blue"), "the model did not see the blue image: {seen:?}");
     println!("ok   the model saw the attached image ({})", seen.trim());
     let entry = harness
         .view
-        .items(&first)
+        .items(first)
         .iter()
         .rev()
         .find_map(|item| match &item.kind {
@@ -965,15 +985,15 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
             | ItemKind::RunReport { .. } => None,
         })
         .context("the image message has no entry")?;
-    studio.load_message_image("image-1".to_string(), first.clone(), entry, 0);
+    studio.load_message_image("image-1".to_owned(), first.to_owned(), entry, 0);
     harness.pump_until("full image loaded on demand", |view| view.image.as_ref() == Some(&png))?;
     Ok(())
 }
 
 fn round_four_settings(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     let studio = Arc::clone(&harness.studio);
-    let first = ids.first.clone();
-    let mut settings = harness.view.settings.clone().context("no settings update")?;
+    let first = ids.first.as_str();
+    let mut settings = harness.view.settings.take().context("no settings update")?;
     settings.follow_up_behavior = FollowUpBehavior::Steer;
     settings.response_streaming = ResponseStreaming::Turn;
     studio.update_settings(settings);
@@ -985,18 +1005,18 @@ fn round_four_settings(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     })?;
     harness.view.partial_text = false;
     let slow = bash_prompt("sleep 8 && echo slept");
-    studio.send("send-slow".to_string(), first.clone(), prompt(&slow), Delivery::Queue);
+    studio.send("send-slow".to_owned(), first.to_owned(), prompt(slow.as_str()), Delivery::Queue);
     harness.pump_until("slow run started", |view| {
-        view.row(&first).is_some_and(|row| row.status == ThreadStatus::Working)
+        view.row(first).is_some_and(|row| row.status == ThreadStatus::Working)
     })?;
-    studio.send("send-steer".to_string(), first.clone(), prompt(STEER), Delivery::Default);
-    harness.pump_until("default delivery followed the steer setting", |view| view.steered.contains(&first))?;
-    let busy = undo(harness, "undo-busy", &first)?;
+    studio.send("send-steer".to_owned(), first.to_owned(), prompt(STEER), Delivery::Default);
+    harness.pump_until("default delivery followed the steer setting", |view| view.steered.contains(first))?;
+    let busy = undo(harness, "undo-busy", first)?;
     ensure!(busy == UndoOutcome::RunInProgress, "an undo during a run answered {busy:?}");
     harness.pump_until("steered run finished", |view| {
-        !reply_to(view.items(&first), STEER).trim().is_empty() && idle(view, &first)
+        !reply_to(view.items(first), STEER).trim().is_empty() && idle(view, first)
     })?;
-    let items = harness.view.items(&first);
+    let items = harness.view.items(first);
     let user_at = |needle: &str| {
         items.iter().rposition(|item| matches!(&item.kind, ItemKind::User { text, .. } if text.contains(needle)))
     };
@@ -1005,7 +1025,7 @@ fn round_four_settings(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     };
     ensure!(slow_at < steer_at, "the steer landed before the prompt it steers");
     let reply = reply_to(items, STEER);
-    ensure!(reply.to_lowercase().contains("steered"), "the model never received the steer: {reply:?}");
+    ensure!(contains_ignoring_case(&reply, "steered"), "the model never received the steer: {reply:?}");
     println!("ok   the steer landed after its prompt and reached the model ({})", reply.trim());
     if harness.view.partial_text {
         bail!("turn streaming showed partial assistant text");
@@ -1020,9 +1040,9 @@ fn round_four_sessions(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     harness.pump_until("agent session restarted", |view| {
         view.notices.iter().any(|notice| notice == "The agent session restarted.") && view.row(&ids.first).is_some()
     })?;
-    let fan = ModelKey { provider: real_model::PROVIDER.to_string(), model: real_model::MODEL.to_string() };
+    let fan = ModelKey { provider: real_model::PROVIDER.to_owned(), model: real_model::MODEL.to_owned() };
     studio.start_threads(
-        "draft-fan".to_string(),
+        "draft-fan".to_owned(),
         Some(ids.project.clone()),
         prompt(FAN),
         settings(),
@@ -1030,7 +1050,7 @@ fn round_four_sessions(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     );
     harness.pump_until("fan-out threads answered in their own worktrees", |view| {
         let (Some(left), Some(right)) = (view.thread("draft-fan"), view.thread("draft-fan#1")) else { return false };
-        let (Some(left), Some(right)) = (view.row(&left), view.row(&right)) else { return false };
+        let (Some(left), Some(right)) = (view.row(left), view.row(right)) else { return false };
         left.fan_out.is_some()
             && left.fan_out == right.fan_out
             && left.worktree.is_some()
@@ -1053,9 +1073,10 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
 
 fn suggestion(harness: &mut Harness, before: &str) -> anyhow::Result<Option<Suggestion>> {
     harness.view.suggestions.clear();
-    harness.studio.suggest(COMPOSER.to_string(), before.to_string(), String::new());
+    harness.studio.suggest(COMPOSER.to_owned(), before.to_owned(), String::new());
     harness.pump_until(&format!("autocomplete answered {before:?}"), |view| !view.suggestions.is_empty())?;
-    let (composer, answer) = harness.view.suggestions.remove(0);
+    let (composer, answer) =
+        std::mem::take(&mut harness.view.suggestions).into_iter().next().context("no autocomplete answer")?;
     ensure!(composer == COMPOSER, "autocomplete answered another composer: {composer}");
     ensure!(
         answer.as_ref().is_none_or(|answer| answer.before == before),
@@ -1072,15 +1093,17 @@ fn learned(harness: &mut Harness, when: &str) -> anyhow::Result<Suggestion> {
 }
 
 fn no_stale_suggestion(harness: &mut Harness, learned: &Suggestion) -> anyhow::Result<()> {
-    let typed = format!("{TYPED}{}", &learned.text[..1]);
+    let mut letters = learned.text.chars();
+    let next = letters.next().context("the learned suggestion is empty")?;
+    let typed = format!("{TYPED}{next}");
     ensure!(
-        local_studio_core::ghost_text(learned, &typed, "").as_deref() == Some(&learned.text[1..]),
+        local_studio_core::ghost_text(learned, &typed, "").as_deref() == Some(letters.as_str()),
         "typing the next letter of the ghost did not keep the rest of it"
     );
     ensure!(local_studio_core::ghost_text(learned, TYPED, "x").is_none(), "a ghost showed with text after the caret");
     harness.view.suggestions.clear();
-    harness.studio.suggest(COMPOSER.to_string(), TYPED.to_string(), String::new());
-    harness.studio.suggest(COMPOSER.to_string(), ASTRAY.to_string(), String::new());
+    harness.studio.suggest(COMPOSER.to_owned(), TYPED.to_owned(), String::new());
+    harness.studio.suggest(COMPOSER.to_owned(), ASTRAY.to_owned(), String::new());
     harness.pump_until("autocomplete answered the newest text last", |view| {
         view.suggestions.last().is_some_and(|(_, answer)| answer.is_none())
     })?;
@@ -1097,7 +1120,7 @@ fn no_stale_suggestion(harness: &mut Harness, learned: &Suggestion) -> anyhow::R
 }
 
 fn set_autocomplete(harness: &mut Harness, on: bool) -> anyhow::Result<()> {
-    let mut settings = harness.view.settings.clone().context("no settings update")?;
+    let mut settings = harness.view.settings.take().context("no settings update")?;
     settings.autocomplete = on;
     harness.studio.update_settings(settings);
     let step = if on { "autocomplete turned on" } else { "autocomplete turned off" };
@@ -1113,9 +1136,31 @@ fn autocomplete_switch(harness: &mut Harness) -> anyhow::Result<()> {
 }
 
 fn pasted() -> String {
-    let mut text = vec!["pasteline pasteline"; 45].join("\n");
-    text.push_str("\nReply with only the word ok.");
+    const LINE: &str = "pasteline pasteline\n";
+    const LAST: &str = "Reply with only the word ok.";
+    let mut text = String::with_capacity(LINE.len() * 45 + LAST.len());
+    for _ in 0..45 {
+        text.push_str(LINE);
+    }
+    text.push_str(LAST);
     text
+}
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
+struct ModelFile {
+    version: u32,
+    words: BTreeMap<String, u64>,
+    pairs: BTreeMap<String, BTreeMap<String, u64>>,
+    triples: BTreeMap<String, BTreeMap<String, u64>>,
+    refused: BTreeMap<String, u64>,
+}
+
+impl ModelFile {
+    fn entries(&self) -> usize {
+        let nested = |maps: &BTreeMap<String, BTreeMap<String, u64>>| maps.values().map(BTreeMap::len).sum::<usize>();
+        self.words.len() + nested(&self.pairs) + nested(&self.triples)
+    }
 }
 
 fn model_path() -> anyhow::Result<PathBuf> {
@@ -1125,30 +1170,16 @@ fn model_path() -> anyhow::Result<PathBuf> {
 
 fn seed_model() -> anyhow::Result<()> {
     let path = model_path()?;
-    let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-    let words = file["words"].as_object_mut().context("autocomplete.json holds no words")?;
+    let mut file: ModelFile = serde_json::from_slice(&std::fs::read(&path)?)?;
     for (word, count) in SEEDED {
-        words.insert(word.to_string(), count.into());
+        file.words.insert(word.to_owned(), count);
     }
     for index in 0..FILLERS {
-        words.insert(format!("filler{index}"), 1.into());
+        file.words.insert(format!("filler{index}"), 1);
     }
     std::fs::write(&path, serde_json::to_vec(&file)?)?;
-    println!("     autocomplete.json seeded with {} entries", words_len(&file));
+    println!("     autocomplete.json seeded with {} entries", file.words.len());
     Ok(())
-}
-
-fn words_len(file: &serde_json::Value) -> usize {
-    file["words"].as_object().map_or(0, serde_json::Map::len)
-}
-
-fn entries(file: &serde_json::Value) -> usize {
-    let nested = |key: &str| {
-        file[key]
-            .as_object()
-            .map_or(0, |maps| maps.values().filter_map(|map| map.as_object()).map(serde_json::Map::len).sum())
-    };
-    words_len(file) + nested("pairs") + nested("triples")
 }
 
 fn inode() -> anyhow::Result<u64> {
@@ -1157,12 +1188,14 @@ fn inode() -> anyhow::Result<u64> {
 }
 
 fn no_temp_files() -> anyhow::Result<()> {
-    let dir = model_path()?.parent().context("no data dir")?.to_path_buf();
+    let path = model_path()?;
+    let dir = path.parent().context("no data dir")?;
     for entry in std::fs::read_dir(dir)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
         ensure!(
             !(name.contains(AUTOCOMPLETE_FILE)
-                && Path::new(&name).extension().is_some_and(|extension| extension == "tmp")),
+                && Path::new(name.as_ref()).extension().is_some_and(|extension| extension == "tmp")),
             "a temporary model file was left: {name}"
         );
     }
@@ -1171,13 +1204,11 @@ fn no_temp_files() -> anyhow::Result<()> {
 
 fn bounded() -> anyhow::Result<()> {
     let file = learned_file()?;
-    let count = entries(&file);
+    let count = file.entries();
     ensure!(count <= 20_000, "autocomplete.json holds {count} entries after the restart, over 20 000");
-    let words = file["words"].as_object().context("autocomplete.json holds no words")?;
-    ensure!(!words.keys().any(|word| word.starts_with("filler")), "words seen once survived the bound");
-    let halved: Vec<Option<u64>> =
-        SEEDED.iter().map(|(word, _)| words.get(*word).and_then(serde_json::Value::as_u64)).collect();
-    let expected: Vec<Option<u64>> = SEEDED.iter().map(|(_, count)| Some(count / 2)).collect();
+    ensure!(!file.words.keys().any(|word| word.starts_with("filler")), "words seen once survived the bound");
+    let halved = SEEDED.map(|(word, _)| file.words.get(word).copied());
+    let expected = SEEDED.map(|(_, count)| Some(count / 2));
     ensure!(halved == expected, "the bound did not halve every count once: {halved:?}, expected {expected:?}");
     println!("ok   a model over 20 000 entries was halved once on load: {count} entries, no word seen once left");
     Ok(())
@@ -1201,14 +1232,12 @@ fn refusal_halves(harness: &mut Harness) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn learned_file() -> anyhow::Result<serde_json::Value> {
-    let data = std::env::var_os("LOCAL_STUDIO_DATA_DIR").context("LOCAL_STUDIO_DATA_DIR is not set")?;
-    let bytes = std::fs::read(Path::new(&data).join(AUTOCOMPLETE_FILE))?;
-    Ok(serde_json::from_slice(&bytes)?)
+fn learned_file() -> anyhow::Result<ModelFile> {
+    Ok(serde_json::from_slice(&std::fs::read(model_path()?)?)?)
 }
 
-fn refusals(file: &serde_json::Value) -> Option<u64> {
-    file["refused"]["word"].as_u64()
+fn refusals(file: &ModelFile) -> Option<u64> {
+    file.refused.get("word").copied()
 }
 
 fn feedback(harness: &mut Harness) -> anyhow::Result<()> {
@@ -1217,7 +1246,7 @@ fn feedback(harness: &mut Harness) -> anyhow::Result<()> {
     let refused = refusals(&learned_file()?);
     ensure!(refused == Some(1), "typing past the ghost was not saved as one refusal: {refused:?}");
     let again = suggestion(harness, TYPED)?.context("the refused word was no longer offered")?;
-    harness.studio.accept_suggestion(COMPOSER.to_string());
+    harness.studio.accept_suggestion(COMPOSER.to_owned());
     suggestion(harness, &format!("{TYPED}{}", again.text))?;
     let refused = refusals(&learned_file()?);
     ensure!(refused.is_none(), "accepting the ghost left its refusal: {refused:?}");
@@ -1227,14 +1256,14 @@ fn feedback(harness: &mut Harness) -> anyhow::Result<()> {
 
 fn learned_only_typed_prose() -> anyhow::Result<()> {
     let file = learned_file()?;
-    let words = file["words"].as_object().context("autocomplete.json holds no words")?;
-    ensure!(words.contains_key("word"), "autocomplete.json lost the learned word: {file}");
-    let fan = words.get("fan").and_then(serde_json::Value::as_u64);
+    let words = &file.words;
+    ensure!(words.contains_key("word"), "autocomplete.json lost the learned word: {file:?}");
+    let fan = words.get("fan").copied();
     ensure!(fan == Some(1), "a prompt fanned out to two models was not learned exactly once: fan counted {fan:?}");
     for kept in ["ignore", "these"] {
         ensure!(
             words.contains_key(kept),
-            "autocomplete did not learn {kept:?} from the prompt with code-shaped tokens: {file}"
+            "autocomplete did not learn {kept:?} from the prompt with code-shaped tokens: {file:?}"
         );
     }
     for skipped in [
@@ -1257,7 +1286,7 @@ fn learned_only_typed_prose() -> anyhow::Result<()> {
         "urlpath",
         "pasteline",
     ] {
-        ensure!(!words.contains_key(skipped), "autocomplete learned {skipped:?}, which it must skip: {file}");
+        ensure!(!words.contains_key(skipped), "autocomplete learned {skipped:?}, which it must skip: {file:?}");
     }
     println!("ok   autocomplete learned a fanned-out prompt once, no code, no slash command and nothing sent while it was off");
     Ok(())
@@ -1270,7 +1299,7 @@ fn second_run(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
             && view.row(&ids.first).is_some_and(|row| row.pinned && row.title == ids.title && !row.auto_settle)
             && view.row(&ids.second).is_none()
     })?;
-    harness.studio.list_archived("archive-2".to_string());
+    harness.studio.list_archived("archive-2".to_owned());
     harness.pump_until("archive persisted across the restart", |view| {
         view.archived.as_ref().is_some_and(|rows| {
             rows.iter().any(|row| row.id == ids.second && row.archived && row.shelf == Shelf::Settled)

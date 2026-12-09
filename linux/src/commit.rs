@@ -19,7 +19,10 @@ thread_local! {
 
 pub fn present(app: &Rc<App>) {
     let Some(dir) = app.state.borrow().workspace_dir() else { return };
-    let branch = app.state.borrow().git.get(&dir).and_then(|status| status.branch.clone()).unwrap_or_default();
+    let commit = match app.state.borrow().git.get(&dir).and_then(|status| status.branch.as_deref()) {
+        Some(branch) if !branch.is_empty() => gtk::Button::with_label(&format!("Commit to {branch}")),
+        _ => gtk::Button::with_label("Commit"),
+    };
     let dialog = adw::Dialog::builder().title("Commit Changes").content_width(560).content_height(520).build();
     let message = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
@@ -57,8 +60,6 @@ pub fn present(app: &Rc<App>) {
     column.append(&files);
     column.append(&note);
     let header = adw::HeaderBar::new();
-    let commit =
-        gtk::Button::with_label(&if branch.is_empty() { "Commit".to_string() } else { format!("Commit to {branch}") });
     commit.add_css_class("suggested-action");
     commit.set_sensitive(false);
     header.pack_end(&commit);
@@ -95,11 +96,11 @@ pub fn files_loaded(files: &[FileDiff]) {
         open.list.remove_all();
         let (additions, deletions) =
             files.iter().fold((0, 0), |(add, del), file| (add + file.additions, del + file.deletions));
-        open.summary.set_label(&match files.len() {
-            0 => "No changes to commit".to_string(),
-            1 => format!("1 file changed · +{additions} −{deletions}"),
-            count => format!("{count} files changed · +{additions} −{deletions}"),
-        });
+        match files.len() {
+            0 => open.summary.set_label("No changes to commit"),
+            1 => open.summary.set_label(&format!("1 file changed · +{additions} −{deletions}")),
+            count => open.summary.set_label(&format!("{count} files changed · +{additions} −{deletions}")),
+        }
         open.commit.set_sensitive(!files.is_empty());
         for file in files {
             let row = adw::ActionRow::builder()

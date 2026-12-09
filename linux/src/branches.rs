@@ -94,7 +94,7 @@ impl BranchBar {
         let mut choices = Vec::new();
         let mut items = Vec::new();
         if query.is_empty() {
-            items.push(Row::new(FRESH, "New branch").subtitle("Named automatically").checked(pick == Pick::Fresh));
+            items.push(Row::new(FRESH, "New branch").subtitle("Named automatically").checked(*pick == Pick::Fresh));
         } else if !branches.iter().any(|branch| branch.name == query) {
             let create = Pick::Create(query.to_owned());
             items.push(

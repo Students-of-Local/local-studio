@@ -40,7 +40,7 @@ struct Doc {
 
 struct Entry {
     text: String,
-    style: (Colors, String),
+    style: (&'static Colors, String),
     view: gtk::TextView,
     doc: Rc<RefCell<Doc>>,
 }

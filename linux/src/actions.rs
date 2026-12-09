@@ -8,11 +8,19 @@ use crate::app::App;
 use crate::format;
 use crate::state::{Page, State};
 
-const SNOOZES: [(&str, &str); 4] = [
-    ("thread-snooze-hour", "For 1 hour"),
-    ("thread-snooze-evening", "Until this evening"),
-    ("thread-snooze-tomorrow", "Until tomorrow morning"),
-    ("thread-snooze-week", "Until next week"),
+#[derive(Clone, Copy)]
+enum Snooze {
+    Hour,
+    Evening,
+    Tomorrow,
+    Week,
+}
+
+const SNOOZES: [(Snooze, &str, &str); 4] = [
+    (Snooze::Hour, "thread-snooze-hour", "For 1 hour"),
+    (Snooze::Evening, "thread-snooze-evening", "Until this evening"),
+    (Snooze::Tomorrow, "thread-snooze-tomorrow", "Until tomorrow morning"),
+    (Snooze::Week, "thread-snooze-week", "Until next week"),
 ];
 
 type AppAction = fn(&Rc<App>);
@@ -129,9 +137,9 @@ fn install_threads(app: &Rc<App>) {
     for (name, activate) in threaded {
         add_string_action(app, name, activate);
     }
-    for (index, (name, _)) in SNOOZES.iter().enumerate() {
+    for (preset, name, _) in SNOOZES {
         add_string_action(app, name, move |app, id| {
-            let until = snooze_until(index);
+            let until = snooze_until(preset);
             app.core.run(|studio| studio.snooze(id.clone(), Some(until)));
             undoable(app, "Thread snoozed", move |app| {
                 let id = id.clone();
@@ -207,15 +215,13 @@ fn git_request(app: &Rc<App>, progress: &str, call: fn(&local_studio_core::Studi
 }
 
 fn create_pull_request(app: &Rc<App>) {
-    let (dir, title) = {
-        let state = app.state.borrow();
-        let title = state.info.as_ref().map(|info| info.title.clone()).unwrap_or_default();
-        (state.workspace_dir(), title)
-    };
-    let Some(dir) = dir else { return };
+    let state = app.state.borrow();
+    let Some(dir) = state.workspace_dir() else { return };
+    let title = state.info.as_ref().map_or("", |info| info.title.as_str());
+    let entry = gtk::Entry::builder().text(title).placeholder_text("Title").activates_default(true).build();
+    drop(state);
     let dialog = adw::AlertDialog::new(Some("Create Pull Request"), Some("The branch is pushed first when needed."));
     let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let entry = gtk::Entry::builder().text(&title).placeholder_text("Title").activates_default(true).build();
     let draft = gtk::CheckButton::with_label("Open as draft");
     fields.append(&entry);
     fields.append(&draft);
@@ -239,14 +245,11 @@ fn create_pull_request(app: &Rc<App>) {
 }
 
 fn view_pull_request(app: &Rc<App>) {
-    let url = {
-        let state = app.state.borrow();
-        state.workspace_dir().and_then(|dir| {
-            state.git.get(&dir).and_then(|status| status.pull_request.as_ref().map(|pull| pull.url.clone()))
-        })
-    };
-    if let Some(url) = url {
-        gtk::UriLauncher::new(&url).launch(Some(&app.window), None::<&gio::Cancellable>, |_| {});
+    let state = app.state.borrow();
+    let pull =
+        state.workspace_dir().and_then(|dir| state.git.get(&dir)).and_then(|status| status.pull_request.as_ref());
+    if let Some(pull) = pull {
+        gtk::UriLauncher::new(&pull.url).launch(Some(&app.window), None::<&gio::Cancellable>, |_| {});
     }
 }
 
@@ -269,9 +272,9 @@ pub fn thread_menu(state: &State, id: &str) -> gio::Menu {
     let snoozed = row.is_some_and(|row| row.shelf == Shelf::Snoozed);
     let unread = row.is_some_and(|row| row.unread);
     let archived = row.is_some_and(|row| row.archived);
-    let project = row.and_then(|row| row.project.clone());
-    let filtering = project.is_some() && state.filter == project;
-    let project_name = state.project_name(project.as_deref());
+    let project = row.and_then(|row| row.project.as_deref());
+    let filtering = project.is_some() && state.filter.as_deref() == project;
+    let project_name = state.project_name(project);
     let menu = gio::Menu::new();
     let target = id.to_variant();
     let item = |section: &gio::Menu, label: &str, action: &str| {
@@ -286,7 +289,7 @@ pub fn thread_menu(state: &State, id: &str) -> gio::Menu {
         item(&first, "Wake Thread", "thread-wake");
     } else {
         let snooze = gio::Menu::new();
-        for (action, label) in SNOOZES {
+        for (_, action, label) in SNOOZES {
             item(&snooze, label, action);
         }
         item(&snooze, "Custom…", "thread-snooze-custom");
@@ -307,22 +310,22 @@ pub fn thread_menu(state: &State, id: &str) -> gio::Menu {
     item(&second, "Regenerate Title", "thread-regenerate-title");
     item(&second, if unread { "Mark as Read" } else { "Mark Unread" }, "thread-unread");
     item(&second, "Fork Thread", "thread-fork");
-    if let Some(branch) = row.and_then(|row| row.branch.clone()) {
+    if let Some(branch) = row.and_then(|row| row.branch.as_deref()) {
         item(&second, &format!("New Thread on {branch}"), "thread-new-on-branch");
     }
     item(&second, "Restart Agent Session", "thread-restart");
     if let Some(name) = project_name {
-        item(
-            &second,
-            &if filtering { "Show All Projects".to_string() } else { format!("Filter by {name}") },
-            "thread-filter",
-        );
+        if filtering {
+            item(&second, "Show All Projects", "thread-filter");
+        } else {
+            item(&second, &format!("Filter by {name}"), "thread-filter");
+        }
     }
     let copy = gio::Menu::new();
     item(&copy, "Thread ID", "thread-copy-id");
     if let Some(row) = row {
-        let path = row.worktree.clone().or_else(|| row.project.clone());
-        for (label, value) in [("Path", path), ("Branch", row.branch.clone())] {
+        let path = row.worktree.as_deref().or(row.project.as_deref());
+        for (label, value) in [("Path", path), ("Branch", row.branch.as_deref())] {
             if let Some(value) = value {
                 let entry = gio::MenuItem::new(Some(label), None);
                 entry.set_action_and_target_value(Some("win.copy-text"), Some(&value.to_variant()));
@@ -331,7 +334,7 @@ pub fn thread_menu(state: &State, id: &str) -> gio::Menu {
         }
     }
     second.append_submenu(Some("Copy"), &copy);
-    if let Some(project) = &project {
+    if let Some(project) = project {
         let entry = gio::MenuItem::new(Some("Project Settings…"), None);
         entry.set_action_and_target_value(Some("win.project-settings"), Some(&project.to_variant()));
         second.append_item(&entry);
@@ -369,7 +372,7 @@ pub fn popup_menu(parent: &impl IsA<gtk::Widget>, model: &gio::Menu, x: f64, y: 
     popover.set_parent(parent);
     popover.set_has_arrow(false);
     popover.set_halign(gtk::Align::Start);
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(clippy::cast_possible_truncation, reason = "a pointer position fits a pixel rectangle")]
     popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
     popover.connect_closed(|popover| {
         let popover = popover.clone();
@@ -379,9 +382,12 @@ pub fn popup_menu(parent: &impl IsA<gtk::Widget>, model: &gio::Menu, x: f64, y: 
 }
 
 fn rename(app: &Rc<App>, id: String) {
-    let title = app.state.borrow().row(&id).map(|row| row.title.clone()).unwrap_or_default();
+    let entry = {
+        let state = app.state.borrow();
+        let title = state.row(&id).map_or("", |row| row.title.as_str());
+        gtk::Entry::builder().text(title).activates_default(true).build()
+    };
     let dialog = adw::AlertDialog::new(Some("Rename Thread"), None);
-    let entry = gtk::Entry::builder().text(&title).activates_default(true).build();
     dialog.set_extra_child(Some(&entry));
     dialog.add_responses(&[("cancel", "Cancel"), ("rename", "Rename")]);
     dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
@@ -442,14 +448,13 @@ pub fn undoable(app: &Rc<App>, text: &str, undo: impl Fn(&Rc<App>) + 'static) {
 }
 
 fn delete(app: &Rc<App>, id: String) {
-    let confirm = app.state.borrow().settings.confirm_delete;
-    let (title, running) = app
-        .state
-        .borrow()
-        .row(&id)
-        .map(|row| (row.title.clone(), matches!(row.status, ThreadStatus::Working)))
-        .unwrap_or_default();
+    let state = app.state.borrow();
+    let confirm = state.settings.confirm_delete;
+    let row = state.row(&id);
+    let title = row.map_or("", |row| row.title.as_str());
+    let running = row.is_some_and(|row| matches!(row.status, ThreadStatus::Working));
     if !confirm && !running {
+        drop(state);
         app.core.run(|studio| studio.delete_thread(id));
         return;
     }
@@ -462,6 +467,7 @@ fn delete(app: &Rc<App>, id: String) {
     } else {
         ("Delete Thread?", format!("“{title}” and its history will be deleted permanently."), "Delete")
     };
+    drop(state);
     confirm_action(app, heading, &body, verb, true, move |app| {
         let id = id.clone();
         app.core.run(|studio| studio.delete_thread(id));
@@ -492,7 +498,7 @@ fn confirm_action(
     dialog.present(Some(&app.window));
 }
 
-fn snooze_until(preset: usize) -> i64 {
+fn snooze_until(preset: Snooze) -> i64 {
     let now = format::now_ms();
     let Ok(local) = glib::DateTime::now_local() else {
         return now + 3_600_000;
@@ -502,8 +508,8 @@ fn snooze_until(preset: usize) -> i64 {
             .map_or(now + 3_600_000, |time| time.to_unix() * 1000)
     };
     match preset {
-        0 => now + 3_600_000,
-        1 => {
+        Snooze::Hour => now + 3_600_000,
+        Snooze::Evening => {
             let evening = at(&local, 18);
             if evening > now + 600_000 {
                 evening
@@ -511,8 +517,8 @@ fn snooze_until(preset: usize) -> i64 {
                 now + 3 * 3_600_000
             }
         }
-        2 => local.add_days(1).map_or(now + 86_400_000, |tomorrow| at(&tomorrow, 9)),
-        _ => {
+        Snooze::Tomorrow => local.add_days(1).map_or(now + 86_400_000, |tomorrow| at(&tomorrow, 9)),
+        Snooze::Week => {
             let days = 8 - local.day_of_week();
             local.add_days(days).map_or(now + 7 * 86_400_000, |monday| at(&monday, 9))
         }

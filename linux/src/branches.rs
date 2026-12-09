@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -87,31 +88,38 @@ impl BranchBar {
     }
 
     pub fn loaded(&self, branches: &[Branch], total: u32) {
-        let query = self.branch.search_text().trim().to_string();
-        let pick = self.pick.borrow().clone();
+        let search = self.branch.search_text();
+        let query = search.trim();
+        let pick = self.pick.borrow();
         let mut choices = Vec::new();
         let mut items = Vec::new();
         if query.is_empty() {
             items.push(Row::new(FRESH, "New branch").subtitle("Named automatically").checked(pick == Pick::Fresh));
         } else if !branches.iter().any(|branch| branch.name == query) {
-            let create = Pick::Create(query.clone());
+            let create = Pick::Create(query.to_owned());
             items.push(
                 Row::new(choices.len().to_string(), format!("Create branch “{query}”"))
                     .icon(icons::ADD)
-                    .checked(pick == create),
+                    .checked(*pick == create),
             );
             choices.push(create);
         }
         for branch in branches {
-            let chosen = matches!(&pick, Pick::Branch(current) if current.name == branch.name);
+            let chosen = matches!(&*pick, Pick::Branch(current) if current.name == branch.name);
             let mut row = Row::new(choices.len().to_string(), &branch.name).checked(chosen);
-            let badges: Vec<&str> =
+            let mut badges = String::new();
+            for (show, text) in
                 [(branch.current, "current"), (branch.remote, "remote"), (branch.worktree.is_some(), "worktree")]
-                    .into_iter()
-                    .filter_map(|(show, text)| show.then_some(text))
-                    .collect();
+            {
+                if show {
+                    if !badges.is_empty() {
+                        badges.push_str(" · ");
+                    }
+                    badges.push_str(text);
+                }
+            }
             if !badges.is_empty() {
-                row = row.detail(badges.join(" · "));
+                row = row.detail(badges);
             }
             if let Some(worktree) = &branch.worktree {
                 row = row.subtitle(worktree);
@@ -140,22 +148,23 @@ impl BranchBar {
         self.mode.set_label(if worktree { "New worktree" } else { "Local checkout" });
         self.mode.set_icon(Some(if worktree { icons::FOLDER_NEW } else { icons::FOLDER }));
         let current =
-            project.as_deref().and_then(|project| state.git.get(project)).and_then(|status| status.branch.clone());
+            project.as_deref().and_then(|project| state.git.get(project)).and_then(|status| status.branch.as_deref());
         if worktree {
             self.branch.button.set_sensitive(true);
             self.branch.button.set_tooltip_text(Some("Branch for the new worktree"));
-            self.branch.set_label(&match &*self.pick.borrow() {
-                Pick::Fresh => "New branch".to_string(),
-                Pick::Branch(branch) => branch
-                    .worktree
-                    .as_ref()
-                    .map_or_else(|| branch.name.clone(), |_| format!("{} (existing worktree)", branch.name)),
-                Pick::Create(name) => format!("{name} (new)"),
-            });
+            let label = match &*self.pick.borrow() {
+                Pick::Fresh => Cow::Borrowed("New branch"),
+                Pick::Branch(branch) => match branch.worktree {
+                    Some(_) => Cow::Owned(format!("{} (existing worktree)", branch.name)),
+                    None => Cow::Owned(branch.name.clone()),
+                },
+                Pick::Create(name) => Cow::Owned(format!("{name} (new)")),
+            };
+            self.branch.set_label(&label);
         } else {
             self.branch.button.set_sensitive(false);
             self.branch.button.set_tooltip_text(Some("The local checkout stays on its current branch"));
-            self.branch.set_label(current.as_deref().unwrap_or("Current branch"));
+            self.branch.set_label(current.unwrap_or("Current branch"));
         }
     }
 
@@ -169,34 +178,32 @@ impl BranchBar {
         let default = project
             .as_deref()
             .and_then(|project| state.git.get(project))
-            .and_then(|status| status.default_branch.clone());
+            .and_then(|status| status.default_branch.as_deref());
         let base = default.map(|default| {
             if state.settings.new_worktrees_start_from_origin && !default.starts_with("origin/") {
                 format!("origin/{default}")
             } else {
-                default
+                default.to_owned()
             }
         });
-        match self.pick.borrow().clone() {
-            Pick::Branch(branch) => match branch.worktree {
-                Some(path) => WorktreeChoice::Existing { path },
+        match &*self.pick.borrow() {
+            Pick::Branch(branch) => match &branch.worktree {
+                Some(path) => WorktreeChoice::Existing { path: path.clone() },
                 None if branch.remote => {
-                    let name = branch.name.split_once('/').map_or(branch.name.as_str(), |(_, name)| name).to_string();
-                    WorktreeChoice::NewWorktree { branch: name, base: Some(branch.name) }
+                    let name = branch.name.split_once('/').map_or(branch.name.as_str(), |(_, name)| name).to_owned();
+                    WorktreeChoice::NewWorktree { branch: name, base: Some(branch.name.clone()) }
                 }
-                None => WorktreeChoice::NewWorktree { branch: branch.name, base: None },
+                None => WorktreeChoice::NewWorktree { branch: branch.name.clone(), base: None },
             },
-            Pick::Create(name) => WorktreeChoice::NewWorktree { branch: name, base },
-            Pick::Fresh => WorktreeChoice::NewWorktree {
-                branch: format!(
-                    "local-studio/{}",
-                    glib::DateTime::now_local()
-                        .ok()
-                        .and_then(|now| now.format("%Y%m%d-%H%M%S").ok())
-                        .map_or_else(|| draft.to_string(), |text| text.to_string())
-                ),
-                base,
-            },
+            Pick::Create(name) => WorktreeChoice::NewWorktree { branch: name.clone(), base },
+            Pick::Fresh => {
+                let stamp = glib::DateTime::now_local().ok().and_then(|now| now.format("%Y%m%d-%H%M%S").ok());
+                let branch = match stamp {
+                    Some(stamp) => format!("local-studio/{stamp}"),
+                    None => format!("local-studio/{draft}"),
+                };
+                WorktreeChoice::NewWorktree { branch, base }
+            }
         }
     }
 
@@ -208,7 +215,7 @@ impl BranchBar {
 }
 
 fn mode_picker(app: &Weak<App>) -> Picker {
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     let spec = Spec {
         tooltip: "Where the new thread works (Ctrl+Shift+X)",
         title: Some("Workspace"),
@@ -228,7 +235,7 @@ fn mode_picker(app: &Weak<App>) -> Picker {
 }
 
 fn branch_picker(app: Weak<App>) -> Picker {
-    let weak = app.clone();
+    let weak = Weak::clone(&app);
     let spec = Spec {
         tooltip: "Branch for the new worktree",
         search: Some("Search or create a branch"),
@@ -251,7 +258,7 @@ fn branch_picker(app: Weak<App>) -> Picker {
     });
     picker.set_icon(Some(icons::BRANCH));
     picker.label.add_css_class("ls-mono");
-    let weak = app.clone();
+    let weak = Weak::clone(&app);
     picker.popover.connect_show(move |_| {
         if let Some(app) = weak.upgrade() {
             app.branches.request(&app);

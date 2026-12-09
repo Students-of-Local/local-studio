@@ -17,7 +17,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
                 info.thinking_level = "medium".to_string();
                 app.apply(vec![Update::Thread { thread: FOCUSED.to_string(), info }]);
             }
-            app.composer.open_picker("thinking");
+            app.composer.open_picker(crate::composer::Pick::Thinking);
         }
         "picker-branches" => branches(app),
         "picker-project" => {

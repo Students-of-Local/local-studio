@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -5,7 +6,8 @@ use gtk::{gio, glib, graphene};
 use local_studio_core::UsagePeriod;
 
 use crate::app::App;
-use crate::state::Page;
+use crate::composer::Pick;
+use crate::state::{Page, State};
 
 type AppAction = fn(&Rc<App>);
 
@@ -58,31 +60,35 @@ const BINDINGS: [(&str, &str); 46] = [
     ("timeline.copyMessage", "win.timeline-copy-message"),
 ];
 
-pub fn action_for(command: &str) -> Option<String> {
+pub fn action_for(command: &str) -> Option<Cow<'static, str>> {
     BINDINGS
         .iter()
         .find(|(known, _)| *known == command)
-        .map(|(_, action)| (*action).to_string())
-        .or_else(|| command.strip_prefix("thread.jump.").map(|index| format!("win.thread-jump({index})")))
+        .map(|(_, action)| Cow::Borrowed(*action))
+        .or_else(|| command.strip_prefix("thread.jump.").map(|index| Cow::Owned(format!("win.thread-jump({index})"))))
         .or_else(|| {
             command.strip_prefix("usage.period.").and_then(|period| {
                 ["day", "week", "month", "quarter"]
                     .iter()
                     .position(|known| *known == period)
-                    .map(|index| format!("win.usage-period({index})"))
+                    .map(|index| Cow::Owned(format!("win.usage-period({index})")))
             })
         })
 }
 
 pub fn apply(app: &App) {
-    let bindings = app.state.borrow().keybindings.clone();
-    let closing =
-        bindings.iter().find(|binding| binding.command == "thread.close").and_then(|binding| binding.shortcut.clone());
-    for binding in &bindings {
+    let state = app.state.borrow();
+    let bindings = &state.keybindings;
+    let closing = bindings
+        .iter()
+        .find(|binding| binding.command == "thread.close")
+        .and_then(|binding| binding.shortcut.as_deref());
+    for binding in bindings {
         let Some(action) = action_for(&binding.command) else { continue };
         let scoped = binding.when.as_deref() == Some("timelineFocus");
-        let shadowed =
-            binding.command == "rightPanel.close" && binding.shortcut.is_some() && binding.shortcut == closing;
+        let shadowed = binding.command == "rightPanel.close"
+            && binding.shortcut.is_some()
+            && binding.shortcut.as_deref() == closing;
         let owned = match binding.shortcut.as_deref() {
             Some(shortcut) if !scoped && !shadowed => accelerators(shortcut),
             _ => Vec::new(),
@@ -136,14 +142,14 @@ pub fn install(app: &Rc<App>) {
             let project = app.state.borrow().current_project();
             app.new_thread(project);
         }),
-        ("model-picker", |app| app.composer.open_picker("model")),
-        ("composer-effort", |app| app.composer.open_picker("thinking")),
+        ("model-picker", |app| app.composer.open_picker(Pick::Model)),
+        ("composer-effort", |app| app.composer.open_picker(Pick::Thinking)),
         ("composer-workspace", |app| app.branches.open_mode()),
         ("composer-branch", |app| app.branches.open_branch()),
         ("pr-copy-number", |app| {
-            let pull = pull_request(app);
-            match pull {
-                Some((number, _)) => {
+            let number = pull_request(&app.state.borrow()).map(|pull| pull.number);
+            match number {
+                Some(number) => {
                     app.window.clipboard().set_text(&format!("#{number}"));
                     app.toast(&format!("Copied #{number}"));
                 }
@@ -151,9 +157,10 @@ pub fn install(app: &Rc<App>) {
             }
         }),
         ("thread-copy-reference", |app| {
-            let reference = pull_request(app).map(|(_, url)| url).or_else(|| app.state.borrow().selected.clone());
+            let state = app.state.borrow();
+            let reference = pull_request(&state).map(|pull| pull.url.as_str()).or(state.selected.as_deref());
             if let Some(reference) = reference {
-                app.window.clipboard().set_text(&reference);
+                app.window.clipboard().set_text(reference);
                 app.toast(&format!("Copied {reference}"));
             }
         }),
@@ -211,10 +218,9 @@ pub fn install(app: &Rc<App>) {
     crate::keyboard::install(app);
 }
 
-fn pull_request(app: &App) -> Option<(u64, String)> {
-    let state = app.state.borrow();
+fn pull_request(state: &State) -> Option<&local_studio_core::PullRequest> {
     let dir = state.workspace_dir()?;
-    state.git.get(&dir).and_then(|status| status.pull_request.as_ref()).map(|pull| (pull.number, pull.url.clone()))
+    state.git.get(&dir).and_then(|status| status.pull_request.as_ref())
 }
 
 fn steer_queued(app: &Rc<App>) {
@@ -231,8 +237,17 @@ fn steer_queued(app: &Rc<App>) {
 }
 
 fn snapshot(app: &Rc<App>) {
-    let settings = app.state.borrow().settings.clone();
-    if !settings.snapshot_enabled {
+    let (enabled, include_text, play_sound, flash) = {
+        let state = app.state.borrow();
+        let settings = &state.settings;
+        (
+            settings.snapshot_enabled,
+            settings.snapshot_include_text,
+            settings.snapshot_play_sound,
+            settings.snapshot_flash,
+        )
+    };
+    if !enabled {
         app.toast("Turn on SnapShots in Settings → Appearance to capture the window.");
         return;
     }
@@ -242,19 +257,19 @@ fn snapshot(app: &Rc<App>) {
     let snapshot = gtk::Snapshot::new();
     paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
     let (Some(node), Some(renderer)) = (snapshot.to_node(), window.renderer()) else { return };
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a window size is exact in f32")]
     let texture = renderer.render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, width as f32, height as f32)));
     app.composer.extras.attach_texture(&texture);
-    if settings.snapshot_include_text {
+    if include_text {
         let text = app.timeline.visible_text();
         if !text.trim().is_empty() {
             app.composer.extras.add_context("SnapShot text", &text);
         }
     }
-    if settings.snapshot_play_sound {
+    if play_sound {
         crate::sound::play(crate::sound::Sound::Completion);
     }
-    if settings.snapshot_flash {
+    if flash {
         app.window.add_css_class("ls-flash");
         let flashed = app.window.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(160), move || {

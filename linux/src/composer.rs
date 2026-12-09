@@ -1,4 +1,6 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::fmt::Write as _;
 use std::rc::Weak;
 
 use adw::prelude::*;
@@ -13,7 +15,29 @@ use crate::picker::{Picker, Row, Spec};
 use crate::state::State;
 
 const PLACEHOLDER: &str = "Ask anything, @tag files/folders, or / for commands";
-const ADD_PROVIDER: &str = "\u{1}add-provider";
+
+#[derive(Clone, Copy)]
+pub enum Pick {
+    Model,
+    Thinking,
+}
+
+#[derive(Clone, PartialEq)]
+enum Choice {
+    Default,
+    Model(ModelKey),
+    AddProvider,
+}
+
+impl Choice {
+    fn is(&self, active: Option<&ModelKey>) -> bool {
+        match (self, active) {
+            (Self::Default, None) => true,
+            (Self::Model(key), Some(active)) => key == active,
+            _ => false,
+        }
+    }
+}
 
 pub struct Composer {
     pub root: adw::Clamp,
@@ -25,7 +49,7 @@ pub struct Composer {
     suggestion: RefCell<Option<Suggestion>>,
     model: gtk::DropDown,
     models: gtk::StringList,
-    model_keys: RefCell<Vec<Option<ModelKey>>>,
+    model_keys: RefCell<Vec<Choice>>,
     thinking: Picker,
     stop: gtk::Button,
     run_started: Cell<Option<i64>>,
@@ -40,7 +64,7 @@ pub struct Composer {
 }
 
 impl Composer {
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one composer layout built in place")]
     pub fn new(app: Weak<App>) -> Self {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let working = gtk::Label::new(None);
@@ -99,7 +123,7 @@ impl Composer {
         let send = icons::button(icons::UP, "Send Message");
         send.add_css_class("ls-send");
         send.add_css_class("suggested-action");
-        let extras = Extras::new(app.clone());
+        let extras = Extras::new(Weak::clone(&app));
         let tools = crate::tools::Tools::new(&app);
         let setup = crate::setup::SetupCard::new(&app);
         let options = crate::options::Options::new(&app);
@@ -136,7 +160,7 @@ impl Composer {
 
         let buffer = view.buffer();
         let hint = placeholder.clone();
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         let watched = view.clone();
         buffer.connect_changed(move |buffer| {
             hint.set_visible(buffer.char_count() == 0);
@@ -145,20 +169,20 @@ impl Composer {
                 app.composer.ask(&app);
             }
         });
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         buffer.connect_cursor_position_notify(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.composer.ask(&app);
             }
         });
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         view.connect_paste_clipboard(move |view| {
             let clipboard = view.clipboard();
             if !clipboard.formats().contains_type(gdk::Texture::static_type()) {
                 return;
             }
             view.stop_signal_emission_by_name("paste-clipboard");
-            let weak = weak.clone();
+            let weak = Weak::clone(&weak);
             clipboard.read_texture_async(None::<&gtk::gio::Cancellable>, move |result| {
                 if let (Some(app), Ok(Some(texture))) = (weak.upgrade(), result) {
                     app.composer.extras.attach_texture(&texture);
@@ -166,7 +190,7 @@ impl Composer {
             });
         });
 
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         send.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.composer.submit(&app);
@@ -174,17 +198,17 @@ impl Composer {
         });
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         keys.connect_key_pressed(move |_, key, _, modifiers| {
             let Some(app) = weak.upgrade() else { return glib::Propagation::Proceed };
-            let view = app.composer.view.clone();
-            if app.composer.extras.key(&app, &view, key) == glib::Propagation::Stop {
+            let view = &app.composer.view;
+            if app.composer.extras.key(&app, view, key) == glib::Propagation::Stop {
                 return glib::Propagation::Stop;
             }
             if key == gdk::Key::Tab && crate::keyboard::plain(modifiers) && app.composer.take_ghost(&app) {
                 return glib::Propagation::Stop;
             }
-            if app.composer.vim.key(&view, key, modifiers) == glib::Propagation::Stop {
+            if app.composer.vim.key(view, key, modifiers) == glib::Propagation::Stop {
                 return glib::Propagation::Stop;
             }
             if key == gdk::Key::Escape && crate::keyboard::plain(modifiers) && crate::keyboard::composer_escape(&app) {
@@ -221,7 +245,7 @@ impl Composer {
             glib::Propagation::Proceed
         });
         view.add_controller(keys);
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         stop.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let thread = app.state.borrow().selected.clone();
@@ -229,23 +253,27 @@ impl Composer {
                 app.core.run(|studio| studio.abort(thread));
             }
         });
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         model.connect_selected_notify(move |dropdown| {
             let Some(app) = weak.upgrade() else { return };
             if app.syncing.get() {
                 return;
             }
-            let Some(key) = usize::try_from(dropdown.selected())
+            let Some(choice) = usize::try_from(dropdown.selected())
                 .ok()
                 .and_then(|index| app.composer.model_keys.borrow().get(index).cloned())
             else {
                 return;
             };
-            if key.as_ref().is_some_and(|key| key.provider == ADD_PROVIDER) {
-                app.render(Dirty { composer: true, ..Dirty::default() });
-                app.open_settings(Some("providers"));
-                return;
-            }
+            let key = match choice {
+                Choice::AddProvider => {
+                    app.render(Dirty { composer: true, ..Dirty::default() });
+                    app.open_settings(Some("providers"));
+                    return;
+                }
+                Choice::Default => None,
+                Choice::Model(key) => Some(key),
+            };
             let thread = app.state.borrow().selected.clone();
             match thread {
                 Some(thread) => {
@@ -257,7 +285,7 @@ impl Composer {
             }
             app.render(Dirty { composer: true, ..Dirty::default() });
         });
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         let label = working.clone();
         glib::timeout_add_seconds_local(1, move || {
             let Some(app) = weak.upgrade() else { return glib::ControlFlow::Break };
@@ -301,7 +329,7 @@ impl Composer {
             let cursor = buffer.iter_at_mark(&buffer.get_insert());
             (cursor, cursor)
         });
-        let selected = buffer.text(&start, &end, false).to_string();
+        let selected = buffer.text(&start, &end, false);
         let empty = selected.is_empty();
         let (mut start, mut end) = (start, end);
         buffer.begin_user_action();
@@ -319,24 +347,21 @@ impl Composer {
         app.state.borrow().selected.clone().unwrap_or_default()
     }
 
-    fn around_cursor(&self) -> (String, String) {
+    fn around_cursor(&self) -> (glib::GString, glib::GString) {
         let buffer = self.view.buffer();
         let cursor = buffer.iter_at_mark(&buffer.get_insert());
-        (
-            buffer.text(&buffer.start_iter(), &cursor, false).to_string(),
-            buffer.text(&cursor, &buffer.end_iter(), false).to_string(),
-        )
+        (buffer.text(&buffer.start_iter(), &cursor, false), buffer.text(&cursor, &buffer.end_iter(), false))
     }
 
     fn ask(&self, app: &App) {
         self.paint();
         let (before, after) = self.around_cursor();
         let composer = Self::composer_id(app);
-        app.core.run(|studio| studio.suggest(composer, before, after));
+        app.core.run(|studio| studio.suggest(composer, before.into(), after.into()));
     }
 
     pub fn suggested(&self, app: &App, composer: &str, suggestion: Option<Suggestion>) {
-        if composer == Self::composer_id(app) {
+        if app.state.borrow().selected.as_deref().unwrap_or_default() == composer {
             self.suggestion.replace(suggestion);
             self.paint();
         }
@@ -381,8 +406,8 @@ impl Composer {
         self.view.buffer().set_text(text);
     }
 
-    pub fn view(&self) -> gtk::TextView {
-        self.view.clone()
+    pub fn view(&self) -> &gtk::TextView {
+        &self.view
     }
 
     pub fn reset(&self) {
@@ -398,14 +423,14 @@ impl Composer {
         self.extras.changed(app, &self.view);
     }
 
-    pub fn open_picker(&self, which: &str) {
+    pub fn open_picker(&self, which: Pick) {
         match which {
-            "model" => {
+            Pick::Model => {
                 if self.model.is_visible() {
                     self.model.activate();
                 }
             }
-            _ => self.thinking.popup(),
+            Pick::Thinking => self.thinking.popup(),
         }
     }
 
@@ -427,15 +452,23 @@ impl Composer {
         let (images, files, contexts) = self.extras.take();
         self.extras.remember(&text);
         self.set_text("");
-        let mut prompt: Vec<String> =
-            contexts.iter().map(|(label, body)| format!("{label}:\n```\n{body}\n```")).collect();
-        if !text.is_empty() {
-            prompt.push(text.clone());
+        let mut prompt = String::new();
+        for (label, body) in &contexts {
+            if !prompt.is_empty() {
+                prompt.push_str("\n\n");
+            }
+            write!(prompt, "{label}:\n```\n{body}\n```").ok();
         }
-        app.send(PromptDraft { text: prompt.join("\n\n"), images, files }, text);
+        if !text.is_empty() {
+            if !prompt.is_empty() {
+                prompt.push_str("\n\n");
+            }
+            prompt.push_str(&text);
+        }
+        app.send(PromptDraft { text: prompt, images, files }, text);
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one pass over every composer control")]
     pub fn render(&self, state: &State) {
         self.shortcut.set(state.settings.send_shortcut);
         self.vim.render(&self.view, state);
@@ -448,15 +481,15 @@ impl Composer {
         self.stop.set_visible(busy);
         let status = info.and_then(|info| {
             if info.compacting {
-                Some("Compacting…".to_string())
+                Some(Cow::Borrowed("Compacting…"))
             } else if info.retry_attempt > 0 {
-                Some(format!("Retrying (attempt {})…", info.retry_attempt))
+                Some(Cow::Owned(format!("Retrying (attempt {})…", info.retry_attempt)))
             } else if info.busy {
                 let started = info.run_started_at.unwrap_or_else(format::now_ms);
-                Some(format!(
+                Some(Cow::Owned(format!(
                     "Working for {}",
                     format::duration(u64::try_from(format::now_ms() - started).unwrap_or(0))
-                ))
+                )))
             } else {
                 None
             }
@@ -471,13 +504,12 @@ impl Composer {
         while let Some(child) = self.queue.first_child() {
             self.queue.remove(&child);
         }
-        let sending: Vec<&str> = state
+        let sending = state
             .pending
             .iter()
             .filter(|pending| pending.queued && state.selected.as_deref() == Some(pending.thread.as_str()))
-            .map(|pending| pending.text.as_str())
-            .collect();
-        self.queue.set_visible(!state.queue.is_empty() || !sending.is_empty());
+            .map(|pending| pending.text.as_str());
+        self.queue.set_visible(!state.queue.is_empty() || sending.clone().next().is_some());
         for queued in &state.queue {
             self.queue.append(&queued_row(&self.app, state, &queued.id, &queued.text, queued.sending, queued.steering));
         }
@@ -494,61 +526,67 @@ impl Composer {
             PLACEHOLDER
         });
 
-        let mut keys: Vec<Option<ModelKey>> = Vec::new();
-        let mut names: Vec<String> = Vec::new();
+        let active = state.active_model();
+        let mut keys: Vec<Choice> = Vec::new();
+        let mut names: Vec<&str> = Vec::new();
         if state.selected.is_none() && !state.models.is_empty() {
-            keys.push(None);
-            names.push("Default model".to_string());
+            keys.push(Choice::Default);
+            names.push("Default model");
         }
         let mut models: Vec<_> = state
             .models
             .iter()
             .filter(|model| !state.hidden.iter().any(|key| key.provider == model.provider && key.model == model.id))
             .collect();
-        models.sort_by_key(|model| {
+        let rank = |model: &local_studio_core::ModelOption| {
             let favorite = state.favorites.iter().any(|key| key.provider == model.provider && key.model == model.id);
-            (!favorite, !model.configured, model.provider.clone(), model.name.clone())
+            (!favorite, !model.configured)
+        };
+        models.sort_by(|left, right| {
+            rank(left)
+                .cmp(&rank(right))
+                .then_with(|| left.provider.cmp(&right.provider))
+                .then_with(|| left.name.cmp(&right.name))
         });
         for model in models {
-            keys.push(Some(ModelKey { provider: model.provider.clone(), model: model.id.clone() }));
-            names.push(if model.name.is_empty() { model.id.clone() } else { model.name.clone() });
+            keys.push(Choice::Model(ModelKey { provider: model.provider.clone(), model: model.id.clone() }));
+            names.push(if model.name.is_empty() { &model.id } else { &model.name });
         }
-        let active = state.active_model();
-        if let Some(active) = active.as_ref().filter(|active| !keys.iter().flatten().any(|key| key == *active)) {
+        if let Some(active) = active.as_ref().filter(|active| !keys.iter().any(|key| key.is(Some(active)))) {
             let name = info
                 .and_then(|info| info.model.as_ref())
-                .and_then(|model| model.name.clone())
-                .unwrap_or_else(|| active.model.clone());
-            keys.push(Some(active.clone()));
+                .and_then(|model| model.name.as_deref())
+                .unwrap_or(&active.model);
+            keys.push(Choice::Model(active.clone()));
             names.push(name);
         }
-        keys.push(Some(ModelKey { provider: ADD_PROVIDER.to_string(), model: String::new() }));
-        names.push("Add Provider…".to_string());
-        if *self.model_keys.borrow() != keys {
-            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-            self.models.splice(0, self.models.n_items(), &refs);
-            self.model_keys.replace(keys);
-        }
-        let selected = self
-            .model_keys
-            .borrow()
+        keys.push(Choice::AddProvider);
+        names.push("Add Provider…");
+        let selected = keys
             .iter()
-            .position(|key| *key == active)
+            .position(|key| key.is(active.as_ref()))
             .and_then(|index| u32::try_from(index).ok())
             .unwrap_or(gtk::INVALID_LIST_POSITION);
+        if *self.model_keys.borrow() != keys {
+            self.models.splice(0, self.models.n_items(), &names);
+            self.model_keys.replace(keys);
+        }
         self.model.set_selected(selected);
         self.model.set_visible(true);
 
         let levels = state.thinking_levels();
         self.thinking.button.set_visible(!levels.is_empty());
-        let current =
-            state.active_thinking().filter(|level| levels.contains(level)).or_else(|| levels.first().cloned());
+        let active = state.active_thinking();
+        let current = active
+            .as_deref()
+            .filter(|level| levels.iter().any(|known| known.as_str() == *level))
+            .or_else(|| levels.first().map(String::as_str));
         let rows: Vec<Row> = levels
             .iter()
-            .map(|level| Row::new(level, level_title(level)).checked(current.as_ref() == Some(level)))
+            .map(|level| Row::new(level, level_title(level)).checked(current == Some(level.as_str())))
             .collect();
         self.thinking.set_rows(rows);
-        self.thinking.set_label(&current.as_deref().map(level_title).unwrap_or_default());
+        self.thinking.set_label(&current.map(level_title).unwrap_or_default());
     }
 }
 
@@ -561,7 +599,7 @@ fn picker(model: &gtk::StringList, tooltip: &str) -> gtk::DropDown {
 }
 
 fn thinking_picker(app: &Weak<App>) -> Picker {
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     let spec = Spec { tooltip: "Thinking", title: Some("Thinking"), width: 220, ..Spec::default() };
     Picker::new(&spec, move |level| {
         let Some(app) = weak.upgrade() else { return };
@@ -578,11 +616,11 @@ fn thinking_picker(app: &Weak<App>) -> Picker {
     })
 }
 
-fn level_title(level: &str) -> String {
+fn level_title(level: &str) -> Cow<'static, str> {
     match level {
-        "off" => "Thinking off".to_string(),
-        "xhigh" => "Extra high".to_string(),
-        other => format::capitalize(other),
+        "off" => Cow::Borrowed("Thinking off"),
+        "xhigh" => Cow::Borrowed("Extra high"),
+        other => Cow::Owned(format::capitalize(other)),
     }
 }
 
@@ -634,7 +672,7 @@ fn queued_row(app: &Weak<App>, state: &State, id: &str, text: &str, sending: boo
         let thread = thread.clone();
         let id = id.to_string();
         let text = text.to_string();
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         button.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let (thread, id) = (thread.clone(), id.clone());

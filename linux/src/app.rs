@@ -31,7 +31,7 @@ use crate::timeline::Timeline;
 const LOCAL_ITEM: u64 = 1 << 62;
 
 pub type Hook = Rc<dyn Fn(&Rc<App>)>;
-pub type SavedAccels = Vec<(String, Vec<String>)>;
+type SavedAccels = Vec<(gtk::glib::GString, Vec<gtk::glib::GString>)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -58,7 +58,7 @@ pub enum Target {
 }
 
 #[derive(Default, Clone, Copy)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools, reason = "each flag marks one independent surface to redraw")]
 pub struct Dirty {
     pub sidebar: bool,
     pub header: bool,
@@ -134,7 +134,7 @@ pub struct Hero {
 }
 
 impl App {
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one window layout built in place")]
     pub fn build(application: &adw::Application) -> Rc<Self> {
         theme::install();
         let app = Rc::new_cyclic(|weak: &Weak<App>| {
@@ -150,20 +150,20 @@ impl App {
                 .max_sidebar_width(width)
                 .sidebar_width_fraction(1.0)
                 .build();
-            let sidebar = Sidebar::new(weak.clone());
+            let sidebar = Sidebar::new(Weak::clone(weak));
             let editors = Editors::detect();
             let header = Header::build(&editors.menu());
-            let timeline = Timeline::new(weak.clone());
-            let composer = Composer::new(weak.clone());
-            let panel = Panel::new(weak.clone());
-            let drawer = Drawer::new(weak.clone());
-            let goto = GotoFile::new(weak.clone());
-            let local = LocalPage::new(weak.clone());
+            let timeline = Timeline::new(Weak::clone(weak));
+            let composer = Composer::new(Weak::clone(weak));
+            let panel = Panel::new(Weak::clone(weak));
+            let drawer = Drawer::new(Weak::clone(weak));
+            let goto = GotoFile::new(Weak::clone(weak));
+            let local = LocalPage::new(Weak::clone(weak));
             let usage = UsagePage::new(weak);
-            let hero = Hero::new(weak.clone());
-            let pulls = PullsPage::new(weak.clone());
-            let branches = BranchBar::new(weak.clone());
-            let search = ProjectSearch::new(weak.clone());
+            let hero = Hero::new(Weak::clone(weak));
+            let pulls = PullsPage::new(Weak::clone(weak));
+            let branches = BranchBar::new(Weak::clone(weak));
+            let search = ProjectSearch::new(Weak::clone(weak));
             let banner = adw::Banner::new("");
             let banners = crate::banners::Banners::new();
             let conversation = gtk::Stack::new();
@@ -319,7 +319,7 @@ impl App {
         if !updates.is_empty() {
             self.apply(updates);
         }
-        let hook = self.on_tick.borrow().clone();
+        let hook = self.on_tick.borrow().as_ref().map(Rc::clone);
         if let Some(hook) = hook {
             hook(self);
         }
@@ -333,7 +333,7 @@ impl App {
         self.render(dirty);
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one arm per core update")]
     fn apply_one(self: &Rc<Self>, update: Update, dirty: &mut Dirty) {
         match update {
             Update::Connection { state } => {
@@ -360,16 +360,11 @@ impl App {
                         state.filter = None;
                     }
                 }
-                let unloaded: Vec<String> = projects
-                    .iter()
-                    .filter(|project| !state.scripts.contains_key(&project.id))
-                    .map(|project| project.id.clone())
-                    .collect();
                 state.projects = projects;
-                drop(state);
-                for project in unloaded {
-                    self.core.run(|studio| studio.load_project_settings(project));
+                for project in state.projects.iter().filter(|project| !state.scripts.contains_key(&project.id)) {
+                    self.core.run(|studio| studio.load_project_settings(project.id.clone()));
                 }
+                drop(state);
                 dirty.sidebar = true;
                 dirty.header = true;
                 dirty.page = true;
@@ -620,8 +615,10 @@ impl App {
             Update::ProjectScripts { project, scripts } => {
                 for script in scripts.iter().filter(|script| !script.id.contains('\'')) {
                     let accel = script.keybinding.as_deref().map(crate::format::accelerator);
-                    let accels: Vec<&str> = accel.iter().map(String::as_str).collect();
-                    self.application.set_accels_for_action(&format!("win.run-script('{}')", script.id), &accels);
+                    self.application.set_accels_for_action(
+                        &format!("win.run-script('{}')", script.id),
+                        accel.as_deref().as_slice(),
+                    );
                 }
                 self.state.borrow_mut().scripts.insert(project, scripts);
                 dirty.header = true;
@@ -645,10 +642,8 @@ impl App {
                 dirty.settings = true;
             }
             Update::Kernel { state } => {
-                let fresh = {
-                    let previous = self.state.borrow().kernel.clone();
-                    previous.as_ref().map(std::mem::discriminant) != Some(std::mem::discriminant(&state))
-                };
+                let fresh = self.state.borrow().kernel.as_ref().map(std::mem::discriminant)
+                    != Some(std::mem::discriminant(&state));
                 self.banners.render_kernel(Some(&state), fresh);
                 self.state.borrow_mut().kernel = Some(state);
                 dirty.settings = true;
@@ -880,16 +875,15 @@ impl App {
         state.draft = Some(draft.clone());
         let project = state.draft_project.clone().or_else(|| state.current_project());
         let model = state.active_model();
-        let model_key = model.clone();
         let worktree = self.branches.choice(&state, &draft);
         let settings = ThreadSettings {
             provider: model.as_ref().map(|model| model.provider.clone()),
-            model: model.map(|model| model.model),
+            model: model.as_ref().map(|model| model.model.clone()),
             thinking_level: state.active_thinking(),
             worktree,
         };
         let compare = std::mem::take(&mut state.draft_settings.compare);
-        let models: Vec<local_studio_core::ModelKey> = model_key.into_iter().chain(compare).collect();
+        let models: Vec<local_studio_core::ModelKey> = model.into_iter().chain(compare).collect();
         drop(state);
         if models.len() > 1 {
             self.core.run(|studio| studio.start_threads(draft, project, prompt, settings, models));
@@ -902,17 +896,16 @@ impl App {
         let removed;
         let bubbles: Vec<Item> = {
             let mut state = self.state.borrow_mut();
-            let selected = state.selected.clone();
-            let queue: Vec<String> = state.queue.iter().map(|queued| queued.text.trim().to_string()).collect();
-            let before = state.pending.len();
-            state.pending.retain(|pending| {
+            let State { selected, queue, pending, .. } = &mut *state;
+            let before = pending.len();
+            pending.retain(|pending| {
                 Some(&pending.thread) != selected.as_ref()
                     || (self.timeline.user_count(&pending.text) <= pending.baseline
-                        && queue.iter().filter(|text| **text == pending.text).count() <= pending.queue_baseline)
+                        && queue.iter().filter(|queued| queued.text.trim() == pending.text).count()
+                            <= pending.queue_baseline)
             });
-            removed = state.pending.len() != before;
-            state
-                .pending
+            removed = pending.len() != before;
+            pending
                 .iter()
                 .filter(|pending| Some(&pending.thread) == selected.as_ref() && !pending.queued)
                 .enumerate()
@@ -952,9 +945,12 @@ impl App {
 
     pub fn add_project(self: &Rc<Self>) {
         let dialog = gtk::FileDialog::builder().title("Add Project").modal(true).build();
-        let base = self.state.borrow().settings.add_project_base_directory.clone();
-        if !base.is_empty() {
-            dialog.set_initial_folder(Some(&gio::File::for_path(base)));
+        {
+            let state = self.state.borrow();
+            let base = &state.settings.add_project_base_directory;
+            if !base.is_empty() {
+                dialog.set_initial_folder(Some(&gio::File::for_path(base)));
+            }
         }
         let weak = Rc::downgrade(self);
         dialog.select_folder(Some(&self.window), None::<&gio::Cancellable>, move |result| {
@@ -1017,15 +1013,15 @@ impl App {
             return;
         }
         if focused {
-            let saved: Vec<(String, Vec<String>)> = self
+            let saved: SavedAccels = self
                 .application
                 .list_action_descriptions()
-                .iter()
+                .into_iter()
                 .map(|action| {
-                    let accels = self.application.accels_for_action(action).iter().map(ToString::to_string).collect();
-                    (action.to_string(), accels)
+                    let accels = self.application.accels_for_action(&action);
+                    (action, accels)
                 })
-                .filter(|(action, accels): &(String, Vec<String>)| {
+                .filter(|(action, accels)| {
                     !accels.is_empty() && !crate::keyboard::TERMINAL_ACCELS.contains(&action.as_str())
                 })
                 .collect();
@@ -1035,7 +1031,7 @@ impl App {
             self.saved_accels.replace(Some(saved));
         } else if let Some(saved) = self.saved_accels.take() {
             for (action, accels) in saved {
-                let accels: Vec<&str> = accels.iter().map(String::as_str).collect();
+                let accels: Vec<&str> = accels.iter().map(gtk::glib::GString::as_str).collect();
                 self.application.set_accels_for_action(&action, &accels);
             }
         }
@@ -1059,9 +1055,13 @@ impl App {
     fn notify(&self, thread: &str, kind: NotificationKind, title: &str, body: &str) {
         let (mode, in_app, selected) = {
             let state = self.state.borrow();
-            (state.settings.notifications, state.settings.in_app_notifications, state.selected.clone())
+            (
+                state.settings.notifications,
+                state.settings.in_app_notifications,
+                state.selected.as_deref() == Some(thread),
+            )
         };
-        let focused = self.window.is_active() && selected.as_deref() == Some(thread);
+        let focused = self.window.is_active() && selected;
         if focused {
             return;
         }
@@ -1146,7 +1146,7 @@ impl Hero {
         let add = gtk::Button::with_label("Add project");
         add.add_css_class("pill");
         add.add_css_class("suggested-action");
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         add.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.add_project();
@@ -1179,10 +1179,10 @@ impl Hero {
             self.subtitle.set_visible(true);
             self.actions.set_visible(true);
         } else {
-            self.title.set_label(&project.map_or_else(
-                || "What should we work on?".to_string(),
-                |name| format!("What should we build in {name}?"),
-            ));
+            match project {
+                Some(name) => self.title.set_label(&format!("What should we build in {name}?")),
+                None => self.title.set_label("What should we work on?"),
+            }
             self.subtitle.set_visible(false);
             self.actions.set_visible(false);
         }

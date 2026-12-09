@@ -48,14 +48,29 @@ def target-root [repo: path]: nothing -> path {
     if ($env.CARGO_TARGET_DIR? | is-not-empty) { $env.CARGO_TARGET_DIR | path expand } else { $repo | path join "target" }
 }
 
-def sign-helper [source: path, target: path] {
-    cp $source $target
-    ^/usr/bin/codesign --force --sign - --timestamp=none $target
+def sign [identity: string, target: path] {
+    if $identity == "-" {
+        ^/usr/bin/codesign --force --sign - --timestamp=none $target
+    } else {
+        ^/usr/bin/codesign --force --sign $identity --options runtime --timestamp $target
+    }
 }
 
-def bundle-eukhe [cli: path, contents: path] {
+def stamp-version [repo: path, package: path]: nothing -> path {
+    let version = (open ($repo | path join "Cargo.toml") | get workspace.package.version)
+    let parts = (open --raw ($package | path join "LocalStudio-Info.plist") | split row "LOCAL_STUDIO_VERSION")
+    if ($parts | length) != 3 {
+        error make { msg: "LocalStudio-Info.plist must hold LOCAL_STUDIO_VERSION exactly twice (CFBundleVersion and CFBundleShortVersionString)" }
+    }
+    let stamped = ($package | path join "Generated" "Info.plist")
+    $parts | str join $version | save -f $stamped
+    $stamped
+}
+
+def bundle-eukhe [cli: path, contents: path, identity: string] {
     let macos = ($contents | path join "MacOS")
-    sign-helper $cli ($macos | path join "eukhe")
+    cp $cli ($macos | path join "eukhe")
+    sign $identity ($macos | path join "eukhe")
     let sidecars = (eukhe sidecars $cli)
     if ($sidecars | is-empty) {
         print -e $"warning: no rlm runtime found beside or above ($cli); the Python kernel cannot start"
@@ -87,6 +102,7 @@ def bundle-controller [repo: path, target: path] {
 def main [
     --configuration (-c): string = "Debug"
     --action (-a): string = "build"
+    --identity (-i): string = "-"
 ] {
     let package = $env.FILE_PWD
     let repo = ($package | path dirname)
@@ -102,6 +118,7 @@ def main [
     let platform = [-Xlinker -platform_version -Xlinker macos -Xlinker $minimum -Xlinker $sdk_version]
     with-env { DEVELOPER_DIR: $developer, SDKROOT: $sdk, MACOSX_DEPLOYMENT_TARGET: $minimum } {
         build-kit $repo $package $profile
+        let plist = (stamp-version $repo $package)
         ^swift build --package-path $package --configuration $profile ...$platform
         let products = (^swift build --package-path $package --configuration $profile ...$platform --show-bin-path | str trim)
         let app = ($package | path join "build" $configuration "LocalStudio.app")
@@ -110,14 +127,14 @@ def main [
         rm -r -f $app
         mkdir ($contents | path join "MacOS") ($contents | path join "Resources")
         cp ($products | path join "LocalStudio") $executable
-        cp ($package | path join "LocalStudio-Info.plist") ($contents | path join "Info.plist")
+        cp $plist ($contents | path join "Info.plist")
         compile-icon $package ($contents | path join "Resources")
         bundle-controller $repo ($contents | path join "Resources" "controller")
         for resource in (glob ($package | path join "Resources" "*")) {
             cp $resource ($contents | path join "Resources")
         }
-        bundle-eukhe (eukhe binary $repo ((target-root $repo) | path join "eukhe")) $contents
-        ^/usr/bin/codesign --force --sign - --timestamp=none $app
+        bundle-eukhe (eukhe binary $repo ((target-root $repo) | path join "eukhe") --release=($profile == "release")) $contents $identity
+        sign $identity $app
         match $action {
             "build" => { print $app }
             "run" => { ^$executable }

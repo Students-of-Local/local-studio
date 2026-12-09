@@ -15,6 +15,8 @@ mod threads;
 mod transcript;
 mod workspace;
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub use highlight::{highlight, highlight_lines, CodeSegment, SyntaxKind};
 pub use model::{
     Block, CommandKind, Connection, ContextUsage, DaemonMismatch, Delivery, FileChange, ImageAttachment,

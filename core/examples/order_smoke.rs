@@ -109,6 +109,8 @@ fn apply(watch: &mut Watch, update: Update) {
         | Update::GitStatus { .. }
         | Update::Branches { .. }
         | Update::Diff { .. }
+        | Update::TurnUndone { .. }
+        | Update::TurnDiff { .. }
         | Update::Files { .. }
         | Update::FileContent { .. }
         | Update::SearchResults { .. }

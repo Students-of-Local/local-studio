@@ -57,6 +57,16 @@ final class WorkspaceStore {
         model.loaded(files, request: request)
     }
 
+    func setTurnDiff(request: String, outcome: TurnDiffOutcome) {
+        guard case .diff(let model) = routes.removeValue(forKey: request) else { return }
+        switch outcome {
+        case .changes(let files, let skipped):
+            model.loaded(files, request: request, skipped: skipped)
+        case .nothingToDiff:
+            model.loaded([], request: request, noPrompt: true)
+        }
+    }
+
     func setFiles(request: String, entries: [FileEntry]) {
         guard case .directory(let model, let relative) = routes.removeValue(forKey: request) else {
             directories[request] = entries
@@ -343,7 +353,7 @@ final class PanelState {
     var settledTurns: [UInt64] {
         guard let conversation, conversation.thread == thread else { return [] }
         return conversation.items.reversed().compactMap { item in
-            if case .turnSummary(let turn, _, _) = item.kind { return turn }
+            if case .turnSummary(let turn, _, _, _) = item.kind { return turn }
             return nil
         }
     }
@@ -511,6 +521,24 @@ final class PanelState {
             model.scope = .latestTurn
         }
         model.focus(path: path)
+    }
+
+    func openTurnDiff() {
+        userRevision += 1
+        if !(rightPanelOpen && activeContent?.kind == .diff) {
+            openSurface(.diff)
+        }
+        guard case .diff(let model) = activeContent?.content, model.thread != nil else { return }
+        if model.scope == .sincePrompt {
+            model.load()
+        } else {
+            model.scope = .sincePrompt
+        }
+    }
+
+    func reloadTurnDiff() {
+        guard case .diff(let model) = activeContent?.content, model.scope == .sincePrompt else { return }
+        model.load()
     }
 
     func launcherActions() -> [PanelLauncherAction] {
@@ -688,7 +716,7 @@ final class PanelState {
 
     static func turnWarrantsDiff(_ items: [Item]) -> Bool {
         guard let turn = items.last?.turn,
-              items.contains(where: { if case .turnSummary(let settled, _, _) = $0.kind { settled == turn } else { false } }) else { return false }
+              items.contains(where: { if case .turnSummary(let settled, _, _, _) = $0.kind { settled == turn } else { false } }) else { return false }
         var changes: [String: UInt32] = [:]
         for item in items.reversed() {
             guard item.turn == turn else { break }

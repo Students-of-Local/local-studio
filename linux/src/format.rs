@@ -84,6 +84,7 @@ pub fn tool_icon(kind: ToolKind) -> &'static str {
         ToolKind::Search => icons::SEARCH,
         ToolKind::Web => icons::WEB,
         ToolKind::Agent => icons::AGENT,
+        ToolKind::Computer => icons::COMPUTER,
         ToolKind::Other => icons::TOOL,
     }
 }

@@ -37,6 +37,7 @@ struct DiffSurfaceView: View {
                 Text("Branch changes").tag(DiffScopeChoice.branch)
                 if model.thread != nil {
                     Divider()
+                    Text("Since last prompt").tag(DiffScopeChoice.sincePrompt)
                     Text("Latest turn").tag(DiffScopeChoice.latestTurn)
                     ForEach(panels.settledTurns, id: \.self) { turn in
                         Text("Turn \(turn)").tag(DiffScopeChoice.turn(turn))
@@ -69,6 +70,12 @@ struct DiffSurfaceView: View {
                 Text("\(model.files.count) \(model.files.count == 1 ? "file" : "files")")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondaryText)
+            }
+            if !model.skipped.isEmpty {
+                Text("\(model.skipped.count) not compared")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.secondaryText)
+                    .help("Not compared: \(model.skipped.joined(separator: ", "))")
             }
             PanelIconButton(model.layout == .split ? "Stacked Layout" : "Split Layout", symbol: model.layout == .split ? "rectangle" : "rectangle.split.2x1") {
                 model.layout = model.layout == .split ? .stacked : .split

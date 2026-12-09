@@ -4,14 +4,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent};
+use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent, RequestRejected};
 use eukhe_client::saved_sessions;
 use eukhe_types::ai::{ServiceTier, UserContent, UserContentBlock};
 use eukhe_types::daemon::{
-    DaemonClientKind, DaemonCommand, DaemonSessionLifecycle, DaemonSessionSnapshot, DetachReason, ForkPosition,
-    PromptInput, SessionEvent, StreamingBehavior, WorkerLiveness, IDLE_SHUTDOWN_CAPABILITY,
+    DaemonClientKind, DaemonCommand, DaemonErrorInfo, DaemonSessionLifecycle, DaemonSessionSnapshot, DetachReason,
+    ForkPosition, PromptInput, SessionEvent, StreamingBehavior, WorkerLiveness, IDLE_SHUTDOWN_CAPABILITY,
 };
 use eukhe_types::session::AgentMessage;
+use eukhe_types::undo::{undo_text, DiffScope};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, watch};
@@ -21,7 +22,8 @@ use crate::daemon::{self, DaemonQuery};
 use crate::images;
 use crate::model::{
     Block, Connection, DaemonMismatch, Delivery, ItemKind, ModelKey, ModelOption, NoticeLevel, NotificationKind,
-    PromptDraft, Subagent, ThreadInfo, ThreadRow, ThreadSettings, TranscriptOp, Update, WorktreeChoice,
+    PromptDraft, ReportLine, Subagent, ThreadInfo, ThreadRow, ThreadSettings, TranscriptOp, TurnDiffOutcome,
+    UndoOutcome, Update, WorktreeChoice,
 };
 use crate::oneshot::TextGen;
 use crate::session::{self, LiveState};
@@ -326,6 +328,20 @@ enum Command {
         entry: String,
         index: u32,
     },
+    LoadToolImage {
+        request: String,
+        thread: String,
+        call: String,
+        index: u32,
+    },
+    UndoTurn {
+        request: String,
+        thread: String,
+    },
+    TurnDiff {
+        request: String,
+        thread: String,
+    },
     Verify {
         thread: String,
         attempt: u32,
@@ -608,6 +624,18 @@ impl Studio {
 
     pub fn load_message_image(&self, request: String, thread: String, entry: String, index: u32) {
         self.send_command(Command::LoadMessageImage { request, thread, entry, index });
+    }
+
+    pub fn load_tool_image(&self, request: String, thread: String, call: String, index: u32) {
+        self.send_command(Command::LoadToolImage { request, thread, call, index });
+    }
+
+    pub fn undo_turn(&self, request: String, thread: String) {
+        self.send_command(Command::UndoTurn { request, thread });
+    }
+
+    pub fn turn_diff(&self, request: String, thread: String) {
+        self.send_command(Command::TurnDiff { request, thread });
     }
 }
 
@@ -1178,6 +1206,27 @@ impl Actor {
                 };
                 self.mailbox.push(update);
             }
+            Command::LoadToolImage { request, thread, call, index } => {
+                let update = match self.tool_image(&thread, &call, index).await {
+                    Ok((mime_type, data)) => Update::MessageImage { request, mime_type, data },
+                    Err(message) => Update::RequestFailed { request, message },
+                };
+                self.mailbox.push(update);
+            }
+            Command::UndoTurn { request, thread } => {
+                let update = match self.undo_turn(&thread).await {
+                    Ok(outcome) => Update::TurnUndone { request, thread, outcome },
+                    Err(message) => Update::RequestFailed { request, message },
+                };
+                self.mailbox.push(update);
+            }
+            Command::TurnDiff { request, thread } => {
+                let update = match self.turn_diff(&thread).await {
+                    Ok(outcome) => Update::TurnDiff { request, thread, outcome },
+                    Err(message) => Update::RequestFailed { request, message },
+                };
+                self.mailbox.push(update);
+            }
             Command::Verify { thread, attempt, relink } => self.verify(&thread, attempt, relink).await,
             Command::StopCheck { thread } => self.stop_check(&thread).await,
             Command::RestartDaemon { force } => self.restart_daemon(force).await,
@@ -1411,6 +1460,43 @@ impl Actor {
         }
     }
 
+    async fn undo_turn(&mut self, id: &str) -> Result<UndoOutcome, String> {
+        let active = self.ensure_open(id).await?;
+        let client = self.client.clone().ok_or_else(|| "Not connected to the Eukhe daemon yet.".to_string())?;
+        match client.undo_turn(&active).await {
+            Ok(reply) => Ok(UndoOutcome::Restored {
+                text: undo_text(&reply),
+                paths: reply.restored,
+                left: reply.left,
+                not_undone: reply
+                    .not_undone
+                    .into_iter()
+                    .map(|effect| ReportLine { id: effect.id, what: effect.command })
+                    .collect(),
+            }),
+            Err(error) => match refusal(&error) {
+                Refusal::NothingToUndo => Ok(UndoOutcome::NothingToUndo),
+                Refusal::RunInProgress => Ok(UndoOutcome::RunInProgress),
+                Refusal::NothingToDiff | Refusal::Other => Err(format!("{error:#}")),
+            },
+        }
+    }
+
+    async fn turn_diff(&mut self, id: &str) -> Result<TurnDiffOutcome, String> {
+        let active = self.ensure_open(id).await?;
+        let client = self.client.clone().ok_or_else(|| "Not connected to the Eukhe daemon yet.".to_string())?;
+        match client.get_turn_diff(&active, DiffScope::Turn).await {
+            Ok(reply) => Ok(TurnDiffOutcome::Changes {
+                files: crate::workspace::parse_diff(&reply.diff),
+                skipped: reply.skipped,
+            }),
+            Err(error) => match refusal(&error) {
+                Refusal::NothingToDiff => Ok(TurnDiffOutcome::NothingToDiff),
+                Refusal::NothingToUndo | Refusal::RunInProgress | Refusal::Other => Err(format!("{error:#}")),
+            },
+        }
+    }
+
     async fn ensure_open(&mut self, id: &str) -> Result<String, String> {
         if let Some(active) = self.live_active(id) {
             return Ok(active);
@@ -1453,11 +1539,13 @@ impl Actor {
             }
         }
         let mut transcript = Transcript::default();
+        transcript.ledger(&attach.snapshot.state);
         transcript.reset(&attach.snapshot.messages, state.busy);
         let failed = transcript::ended_in_error(&attach.snapshot.messages);
         let settled = transcript.take_settled();
         let thread = self.threads.entry(id.to_string()).or_default();
         if let Some(old) = thread.live.take() {
+            transcript.keep_images(&old.transcript);
             self.by_active.remove(&old.active);
         }
         if let Some(file) = state.session_file.clone() {
@@ -2083,6 +2171,7 @@ impl Actor {
             Ok(state) => {
                 if let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) {
                     live.state.merge(&state);
+                    live.transcript.ledger(&state);
                 }
                 self.emit_info(id);
                 self.dirty = true;
@@ -2734,6 +2823,46 @@ impl Actor {
         Ok((image.mime_type.clone(), bytes))
     }
 
+    async fn tool_image(&mut self, id: &str, call: &str, index: u32) -> Result<(String, Vec<u8>), String> {
+        let active = self.ensure_open(id).await?;
+        let data =
+            self.call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: Map::default() }).await?;
+        let messages = Messages::deserialize(&data).map_err(|error| format!("Unreadable transcript: {error}"))?;
+        let at = usize::try_from(index).unwrap_or(usize::MAX);
+        let image = messages
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| match message {
+                AgentMessage::ToolResult(result) if result.tool_call_id == call => Some(&result.content),
+                AgentMessage::ToolResult(_)
+                | AgentMessage::User(_)
+                | AgentMessage::Assistant(_)
+                | AgentMessage::BashExecution(_)
+                | AgentMessage::Custom(_)
+                | AgentMessage::BranchSummary(_)
+                | AgentMessage::CompactionSummary(_) => None,
+            })
+            .ok_or_else(|| "That tool call is no longer in the conversation.".to_string())?
+            .iter()
+            .filter_map(|block| match block {
+                UserContentBlock::Image(image) => Some(image),
+                UserContentBlock::Text(_) | UserContentBlock::Raw(_) => None,
+            })
+            .nth(at)
+            .ok_or_else(|| "That image is not in the tool result.".to_string())?;
+        let bytes = images::decode_base64(&image.data)
+            .filter(|bytes| !bytes.is_empty())
+            .ok_or_else(|| "The image data is unreadable.".to_string())?;
+        let loaded = transcript::tool_image(image);
+        let shown =
+            self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()?.transcript.show_image(call, at, loaded));
+        if let (Some(op), true) = (shown, self.focused.as_deref() == Some(id)) {
+            self.mailbox.push(Update::Transcript { thread: id.to_string(), op });
+        }
+        Ok((image.mime_type.clone(), bytes))
+    }
+
     async fn refresh_saved(&mut self) {
         let command = DaemonCommand::ListSavedSessions {
             id: None,
@@ -3213,6 +3342,38 @@ impl Actor {
             self.last_rows = Some(rows.clone());
             self.mailbox.push_threads(rows);
         }
+    }
+}
+
+enum Refusal {
+    NothingToUndo,
+    NothingToDiff,
+    RunInProgress,
+    Other,
+}
+
+fn refusal(error: &anyhow::Error) -> Refusal {
+    let info = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<RequestRejected>())
+        .and_then(|rejected| rejected.error_info.as_ref());
+    match info {
+        Some(DaemonErrorInfo::NothingToUndo) => Refusal::NothingToUndo,
+        Some(DaemonErrorInfo::NothingToDiff) => Refusal::NothingToDiff,
+        Some(DaemonErrorInfo::RunInProgress) => Refusal::RunInProgress,
+        Some(
+            DaemonErrorInfo::MissingSessionCwd { .. }
+            | DaemonErrorInfo::SessionImportFileNotFound { .. }
+            | DaemonErrorInfo::SessionAlreadyActive { .. }
+            | DaemonErrorInfo::SessionRecovering { .. }
+            | DaemonErrorInfo::CommandResultUncertain { .. }
+            | DaemonErrorInfo::ModelProviderUnauthenticated { .. }
+            | DaemonErrorInfo::WorkerOverloaded
+            | DaemonErrorInfo::DaemonBusy
+            | DaemonErrorInfo::PrefixRefused
+            | DaemonErrorInfo::Unknown,
+        )
+        | None => Refusal::Other,
     }
 }
 

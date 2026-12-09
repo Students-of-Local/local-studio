@@ -6,8 +6,9 @@ use local_studio_core::{
     Item, ItemKind, Keybinding, LocalController, LocalEndpoint, LocalEngineState, LocalGpu, LocalHardware, LocalJob,
     LocalMachineStatus, LocalModelUsage, LocalRecipe, LocalRegistry, LocalRegistryMatch, LocalSnapshot, LocalUsage,
     ModelKey, ModelOption, ModelRef, NoticeLevel, Project, ProviderCredential, ProviderKind, ProviderStatus,
-    QueuedMessage, RegistryModel, RegistryVariant, Settings, Shelf, ThreadInfo, ThreadRow, ThreadStatus, TokenHistory,
-    ToolKind, ToolState, TranscriptOp, Update, UsageDay, UsagePeriod, UsageReport,
+    QueuedMessage, RegistryModel, RegistryVariant, ReportLine, Settings, Shelf, ThreadInfo, ThreadRow, ThreadStatus,
+    TokenHistory, ToolImage, ToolKind, ToolState, TranscriptOp, UndoOutcome, Update, UsageDay, UsagePeriod,
+    UsageReport,
 };
 
 use crate::app::{App, Dirty};
@@ -24,7 +25,7 @@ pub fn scenes() -> Vec<&'static str> {
     all
 }
 
-pub const SCENES: [&str; 59] = [
+pub const SCENES: [&str; 62] = [
     "01-empty",
     "02-new-thread",
     "03-conversation",
@@ -84,6 +85,9 @@ pub const SCENES: [&str; 59] = [
     "55-gildrb-diff-split",
     "58-markdown",
     "59-kernel-banner",
+    "60-run-report",
+    "61-prompt-undone",
+    "62-computer-use",
 ];
 
 pub const FOCUSED: &str = "t-sidebar";
@@ -130,6 +134,46 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             for id in ids {
                 app.timeline.toggle(id);
             }
+        }
+        "60-run-report" | "61-prompt-undone" => {
+            conversation(app, false);
+            let pushed = ReportLine { id: "e3".to_string(), what: "git push origin linux/gtk".to_string() };
+            let line = "- e3 git push origin linux/gtk (exec+net)";
+            app.apply(vec![Update::Transcript {
+                thread: FOCUSED.to_string(),
+                op: TranscriptOp::Insert {
+                    index: 10,
+                    item: item(
+                        15,
+                        2,
+                        18,
+                        ItemKind::RunReport {
+                            ran: vec![pushed.clone()],
+                            unknown: Vec::new(),
+                            text: format!("Irreversible effects ran this run:\n{line}"),
+                        },
+                    ),
+                },
+            }]);
+            if scene == "61-prompt-undone" {
+                app.apply(vec![Update::TurnUndone {
+                    request: "fixture".to_string(),
+                    thread: FOCUSED.to_string(),
+                    outcome: UndoOutcome::Restored {
+                        paths: vec!["linux/src/actions.rs".to_string(), "linux/src/sidebar.rs".to_string()],
+                        left: 1,
+                        not_undone: vec![pushed],
+                        text: format!("Restored the workspace to the start of prompt 2 (2 paths).\n  linux/src/actions.rs\n  linux/src/sidebar.rs\n1 more prompt to undo.\nNot undone (irreversible):\n{line}\n"),
+                    },
+                }]);
+            }
+        }
+        "62-computer-use" => {
+            conversation(app, false);
+            app.apply(vec![Update::Transcript {
+                thread: FOCUSED.to_string(),
+                op: TranscriptOp::Reset { items: computer_transcript() },
+            }]);
         }
         "05-working-queue" => {
             conversation(app, true);
@@ -462,6 +506,58 @@ fn thumbnail() -> local_studio_core::ImageThumbnail {
     }
 }
 
+fn computer(id: u64, name: &str, state: ToolState, output: &str, images: Vec<ToolImage>) -> Item {
+    let mut row = tool(id, 1, ToolKind::Computer, name, "Calculator", "{\"window\":{\"app\":\"Calculator\"}}", output);
+    if let ItemKind::Tool { state: slot, images: shown, .. } = &mut row.kind {
+        *slot = state;
+        *shown = images;
+    }
+    row
+}
+
+fn computer_transcript() -> Vec<Item> {
+    let not_allowed = "Calculator is not in the user's `computer.apps` setting, so its windows are neither read nor acted on; nothing was sent. Only the user can add it, in the global settings.json";
+    vec![
+        item(
+            1,
+            1,
+            22,
+            ItemKind::User {
+                text: "Add 2 and 3 in the calculator".to_string(),
+                images: 0,
+                entry: Some("entry-1".to_string()),
+                thumbnails: Vec::new(),
+            },
+        ),
+        computer(2, "computer_observe", ToolState::Failed, not_allowed, Vec::new()),
+        computer(
+            3,
+            "computer_observe",
+            ToolState::Succeeded,
+            "Calculator \"Basic\"",
+            vec![ToolImage::Shown { thumbnail: thumbnail() }],
+        ),
+        computer(
+            4,
+            "computer_act",
+            ToolState::Succeeded,
+            "1 press: confirmed",
+            vec![ToolImage::NotLoaded, ToolImage::Unreadable],
+        ),
+        item(
+            7,
+            1,
+            19,
+            ItemKind::Assistant {
+                blocks: vec![Block::Text { text: "The calculator shows 5.".to_string() }],
+                streaming: false,
+                error: None,
+                changed_files: Vec::new(),
+            },
+        ),
+    ]
+}
+
 pub fn item(id: u64, turn: u64, minutes: i64, kind: ItemKind) -> Item {
     Item { id, turn, created_at: Some(format::now_ms() - minutes * MINUTE), kind }
 }
@@ -480,6 +576,7 @@ fn tool(id: u64, turn: u64, kind: ToolKind, name: &str, summary: &str, arguments
             arguments: arguments.to_string(),
             state: ToolState::Succeeded,
             output: output.to_string(),
+            images: Vec::new(),
             file_change: None,
             started_at: Some(now - 20 * MINUTE),
             ended_at: Some(now - 20 * MINUTE + 2_400),
@@ -529,6 +626,7 @@ fn transcript(live: bool) -> Vec<Item> {
             arguments: "{\"path\":\"linux/src/sidebar.rs\"}".to_string(),
             state: ToolState::Succeeded,
             output: String::new(),
+            images: Vec::new(),
             file_change: Some(FileChange { path: "linux/src/sidebar.rs".to_string(), additions: 214, deletions: 12, diff: "@@ -40,6 +40,18 @@\n+fn thread_widget(row: &ThreadRow) -> gtk::Widget {".to_string() }),
             started_at: None,
             ended_at: None,
@@ -542,7 +640,7 @@ fn transcript(live: bool) -> Vec<Item> {
             "{\"script\":\"cargo clippy --all-targets -- -D warnings\"}",
             "    Checking local-studio-core v0.1.0\n    Checking local-studio-gtk v0.1.0 (/home/gil/code/local-studio/linux)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 14.82s",
         ),
-        item(9, 2, 18, ItemKind::TurnSummary { turn: 2, duration_ms: 192_000, tool_count: 4 }),
+        item(9, 2, 18, ItemKind::TurnSummary { turn: 2, duration_ms: 192_000, tool_count: 4, newest: !live }),
         item(10, 2, 18, ItemKind::Assistant {
             blocks: vec![Block::Text {
                 text: "Done. The sidebar now renders the inbox from the core's rows:\n\n- **Pinned** and **Active** use card rows with project, status and diff stats.\n- **Snoozed** and **Settled** are slim rows under collapsible shelf headers.\n- Right-click opens the thread menu: pin, settle, snooze, rename, mark unread, archive and delete.\n\n```rust\nlist.connect_activate(move |list, position| select(list, position));\n```\n\nClippy is clean with `-D warnings`.".to_string(),
@@ -590,6 +688,7 @@ fn transcript(live: bool) -> Vec<Item> {
                 arguments: String::new(),
                 state: ToolState::Running,
                 output: String::new(),
+                images: Vec::new(),
                 file_change: None,
                 started_at: Some(format::now_ms() - 9_000),
                 ended_at: None,

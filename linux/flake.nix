@@ -102,6 +102,7 @@
               pkgs.xvfb-run
               pkgs.xvfb
               pkgs.dbus
+              pkgs.at-spi2-core
               pkgs.rsync
               pkgs.patchelf
             ];

@@ -155,6 +155,26 @@ extension SnapshotCatalog {
                 view: thread
             ),
             SnapshotEntry(
+                name: "conversation-run-report",
+                size: CGSize(width: 980, height: 640),
+                focus: "t1",
+                updates: [
+                    .thread(thread: "t1", info: fixtures.info(busy: false)),
+                    .transcript(thread: "t1", op: .reset(items: fixtures.runReport)),
+                ],
+                view: thread
+            ),
+            SnapshotEntry(
+                name: "conversation-computer-use",
+                size: CGSize(width: 980, height: 760),
+                focus: "t1",
+                updates: [
+                    .thread(thread: "t1", info: fixtures.info(busy: false)),
+                    .transcript(thread: "t1", op: .reset(items: fixtures.computerUse)),
+                ],
+                view: thread
+            ),
+            SnapshotEntry(
                 name: "conversation-compaction",
                 size: CGSize(width: 980, height: 640),
                 focus: "t1",
@@ -627,7 +647,7 @@ enum ConversationFixtures {
     static func tool(_ id: UInt64, turn: UInt64, _ kind: ToolKind, _ summary: String, state: ToolState = .succeeded, output: String = "", change: FileChange? = nil) -> Item {
         Item(id: id, turn: turn, createdAt: base + Int64(id) * 20_000, kind: .tool(
             callId: "call-\(id)", name: "tool", kind: kind, summary: summary, arguments: "{}", state: state,
-            output: output, fileChange: change, startedAt: nil, endedAt: nil
+            output: output, images: [], fileChange: change, startedAt: nil, endedAt: nil
         ))
     }
 
@@ -659,7 +679,7 @@ enum ConversationFixtures {
         tool(3, turn: 1, .read, "Read macos/Sources/Design/Theme.swift", output: "enum Theme {\n    static let canvas = …\n}\n"),
         tool(4, turn: 1, .edit, "Edit ComposerView.swift", change: composerChange),
         tool(5, turn: 1, .command, "swift build --package-path macos", output: "Build complete! (5.45s)\n"),
-        Item(id: 6, turn: 1, createdAt: base + 120_000, kind: .turnSummary(turn: 1, durationMs: 192_000, toolCount: 3)),
+        Item(id: 6, turn: 1, createdAt: base + 120_000, kind: .turnSummary(turn: 1, durationMs: 192_000, toolCount: 3, newest: true)),
         assistant(7, turn: 1, [
             .thinking(text: "Everything builds; summarize."),
             .text(text: "The composer now uses **16pt** horizontal padding and a **20pt** corner radius, and the footer keeps the model and thinking controls on one line."),
@@ -727,6 +747,40 @@ enum ConversationFixtures {
         Item(id: 6, turn: 1, createdAt: base + 120_000, kind: .notice(level: .info, text: "Model switched to GPT-5.")),
     ]
 
+    static let runReport: [Item] = [
+        user(1, turn: 1, "Push the branch."),
+        tool(2, turn: 1, .command, "git push origin linux/gtk", state: .succeeded, output: "To github.com:example/local-studio.git\n"),
+        Item(id: 5, turn: 1, createdAt: base + 60_000, kind: .turnSummary(turn: 1, durationMs: 4_000, toolCount: 1, newest: true)),
+        assistant(3, turn: 1, [.text(text: "Pushed linux/gtk.")]),
+        Item(id: 4, turn: 1, createdAt: base + 60_000, kind: .runReport(
+            ran: [ReportLine(id: "e3", what: "git push origin linux/gtk")],
+            unknown: [],
+            text: "Irreversible effects ran this run:\n- e3 git push origin linux/gtk (exec+net)"
+        )),
+    ]
+
+    static func computer(_ id: UInt64, _ name: String, state: ToolState, output: String, images: [ToolImage] = []) -> Item {
+        Item(id: id, turn: 1, createdAt: base + Int64(id) * 20_000, kind: .tool(
+            callId: "call-\(id)", name: name, kind: .computer, summary: "Calculator", arguments: "{}", state: state,
+            output: output, images: images, fileChange: nil, startedAt: nil, endedAt: nil
+        ))
+    }
+
+    static let computerUse: [Item] = {
+        let shot = ImageThumbnail(mimeType: "image/png", data: swatch(.systemBlue), width: 512, height: 320)
+        return [
+            user(1, turn: 1, "Add 2 and 3 in the calculator"),
+            computer(
+                2, "computer_observe", state: .failed,
+                output: "Calculator is not in the user's `computer.apps` setting, so its windows are neither read nor acted on; nothing was sent. Only the user can add it, in the global settings.json"
+            ),
+            computer(3, "computer_observe", state: .succeeded, output: "Calculator \"Basic\"", images: [.shown(thumbnail: shot)]),
+            computer(4, "computer_act", state: .succeeded, output: "1 press: confirmed", images: [.shown(thumbnail: shot), .notLoaded, .unreadable]),
+            Item(id: 7, turn: 1, createdAt: base + 160_000, kind: .turnSummary(turn: 1, durationMs: 9_000, toolCount: 3, newest: true)),
+            assistant(6, turn: 1, [.text(text: "The calculator shows 5.")]),
+        ]
+    }()
+
     static let compaction: [Item] = [
         user(1, turn: 1, "Keep going with the refactor."),
         assistant(2, turn: 1, [.text(text: "Moved the store helpers into ConversationStore.")]),
@@ -744,7 +798,7 @@ enum ConversationFixtures {
             user(first, turn: turn, "Step \(index + 1): adjust the next view."),
             assistant(first + 1, turn: turn, [.thinking(text: "Plan step \(index + 1)."), .text(text: "Looking at the view.")]),
             tool(first + 2, turn: turn, .edit, "Edit View\(index + 1).swift"),
-            Item(id: first + 3, turn: turn, createdAt: base, kind: .turnSummary(turn: turn, durationMs: UInt64(index + 3) * 7_000, toolCount: 1)),
+            Item(id: first + 3, turn: turn, createdAt: base, kind: .turnSummary(turn: turn, durationMs: UInt64(index + 3) * 7_000, toolCount: 1, newest: false)),
             assistant(first + 4, turn: turn, [.text(text: "Step \(index + 1) is done; the view uses the shared tokens now.")]),
         ]
     }

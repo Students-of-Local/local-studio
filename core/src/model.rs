@@ -282,6 +282,28 @@ pub enum NoticeLevel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ReportLine {
+    pub id: String,
+    pub what: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum UndoOutcome {
+    Restored { paths: Vec<String>, left: u64, not_undone: Vec<ReportLine>, text: String },
+    NothingToUndo,
+    RunInProgress,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum TurnDiffOutcome {
+    Changes { files: Vec<FileDiff>, skipped: Vec<String> },
+    NothingToDiff,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum ItemKind {
     User {
@@ -312,6 +334,7 @@ pub enum ItemKind {
         turn: u64,
         duration_ms: u64,
         tool_count: u32,
+        newest: bool,
     },
     Notice {
         level: NoticeLevel,
@@ -320,6 +343,11 @@ pub enum ItemKind {
     Compaction {
         summary: String,
         tokens_before: u64,
+    },
+    RunReport {
+        ran: Vec<ReportLine>,
+        unknown: Vec<ReportLine>,
+        text: String,
     },
 }
 
@@ -394,6 +422,8 @@ pub enum Update {
     GitStatus { project: String, status: GitStatus },
     Branches { request: String, branches: Vec<Branch>, total: u32 },
     Diff { request: String, files: Vec<FileDiff> },
+    TurnUndone { request: String, thread: String, outcome: UndoOutcome },
+    TurnDiff { request: String, thread: String, outcome: TurnDiffOutcome },
     Files { request: String, entries: Vec<FileEntry> },
     FileContent { request: String, path: String, content: FileContent },
     SearchResults { request: String, results: Vec<SearchHit> },

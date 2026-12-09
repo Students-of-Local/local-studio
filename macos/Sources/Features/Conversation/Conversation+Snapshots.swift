@@ -155,6 +155,16 @@ extension SnapshotCatalog {
                 view: thread
             ),
             SnapshotEntry(
+                name: "conversation-run-report",
+                size: CGSize(width: 980, height: 640),
+                focus: "t1",
+                updates: [
+                    .thread(thread: "t1", info: fixtures.info(busy: false)),
+                    .transcript(thread: "t1", op: .reset(items: fixtures.runReport)),
+                ],
+                view: thread
+            ),
+            SnapshotEntry(
                 name: "conversation-compaction",
                 size: CGSize(width: 980, height: 640),
                 focus: "t1",
@@ -659,7 +669,7 @@ enum ConversationFixtures {
         tool(3, turn: 1, .read, "Read macos/Sources/Design/Theme.swift", output: "enum Theme {\n    static let canvas = …\n}\n"),
         tool(4, turn: 1, .edit, "Edit ComposerView.swift", change: composerChange),
         tool(5, turn: 1, .command, "swift build --package-path macos", output: "Build complete! (5.45s)\n"),
-        Item(id: 6, turn: 1, createdAt: base + 120_000, kind: .turnSummary(turn: 1, durationMs: 192_000, toolCount: 3)),
+        Item(id: 6, turn: 1, createdAt: base + 120_000, kind: .turnSummary(turn: 1, durationMs: 192_000, toolCount: 3, newest: true)),
         assistant(7, turn: 1, [
             .thinking(text: "Everything builds; summarize."),
             .text(text: "The composer now uses **16pt** horizontal padding and a **20pt** corner radius, and the footer keeps the model and thinking controls on one line."),
@@ -727,6 +737,18 @@ enum ConversationFixtures {
         Item(id: 6, turn: 1, createdAt: base + 120_000, kind: .notice(level: .info, text: "Model switched to GPT-5.")),
     ]
 
+    static let runReport: [Item] = [
+        user(1, turn: 1, "Push the branch."),
+        tool(2, turn: 1, .command, "git push origin linux/gtk", state: .succeeded, output: "To github.com:example/local-studio.git\n"),
+        Item(id: 5, turn: 1, createdAt: base + 60_000, kind: .turnSummary(turn: 1, durationMs: 4_000, toolCount: 1, newest: true)),
+        assistant(3, turn: 1, [.text(text: "Pushed linux/gtk.")]),
+        Item(id: 4, turn: 1, createdAt: base + 60_000, kind: .runReport(
+            ran: [ReportLine(id: "e3", what: "git push origin linux/gtk")],
+            unknown: [],
+            text: "Irreversible effects ran this run:\n- e3 git push origin linux/gtk (exec+net)"
+        )),
+    ]
+
     static let compaction: [Item] = [
         user(1, turn: 1, "Keep going with the refactor."),
         assistant(2, turn: 1, [.text(text: "Moved the store helpers into ConversationStore.")]),
@@ -744,7 +766,7 @@ enum ConversationFixtures {
             user(first, turn: turn, "Step \(index + 1): adjust the next view."),
             assistant(first + 1, turn: turn, [.thinking(text: "Plan step \(index + 1)."), .text(text: "Looking at the view.")]),
             tool(first + 2, turn: turn, .edit, "Edit View\(index + 1).swift"),
-            Item(id: first + 3, turn: turn, createdAt: base, kind: .turnSummary(turn: turn, durationMs: UInt64(index + 3) * 7_000, toolCount: 1)),
+            Item(id: first + 3, turn: turn, createdAt: base, kind: .turnSummary(turn: turn, durationMs: UInt64(index + 3) * 7_000, toolCount: 1, newest: false)),
             assistant(first + 4, turn: turn, [.text(text: "Step \(index + 1) is done; the view uses the shared tokens now.")]),
         ]
     }

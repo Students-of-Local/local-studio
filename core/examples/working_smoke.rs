@@ -110,7 +110,8 @@ fn advance(progress: Progress, item: &Item) -> Progress {
         | ItemKind::Tool { .. }
         | ItemKind::TurnSummary { .. }
         | ItemKind::Notice { .. }
-        | ItemKind::Compaction { .. } => progress,
+        | ItemKind::Compaction { .. }
+        | ItemKind::RunReport { .. } => progress,
     }
 }
 
@@ -194,6 +195,8 @@ fn apply(watch: &mut Watch, update: Update) {
         | Update::GitStatus { .. }
         | Update::Branches { .. }
         | Update::Diff { .. }
+        | Update::TurnUndone { .. }
+        | Update::TurnDiff { .. }
         | Update::Files { .. }
         | Update::FileContent { .. }
         | Update::SearchResults { .. }

@@ -523,6 +523,13 @@ impl App {
                     self.panel.diff.loaded(&request, &files);
                 }
             }
+            Update::TurnUndone { request: _, thread: _, outcome } => {
+                crate::flows::turn_undone(self, &outcome);
+                if self.panel.showing("diff") {
+                    self.panel.refresh("diff", false);
+                }
+            }
+            Update::TurnDiff { request, thread: _, outcome } => self.panel.diff.turn_loaded(&request, &outcome),
             Update::TerminalOpened { request, terminal } => {
                 self.drawer.opened(&request, &terminal);
             }

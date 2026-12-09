@@ -1079,7 +1079,7 @@ enum TimelineLayout {
                 switch entries[cursor].item.kind {
                 case .user, .turnSummary: cursor = -1
                 case .assistant, .tool: members.append(cursor)
-                case .notice, .compaction: break
+                case .notice, .compaction, .runReport: break
                 }
                 cursor -= 1
             }
@@ -1118,7 +1118,7 @@ enum TimelineLayout {
                 continue
             case .tool:
                 group.append(entry)
-            case .user, .assistant, .notice, .compaction:
+            case .user, .assistant, .notice, .compaction, .runReport:
                 flush()
                 rows.append(.entry(entry, hidesThinking: hidesThinking.contains(index)))
             }
@@ -1139,6 +1139,7 @@ extension ItemKind {
         case .turnSummary: 3
         case .notice: 4
         case .compaction: 5
+        case .runReport: 6
         }
     }
 }

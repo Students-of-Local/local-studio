@@ -232,6 +232,7 @@ extension ItemKind {
         case .tool(_, _, _, let summary, _, _, _, _, _, _): summary
         case .notice(_, let text): text
         case .compaction(let summary, _): summary
+        case .runReport(_, _, let text): text
         case .turnSummary: ""
         }
     }

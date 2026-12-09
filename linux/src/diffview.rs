@@ -3,11 +3,14 @@ use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
-use local_studio_core::{DiffColors, DiffLayout, DiffLine, DiffLineKind, DiffScope, FileDiff, Settings};
+use local_studio_core::{
+    DiffColors, DiffLayout, DiffLine, DiffLineKind, DiffScope, FileDiff, Settings, TurnDiffOutcome,
+};
 
 use crate::app::{App, Target};
 
-const SCOPES: [&str; 3] = ["Working tree", "Branch changes", "Latest turn"];
+const SCOPES: [&str; 4] = ["Working tree", "Branch changes", "Latest turn", "Since last prompt"];
+const SINCE_PROMPT: u32 = 3;
 
 pub struct DiffView {
     pub root: gtk::Box,
@@ -385,7 +388,16 @@ impl DiffView {
                 DiffScope::Branch { base }
             }
             (2, Some(thread)) => DiffScope::LatestTurn { thread },
-            (2, None) => {
+            (SINCE_PROMPT, Some(thread)) => {
+                let request = app.core.request();
+                self.request.replace(Some(request.clone()));
+                if app.core.is_live() {
+                    self.summary.set_label("Loading…");
+                    app.core.run(|studio| studio.turn_diff(request, thread));
+                }
+                return;
+            }
+            (2 | SINCE_PROMPT, None) => {
                 self.message("No completed turns yet.");
                 return;
             }
@@ -400,6 +412,26 @@ impl DiffView {
         app.core.run(|studio| studio.load_diff(request, dir, scope));
     }
 
+    pub fn select_turn(&self) {
+        self.scope.set_selected(SINCE_PROMPT);
+    }
+
+    pub fn turn_loaded(&self, request: &str, outcome: &TurnDiffOutcome) {
+        if self.request.borrow().as_deref() != Some(request) {
+            return;
+        }
+        match outcome {
+            TurnDiffOutcome::Changes { files, skipped } => {
+                self.show(files);
+                if !skipped.is_empty() {
+                    self.summary.set_label(&format!("{} · {} not compared", self.summary.label(), skipped.len()));
+                    self.summary.set_tooltip_text(Some(&format!("Not compared: {}", skipped.join(", "))));
+                }
+            }
+            TurnDiffOutcome::NothingToDiff => self.message("No prompt to compare with yet."),
+        }
+    }
+
     pub fn loaded(&self, request: &str, files: &[FileDiff]) {
         if self.request.borrow().as_deref() != Some(request) {
             return;
@@ -408,6 +440,7 @@ impl DiffView {
     }
 
     pub fn show(&self, files: &[FileDiff]) {
+        self.summary.set_tooltip_text(None);
         let collapse_default = self.app.upgrade().is_some_and(|app| app.state.borrow().settings.diff_files_collapsed);
         self.collapsed.replace(if collapse_default && files.len() > 3 {
             files.iter().map(|file| file.path.clone()).collect()

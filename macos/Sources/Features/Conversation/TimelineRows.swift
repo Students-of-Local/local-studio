@@ -17,7 +17,7 @@ struct TimelineRowView: View, Equatable {
             case .tools(let entries):
                 ToolGroupView(entries: entries, store: store)
             case .fold(let entry, let expanded):
-                TurnFoldRow(entry: entry, expanded: expanded) {
+                TurnFoldRow(entry: entry, expanded: expanded, store: store) {
                     store.conversation.toggleFold(entry.id)
                 }
             }
@@ -87,6 +87,8 @@ private struct TimelineEntryView: View {
             NoticeRow(level: level, text: text)
         case .compaction(let summary, let tokensBefore):
             CompactionDivider(summary: summary, tokensBefore: tokensBefore)
+        case .runReport(_, _, let text):
+            RunReportRow(text: text)
         case .tool, .turnSummary:
             EmptyView()
         }
@@ -664,31 +666,46 @@ private struct ToolOutput: View {
 private struct TurnFoldRow: View {
     let entry: TimelineEntry
     let expanded: Bool
+    let store: StudioStore
     let toggle: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        if case .turnSummary(_, let duration, let tools) = entry.item.kind {
-            Button(action: toggle) {
-                HStack(spacing: 6) {
-                    Text("Worked for \(WorkDuration(milliseconds: duration).text)")
-                        .foregroundStyle(hovering ? Color.primary : Theme.secondaryText)
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .icon(.inline, .secondary)
-                        .accessibilityHidden(true)
-                    Rectangle()
-                        .fill(Theme.hairline)
-                        .frame(height: 1)
-                        .padding(.leading, 6)
+        if case .turnSummary(_, let duration, let tools, let newest) = entry.item.kind {
+            HStack(spacing: 8) {
+                fold(duration: duration, tools: tools)
+                if newest {
+                    Button("Diff") { store.panels.openTurnDiff() }
+                        .controlSize(.small)
+                        .help("Show what changed in the project since the last prompt started")
+                    Button("Undo") { store.confirmUndoTurn() }
+                        .controlSize(.small)
+                        .help("Put the whole project back to how it was when the last prompt started")
                 }
-                .font(.system(size: 12.5))
-                .frame(height: 22)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help(tools == 1 ? "1 tool call" : "\(tools) tool calls")
-            .onHover { hovering = $0 }
         }
+    }
+
+    private func fold(duration: UInt64, tools: UInt32) -> some View {
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                Text("Worked for \(WorkDuration(milliseconds: duration).text)")
+                    .foregroundStyle(hovering ? Color.primary : Theme.secondaryText)
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .icon(.inline, .secondary)
+                    .accessibilityHidden(true)
+                Rectangle()
+                    .fill(Theme.hairline)
+                    .frame(height: 1)
+                    .padding(.leading, 6)
+            }
+            .font(.system(size: 12.5))
+            .frame(height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(tools == 1 ? "1 tool call" : "\(tools) tool calls")
+        .onHover { hovering = $0 }
     }
 }
 
@@ -806,6 +823,27 @@ private struct NoticeRow: View {
         .font(.system(size: 12.5))
         .foregroundStyle(level.tint)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct RunReportRow: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: NoticeLevel.warning.symbol)
+                .icon(.inline)
+                .foregroundStyle(NoticeLevel.warning.tint)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.system(size: 12, design: .monospaced))
+                .selectableText()
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
     }
 }
 

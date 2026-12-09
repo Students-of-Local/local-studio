@@ -488,7 +488,7 @@ fn item_widget(app: &Weak<App>, item: &Item, expanded: &HashSet<u64>, views: &Re
             }
             column.upcast()
         }
-        ItemKind::TurnSummary { duration_ms, tool_count, .. } => {
+        ItemKind::TurnSummary { duration_ms, tool_count, newest, .. } => {
             let open = expanded.contains(&item.id);
             let worked = format!("Worked for {}", format::duration(*duration_ms));
             let label = match tool_count {
@@ -498,7 +498,15 @@ fn item_widget(app: &Weak<App>, item: &Item, expanded: &HashSet<u64>, views: &Re
             };
             let (button, _, _) = toggle_row(app, item.id, "", &label, open, "ls-summary");
             button.set_halign(gtk::Align::Start);
-            button.upcast()
+            if *newest {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                button.set_hexpand(true);
+                row.append(&button);
+                turn_actions(app, &row);
+                row.upcast()
+            } else {
+                button.upcast()
+            }
         }
         ItemKind::Notice { level, text } => {
             let (icon, class) = format::notice(*level);
@@ -527,10 +535,46 @@ fn item_widget(app: &Weak<App>, item: &Item, expanded: &HashSet<u64>, views: &Re
             row.append(&right);
             row.upcast()
         }
+        ItemKind::RunReport { text, .. } => report_widget(text),
     };
     widget.set_margin_top(4);
     widget.set_margin_bottom(4);
     widget
+}
+
+fn report_widget(text: &str) -> gtk::Widget {
+    let card = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    card.add_css_class("ls-code");
+    let icon = icons::styled(icons::WARNING, "warning");
+    icon.set_valign(gtk::Align::Start);
+    card.append(&icon);
+    card.append(&wrapped_label(&format::escape(text)));
+    card.upcast()
+}
+
+fn turn_actions(app: &Weak<App>, row: &gtk::Box) {
+    let diff = gtk::Button::builder()
+        .label("Diff")
+        .tooltip_text("Show what changed in the project since the last prompt started")
+        .build();
+    let weak = app.clone();
+    diff.connect_clicked(move |_| {
+        let Some(app) = weak.upgrade() else { return };
+        app.panel.diff.select_turn();
+        app.open_surface("diff");
+    });
+    let undo = gtk::Button::builder()
+        .label(crate::flows::UNDO)
+        .tooltip_text("Put the whole project back to how it was when the last prompt started")
+        .build();
+    let weak = app.clone();
+    undo.connect_clicked(move |_| {
+        if let Some(app) = weak.upgrade() {
+            crate::flows::confirm_undo(&app);
+        }
+    });
+    row.append(&diff);
+    row.append(&undo);
 }
 
 fn user_widget(
@@ -896,7 +940,7 @@ fn install_keys(app: &Weak<App>, list: &gtk::ListView) {
 
 fn copy_text(kind: &ItemKind) -> String {
     match kind {
-        ItemKind::User { text, .. } | ItemKind::Notice { text, .. } => text.clone(),
+        ItemKind::User { text, .. } | ItemKind::Notice { text, .. } | ItemKind::RunReport { text, .. } => text.clone(),
         ItemKind::Assistant { blocks, error, .. } => {
             let mut text = blocks
                 .iter()

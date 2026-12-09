@@ -32,6 +32,8 @@ enum Phase {
     Project,
     Opening,
     Replying,
+    Undoing,
+    Undone,
     FollowUp,
     Rejected,
     Workspace,
@@ -215,7 +217,13 @@ fn drive(
         }
         if matches!(
             poll_phase.get(),
-            Phase::Endpoint | Phase::Discovering | Phase::Adding | Phase::Removing | Phase::Keys
+            Phase::Undoing
+                | Phase::Undone
+                | Phase::Endpoint
+                | Phase::Discovering
+                | Phase::Adding
+                | Phase::Removing
+                | Phase::Keys
         ) {
             step(&app, &poll_phase, &poll_failed);
         }
@@ -273,15 +281,9 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
                 "ok   real bash call wrote smoke.txt and the streamed reply rendered ({} transcript items)",
                 items.len()
             );
-            app.composer.set_text(FOLLOW_UP);
-            app.composer.submit(app);
-            if !app.timeline.local_texts().iter().any(|text| text == FOLLOW_UP) {
-                finish(app, phase, failed, false, "the follow-up was not drawn when it was sent");
-                return;
-            }
-            println!("ok   follow-up bubble drawn the moment it was sent");
-            phase.set(Phase::FollowUp);
+            phase.set(Phase::Undoing);
         }
+        Phase::Undoing | Phase::Undone => undo(app, phase, failed, project),
         Phase::FollowUp | Phase::Rejected => follow_up(app, phase, failed, project),
         Phase::Workspace => {
             let mention = app.composer.extras.suggestions().iter().any(|item| item == "@notes.md");
@@ -296,6 +298,60 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
         Phase::Terminal | Phase::Typing | Phase::Chat => terminal(app, phase),
         Phase::Keys => keys(app, phase, failed),
         Phase::Endpoint | Phase::Discovering | Phase::Adding | Phase::Removing | Phase::Kernel | Phase::Finished => {}
+    }
+}
+
+fn button(root: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+    if let Some(found) = root.downcast_ref::<gtk::Button>() {
+        if found.is_mapped() && found.label().as_deref() == Some(label) {
+            return Some(found.clone());
+        }
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = button(&widget, label) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+fn undo(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, project: &str) {
+    let dialog = app.window.visible_dialog().and_then(|dialog| dialog.downcast::<adw::AlertDialog>().ok());
+    let written = Path::new(project).join("smoke.txt");
+    match (phase.get(), dialog) {
+        (Phase::Undoing, None) => {
+            if let Some(found) = button(app.timeline.root.upcast_ref(), crate::flows::UNDO) {
+                found.emit_clicked();
+            }
+        }
+        (Phase::Undoing, Some(dialog)) => {
+            if !written.exists() {
+                finish(app, phase, failed, false, "Undo took smoke.txt back before it was confirmed");
+                return;
+            }
+            if let Some(found) = button(dialog.upcast_ref(), crate::flows::UNDO) {
+                phase.set(Phase::Undone);
+                found.emit_clicked();
+            }
+        }
+        (Phase::Undone, Some(dialog)) => {
+            if written.exists() || !dialog.body().contains("smoke.txt") {
+                return;
+            }
+            dialog.force_close();
+            println!("ok   Undo on the turn that only wrote inside the project asked first, then took smoke.txt off disk and said so");
+            app.composer.set_text(FOLLOW_UP);
+            app.composer.submit(app);
+            if !app.timeline.local_texts().iter().any(|text| text == FOLLOW_UP) {
+                finish(app, phase, failed, false, "the follow-up was not drawn when it was sent");
+                return;
+            }
+            println!("ok   follow-up bubble drawn the moment it was sent");
+            phase.set(Phase::FollowUp);
+        }
+        _ => {}
     }
 }
 

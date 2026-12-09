@@ -457,6 +457,7 @@ impl App {
                     self.composer.set_text(&text);
                 }
             }
+            Update::Suggestion { composer, suggestion } => self.composer.suggested(self, &composer, suggestion),
             Update::Models { models, favorites, hidden } => {
                 let mut state = self.state.borrow_mut();
                 state.models = models;

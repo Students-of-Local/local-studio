@@ -13,7 +13,7 @@ pub mod model;
 pub(crate) mod process;
 mod projects;
 mod providers;
-mod settings;
+pub(crate) mod settings;
 mod setup;
 mod terminal;
 mod time;

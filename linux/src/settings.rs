@@ -739,6 +739,16 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
     switch(
         &behavior,
         app,
+        "Autocomplete",
+        "Ghost text learned from the prompts you send; Tab accepts",
+        |settings| settings.autocomplete,
+        |settings, value| {
+            settings.autocomplete = value;
+        },
+    );
+    switch(
+        &behavior,
+        app,
         "Collapse composer on scroll",
         "",
         |settings| settings.collapse_composer_on_scroll,

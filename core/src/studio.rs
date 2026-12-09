@@ -19,13 +19,14 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
+use crate::autocomplete::{self, Ask};
 use crate::computer;
 use crate::daemon::{self, DaemonQuery};
 use crate::images;
 use crate::model::{
     Block, ComputerAccess, ComputerUse, Connection, DaemonMismatch, Delivery, ItemKind, ModelKey, ModelOption,
-    NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, ThreadInfo, ThreadRow, ThreadSettings,
-    TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
+    NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, Suggestion, ThreadInfo, ThreadRow,
+    ThreadSettings, TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
 use crate::oneshot::TextGen;
 use crate::session::{self, LiveState};
@@ -155,6 +156,19 @@ impl Mailbox {
                 Some(pending) => merge_frame(pending, frame),
                 None => updates.push(Update::TerminalFrame { terminal: terminal.to_owned(), frame }),
             }
+            was_empty
+        };
+        if was_empty {
+            self.waker.wake();
+        }
+    }
+
+    pub(crate) fn push_suggestion(&self, composer: String, suggestion: Option<Suggestion>) {
+        let was_empty = {
+            let mut updates = self.updates.lock().unwrap_or_else(PoisonError::into_inner);
+            updates.retain(|update| !matches!(update, Update::Suggestion { composer: id, .. } if *id == composer));
+            let was_empty = updates.is_empty();
+            updates.push(Update::Suggestion { composer, suggestion });
             was_empty
         };
         if was_empty {
@@ -385,6 +399,7 @@ pub struct Studio {
     commands: mpsc::UnboundedSender<Command>,
     mailbox: Arc<Mailbox>,
     pub(crate) workspace: Workspace,
+    autocomplete: std::sync::mpsc::Sender<Ask>,
     _runtime: tokio::runtime::Runtime,
 }
 
@@ -415,13 +430,14 @@ impl Studio {
         let workspace = Workspace::new(
             runtime.handle().clone(),
             Arc::clone(&mailbox),
-            data_dir,
+            data_dir.clone(),
             daemon::agent_dir(),
             query,
             controller_main,
             text.clone(),
         );
         workspace.start_kernel(daemon::kernel_program(config.launch.as_ref()));
+        let autocomplete = autocomplete::spawn(&data_dir, Arc::clone(&mailbox), workspace.settings());
         let settings = workspace.settings();
         let pull_requests = workspace.pull_requests_changed();
         let (commands, receiver) = mpsc::unbounded_channel();
@@ -470,9 +486,10 @@ impl Studio {
             computer_bar: None,
             computer_switch: None,
             notice_due: None,
+            autocomplete: autocomplete.clone(),
         };
         runtime.spawn(actor.run(receiver));
-        Ok(Arc::new(Self { commands, mailbox, workspace, _runtime: runtime }))
+        Ok(Arc::new(Self { commands, mailbox, workspace, autocomplete, _runtime: runtime }))
     }
 
     pub fn tick(&self) -> Vec<Update> {
@@ -530,6 +547,14 @@ impl Studio {
 
     pub fn send(&self, request: String, thread: String, prompt: PromptDraft, delivery: Delivery) {
         self.send_command(Command::Send { request, thread, prompt, delivery });
+    }
+
+    pub fn suggest(&self, composer: String, before: String, after: String) {
+        self.autocomplete.send(Ask::Suggest { composer, before, after }).ok();
+    }
+
+    pub fn accept_suggestion(&self, composer: String) {
+        self.autocomplete.send(Ask::Accept { composer }).ok();
     }
 
     pub fn abort(&self, thread: String) {
@@ -775,6 +800,7 @@ struct Actor {
     computer_bar: Option<String>,
     computer_switch: Option<bool>,
     notice_due: Option<Instant>,
+    autocomplete: std::sync::mpsc::Sender<Ask>,
 }
 
 struct Fresh {
@@ -2021,6 +2047,7 @@ impl Actor {
             self.emit_info(id);
             return Err(error);
         }
+        self.autocomplete.send(Ask::Learn { prompt: prompt.text }).ok();
         Ok(())
     }
 

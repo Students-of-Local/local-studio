@@ -111,6 +111,7 @@ impl Harness {
             | Update::Thread { .. }
             | Update::Queue { .. }
             | Update::ComposerText { .. }
+            | Update::Suggestion { .. }
             | Update::Models { .. }
             | Update::DaemonDefault { .. }
             | Update::Commands { .. }

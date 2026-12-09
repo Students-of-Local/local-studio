@@ -3,7 +3,7 @@ use std::rc::Weak;
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use local_studio_core::{Connection, ModelKey, PromptDraft, SendShortcut};
+use local_studio_core::{Connection, ModelKey, PromptDraft, SendShortcut, Suggestion};
 
 use crate::app::{App, Dirty};
 use crate::extras::Extras;
@@ -21,6 +21,8 @@ pub struct Composer {
     queue: gtk::Box,
     view: gtk::TextView,
     placeholder: gtk::Label,
+    ghost: gtk::Label,
+    suggestion: RefCell<Option<Suggestion>>,
     model: gtk::DropDown,
     models: gtk::StringList,
     model_keys: RefCell<Vec<Option<ModelKey>>>,
@@ -66,6 +68,11 @@ impl Composer {
         placeholder.set_margin_top(6);
         placeholder.set_can_target(false);
         placeholder.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let ghost = gtk::Label::new(None);
+        ghost.add_css_class("ls-ghost");
+        ghost.set_can_target(false);
+        ghost.set_visible(false);
+        view.add_overlay(&ghost, 0, 0);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
@@ -135,6 +142,13 @@ impl Composer {
             hint.set_visible(buffer.char_count() == 0);
             if let Some(app) = weak.upgrade() {
                 app.composer.extras.changed(&app, &watched);
+                app.composer.ask(&app);
+            }
+        });
+        let weak = app.clone();
+        buffer.connect_cursor_position_notify(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.composer.ask(&app);
             }
         });
         let weak = app.clone();
@@ -165,6 +179,9 @@ impl Composer {
             let Some(app) = weak.upgrade() else { return glib::Propagation::Proceed };
             let view = app.composer.view.clone();
             if app.composer.extras.key(&app, &view, key) == glib::Propagation::Stop {
+                return glib::Propagation::Stop;
+            }
+            if key == gdk::Key::Tab && crate::keyboard::plain(modifiers) && app.composer.take_ghost(&app) {
                 return glib::Propagation::Stop;
             }
             if app.composer.vim.key(&view, key, modifiers) == glib::Propagation::Stop {
@@ -259,6 +276,8 @@ impl Composer {
             queue,
             view,
             placeholder,
+            ghost,
+            suggestion: RefCell::new(None),
             model,
             models,
             model_keys: RefCell::new(Vec::new()),
@@ -294,6 +313,59 @@ impl Composer {
             buffer.place_cursor(&cursor);
         }
         buffer.end_user_action();
+    }
+
+    fn composer_id(app: &App) -> String {
+        app.state.borrow().selected.clone().unwrap_or_default()
+    }
+
+    fn around_cursor(&self) -> (String, String) {
+        let buffer = self.view.buffer();
+        let cursor = buffer.iter_at_mark(&buffer.get_insert());
+        (
+            buffer.text(&buffer.start_iter(), &cursor, false).to_string(),
+            buffer.text(&cursor, &buffer.end_iter(), false).to_string(),
+        )
+    }
+
+    fn ask(&self, app: &App) {
+        self.paint();
+        let (before, after) = self.around_cursor();
+        let composer = Self::composer_id(app);
+        app.core.run(|studio| studio.suggest(composer, before, after));
+    }
+
+    pub fn suggested(&self, app: &App, composer: &str, suggestion: Option<Suggestion>) {
+        if composer == Self::composer_id(app) {
+            self.suggestion.replace(suggestion);
+            self.paint();
+        }
+    }
+
+    fn ghost(&self) -> Option<String> {
+        let suggestion = self.suggestion.borrow().clone()?;
+        let (before, after) = self.around_cursor();
+        local_studio_core::ghost_text(suggestion, before, after)
+    }
+
+    fn paint(&self) {
+        let Some(text) = self.ghost() else {
+            self.ghost.set_visible(false);
+            return;
+        };
+        let buffer = self.view.buffer();
+        let spot = self.view.iter_location(&buffer.iter_at_mark(&buffer.get_insert()));
+        self.ghost.set_label(&text);
+        self.view.move_overlay(&self.ghost, spot.x(), spot.y());
+        self.ghost.set_visible(true);
+    }
+
+    fn take_ghost(&self, app: &App) -> bool {
+        let Some(text) = self.ghost() else { return false };
+        let composer = Self::composer_id(app);
+        app.core.run(|studio| studio.accept_suggestion(composer));
+        self.view.buffer().insert_at_cursor(&text);
+        true
     }
 
     pub fn text(&self) -> String {

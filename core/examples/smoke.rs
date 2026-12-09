@@ -9,9 +9,9 @@ use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
     highlight, highlight_lines, Block, CodeSegment, CommandKind, Connection, DaemonLaunch, Delivery, DiffLineKind,
     FollowUpBehavior, ImageAttachment, Item, ItemKind, ModelKey, ModelOption, NotificationKind, Project, PromptDraft,
-    ResponseStreaming, Settings, Shelf, SkillEntry, SkillSource, SlashCommand, Studio, StudioConfig, SyntaxKind,
-    ThreadRow, ThreadSearchHit, ThreadSettings, ThreadStatus, ToolState, TranscriptOp, TurnDiffOutcome, UndoOutcome,
-    Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
+    ResponseStreaming, Settings, Shelf, SkillEntry, SkillSource, SlashCommand, Studio, StudioConfig, Suggestion,
+    SyntaxKind, ThreadRow, ThreadSearchHit, ThreadSettings, ThreadStatus, ToolState, TranscriptOp, TurnDiffOutcome,
+    UndoOutcome, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
 use serde_json::Map;
 
@@ -25,6 +25,9 @@ const STEER: &str = "Also include the word steered in your final reply.";
 const UNDONE: &str = "undo-me";
 const KEPT: &str = "kept";
 const MINE: &str = "mine";
+const COMPOSER: &str = "smoke-composer";
+const TYPED: &str = "Then reply with only the wo";
+const ASTRAY: &str = "Then reply with only the zq";
 
 fn bash_prompt(command: &str) -> String {
     format!("Use the bash tool to run exactly this command once: `{command}`. Then reply with only the word done.")
@@ -76,6 +79,7 @@ struct View {
     image: Option<Vec<u8>>,
     partial_text: bool,
     composer: Vec<(String, String)>,
+    suggestions: Vec<(String, Option<Suggestion>)>,
     models: Option<Vec<ModelOption>>,
     hidden: Vec<ModelKey>,
     search: Option<Vec<ThreadSearchHit>>,
@@ -156,6 +160,7 @@ impl Harness {
             }
             Update::Transcript { thread, op } => self.transcript(&thread, op)?,
             Update::ComposerText { thread, text } => self.view.composer.push((thread, text)),
+            Update::Suggestion { composer, suggestion } => self.view.suggestions.push((composer, suggestion)),
             Update::Models { models, hidden, .. } => {
                 self.view.models = Some(models);
                 self.view.hidden = hidden;
@@ -508,6 +513,8 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     studio.add_project(work.to_string_lossy().into_owned());
     harness.pump_until("project added", |view| view.projects.len() == 1)?;
     let project = harness.view.projects[0].id.clone();
+    ensure!(suggestion(harness, TYPED)?.is_none(), "autocomplete suggested before it learned anything");
+    println!("ok   autocomplete suggests nothing before any prompt was sent");
     studio.start_thread("draft-1".to_string(), Some(project.clone()), prompt(&first_prompt()), settings());
     harness.pump_until("first thread started", |view| view.thread("draft-1").is_some())?;
     let first = harness.view.thread("draft-1").context("no first thread")?;
@@ -561,6 +568,7 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
         bail!("the first thread never showed Working: {first_history:?}");
     }
     println!("ok   inbox rows carry project, shelf and Working -> Done/Idle transitions");
+    learned(harness, "after the prompts were sent")?;
     run_report(harness, work, &first)?;
     let live = shape(harness.view.items(&first));
     studio.select_thread(Some(second.clone()));
@@ -1018,6 +1026,67 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn suggestion(harness: &mut Harness, before: &str) -> anyhow::Result<Option<Suggestion>> {
+    harness.view.suggestions.clear();
+    harness.studio.suggest(COMPOSER.to_string(), before.to_string(), String::new());
+    harness.pump_until(&format!("autocomplete answered {before:?}"), |view| !view.suggestions.is_empty())?;
+    let (composer, answer) = harness.view.suggestions.remove(0);
+    ensure!(composer == COMPOSER, "autocomplete answered another composer: {composer}");
+    ensure!(
+        answer.as_ref().is_none_or(|answer| answer.before == before),
+        "autocomplete answered {before:?} with a suggestion for other text: {answer:?}"
+    );
+    Ok(answer)
+}
+
+fn learned(harness: &mut Harness, when: &str) -> anyhow::Result<Suggestion> {
+    let answer = suggestion(harness, TYPED)?.with_context(|| format!("autocomplete suggested nothing {when}"))?;
+    ensure!(answer.text.starts_with("rd"), "autocomplete did not complete the learned word {when}: {answer:?}");
+    println!("ok   autocomplete completes {TYPED:?} with {:?} {when}", answer.text);
+    Ok(answer)
+}
+
+fn no_stale_suggestion(harness: &mut Harness, learned: &Suggestion) -> anyhow::Result<()> {
+    let typed = format!("{TYPED}{}", &learned.text[..1]);
+    ensure!(
+        local_studio_core::ghost_text(learned.clone(), typed, String::new()).as_deref() == Some(&learned.text[1..]),
+        "typing the next letter of the ghost did not keep the rest of it"
+    );
+    ensure!(
+        local_studio_core::ghost_text(learned.clone(), TYPED.to_string(), "x".to_string()).is_none(),
+        "a ghost showed with text after the caret"
+    );
+    harness.view.suggestions.clear();
+    harness.studio.suggest(COMPOSER.to_string(), TYPED.to_string(), String::new());
+    harness.studio.suggest(COMPOSER.to_string(), ASTRAY.to_string(), String::new());
+    harness.pump_until("autocomplete answered the newest text last", |view| {
+        view.suggestions.last().is_some_and(|(_, answer)| answer.is_none())
+    })?;
+    for (_, answer) in &harness.view.suggestions {
+        let Some(answer) = answer else { continue };
+        ensure!(answer.before == TYPED, "a suggestion came for text never asked about: {answer:?}");
+        ensure!(
+            local_studio_core::ghost_text(answer.clone(), ASTRAY.to_string(), String::new()).is_none(),
+            "a suggestion for older text would show as a ghost on newer text: {answer:?}"
+        );
+    }
+    println!("ok   no suggestion for older text shows on newer text");
+    Ok(())
+}
+
+fn autocomplete_switch(harness: &mut Harness) -> anyhow::Result<()> {
+    let mut settings = harness.view.settings.clone().context("no settings update")?;
+    settings.autocomplete = false;
+    harness.studio.update_settings(settings.clone());
+    harness.pump_until("autocomplete turned off", |view| view.settings.as_ref().is_some_and(|s| !s.autocomplete))?;
+    ensure!(suggestion(harness, TYPED)?.is_none(), "autocomplete suggested while turned off");
+    settings.autocomplete = true;
+    harness.studio.update_settings(settings);
+    harness.pump_until("autocomplete turned on", |view| view.settings.as_ref().is_some_and(|s| s.autocomplete))?;
+    println!("ok   autocomplete suggests nothing while its switch is off");
+    Ok(())
+}
+
 fn second_run(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     harness.pump_until("restarted core connected", |view| matches!(view.connection, Some(Connection::Ready)))?;
     harness.pump_until("projects and thread state persisted across the restart", |view| {
@@ -1035,6 +1104,9 @@ fn second_run(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     harness.pump_until("hidden models persisted across the restart", |view| {
         view.models.is_some() && view.hidden.contains(&ids.hidden)
     })?;
+    let answer = learned(harness, "after a restart")?;
+    no_stale_suggestion(harness, &answer)?;
+    autocomplete_switch(harness)?;
     harness.studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
     harness.pump_until("usage report loaded", |view| view.usage.is_some())?;
     real_model::check_usage(harness.view.usage.as_ref().context("usage")?)

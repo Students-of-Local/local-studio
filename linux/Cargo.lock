@@ -298,6 +298,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
+name = "decide"
+version = "0.1.0"
+
+[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1332,6 +1336,7 @@ name = "local-studio-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "decide",
  "eukhe-client",
  "eukhe-types",
  "ignore",

@@ -5,15 +5,21 @@ use eukhe.nu
 const ZERO = "0000000000000000000000000000000000000000"
 const SINCE = "9997e4c1831142a259a258701fb25c42d443af95"
 const CHECKOUT = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
-const SKIPPABLE = [linux-clippy linux-build macos smokes]
+const SKIPPABLE = [linux-clippy linux-build macos smokes anneal]
 const BUILDS = [clippy linux-clippy linux-build macos smokes]
-const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build] }
+const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
 const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke]
 const COMPUTER = "computer_smoke"
 const HASHES = "eukhe.sha256"
+const ANNEAL_LOCK = "decide/anneal.lock"
+const ANNEAL_REQUEST = "decide/anneal.json"
+const SPEC = "decide/proof/Spec.lean"
+const PINS = { spec: [$SPEC], request: [$ANNEAL_REQUEST "decide/Cargo.toml"] }
+const ANNEAL_ROOTS = [owed becomes reports]
+const GLUE = '(?m)^#\[cfg\(not\(anneal\)\)\](?=\n(?:#\[derive\((?:Clone|Copy|Default)(?:, (?:Clone|Copy|Default))*\)\]\n)?pub struct Run\(|\nimpl Run \{)|^ *#\[cfg_attr\(not\(anneal\), (?:derive\((?:Clone|Copy|Default)(?:, (?:Clone|Copy|Default))*\)|default)\)\]$'
 const STOP_BOUND = 20
-const LINUX_PATHS = '^(linux|core)/|^Cargo\.toml$|^rust-toolchain\.toml$'
-const CORE_PATHS = '^core/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^eukhe\.(nu|sha256)$'
+const LINUX_PATHS = '^(linux|core|decide)/|^Cargo\.toml$|^rust-toolchain\.toml$'
+const CORE_PATHS = '^(core|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^eukhe\.(nu|sha256)$'
 const LAWS = {
     exact: "what lands is exactly the tree that was judged"
     ran: "no check counts as passed unless it ran"
@@ -24,10 +30,12 @@ def catalog []: nothing -> table {
     [
         [name law modes paths];
         [pin sound [fast push full] ""]
+        [version sound [fast push full] '^Cargo\.toml$|^controller/package\.json$']
         [comments sound [fast push full] ""]
         [workflows sound [fast push full] '^\.github/|^gate\.nu$']
         [fmt sound [fast push full] '\.rs$|(^|/)(rustfmt|Cargo)\.toml$|^rust-toolchain\.toml$']
-        [clippy sound [fast push full] '^(core|kit)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$']
+        [clippy sound [fast push full] '^(core|kit|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$']
+        [anneal sound [fast push full] '^decide/']
         [controller-typecheck sound [fast push full] '^controller/']
         [controller-test sound [push full] '^controller/']
         [linux-clippy sound [push full] $LINUX_PATHS]
@@ -50,7 +58,7 @@ def target []: nothing -> path {
 }
 
 def --env scrub [] {
-    for name in ($env | columns | where { |name| $name starts-with "GIT_" }) {
+    for name in ($env | columns | where { |name| $name starts-with "GIT_" or ($name starts-with "EUKHE_" and $name != "EUKHE_BIN") }) {
         hide-env $name
     }
 }
@@ -84,20 +92,78 @@ def held [repo: path, rev: string, file: string]: nothing -> string {
     if $found.exit_code == 0 { $found.stdout } else { "" }
 }
 
-def rehashed [ctx: record]: nothing -> list<string> {
-    let steps = if $ctx.mode == "fast" { [{ old: "HEAD", new: $ctx.id, name: "the staged tree" }] } else {
-        git $ctx.repo ["log" "--format=%H %P" $"($ctx.base)..($ctx.rev)" "--" $HASHES] | lines | each { |line|
-            let ids = ($line | split row " ")
-            $ids | skip 1 | each { |parent| { old: $parent, new: $ids.0, name: ($ids.0 | str substring 0..<10) } }
-        } | flatten
+def commits [ctx: record, paths: list<string>]: nothing -> list<record> {
+    if $ctx.mode == "fast" {
+        return [{ old: "HEAD", new: $ctx.id, name: "the staged tree" }]
     }
+    git $ctx.repo ["log" "--format=%H %P" $"($ctx.base)..($ctx.rev)" "--" ...$paths] | lines | each { |line|
+        let ids = ($line | split row " ")
+        $ids | skip 1 | each { |parent| { old: $parent, new: $ids.0, name: ($ids.0 | str substring 0..<10) } }
+    } | flatten
+}
+
+def rehashed [ctx: record]: nothing -> list<string> {
     let pin = { |rev| try { held $ctx.repo $rev "Cargo.toml" | from toml | get workspace.dependencies.eukhe-client.tag } catch { "" } }
-    $steps | each { |step|
+    commits $ctx [$HASHES] | each { |step|
         let before = (held $ctx.repo $step.old $HASHES)
         if ($before | is-not-empty) and $before != (held $ctx.repo $step.new $HASHES) and (do $pin $step.old) == (do $pin $step.new) {
             $"  ($step.name) changes ($HASHES) and leaves the pin at (do $pin $step.new)"
         }
     } | compact
+}
+
+def pin-of [lock: string, key: string]: nothing -> string {
+    $lock | lines | parse "{key} {value}" | where key == $key | get value.0? | default ""
+}
+
+def respecced [ctx: record]: nothing -> list<string> {
+    let row = { |rev| held $ctx.repo $rev "spec/README.md" | parse --regex '(?m)^(?<row>\| RUN6 \|.*)$' | get row.0? | default "" }
+    let since = (pin-of (open --raw ($ctx.tree | path join $ANNEAL_LOCK) | decode utf-8) "since")
+    commits $ctx ($PINS | values | flatten | append $ANNEAL_LOCK) | each { |step|
+        let reworded = (do $row $step.old) != (do $row $step.new)
+        let before = (held $ctx.repo $step.old $ANNEAL_LOCK)
+        let lock = (held $ctx.repo $step.new $ANNEAL_LOCK)
+        let exempt = (do { ^git --git-dir $ctx.repo merge-base --is-ancestor $step.new $since } | complete | get exit_code) == 0
+        let pins = if $exempt { {} } else { $PINS }
+        $pins | items { |key, files|
+            let after = (pin-of $lock $key)
+            let moved = (pin-of $before $key) != $after or ($files | any { |file| (held $ctx.repo $step.old $file) != (held $ctx.repo $step.new $file) })
+            let repinned = $after == ($files | each { |file| held $ctx.repo $step.new $file } | str join | hash sha256)
+            if $moved and not ($repinned and $reworded) {
+                $"  ($step.name) changes ($files | str join ' + ') or its `($key)` pin(if not $repinned { $' without pinning their sha256 as `($key)` in ($ANNEAL_LOCK)' })(if not $reworded { ' without editing the RUN6 row of spec/README.md' })"
+            }
+        } | append (if (pin-of $before "since") != (pin-of $lock "since") and not $reworded {
+            $"  ($step.name) moves the `since` line of ($ANNEAL_LOCK) without editing the RUN6 row of spec/README.md"
+        }) | compact
+    } | flatten
+}
+
+def check-spec [ctx: record]: nothing -> record {
+    let request = (open ($ctx.tree | path join $ANNEAL_REQUEST))
+    let specs = ($request.proof.sources | where role == "specification" | each { |source| $"decide/($request.proof.source_root)/($source.path)" })
+    if $specs != [$SPEC] {
+        return { status: fail, note: $"($ANNEAL_REQUEST) must name ($SPEC) as its one specification, and names: ($specs | str join ', ')" }
+    }
+    let lock = (open --raw ($ctx.tree | path join $ANNEAL_LOCK) | decode utf-8)
+    let unpinned = ($PINS | items { |key, files|
+        let pinned = (pin-of $lock $key)
+        let actual = ($files | each { |file| open --raw ($ctx.tree | path join $file) | decode utf-8 } | str join | hash sha256)
+        if $pinned != $actual { $"  ($files | str join ' + ') hashes to ($actual), and ($ANNEAL_LOCK) pins `($key)` at (if ($pinned | is-empty) { 'nothing' } else { $pinned })" }
+    } | compact)
+    if ($unpinned | is-not-empty) {
+        return { status: fail, note: $"($SPEC) is the statement README.md RUN6 is proven against, and ($PINS.request | str join ' and ') decide which code it is proven of; each changes only in a commit that re-pins it and edits the RUN6 row:\n($unpinned | str join "\n")" }
+    }
+    let unseen = (glob ($ctx.tree | path join "decide" "src" "**" "*.rs") | each { |file|
+        open --raw $file | decode utf-8 | str replace --all --regex $GLUE "" | lines | enumerate | where { |row| $row.item =~ '\bcfg' } | each { |row| $"  ($file | path relative-to $ctx.tree):($row.index + 1): ($row.item | str trim)" }
+    } | flatten)
+    if ($unseen | is-not-empty) {
+        return { status: fail, note: $"decide/src builds one program for Anneal and for core: `#[cfg\(not\(anneal))]` only on `Run` and its `impl`, and `cfg_attr\(not\(anneal), ...)` only for derives, else core links code Anneal never proved:\n($unseen | str join "\n")" }
+    }
+    let moved = (respecced $ctx)
+    if ($moved | is-not-empty) {
+        return { status: fail, note: $"a commit after the one the `since` line of ($ANNEAL_LOCK) names that changes ($SPEC), ($PINS.request | str join ' or '), their pins or that line re-pins them in ($ANNEAL_LOCK) and edits the RUN6 row of spec/README.md:\n($moved | str join "\n")" }
+    }
+    { status: pass, note: "" }
 }
 
 def check-pin [ctx: record]: nothing -> record {
@@ -135,7 +201,20 @@ def check-pin [ctx: record]: nothing -> record {
     if ($moved | is-not-empty) {
         return { status: fail, note: $"the hashes of a published Eukhe release never change, so ($HASHES) changes only in the commit that moves the pin in Cargo.toml:\n($moved | str join "\n")" }
     }
-    { status: pass, note: "" }
+    check-spec $ctx
+}
+
+export def version-of [repo: path]: nothing -> string {
+    let version = (open ($repo | path join "Cargo.toml") | get workspace.package.version)
+    let controller = (open ($repo | path join "controller" "package.json") | get version)
+    if $controller != $version {
+        error make { msg: $"controller/package.json holds version ($controller), and Cargo.toml [workspace.package] holds ($version): the app bundles the controller, and a release is cut from one version" }
+    }
+    $version
+}
+
+def check-version [ctx: record]: nothing -> record {
+    try { version-of $ctx.tree | ignore; { status: pass, note: "" } } catch { |failure| { status: fail, note: $failure.msg } }
 }
 
 def gate-flow []: nothing -> record {
@@ -200,10 +279,11 @@ def lexer [file: string]: nothing -> string {
     let kinds = match ($file | path parse | get extension) {
         "rs" => { str: r##'b?r(?<a>#*)".*?"\k<a>|b?"(?:\\.|[^"\\])*"|b?'(?:\\.[^'\n]*|[^'\\\n])''##, com: $slashes }
         "swift" => { str: r##'(?<a>#*)""".*?"""\k<a>|(?<b>#*)"(?:\\.|[^"\\\n])*"\k<b>'##, com: $slashes }
+        "lean" => { str: r##'"(?:\\.|[^"\\])*"'##, com: '--[^\n]*|/-.*?(?:-/|\z)', other: r##'[^"'`/#\w-]+'## }
         "nu" => { str: r##'r(?<a>#+)'.*?'\k<a>|"(?:\\.|[^"\\])*"|'[^']*'|`[^`]*`'##, com: '(?<![^\s])#[^\n]*' }
         _ => { str: r##'`(?:\\.|\$\{(?:[^{}`]|`(?:\\.|[^`\\])*`)*\}|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|(?<![\w)\]])(?<![\w)\]] )/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/'##, com: $slashes }
     }
-    ['(?s)(?<str>' $kinds.str ')|(?<com>' $kinds.com r##')|(?<other>\w+|[^"'`/#\w]+|.)'##] | str join
+    ['(?s)(?<str>' $kinds.str ')|(?<com>' $kinds.com r##')|(?<other>\w+|'## ($kinds.other? | default r##'[^"'`/#\w]+'##) r##'|.)'##] | str join
 }
 
 def commented [file: string, text: string]: nothing -> list<int> {
@@ -220,7 +300,7 @@ def commented [file: string, text: string]: nothing -> list<int> {
 }
 
 def added [repo: path, base: string, tree: string]: nothing -> table {
-    git $repo ["-c" "core.quotePath=false" "diff" "-U0" "--no-color" "--no-ext-diff" "--no-renames" $base $tree "--" "*.rs" "*.swift" "*.ts" "*.mjs" "*.nu"]
+    git $repo ["-c" "core.quotePath=false" "diff" "-U0" "--no-color" "--no-ext-diff" "--no-renames" $base $tree "--" "*.rs" "*.swift" "*.ts" "*.mjs" "*.nu" "*.lean"]
     | lines
     | reduce --fold { file: "", line: 0, hunk: false, rows: [] } { |text, state|
         if ($text starts-with "diff --git ") {
@@ -288,6 +368,43 @@ def check-macos [ctx: record]: nothing -> record {
         { dir: $ctx.tree, env: { CARGO_TARGET_DIR: $ctx.target }, run: ["env" "-u" "DEVELOPER_DIR" "nu" "macos/build.nu"] }
         { dir: ($ctx.tree | path join "macos"), env: { TOOLCHAIN_DIR: "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain" }, run: ["nix" "run" "nixpkgs#swiftlint" "--" "lint" "--strict"] }
     ]
+}
+
+def check-anneal [ctx: record]: nothing -> record {
+    if $nu.os-info.name != "linux" or $nu.os-info.arch != "x86_64" {
+        return { status: skip, note: "the Anneal toolchain is published for x86-64 Linux only" }
+    }
+    let pins = (open --raw ($ctx.tree | path join $ANNEAL_LOCK) | lines | where $it != "" | parse "{key} {value}" | transpose -r -d)
+    if (which cargo-anneal | is-empty) {
+        return { status: skip, note: $"cargo-anneal is not on PATH: `cargo install cargo-anneal --version =($pins.cargo-anneal) --locked`, then `cargo anneal setup`" }
+    }
+    let version = ((sh $ctx.tree {} ["cargo" "anneal" "--version"]).text | str trim | str replace --regex '^cargo-anneal ' "")
+    let cache = ($env.CARGO_HOME? | default ($nu.home-dir | path join ".cargo") | path join "registry" "cache")
+    let crate = (glob ($cache | path join "*" $"cargo-anneal-($version).crate") | get 0? | default "")
+    let manifest = if ($crate | is-empty) { {} } else { ^tar -xzOf $crate $"cargo-anneal-($version)/Cargo.toml" | from toml }
+    let receipt = (home | path join "anneal-receipt.json")
+    rm -f $receipt
+    let run = (sh ($ctx.tree | path join "decide") {} ["cargo" "anneal" "verify" "--request" "anneal.json" "--receipt-out" $receipt])
+    if not $run.ok {
+        return { status: fail, note: $"cargo anneal verify --request decide/anneal.json\n($run.text)" }
+    }
+    let read = (open $receipt)
+    let found = {
+        cargo-anneal: $version
+        crate: (if ($crate | is-empty) { $"no cargo-anneal-($version).crate under ($cache)" } else { open --raw $crate | hash sha256 })
+        archive: ($manifest.package?.metadata?.exocrate? | default [] | where os == "linux" and arch == "x86_64" | get sha256 | str join " ")
+        capture: $read.capture_binary_sha256
+        status: $read.status
+        scope: $read.scope.kind
+        taint: ($read.taint_reasons | str join ", ")
+        uncovered: ($ANNEAL_ROOTS | where $it not-in ($read.selected | get path) | str join ", ")
+    }
+    let wanted = ($pins | select cargo-anneal crate archive capture | merge { status: "crate_verified", scope: "crate", taint: "", uncovered: "" })
+    let wrong = ($wanted | columns | where { |key| ($found | get $key) != ($wanted | get $key) })
+    if ($wrong | is-not-empty) {
+        return { status: fail, note: $"the Anneal run is not the one the law needs: ($ANNEAL_LOCK) pins the cargo-anneal on PATH, the crate it was built from, the toolchain archive it downloads and the capture binary, and the receipt is crate_verified over the whole crate, untainted, covering ($ANNEAL_ROOTS | str join ', '):\n($wrong | each { |key| $'  ($key): found ($found | get $key), wanted ($wanted | get $key)' } | str join "\n")" }
+    }
+    { status: pass, note: "" }
 }
 
 def computer [tree: path]: nothing -> bool {
@@ -398,6 +515,7 @@ def check-selftest [ctx: record]: nothing -> record {
 def check [name: string, ctx: record]: nothing -> record {
     match $name {
         "pin" => (check-pin $ctx)
+        "version" => (check-version $ctx)
         "comments" => (check-comments $ctx)
         "workflows" => (check-workflows $ctx)
         "fmt" => (check-fmt $ctx)
@@ -408,6 +526,7 @@ def check [name: string, ctx: record]: nothing -> record {
         "linux-build" => (check-linux $ctx ["cargo" "build" "--locked"])
         "macos" => (check-macos $ctx)
         "smokes" => (check-smokes $ctx)
+        "anneal" => (check-anneal $ctx)
         "selftest" => (check-selftest $ctx)
         _ => { error make { msg: $"no check named ($name)" } }
     }
@@ -607,7 +726,7 @@ def flow-plant [name: string, says: string, find: string, put: string]: nothing 
     { name: $name, mode: fast, expect: [workflows], says: $"planted\\.yml ($says)", plant: [(edit ".github/workflows/planted.yml" "" (second-flow | str replace $find $put))] }
 }
 
-def plants [tag: string, revision: string, unpinned: path, hashes: string]: nothing -> list<record> {
+def plants [tag: string, revision: string, unpinned: path, hashes: string, version: string, decide: record]: nothing -> list<record> {
     let mac = if $nu.os-info.name == "macos" { [macos] } else { [] }
     let flow = ".github/workflows/gate.yml"
     let bumped = [
@@ -617,6 +736,23 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string]: noth
     ]
     let flipped = ($hashes | lines | each { |line| edit "eukhe.sha256" $line $"(if ($line | str substring 0..<1) == '0' { '1' } else { '0' })($line | str substring 1..)" })
     let unwrap = "\n#[must_use]\npub fn gate_plant(value: Option<u8>) -> u8 {\n    value.unwrap()\n}\n"
+    let spec = $decide.spec
+    let bound = "  w.finished + w.neverStarted ≤ 1 ∧\n"
+    let looser = "  w.finished + w.neverStarted ≤ 2 ∧\n"
+    let loose = ($spec | str replace $bound $looser)
+    let weakened = [
+        (edit $SPEC $bound $looser)
+        (edit "decide/proof/Proof.lean" "decide (w.finished + w.neverStarted ≤ 1) &&" "decide (w.finished + w.neverStarted ≤ 2) &&")
+    ]
+    let repinned = (edit $ANNEAL_LOCK $"spec ($spec | hash sha256)" $"spec ($loose | hash sha256)")
+    let lib = "decide/src/lib.rs"
+    let finished = "            Phase::Idle => is_nothing(report),\n            Phase::Sent | Phase::Open => is_finished(report),\n        },\n        Seen::SnapshotWaiting"
+    let never = ($finished | str replace "is_finished" "is_never_started")
+    let reports = ($decide.lib | parse --regex '(?s)(?<body>#\[must_use\]\npub fn reports\(.*?\n\}\n)' | get body.0)
+    let capture = ($decide.lock | parse --regex '(?m)^capture (?<sum>\w+)$' | get sum.0)
+    let since = (pin-of $decide.lock "since")
+    let elsewhere = ($decide.request | str replace '"path": "Spec.lean"' '"path": "Loose.lean"')
+    let request = { |text| $"request ($text | append $decide.manifest | str join | hash sha256)" }
     let wrong_type = "export const gatePlant: number = \"planted\";\n"
     let right_type = "export const gatePlant: string = \"https://example.com/#planted\";\n"
     let rust = "linux/src/main.rs"
@@ -629,6 +765,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string]: noth
         (edit $ts "" "export const gatePlant = `planted\n// text ${'//' + `/*`}\n`;\nexport const gateSlashes = /\\/\\//.test('it\\'s // text');\n")
         (edit "macos/Sources/Design/Clock.swift" "" "let gatePlant = \"\"\"\n    // planted text\n    \"\"\"\n")
         (edit "eukhe.nu" "" "\nexport def gate-plant []: nothing -> string {\n    \"planted\n# text\n\"\n}\n")
+        (edit "planted.lean" "" "def gatePlant : String := \"-- planted /- text -/\"\n")
     ]
     [
         { name: misformatted-core, mode: fast, expect: [fmt], plant: [(edit "core/src/lib.rs" "" "pub const GATE_PLANT:   u8=1;\n")] }
@@ -638,6 +775,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string]: noth
         { name: comment-swift, mode: fast, expect: [comments], plant: [(edit "macos/Sources/Design/Clock.swift" "" "/* planted */\n")] }
         { name: comment-typescript, mode: fast, expect: [comments], plant: [(edit $ts "" "export const gatePlant = 1; // planted\n")] }
         { name: comment-nu, mode: fast, expect: [comments], plant: [(edit "eukhe.nu" "" "# planted\n")] }
+        { name: comment-lean, mode: fast, expect: [comments], plant: [(edit "planted.lean" "" "def gatePlant : Nat := 1 -- planted\n")] }
         { name: type-error-typescript, mode: fast, expect: [controller-typecheck], plant: [(edit $ts "" $wrong_type)] }
         { name: pin-linux-lock-only, mode: fast, expect: [pin], plant: [(edit "linux/Cargo.lock" $"tag=($tag)#" $"tag=($tag)9#")] }
         { name: pin-root-lock-only, mode: fast, expect: [pin clippy], plant: [(edit "Cargo.lock" $"tag=($tag)#" $"tag=($tag)9#")] }
@@ -655,6 +793,29 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string]: noth
         { name: workflow-skips-the-gate, mode: fast, expect: [workflows], says: 'gate\.yml is not the workflow', plant: [(edit $flow "run: nu gate.nu full --runner" "run: \"true\"")] }
         { name: hashes-dropped, mode: fast, expect: [pin], says: 'eukhe\.sha256 is gone', needs: [hashes], plant: [(gone "eukhe.sha256") (edit "eukhe.nu" "export def pins [" "def pins [")] }
         { name: comment-shaped-text, mode: fast, expect: [], plant: $texts }
+        { name: never-started-unreported, mode: fast, expect: [anneal], says: 'proposition allW holdsB reach = true is false', needs: [anneal], plant: [
+            (edit $lib "            Phase::Idle => is_nothing(report),\n            Phase::Sent => is_never_started(report),\n" "            Phase::Idle | Phase::Sent => is_nothing(report),\n")
+            (edit $lib "\nfn is_never_started(report: Report) -> bool {\n    matches!(report, Report::NeverStarted)\n}\n" "")
+            (edit "decide/proof/Proof.lean" "  | .sent, .snapshotNeverStarted => .neverStarted\n" "")
+            (edit "decide/proof/Proof.lean" "⟨false, false, true, 0, true, true, true, false, .idle, true, 0, false, 1, false, false, 0, 0, 1⟩" "⟨false, false, true, 0, true, true, true, false, .idle, true, 0, false, 1, false, false, 0, 0, 0⟩")
+            (edit "decide/proof/Proof.lean" "⟨false, false, true, 0, true, true, true, false, .idle, false, 0, false, 1, false, false, 0, 0, 1⟩" "⟨false, false, true, 0, true, true, true, false, .idle, false, 0, false, 1, false, false, 0, 0, 0⟩")
+            (edit "decide/proof/Proof.lean" "  | 8, found =>\n    cases found\n    exact ⟨rfl, rfl, fun args valid _ =>\n      wfReportHelper 8 _ _ rfl (fun report => by cases report <;> exact True.intro) rfl args valid⟩\n  | _ + 9, found => cases found\n" "  | _ + 8, found => cases found\n")
+        ] }
+        { name: weakened-spec, mode: fast, expect: [pin], says: 'Spec\.lean hashes to', needs: [anneal], plant: $weakened }
+        { name: weakened-spec-repinned, mode: fast, expect: [pin], says: 'without editing the RUN6 row', needs: [anneal], plant: ($weakened | append $repinned) }
+        { name: spec-unpinned-then-weakened, mode: push, expect: [pin], says: '`spec` pin without editing the RUN6 row', needs: [anneal], plant: [(edit $ANNEAL_LOCK $"spec ($spec | hash sha256)\n" "")], then: ($weakened | append (edit $ANNEAL_LOCK "" $"spec ($loose | hash sha256)\n")) }
+        { name: exemption-moved, mode: push, expect: [pin], says: 'moves the `since` line of decide/anneal\.lock without editing the RUN6 row', needs: [anneal], plant: ($weakened | append $repinned), then: [(edit $ANNEAL_LOCK $"since ($since)" "since HEAD")] }
+        { name: spec-elsewhere, mode: fast, expect: [pin], says: 'must name decide/proof/Spec\.lean as its one specification', needs: [anneal], plant: ($weakened | each { |change| $change | update path ($change.path | str replace "Spec.lean" "Loose.lean") } | prepend (edit "decide/proof/Loose.lean" "" $spec) | append [
+            (edit $ANNEAL_REQUEST $decide.request $elsewhere)
+            (edit $ANNEAL_LOCK (do $request $decide.request) (do $request $elsewhere))
+            (edit "spec/README.md" "| RUN6 | Whatever order" "| RUN6 | In whatever order")
+        ]) }
+        { name: anneal-only-proven, mode: fast, expect: [pin], says: 'core links code Anneal never proved', needs: [anneal], plant: [
+            (edit $lib "#[must_use]\npub fn reports(" "#[cfg(anneal)]\n#[must_use]\npub fn reports(")
+            (edit $lib "" $"\n#[cfg\(not\(anneal))]\n($reports | str replace $finished $never)")
+        ] }
+        { name: anneal-proves-a-copy, mode: fast, expect: [pin], says: 'anneal\.json \+ decide/Cargo\.toml hashes to', needs: [anneal], plant: [(edit "decide/src/frozen.rs" "" $decide.lib) (edit $lib $finished $never) (edit $ANNEAL_REQUEST '"src/lib.rs"' '"src/frozen.rs"')] }
+        { name: anneal-capture-stale, mode: fast, expect: [anneal], says: 'capture: found', needs: [anneal], plant: [(edit $ANNEAL_LOCK $"capture ($capture)" $"capture ($capture | str reverse)")] }
         { name: staged-broken-worktree-fixed, law: exact, mode: fast, expect: [controller-typecheck], plant: [(edit $ts "" $wrong_type)], after: [(edit $ts $wrong_type $right_type)] }
         { name: staged-clean-worktree-broken, law: exact, mode: fast, expect: [], plant: [(edit $ts "" $right_type)], after: [(edit $ts $right_type $wrong_type)] }
         { name: pushed-broken-head-fixed, law: exact, mode: push, expect: [controller-typecheck], plant: [(edit $ts "" $wrong_type)], after: [(edit $ts $wrong_type $right_type)] }
@@ -666,6 +827,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string]: noth
         { name: core-breaks-gtk, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit "core/src/workspace/api.rs" $preview "data: &[u8]) -> Option<TerminalFrame> {\n    terminal::preview(cols, rows, data)")] }
         { name: sidebar-order-flipped, mode: push, expect: [smokes], says: 'timed out waiting for: (both pinned in pin order|pinned reordered)|\norder_smoke\n', needs: [login], plant: [(edit "core/src/threads.rs" ".then_with(|| right_key.cmp(left_key))" ".then_with(|| left_key.cmp(right_key))")] }
         { name: wrong-screenshot-loaded, mode: push, expect: [smokes], says: '\ncomputer_smoke\n(?s:.*)is not the screenshot that call.s thumbnail was made from', needs: [login linux computer], plant: [(edit "core/src/studio.rs" "AgentMessage::ToolResult(result) if result.tool_call_id == call =>" "AgentMessage::ToolResult(result) if result.tool_call_id != call =>")] }
+        { name: version-out-of-sync, mode: fast, expect: [version], says: 'controller/package\.json holds version', plant: [(edit "controller/package.json" $"\"version\": \"($version)\"" $"\"version\": \"($version)9\"")] }
         { name: type-error-swift, mode: push, expect: [macos], needs: [macos], plant: [(edit "macos/Sources/Design/Clock.swift" "" "let gatePlant: Int = \"planted\"\n")] }
         { name: unpinned-eukhe-bin, mode: push, expect: [smokes], env: { EUKHE_BIN: $unpinned }, plant: [(edit $ts "" $right_type)] }
         { name: weakened-check, law: ran, mode: push, expect: [selftest], plant: [(edit "gate.nu" "def check-fmt [ctx: record]: nothing -> record {\n" "def check-fmt [ctx: record]: nothing -> record {\n    return { status: pass, note: \"\" }\n")] }
@@ -711,6 +873,11 @@ def try-plant [hooks: path, clone: path, base: string, plant: record, accept: li
         return (^($hooks | path join "pre-commit") | complete)
     }
     ^git ...$commit "plant"
+    if ($plant.then? | is-not-empty) {
+        apply $clone $plant.then
+        ^git add -A
+        ^git ...$commit "then"
+    }
     let pushed = (^git rev-parse HEAD | str trim)
     if ($after | is-not-empty) {
         apply $clone $after
@@ -765,8 +932,10 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
     "#!/bin/sh\necho eukhe 0.0.0\n" | save -f $unpinned
     ^chmod +x $unpinned
     let hashes = (held $repo $base $HASHES)
+    let version = (git $repo ["show" $"($base):Cargo.toml"] | from toml | get workspace.package.version)
+    let decide = { spec: (held $repo $base $SPEC), lib: (held $repo $base "decide/src/lib.rs"), lock: (held $repo $base $ANNEAL_LOCK), request: (held $repo $base $ANNEAL_REQUEST), manifest: (held $repo $base "decide/Cargo.toml") }
     let desktop = (held $repo $base $"core/examples/($COMPUTER).rs" | is-not-empty)
-    let all = (plants $tag $revision $unpinned $hashes)
+    let all = (plants $tag $revision $unpinned $hashes $version $decide)
     let unknown = ($only | where $it not-in $all.name)
     if ($unknown | is-not-empty) {
         error make { msg: $"no selftest plant named ($unknown | str join ', '); there are: ($all.name | str join ', ')" }
@@ -789,6 +958,7 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
                 "login" => (if ($agent | is-empty) { "runs only with LOCAL_STUDIO_SMOKE_AGENT set" })
                 "hashes" => (if ($hashes | is-empty) { "runs only on a tree that commits eukhe.sha256" })
                 "computer" => (if not $desktop { $"runs only on a tree that has ($COMPUTER)" })
+                "anneal" => (if (which cargo-anneal | is-empty) or $nu.os-info.name != "linux" { "runs only on x86-64 Linux with cargo-anneal installed" })
                 $os => (if $os != $nu.os-info.name { $"runs only on ($os)" })
             }
         } | compact | str join " and ")

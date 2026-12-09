@@ -1135,7 +1135,10 @@ fn main() -> anyhow::Result<()> {
     std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent_dir);
     let gtk = root.join("config");
     std::fs::create_dir_all(gtk.join("gtk-4.0"))?;
-    std::fs::write(gtk.join("gtk-4.0/settings.ini"), "[Settings]\ngtk-cursor-blink=false\n")?;
+    std::fs::write(
+        gtk.join("gtk-4.0/settings.ini"),
+        "[Settings]\ngtk-cursor-blink=false\ngtk-overlay-scrolling=false\n",
+    )?;
     let mut apps = [App::start(&gtk, &[])?, App::start(&gtk, &[SECOND_WINDOW])?];
     std::thread::sleep(APP_START);
     for app in &mut apps {

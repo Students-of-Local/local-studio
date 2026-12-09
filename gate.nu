@@ -788,7 +788,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: hashes-dropped, mode: fast, expect: [pin], says: 'eukhe\.sha256 is gone', needs: [hashes], plant: [(gone "eukhe.sha256") (edit "eukhe.nu" "export def pins [" "def pins [")] }
         { name: comment-shaped-text, mode: fast, expect: [], plant: $texts }
         { name: never-started-unreported, mode: fast, expect: [anneal], says: 'proposition allW holdsB reach = true is false', needs: [anneal], plant: [
-            (edit $lib "            Phase::Idle => is_nothing(report),\n            Phase::Sent => is_never_started(report),\n" "            Phase::Idle | Phase::Sent => is_nothing(report),\n")
+            (edit $lib "            Phase::Idle => is_nothing(report),\n            Phase::Sent => is_never_started(report),\n" "            Phase::Idle => is_nothing(report),\n            Phase::Sent => is_nothing(report) && !is_never_started(report),\n")
             (edit "decide/proof/Proof.lean" "  | .sent, .snapshotNeverStarted => .neverStarted\n" "")
             (edit "decide/proof/Proof.lean" "⟨false, false, true, 0, true, true, true, false, .idle, true, 0, false, 1, false, false, 0, 0, 1⟩" "⟨false, false, true, 0, true, true, true, false, .idle, true, 0, false, 1, false, false, 0, 0, 0⟩")
             (edit "decide/proof/Proof.lean" "⟨false, false, true, 0, true, true, true, false, .idle, false, 0, false, 1, false, false, 0, 0, 1⟩" "⟨false, false, true, 0, true, true, true, false, .idle, false, 0, false, 1, false, false, 0, 0, 0⟩")

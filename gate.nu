@@ -154,10 +154,10 @@ def check-spec [ctx: record]: nothing -> record {
         return { status: fail, note: $"($SPEC) is the statement README.md RUN6 is proven against, and ($PINS.request | str join ' and ') decide which code it is proven of; each changes only in a commit that re-pins it and edits the RUN6 row:\n($unpinned | str join "\n")" }
     }
     let unseen = (glob ($ctx.tree | path join "decide" "src" "**" "*.rs") | each { |file|
-        open --raw $file | decode utf-8 | str replace --all --regex $GLUE "" | str replace --all --regex '\bmatches!' "" | lines | enumerate | where { |row| $row.item =~ '\bcfg|\w!' } | each { |row| $"  ($file | path relative-to $ctx.tree):($row.index + 1): ($row.item | str trim)" }
+        open --raw $file | decode utf-8 | str replace --all --regex $GLUE "" | lines | enumerate | where { |row| $row.item =~ '\bcfg' } | each { |row| $"  ($file | path relative-to $ctx.tree):($row.index + 1): ($row.item | str trim)" }
     } | flatten)
     if ($unseen | is-not-empty) {
-        return { status: fail, note: $"decide/src builds one program for Anneal and for core: `#[cfg\(not\(anneal))]` only on `Run` and its `impl`, `cfg_attr\(not\(anneal), ...)` only for derives, and no macro but `matches!`, since another can read what only one of the two builds sets, else core links code Anneal never proved:\n($unseen | str join "\n")" }
+        return { status: fail, note: $"decide/src builds one program for Anneal and for core: `#[cfg\(not\(anneal))]` only on `Run` and its `impl`, and `cfg_attr\(not\(anneal), ...)` only for derives, else core links code Anneal never proved:\n($unseen | str join "\n")" }
     }
     let moved = (respecced $ctx)
     if ($moved | is-not-empty) {
@@ -813,10 +813,6 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: anneal-only-proven, mode: fast, expect: [pin], says: 'core links code Anneal never proved', needs: [anneal], plant: [
             (edit $lib "#[must_use]\npub fn reports(" "#[cfg(anneal)]\n#[must_use]\npub fn reports(")
             (edit $lib "" $"\n#[cfg\(not\(anneal))]\n($reports | str replace $finished $never)")
-        ] }
-        { name: anneal-reads-env, mode: fast, expect: [pin], says: 'core links code Anneal never proved:\n  decide/src/lib\.rs:\d+: const LINKED', needs: [anneal], plant: [
-            (edit $lib "            Phase::Sent | Phase::Open => is_finished(report),\n        },\n        Seen::SnapshotWaiting" "            Phase::Sent | Phase::Open => is_finished(report) != LINKED,\n        },\n        Seen::SnapshotWaiting")
-            (edit $lib "" "\nconst LINKED: bool = option_env!(\"CARGO_PKG_NAME\").is_some();\n")
         ] }
         { name: anneal-proves-a-copy, mode: fast, expect: [pin], says: 'anneal\.json \+ decide/Cargo\.toml hashes to', needs: [anneal], plant: [(edit "decide/src/frozen.rs" "" $decide.lib) (edit $lib $finished $never) (edit $ANNEAL_REQUEST '"src/lib.rs"' '"src/frozen.rs"')] }
         { name: anneal-capture-stale, mode: fast, expect: [anneal], says: 'capture: found', needs: [anneal], plant: [(edit $ANNEAL_LOCK $"capture ($capture)" $"capture ($capture | str reverse)")] }

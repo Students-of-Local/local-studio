@@ -173,6 +173,8 @@ final class StudioStore {
             conversation.setQueue(thread: thread, queued: queued)
         case .composerText(let thread, let text):
             conversation.setComposerText(thread: thread, text: text)
+        case .suggestion(let composer, let suggestion):
+            conversation.setSuggestion(composer: composer, suggestion: suggestion)
         case .models(let models, let favorites, let hidden):
             conversation.setModels(models, favorites: favorites, hidden: hidden)
         case .daemonDefault(let model, let thinkingLevel):

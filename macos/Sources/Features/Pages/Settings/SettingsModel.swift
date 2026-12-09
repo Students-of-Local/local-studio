@@ -175,7 +175,7 @@ enum SettingKey: CaseIterable {
     case defaultModel, thinkingLevel, newThreads, startFromOrigin, addProjectBase
     case workingSection, autoSettleMerged, autoSettleInactive, inactiveDays
     case notifications, inAppNotifications, timeFormat, responseStreaming, hideWhitespace, diffFileState, diffLayout
-    case proactivePanels, skillsInSlash, richText, collapseComposer, sendShortcut, followUp, continueThreads
+    case proactivePanels, skillsInSlash, richText, autocomplete, collapseComposer, sendShortcut, followUp, continueThreads
     case vimKeys
     case confirmUnpin, confirmArchive, confirmDelete, quitShortcut
     case textGenerationModel
@@ -203,7 +203,8 @@ enum SettingKey: CaseIterable {
         case .defaultModel, .thinkingLevel, .newThreads, .startFromOrigin, .addProjectBase: .projectDefaults
         case .workingSection, .autoSettleMerged, .autoSettleInactive, .inactiveDays: .organization
         case .notifications, .inAppNotifications, .timeFormat, .responseStreaming, .hideWhitespace, .diffFileState, .diffLayout,
-             .proactivePanels, .skillsInSlash, .richText, .collapseComposer, .sendShortcut, .followUp, .continueThreads: .behavior
+             .proactivePanels, .skillsInSlash, .richText, .autocomplete, .collapseComposer, .sendShortcut, .followUp,
+             .continueThreads: .behavior
         case .vimKeys: .keyboard
         case .confirmUnpin, .confirmArchive, .confirmDelete, .quitShortcut: .confirmations
         case .textGenerationModel: .textGeneration
@@ -255,6 +256,7 @@ enum SettingKey: CaseIterable {
         case .proactivePanels: "Proactive panels"
         case .skillsInSlash: "Show skills in slash menu"
         case .richText: "Rich text composer"
+        case .autocomplete: "Autocomplete"
         case .collapseComposer: "Collapse composer on scroll"
         case .sendShortcut: "Send shortcut"
         case .followUp: "Follow-up behavior"
@@ -340,6 +342,7 @@ enum SettingKey: CaseIterable {
         case .proactivePanels: "right panel"
         case .skillsInSlash: "commands"
         case .richText: "markdown editor"
+        case .autocomplete: "ghost text suggestion complete word tab"
         case .collapseComposer: "scroll"
         case .sendShortcut: "enter return keyboard"
         case .followUp: "queue steer"

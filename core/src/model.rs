@@ -167,6 +167,13 @@ pub struct PromptDraft {
     pub files: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct Suggestion {
+    pub before: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum Delivery {
@@ -439,6 +446,7 @@ pub enum Update {
     Transcript { thread: String, op: TranscriptOp },
     Queue { thread: String, queued: Vec<QueuedMessage> },
     ComposerText { thread: String, text: String },
+    Suggestion { composer: String, suggestion: Option<Suggestion> },
     Models { models: Vec<ModelOption>, favorites: Vec<ModelKey>, hidden: Vec<ModelKey> },
     DaemonDefault { model: Option<ModelKey>, thinking_level: Option<String> },
     Commands { request: String, commands: Vec<SlashCommand> },

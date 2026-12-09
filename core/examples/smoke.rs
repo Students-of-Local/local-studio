@@ -9,9 +9,9 @@ use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
     highlight, highlight_lines, Block, CodeSegment, CommandKind, Connection, DaemonLaunch, Delivery, DiffLineKind,
     FollowUpBehavior, ImageAttachment, Item, ItemKind, ModelKey, ModelOption, NotificationKind, Project, PromptDraft,
-    ResponseStreaming, Settings, Shelf, SkillEntry, SkillSource, SlashCommand, Studio, StudioConfig, SyntaxKind,
-    ThreadRow, ThreadSearchHit, ThreadSettings, ThreadStatus, ToolState, TranscriptOp, TurnDiffOutcome, UndoOutcome,
-    Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
+    ResponseStreaming, Settings, Shelf, SkillEntry, SkillSource, SlashCommand, Studio, StudioConfig, Suggestion,
+    SyntaxKind, ThreadRow, ThreadSearchHit, ThreadSettings, ThreadStatus, ToolState, TranscriptOp, TurnDiffOutcome,
+    UndoOutcome, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
 use serde_json::Map;
 
@@ -25,6 +25,13 @@ const STEER: &str = "Also include the word steered in your final reply.";
 const UNDONE: &str = "undo-me";
 const KEPT: &str = "kept";
 const MINE: &str = "mine";
+const COMPOSER: &str = "smoke-composer";
+const TYPED: &str = "Then reply with only the wo";
+const ASTRAY: &str = "Then reply with only the zq";
+const AUTOCOMPLETE_FILE: &str = "autocomplete.json";
+const TOKENS: &str = "Ignore these: digitword9 camelNotes https://example.com/urlpath. Reply with only the word ok.";
+const SEEDED: [(&str, u64); 3] = [("alphaone", 32), ("alphatwo", 14), ("alphazed", 4)];
+const FILLERS: usize = 30_000;
 
 fn bash_prompt(command: &str) -> String {
     format!("Use the bash tool to run exactly this command once: `{command}`. Then reply with only the word done.")
@@ -76,6 +83,7 @@ struct View {
     image: Option<Vec<u8>>,
     partial_text: bool,
     composer: Vec<(String, String)>,
+    suggestions: Vec<(String, Option<Suggestion>)>,
     models: Option<Vec<ModelOption>>,
     hidden: Vec<ModelKey>,
     search: Option<Vec<ThreadSearchHit>>,
@@ -156,6 +164,7 @@ impl Harness {
             }
             Update::Transcript { thread, op } => self.transcript(&thread, op)?,
             Update::ComposerText { thread, text } => self.view.composer.push((thread, text)),
+            Update::Suggestion { composer, suggestion } => self.view.suggestions.push((composer, suggestion)),
             Update::Models { models, hidden, .. } => {
                 self.view.models = Some(models);
                 self.view.hidden = hidden;
@@ -382,6 +391,7 @@ fn main() -> anyhow::Result<()> {
         &["-c", "user.name=Smoke", "-c", "user.email=smoke@example.com", "commit", "-q", "--allow-empty", "-m", "init"],
     )?;
     std::env::set_var("LOCAL_STUDIO_DATA_DIR", &data);
+    std::fs::create_dir_all(&data)?;
     std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent_dir);
     let temp = std::path::absolute(root.join("tmp"))?;
     std::fs::create_dir_all(&temp)?;
@@ -492,14 +502,46 @@ const IMAGE: &str = "What color fills this image? Reply with one word.";
 const FAN: &str = "Reply with only the word fan.";
 
 fn drive(config: &StudioConfig, work: &Path) -> anyhow::Result<()> {
+    newer_model(config)?;
+    std::fs::write(model_path()?, "{ broken")?;
     let mut harness = Harness::new(config.clone())?;
     let outcome = first_run(&mut harness, work).and_then(|mut ids| curate(&mut harness, &mut ids).map(|()| ids));
     harness.studio.shutdown();
     let ids = outcome?;
+    learned_only_typed_prose()?;
+    seed_model()?;
     let mut restarted = Harness::new(config.clone())?;
     let outcome = second_run(&mut restarted, &ids);
     restarted.studio.shutdown();
     outcome
+}
+
+fn newer_model(config: &StudioConfig) -> anyhow::Result<()> {
+    let path = model_path()?;
+    let mut file = serde_json::json!({ "version": 2, "words": {} });
+    let words = file["words"].as_object_mut().context("no words")?;
+    for index in 0..=20_000 {
+        words.insert(format!("filler{index}"), 1.into());
+    }
+    let written = serde_json::to_vec(&file)?;
+    std::fs::write(&path, &written)?;
+    let mut harness = Harness::new(config.clone())?;
+    let outcome = newer_model_off(&mut harness);
+    harness.studio.shutdown();
+    outcome?;
+    ensure!(std::fs::read(&path)? == written, "a model file of a newer version was rewritten");
+    println!("ok   a model file of a newer version is reported once, left as it is, and autocomplete stays off");
+    Ok(())
+}
+
+fn newer_model_off(harness: &mut Harness) -> anyhow::Result<()> {
+    harness.pump_until("a newer autocomplete.json was reported", |view| {
+        view.notices.iter().any(|notice| notice.contains("Autocomplete is off"))
+    })?;
+    ensure!(suggestion(harness, "fill")?.is_none(), "autocomplete suggested from a model file of a newer version");
+    let told = harness.view.notices.iter().filter(|notice| notice.contains("Autocomplete")).count();
+    ensure!(told == 1, "a newer autocomplete.json was reported {told} times, not once: {:?}", harness.view.notices);
+    Ok(())
 }
 
 fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
@@ -508,6 +550,11 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     studio.add_project(work.to_string_lossy().into_owned());
     harness.pump_until("project added", |view| view.projects.len() == 1)?;
     let project = harness.view.projects[0].id.clone();
+    harness.pump_until("a broken autocomplete.json was reported and set aside", |view| {
+        view.notices.iter().any(|notice| notice.contains("Autocomplete starts over"))
+    })?;
+    ensure!(suggestion(harness, TYPED)?.is_none(), "autocomplete suggested before it learned anything");
+    println!("ok   autocomplete suggests nothing before any prompt was sent");
     studio.start_thread("draft-1".to_string(), Some(project.clone()), prompt(&first_prompt()), settings());
     harness.pump_until("first thread started", |view| view.thread("draft-1").is_some())?;
     let first = harness.view.thread("draft-1").context("no first thread")?;
@@ -561,6 +608,7 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
         bail!("the first thread never showed Working: {first_history:?}");
     }
     println!("ok   inbox rows carry project, shelf and Working -> Done/Idle transitions");
+    learned(harness, "after the prompts were sent")?;
     run_report(harness, work, &first)?;
     let live = shape(harness.view.items(&first));
     studio.select_thread(Some(second.clone()));
@@ -895,6 +943,7 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
             && !reply_to(view.items(&first), "Template says hello").trim().is_empty()
             && idle(view, &first)
     })?;
+    set_autocomplete(harness, false)?;
     let mut png = Vec::new();
     image::RgbaImage::from_pixel(640, 320, image::Rgba([40, 90, 200, 255]))
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
@@ -913,6 +962,13 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
             && !reply_to(view.items(&first), IMAGE).trim().is_empty()
             && idle(view, &first)
     })?;
+    set_autocomplete(harness, true)?;
+    for text in [TOKENS.to_string(), pasted()] {
+        studio.send("send-hygiene".to_string(), first.clone(), prompt(&text), Delivery::Queue);
+        harness.pump_until("a prompt with code-shaped tokens answered", |view| {
+            !reply_to(view.items(&first), &text).trim().is_empty() && idle(view, &first)
+        })?;
+    }
     let seen = reply_to(harness.view.items(&first), IMAGE);
     ensure!(seen.to_lowercase().contains("blue"), "the model did not see the blue image: {seen:?}");
     println!("ok   the model saw the attached image ({})", seen.trim());
@@ -1018,6 +1074,221 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn suggestion(harness: &mut Harness, before: &str) -> anyhow::Result<Option<Suggestion>> {
+    harness.view.suggestions.clear();
+    harness.studio.suggest(COMPOSER.to_string(), before.to_string(), String::new());
+    harness.pump_until(&format!("autocomplete answered {before:?}"), |view| !view.suggestions.is_empty())?;
+    let (composer, answer) = harness.view.suggestions.remove(0);
+    ensure!(composer == COMPOSER, "autocomplete answered another composer: {composer}");
+    ensure!(
+        answer.as_ref().is_none_or(|answer| answer.before == before),
+        "autocomplete answered {before:?} with a suggestion for other text: {answer:?}"
+    );
+    Ok(answer)
+}
+
+fn learned(harness: &mut Harness, when: &str) -> anyhow::Result<Suggestion> {
+    let answer = suggestion(harness, TYPED)?.with_context(|| format!("autocomplete suggested nothing {when}"))?;
+    ensure!(answer.text.starts_with("rd"), "autocomplete did not complete the learned word {when}: {answer:?}");
+    println!("ok   autocomplete completes {TYPED:?} with {:?} {when}", answer.text);
+    Ok(answer)
+}
+
+fn no_stale_suggestion(harness: &mut Harness, learned: &Suggestion) -> anyhow::Result<()> {
+    let typed = format!("{TYPED}{}", &learned.text[..1]);
+    ensure!(
+        local_studio_core::ghost_text(learned.clone(), typed, String::new()).as_deref() == Some(&learned.text[1..]),
+        "typing the next letter of the ghost did not keep the rest of it"
+    );
+    ensure!(
+        local_studio_core::ghost_text(learned.clone(), TYPED.to_string(), "x".to_string()).is_none(),
+        "a ghost showed with text after the caret"
+    );
+    harness.view.suggestions.clear();
+    harness.studio.suggest(COMPOSER.to_string(), TYPED.to_string(), String::new());
+    harness.studio.suggest(COMPOSER.to_string(), ASTRAY.to_string(), String::new());
+    harness.pump_until("autocomplete answered the newest text last", |view| {
+        view.suggestions.last().is_some_and(|(_, answer)| answer.is_none())
+    })?;
+    for (_, answer) in &harness.view.suggestions {
+        let Some(answer) = answer else { continue };
+        ensure!(answer.before == TYPED, "a suggestion came for text never asked about: {answer:?}");
+        ensure!(
+            local_studio_core::ghost_text(answer.clone(), ASTRAY.to_string(), String::new()).is_none(),
+            "a suggestion for older text would show as a ghost on newer text: {answer:?}"
+        );
+    }
+    println!("ok   no suggestion for older text shows on newer text");
+    Ok(())
+}
+
+fn set_autocomplete(harness: &mut Harness, on: bool) -> anyhow::Result<()> {
+    let mut settings = harness.view.settings.clone().context("no settings update")?;
+    settings.autocomplete = on;
+    harness.studio.update_settings(settings);
+    let step = if on { "autocomplete turned on" } else { "autocomplete turned off" };
+    harness.pump_until(step, |view| view.settings.as_ref().is_some_and(|settings| settings.autocomplete == on))
+}
+
+fn autocomplete_switch(harness: &mut Harness) -> anyhow::Result<()> {
+    set_autocomplete(harness, false)?;
+    ensure!(suggestion(harness, TYPED)?.is_none(), "autocomplete suggested while turned off");
+    set_autocomplete(harness, true)?;
+    println!("ok   autocomplete suggests nothing while its switch is off");
+    Ok(())
+}
+
+fn pasted() -> String {
+    let mut text = vec!["pasteline pasteline"; 45].join("\n");
+    text.push_str("\nReply with only the word ok.");
+    text
+}
+
+fn model_path() -> anyhow::Result<PathBuf> {
+    let data = std::env::var_os("LOCAL_STUDIO_DATA_DIR").context("LOCAL_STUDIO_DATA_DIR is not set")?;
+    Ok(Path::new(&data).join(AUTOCOMPLETE_FILE))
+}
+
+fn seed_model() -> anyhow::Result<()> {
+    let path = model_path()?;
+    let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let words = file["words"].as_object_mut().context("autocomplete.json holds no words")?;
+    for (word, count) in SEEDED {
+        words.insert(word.to_string(), count.into());
+    }
+    for index in 0..FILLERS {
+        words.insert(format!("filler{index}"), 1.into());
+    }
+    std::fs::write(&path, serde_json::to_vec(&file)?)?;
+    println!("     autocomplete.json seeded with {} entries", words_len(&file));
+    Ok(())
+}
+
+fn words_len(file: &serde_json::Value) -> usize {
+    file["words"].as_object().map_or(0, serde_json::Map::len)
+}
+
+fn entries(file: &serde_json::Value) -> usize {
+    let nested = |key: &str| {
+        file[key]
+            .as_object()
+            .map_or(0, |maps| maps.values().filter_map(|map| map.as_object()).map(serde_json::Map::len).sum())
+    };
+    words_len(file) + nested("pairs") + nested("triples")
+}
+
+fn inode() -> anyhow::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(std::fs::metadata(model_path()?)?.ino())
+}
+
+fn no_temp_files() -> anyhow::Result<()> {
+    let dir = model_path()?.parent().context("no data dir")?.to_path_buf();
+    for entry in std::fs::read_dir(dir)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        ensure!(
+            !(name.contains(AUTOCOMPLETE_FILE)
+                && Path::new(&name).extension().is_some_and(|extension| extension == "tmp")),
+            "a temporary model file was left: {name}"
+        );
+    }
+    Ok(())
+}
+
+fn bounded() -> anyhow::Result<()> {
+    let file = learned_file()?;
+    let count = entries(&file);
+    ensure!(count <= 20_000, "autocomplete.json holds {count} entries after the restart, over 20 000");
+    let words = file["words"].as_object().context("autocomplete.json holds no words")?;
+    ensure!(!words.keys().any(|word| word.starts_with("filler")), "words seen once survived the bound");
+    let halved: Vec<Option<u64>> =
+        SEEDED.iter().map(|(word, _)| words.get(*word).and_then(serde_json::Value::as_u64)).collect();
+    let expected: Vec<Option<u64>> = SEEDED.iter().map(|(_, count)| Some(count / 2)).collect();
+    ensure!(halved == expected, "the bound did not halve every count once: {halved:?}, expected {expected:?}");
+    println!("ok   a model over 20 000 entries was halved once on load: {count} entries, no word seen once left");
+    Ok(())
+}
+
+fn refusal_halves(harness: &mut Harness) -> anyhow::Result<()> {
+    let shown = suggestion(harness, "Alph")?.context("no ghost for the seeded words")?;
+    ensure!(shown.text == "aone", "the seeded words gave {:?}, expected the heaviest, alphaone", shown.text);
+    let before = inode()?;
+    ensure!(suggestion(harness, "Alphx")?.is_none(), "a ghost showed for a word nobody sent");
+    ensure!(inode()? != before, "the refusal was written into the old file, not a new one renamed over it");
+    no_temp_files()?;
+    let after = suggestion(harness, "Alph")?;
+    ensure!(
+        after.is_none(),
+        "after one refusal of alphaone (16 to 8 against 7 and 2) the ghost should go, got {after:?}"
+    );
+    println!(
+        "ok   one refusal halves a word's weight: 16 + 7 + 2 showed alphaone, 8 + 7 + 2 shows nothing; saved by rename"
+    );
+    Ok(())
+}
+
+fn learned_file() -> anyhow::Result<serde_json::Value> {
+    let data = std::env::var_os("LOCAL_STUDIO_DATA_DIR").context("LOCAL_STUDIO_DATA_DIR is not set")?;
+    let bytes = std::fs::read(Path::new(&data).join(AUTOCOMPLETE_FILE))?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn refusals(file: &serde_json::Value) -> Option<u64> {
+    file["refused"]["word"].as_u64()
+}
+
+fn feedback(harness: &mut Harness) -> anyhow::Result<()> {
+    suggestion(harness, TYPED)?.context("no ghost to type past")?;
+    ensure!(suggestion(harness, &format!("{TYPED}x"))?.is_none(), "a ghost showed for a word nobody sent");
+    let refused = refusals(&learned_file()?);
+    ensure!(refused == Some(1), "typing past the ghost was not saved as one refusal: {refused:?}");
+    let again = suggestion(harness, TYPED)?.context("the refused word was no longer offered")?;
+    harness.studio.accept_suggestion(COMPOSER.to_string());
+    suggestion(harness, &format!("{TYPED}{}", again.text))?;
+    let refused = refusals(&learned_file()?);
+    ensure!(refused.is_none(), "accepting the ghost left its refusal: {refused:?}");
+    println!("ok   typing past a ghost is saved as a refusal and Tab clears it");
+    Ok(())
+}
+
+fn learned_only_typed_prose() -> anyhow::Result<()> {
+    let file = learned_file()?;
+    let words = file["words"].as_object().context("autocomplete.json holds no words")?;
+    ensure!(words.contains_key("word"), "autocomplete.json lost the learned word: {file}");
+    let fan = words.get("fan").and_then(serde_json::Value::as_u64);
+    ensure!(fan == Some(1), "a prompt fanned out to two models was not learned exactly once: fan counted {fan:?}");
+    for kept in ["ignore", "these"] {
+        ensure!(
+            words.contains_key(kept),
+            "autocomplete did not learn {kept:?} from the prompt with code-shaped tokens: {file}"
+        );
+    }
+    for skipped in [
+        "echo",
+        "smoke",
+        "txt",
+        "please",
+        "hello",
+        "template",
+        "skill",
+        "fills",
+        "image",
+        "color",
+        "digitword",
+        "camel",
+        "notes",
+        "camelnotes",
+        "https",
+        "example",
+        "urlpath",
+        "pasteline",
+    ] {
+        ensure!(!words.contains_key(skipped), "autocomplete learned {skipped:?}, which it must skip: {file}");
+    }
+    println!("ok   autocomplete learned a fanned-out prompt once, no code, no slash command and nothing sent while it was off");
+    Ok(())
+}
+
 fn second_run(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     harness.pump_until("restarted core connected", |view| matches!(view.connection, Some(Connection::Ready)))?;
     harness.pump_until("projects and thread state persisted across the restart", |view| {
@@ -1035,6 +1306,12 @@ fn second_run(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     harness.pump_until("hidden models persisted across the restart", |view| {
         view.models.is_some() && view.hidden.contains(&ids.hidden)
     })?;
+    let answer = learned(harness, "after a restart")?;
+    bounded()?;
+    refusal_halves(harness)?;
+    no_stale_suggestion(harness, &answer)?;
+    feedback(harness)?;
+    autocomplete_switch(harness)?;
     harness.studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
     harness.pump_until("usage report loaded", |view| view.usage.is_some())?;
     real_model::check_usage(harness.view.usage.as_ref().context("usage")?)

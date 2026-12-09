@@ -20,13 +20,14 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
+use crate::autocomplete::{self, Ask};
 use crate::computer;
 use crate::daemon::{self, DaemonQuery};
 use crate::images;
 use crate::model::{
     Block, ComputerAccess, ComputerUse, Connection, DaemonMismatch, Delivery, ItemKind, ModelKey, ModelOption,
-    NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, ThreadInfo, ThreadRow, ThreadSearchHit,
-    ThreadSettings, TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
+    NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, Suggestion, ThreadInfo, ThreadRow,
+    ThreadSearchHit, ThreadSettings, TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
 use crate::oneshot::TextGen;
 use crate::search;
@@ -203,6 +204,21 @@ impl Mailbox {
         }
     }
 
+    pub(crate) fn push_suggestion(&self, composer: String, suggestion: Option<Suggestion>) {
+        let was_empty = {
+            let mut queue = self.lock();
+            queue
+                .updates
+                .retain(|update| !matches!(update, Update::Suggestion { composer: id, .. } if *id == composer));
+            let was_empty = queue.updates.is_empty();
+            queue.updates.push(Update::Suggestion { composer, suggestion });
+            was_empty
+        };
+        if was_empty {
+            self.waker.wake();
+        }
+    }
+
     fn drain(&self) -> Vec<Update> {
         std::mem::take(&mut self.lock().updates)
     }
@@ -256,6 +272,7 @@ enum Command {
         project: Option<String>,
         prompt: PromptDraft,
         settings: ThreadSettings,
+        learn: Option<String>,
     },
     StartThreads {
         draft: String,
@@ -263,12 +280,14 @@ enum Command {
         prompt: PromptDraft,
         settings: ThreadSettings,
         models: Vec<ModelKey>,
+        learn: Option<String>,
     },
     Send {
         request: String,
         thread: String,
         prompt: PromptDraft,
         delivery: Delivery,
+        learn: Option<String>,
     },
     Abort {
         thread: String,
@@ -425,6 +444,7 @@ pub struct Studio {
     asks: std::sync::mpsc::Sender<search::Ask>,
     mailbox: Arc<Mailbox>,
     pub(crate) workspace: Workspace,
+    autocomplete: std::sync::mpsc::Sender<Ask>,
     _runtime: tokio::runtime::Runtime,
 }
 
@@ -455,13 +475,14 @@ impl Studio {
         let workspace = Workspace::new(
             runtime.handle().clone(),
             Arc::clone(&mailbox),
-            data_dir,
+            data_dir.clone(),
             daemon::agent_dir(),
             query,
             controller_main,
             text.clone(),
         );
         workspace.start_kernel(daemon::kernel_program(config.launch.as_ref()));
+        let autocomplete = autocomplete::spawn(&data_dir, Arc::clone(&mailbox), workspace.settings());
         let settings = workspace.settings();
         let pull_requests = workspace.pull_requests_changed();
         let (commands, receiver) = mpsc::unbounded_channel();
@@ -515,6 +536,7 @@ impl Studio {
             reindex_all: true,
             retext: Vec::new(),
             no_text: Arc::from(""),
+            autocomplete: autocomplete.clone(),
         };
         runtime.spawn(actor.run(receiver));
         let (asks, asked) = std::sync::mpsc::channel();
@@ -523,7 +545,7 @@ impl Studio {
             .name("local-studio-search".to_owned())
             .spawn(move || search::serve(&shared, &searcher, &asked))
             .map_err(|error| StudioError::Runtime { message: error.to_string() })?;
-        Ok(Arc::new(Self { commands, asks, mailbox, workspace, _runtime: runtime }))
+        Ok(Arc::new(Self { commands, asks, mailbox, workspace, autocomplete, _runtime: runtime }))
     }
 
     pub fn tick(&self) -> Vec<Update> {
@@ -565,7 +587,8 @@ impl Studio {
     }
 
     pub fn start_thread(&self, draft: String, project: Option<String>, prompt: PromptDraft, settings: ThreadSettings) {
-        self.send_command(Command::StartThread { draft, project, prompt, settings });
+        let learn = self.learned(&prompt);
+        self.send_command(Command::StartThread { draft, project, prompt, settings, learn });
     }
 
     pub fn start_threads(
@@ -576,11 +599,25 @@ impl Studio {
         settings: ThreadSettings,
         models: Vec<ModelKey>,
     ) {
-        self.send_command(Command::StartThreads { draft, project, prompt, settings, models });
+        let learn = self.learned(&prompt);
+        self.send_command(Command::StartThreads { draft, project, prompt, settings, models, learn });
     }
 
     pub fn send(&self, request: String, thread: String, prompt: PromptDraft, delivery: Delivery) {
-        self.send_command(Command::Send { request, thread, prompt, delivery });
+        let learn = self.learned(&prompt);
+        self.send_command(Command::Send { request, thread, prompt, delivery, learn });
+    }
+
+    fn learned(&self, prompt: &PromptDraft) -> Option<String> {
+        self.workspace.autocomplete_on().then(|| prompt.text.clone())
+    }
+
+    pub fn suggest(&self, composer: String, before: String, after: String) {
+        self.autocomplete.send(Ask::Suggest { composer, before, after }).ok();
+    }
+
+    pub fn accept_suggestion(&self, composer: String) {
+        self.autocomplete.send(Ask::Accept { composer }).ok();
     }
 
     pub fn abort(&self, thread: String) {
@@ -834,6 +871,7 @@ struct Actor {
     reindex_all: bool,
     retext: Vec<String>,
     no_text: Arc<str>,
+    autocomplete: std::sync::mpsc::Sender<Ask>,
 }
 
 struct Fresh {
@@ -1150,15 +1188,20 @@ impl Actor {
                 self.projects_changed();
             }
             Command::SelectThread { thread } => self.select(thread).await,
-            Command::StartThread { draft, project, prompt, settings } => {
-                self.start_thread(&draft, project, prompt, settings, None).await;
+            Command::StartThread { draft, project, prompt, settings, learn } => {
+                if self.start_thread(&draft, project, prompt, settings, None).await {
+                    self.learn(learn);
+                }
             }
-            Command::StartThreads { draft, project, prompt, settings, models } => {
-                self.start_threads(&draft, project, prompt, settings, models).await;
+            Command::StartThreads { draft, project, prompt, settings, models, learn } => {
+                if self.start_threads(&draft, project, prompt, settings, models).await {
+                    self.learn(learn);
+                }
             }
-            Command::Send { request, thread, prompt, delivery } => {
-                if let Err(message) = self.send_prompt(&thread, prompt, delivery).await {
-                    self.mailbox.push(Update::RequestFailed { request, message });
+            Command::Send { request, thread, prompt, delivery, learn } => {
+                match self.send_prompt(&thread, prompt, delivery).await {
+                    Ok(()) => self.learn(learn),
+                    Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
                 }
             }
             Command::Abort { thread } => self.stop_run(&thread).await,
@@ -1901,14 +1944,25 @@ impl Actor {
         prompt: PromptDraft,
         settings: ThreadSettings,
         fan_out: Option<String>,
-    ) {
+    ) -> bool {
         match self.create_thread(draft, project, settings, fan_out, &prompt.text).await {
-            Ok(id) => {
-                if let Err(error) = self.send_prompt(&id, prompt, Delivery::Queue).await {
+            Ok(id) => match self.send_prompt(&id, prompt, Delivery::Queue).await {
+                Ok(()) => true,
+                Err(error) => {
                     self.mailbox.notice(NoticeLevel::Error, error);
+                    false
                 }
+            },
+            Err(message) => {
+                self.mailbox.push(Update::RequestFailed { request: draft.to_string(), message });
+                false
             }
-            Err(message) => self.mailbox.push(Update::RequestFailed { request: draft.to_string(), message }),
+        }
+    }
+
+    fn learn(&self, prompt: Option<String>) {
+        if let Some(prompt) = prompt {
+            self.autocomplete.send(Ask::Learn { prompt }).ok();
         }
     }
 
@@ -1990,16 +2044,16 @@ impl Actor {
         prompt: PromptDraft,
         settings: ThreadSettings,
         models: Vec<ModelKey>,
-    ) {
+    ) -> bool {
         if models.is_empty() {
-            self.start_thread(draft, project, prompt, settings, None).await;
-            return;
+            return self.start_thread(draft, project, prompt, settings, None).await;
         }
         let base = match &settings.worktree {
             WorktreeChoice::NewWorktree { base, .. } => base.clone(),
             WorktreeChoice::Local | WorktreeChoice::Existing { .. } | WorktreeChoice::Default => None,
         };
         let group = format!("fanout-{}", now_ms());
+        let mut sent = false;
         for (index, key) in models.into_iter().enumerate() {
             let member = if index == 0 { draft.to_string() } else { format!("{draft}#{index}") };
             let branch =
@@ -2014,8 +2068,10 @@ impl Actor {
                     WorktreeChoice::Local
                 },
             };
-            self.start_thread(&member, project.clone(), prompt.clone(), member_settings, Some(group.clone())).await;
+            sent |=
+                self.start_thread(&member, project.clone(), prompt.clone(), member_settings, Some(group.clone())).await;
         }
+        sent
     }
 
     async fn send_prompt(&mut self, id: &str, prompt: PromptDraft, delivery: Delivery) -> Result<(), String> {

@@ -219,6 +219,7 @@ fn apply(view: &mut View, update: Update) {
         | Update::Thread { .. }
         | Update::ArchivedThreads { .. }
         | Update::Queue { .. }
+        | Update::Suggestion { .. }
         | Update::ComposerText { .. }
         | Update::Models { .. }
         | Update::DaemonDefault { .. }

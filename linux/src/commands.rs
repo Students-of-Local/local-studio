@@ -239,7 +239,7 @@ fn move_by(app: &Rc<App>, id: &str, delta: isize) {
 }
 
 fn git(app: &Rc<App>, progress: &str, call: fn(&local_studio_core::Studio, String, String)) {
-    let Some(dir) = app.state.borrow().workspace_dir() else { return };
+    let Some(dir) = app.state.borrow().workspace_dir().map(str::to_owned) else { return };
     let request = app.core.request();
     app.toast(progress);
     app.core.run(|studio| call(studio, request, dir));
@@ -249,8 +249,7 @@ fn publish(app: &Rc<App>) {
     let (dir, name) = {
         let state = app.state.borrow();
         let dir = state.workspace_dir();
-        let name = dir.as_deref().map(crate::state::short_path).unwrap_or_default();
-        (dir, name)
+        (dir.map(str::to_owned), dir.map(crate::state::short_path).unwrap_or_default().into_owned())
     };
     let Some(dir) = dir else { return };
     let dialog =

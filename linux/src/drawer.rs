@@ -163,7 +163,7 @@ impl Drawer {
 
     pub fn add(&self, app: &Rc<App>, layout: Layout) {
         let pane = self.attach(layout);
-        let dir = app.state.borrow().workspace_dir();
+        let dir = app.state.borrow().workspace_dir().map(str::to_owned);
         let Some(dir) = dir else {
             pane.status.set_label("Open a project thread to start a shell in it.");
             pane.status.set_visible(true);

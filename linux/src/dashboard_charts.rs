@@ -132,7 +132,7 @@ struct Heat {
     levels: Vec<usize>,
     last: i64,
     last_row: usize,
-    months: Vec<(usize, String)>,
+    months: Vec<(usize, Cow<'static, str>)>,
     hovered: Option<usize>,
     present: bool,
     format: fn(f64) -> String,

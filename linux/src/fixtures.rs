@@ -13,6 +13,8 @@ use local_studio_core::{
 
 use crate::app::{App, Dirty};
 use crate::format;
+use crate::pages::UsageMode;
+use crate::panels::Surface;
 use crate::state::{Page, State};
 
 pub fn scenes() -> Vec<&'static str> {
@@ -214,7 +216,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         }
         "08-diff-panel" => {
             conversation(app, false);
-            app.panel.show("diff");
+            app.panel.show(Surface::Diff);
             app.panel.diff.set_fixture(diff_files_public(), false);
         }
         "09-terminal-drawer" => {
@@ -252,7 +254,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "13-usage" | "13-usage-limits" => {
             app.apply(base());
             app.open_page(Page::Usage);
-            app.usage.set_mode(if scene == "13-usage" { "tokens" } else { "limits" });
+            app.usage.set_mode(if scene == "13-usage" { UsageMode::Tokens } else { UsageMode::Limits });
             app.usage.choose(UsagePeriod::Week);
             app.apply(vec![Update::Usage { request: "fixture".to_string(), report: usage_report() }]);
         }

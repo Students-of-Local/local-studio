@@ -303,7 +303,7 @@ pub fn composer_escape(app: &Rc<App>) -> bool {
 }
 
 fn new_thread_here(app: &Rc<App>) {
-    let project = app.state.borrow().current_project();
+    let project = app.state.borrow().current_project().map(str::to_owned);
     app.new_thread(project);
     focus(app, Region::Composer);
 }
@@ -318,7 +318,7 @@ fn close_thread(app: &Rc<App>) {
     if !has_thread(app) {
         return;
     }
-    let project = app.state.borrow().current_project();
+    let project = app.state.borrow().current_project().map(str::to_owned);
     app.new_thread(project);
     focus(app, Region::Composer);
 }

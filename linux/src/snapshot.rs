@@ -78,14 +78,14 @@ fn capture(window: &adw::ApplicationWindow, path: &Path) -> Result<(), String> {
         let y = f64::from(popup.position_y()) + inner_y - window_y;
         let content = gtk::WidgetPaintable::new(Some(&popover));
         snapshot.save();
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(clippy::cast_possible_truncation, reason = "a scene position fits f32")]
         snapshot.translate(&graphene::Point::new(x as f32, y as f32));
         content.snapshot(&snapshot, f64::from(popover.width()), f64::from(popover.height()));
         snapshot.restore();
     }
     let node = snapshot.to_node().ok_or_else(|| "nothing was rendered".to_string())?;
     let renderer = window.renderer().ok_or_else(|| "the window has no renderer".to_string())?;
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a scene size is exact in f32")]
     let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
     let texture = renderer.render_texture(&node, Some(&bounds));
     texture.save_to_png(path).map_err(|error| error.to_string())

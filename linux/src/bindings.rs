@@ -7,6 +7,8 @@ use local_studio_core::UsagePeriod;
 
 use crate::app::App;
 use crate::composer::Pick;
+use crate::pages::UsageMode;
+use crate::panels::Surface;
 use crate::state::{Page, State};
 
 type AppAction = fn(&Rc<App>);
@@ -117,11 +119,8 @@ fn install_usage_keys(app: &Rc<App>) {
         if app.state.borrow().page != Page::Usage || !modifiers.is_empty() {
             return glib::Propagation::Proceed;
         }
-        let mode = match key.to_unicode() {
-            Some('c') => "cost",
-            Some('t') => "tokens",
-            Some('l') => "limits",
-            _ => return glib::Propagation::Proceed,
+        let Some(mode) = key.to_unicode().and_then(UsageMode::from_key) else {
+            return glib::Propagation::Proceed;
         };
         app.usage.set_mode(mode);
         glib::Propagation::Stop
@@ -134,12 +133,12 @@ pub fn install(app: &Rc<App>) {
         ("nav-back", |app| app.navigate(-1)),
         ("nav-forward", |app| app.navigate(1)),
         ("back-to-thread", |app| app.open_page(Page::Thread)),
-        ("preview-toggle", |app| app.panel.toggle("browser")),
+        ("preview-toggle", |app| app.panel.toggle(Surface::Browser)),
         ("theme-select", |app| app.open_settings(Some("appearance"))),
         ("stash", |app| app.composer.tools.stash_current(app)),
         ("steer-queued", steer_queued),
         ("new-thread-local", |app| {
-            let project = app.state.borrow().current_project();
+            let project = app.state.borrow().current_project().map(str::to_owned);
             app.new_thread(project);
         }),
         ("model-picker", |app| app.composer.open_picker(Pick::Model)),
@@ -220,7 +219,7 @@ pub fn install(app: &Rc<App>) {
 
 fn pull_request(state: &State) -> Option<&local_studio_core::PullRequest> {
     let dir = state.workspace_dir()?;
-    state.git.get(&dir).and_then(|status| status.pull_request.as_ref())
+    state.git.get(dir).and_then(|status| status.pull_request.as_ref())
 }
 
 fn steer_queued(app: &Rc<App>) {

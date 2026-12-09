@@ -526,7 +526,8 @@ impl Composer {
             PLACEHOLDER
         });
 
-        let active = state.active_model();
+        let active_model = state.active_model();
+        let active = active_model.as_deref();
         let mut keys: Vec<Choice> = Vec::new();
         let mut names: Vec<&str> = Vec::new();
         if state.selected.is_none() && !state.models.is_empty() {
@@ -552,7 +553,7 @@ impl Composer {
             keys.push(Choice::Model(ModelKey { provider: model.provider.clone(), model: model.id.clone() }));
             names.push(if model.name.is_empty() { &model.id } else { &model.name });
         }
-        if let Some(active) = active.as_ref().filter(|active| !keys.iter().any(|key| key.is(Some(active)))) {
+        if let Some(active) = active.filter(|active| !keys.iter().any(|key| key.is(Some(active)))) {
             let name = info
                 .and_then(|info| info.model.as_ref())
                 .and_then(|model| model.name.as_deref())
@@ -564,7 +565,7 @@ impl Composer {
         names.push("Add Provider…");
         let selected = keys
             .iter()
-            .position(|key| key.is(active.as_ref()))
+            .position(|key| key.is(active))
             .and_then(|index| u32::try_from(index).ok())
             .unwrap_or(gtk::INVALID_LIST_POSITION);
         if *self.model_keys.borrow() != keys {
@@ -578,7 +579,6 @@ impl Composer {
         self.thinking.button.set_visible(!levels.is_empty());
         let active = state.active_thinking();
         let current = active
-            .as_deref()
             .filter(|level| levels.iter().any(|known| known.as_str() == *level))
             .or_else(|| levels.first().map(String::as_str));
         let rows: Vec<Row> = levels

@@ -182,7 +182,7 @@ fn errors_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         row.add_prefix(&icons::image(icons::ERROR));
         let dismiss = gtk::Button::builder().label("Dismiss").valign(gtk::Align::Center).build();
         dismiss.add_css_class("flat");
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         dismiss.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.state.borrow_mut().provider_error = None;
@@ -222,7 +222,7 @@ fn keys_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
             .sensitive(!pending)
             .build();
         row.add_prefix(&dot(provider.configured));
-        let (weak, id) = (app.clone(), provider.id.clone());
+        let (weak, id) = (Weak::clone(app), provider.id.clone());
         row.connect_apply(move |row| {
             let Some(app) = weak.upgrade() else { return };
             let key = row.text().trim().to_string();
@@ -238,7 +238,7 @@ fn keys_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
             let remove = gtk::Button::builder().label("Remove").valign(gtk::Align::Center).sensitive(!pending).build();
             remove.add_css_class("flat");
             remove.add_css_class("destructive-action");
-            let (weak, id) = (app.clone(), provider.id.clone());
+            let (weak, id) = (Weak::clone(app), provider.id.clone());
             remove.connect_clicked(move |_| {
                 let Some(app) = weak.upgrade() else { return };
                 let request = track(&app, &id);
@@ -259,7 +259,7 @@ fn endpoints_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         .build();
     let add = gtk::Button::builder().label("Add Endpoint…").valign(gtk::Align::Center).build();
     add.add_css_class("flat");
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     add.connect_clicked(move |_| {
         if let Some(app) = weak.upgrade() {
             present(&app, None);
@@ -292,7 +292,7 @@ fn endpoints_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         buttons.set_valign(gtk::Align::Center);
         buttons.set_sensitive(!pending);
         let refresh = icons::flat(icons::REFRESH, "Refresh models from the endpoint");
-        let (weak, id) = (app.clone(), provider.id.clone());
+        let (weak, id) = (Weak::clone(app), provider.id.clone());
         refresh.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let request = track(&app, &id);
@@ -301,14 +301,14 @@ fn endpoints_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         });
         let edit = gtk::Button::with_label("Edit…");
         edit.add_css_class("flat");
-        let (weak, editing) = (app.clone(), provider.clone());
+        let (weak, editing) = (Weak::clone(app), provider.clone());
         edit.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 present(&app, Some(editing.clone()));
             }
         });
         let remove = icons::flat(icons::DELETE, "Remove the endpoint");
-        let (weak, target) = (app.clone(), provider.clone());
+        let (weak, target) = (Weak::clone(app), provider.clone());
         remove.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 confirm_remove(&app, &target);
@@ -377,7 +377,7 @@ fn engine_row(app: &Weak<App>, state: &State, engine: &LocalEngine) -> adw::Acti
             .valign(gtk::Align::Center)
             .sensitive(!state.provider_pending.contains(&engine.id))
             .build();
-        let (weak, id) = (app.clone(), engine.id.clone());
+        let (weak, id) = (Weak::clone(app), engine.id.clone());
         button.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let request = track(&app, &id);
@@ -407,7 +407,7 @@ pub fn signin_group() -> adw::PreferencesGroup {
     group
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one endpoint dialog built in place")]
 pub fn present(app: &Rc<App>, editing: Option<ProviderStatus>) {
     let title =
         editing.as_ref().map_or_else(|| "Add Endpoint".to_string(), |provider| format!("Edit {}", provider.name));

@@ -11,12 +11,13 @@ use local_studio_core::{
 use crate::app::{App, Dirty};
 use crate::fixtures::{base, conversation, item, project_id, FOCUSED};
 use crate::format;
+use crate::panels::Surface;
 use crate::state::Page;
 
 const MINUTE: i64 = 60_000;
 const MARKDOWN: &str = "## Selection across blocks\n\nEach reply is **one** selectable surface, so a drag crosses *paragraphs*, lists, quotes and code. See [the TextView docs](https://docs.gtk.org/gtk4/class.TextView.html).\n\n1. Parse the reply into blocks\n2. Build one `TextBuffer` with tags\n3. Copy the visible text of the selection\n\nThe copy keeps list markers as shown and blank lines between blocks.\n\n- Nested items keep their markers\n  - like this one\n\n> Quotes keep a left margin and the muted color.\n\n```rust\nfn copy(view: &gtk::TextView) {\n    view.emit_copy_clipboard();\n}\n```\n\n| Block | Copied as |\n|-------|-----------|\n| List item | `• item` |\n| Code block | the code, no fences |\n\n---\n\nThat is all.";
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one arm per fixture scene")]
 pub fn stage(app: &Rc<App>, scene: &str) {
     match scene {
         "16-composer-commands" => {
@@ -53,12 +54,12 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         }
         "20-files-panel" => {
             conversation(app, false);
-            app.panel.show("files");
+            app.panel.show(Surface::Files);
             app.panel.files.loaded(&files());
         }
         "21-file-preview" => {
             conversation(app, false);
-            app.panel.show("files");
+            app.panel.show(Surface::Files);
             app.panel.files.preview(
                 "linux/src/branches.rs",
                 &FileContent::Text { text: PREVIEW.to_string(), language: Some("rust".to_string()) },
@@ -66,7 +67,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         }
         "22-pulls-panel" => {
             conversation(app, false);
-            app.panel.show("pulls");
+            app.panel.show(Surface::Pulls);
             app.panel.pulls.loaded(&pulls());
             app.panel.pulls.detail(&pull_detail());
         }
@@ -82,7 +83,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
                 })
                 .collect();
             app.apply(updates);
-            app.panel.show("agents");
+            app.panel.show(Surface::Agents);
         }
         "58-markdown" => {
             conversation(app, false);
@@ -105,12 +106,12 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         }
         "24-devices-panel" => {
             conversation(app, false);
-            app.panel.show("devices");
+            app.panel.show(Surface::Devices);
             app.panel.devices.loaded(&devices());
         }
         "25-browser-panel" => {
             conversation(app, false);
-            app.panel.show("browser");
+            app.panel.show(Surface::Browser);
             app.panel.browser.load_html(BROWSER);
         }
         "26-pull-requests-page" => {
@@ -124,8 +125,8 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         }
         "29-diff-split" => {
             conversation(app, false);
-            app.panel.show("files");
-            app.panel.show("diff");
+            app.panel.show(Surface::Files);
+            app.panel.show(Surface::Diff);
             app.panel.diff.set_fixture(crate::fixtures::diff_files_public(), true);
             app.set_panel_maximized(true);
         }
@@ -203,7 +204,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             };
             app.apply(vec![
                 Update::ProjectScripts {
-                    project: project.clone(),
+                    project: project,
                     scripts: vec![
                         script("install", "Install", "npm install", true),
                         script("dev", "Dev server", "npm run dev", false),

@@ -77,13 +77,13 @@ pub fn install(app: &Rc<App>) {
     let strings: [(&str, StringAction); 7] = [
         ("settings-page", |app, page| app.open_settings(Some(&page))),
         ("pr-checkout", |app, number| {
-            let dir = app.state.borrow().workspace_dir();
+            let dir = app.state.borrow().workspace_dir().map(str::to_owned);
             if let (Some(dir), Ok(number)) = (dir, number.parse::<u64>()) {
                 checkout_pull_request(app, dir, number);
             }
         }),
         ("pr-merge", |app, number| {
-            let dir = app.state.borrow().workspace_dir();
+            let dir = app.state.borrow().workspace_dir().map(str::to_owned);
             if let (Some(dir), Ok(number)) = (dir, number.parse::<u64>()) {
                 merge_pull_request(app, dir, number);
             }

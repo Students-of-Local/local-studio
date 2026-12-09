@@ -18,7 +18,7 @@ thread_local! {
 }
 
 pub fn present(app: &Rc<App>) {
-    let Some(dir) = app.state.borrow().workspace_dir() else { return };
+    let Some(dir) = app.state.borrow().workspace_dir().map(str::to_owned) else { return };
     let commit = match app.state.borrow().git.get(&dir).and_then(|status| status.branch.as_deref()) {
         Some(branch) if !branch.is_empty() => gtk::Button::with_label(&format!("Commit to {branch}")),
         _ => gtk::Button::with_label("Commit"),
@@ -81,7 +81,7 @@ pub fn present(app: &Rc<App>) {
     dialog.connect_closed(|_| {
         OPEN.with(|slot| slot.replace(None));
     });
-    let dir = app.state.borrow().workspace_dir();
+    let dir = app.state.borrow().workspace_dir().map(str::to_owned);
     if let Some(dir) = dir {
         let request = app.ask(Target::CommitFiles);
         app.core.run(|studio| studio.load_diff(request, dir, DiffScope::WorkingTree));

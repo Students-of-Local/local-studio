@@ -169,7 +169,7 @@ impl Extras {
         let query = stored.as_ref().map_or("", |trigger| trigger.query.as_str());
         let (project, root) = {
             let state = app.state.borrow();
-            (state.current_project(), state.workspace_dir())
+            (state.current_project().map(str::to_owned), state.workspace_dir().map(str::to_owned))
         };
         let key = project.as_deref().unwrap_or_default();
         match kind {

@@ -221,8 +221,8 @@ impl Header {
         self.crumb.set_menu_model(menu.as_ref());
         let status = state
             .workspace_dir()
-            .and_then(|dir| state.git.get(&dir))
-            .or_else(|| state.current_project().and_then(|project| state.git.get(&project)));
+            .and_then(|dir| state.git.get(dir))
+            .or_else(|| state.current_project().and_then(|project| state.git.get(project)));
         let branch = status.and_then(|status| {
             let mut line = status.branch.clone()?;
             if status.ahead > 0 {

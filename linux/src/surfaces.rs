@@ -84,7 +84,7 @@ impl FilesSurface {
         let root = gtk::Stack::new();
         root.add_named(&tree, Some("tree"));
         root.add_named(&file, Some("file"));
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         up.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let dir = app.panel.files.dir.borrow().clone().unwrap_or_default();
@@ -93,7 +93,7 @@ impl FilesSurface {
         });
         let stack = root.clone();
         back.connect_clicked(move |_| stack.set_visible_child_name("tree"));
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         list.connect_row_activated(move |_, row| {
             let Some(app) = weak.upgrade() else { return };
             let entry = usize::try_from(row.index())
@@ -137,7 +137,7 @@ impl FilesSurface {
     }
 
     pub fn navigate(&self, app: &Rc<App>, relative: &str) {
-        let root = app.state.borrow().workspace_dir();
+        let root = app.state.borrow().workspace_dir().map(str::to_owned);
         let Some(root) = root else {
             self.failed("Open a project thread to browse its files.");
             return;
@@ -168,7 +168,7 @@ impl FilesSurface {
     }
 
     pub fn open_file(&self, app: &Rc<App>, relative: &str) {
-        let root = app.state.borrow().workspace_dir();
+        let root = app.state.borrow().workspace_dir().map(str::to_owned);
         let Some(root) = root else { return };
         self.file_title.set_label(relative);
         self.preview.set_child(Some(&message("Loading…")));
@@ -230,7 +230,7 @@ impl FilesSurface {
     }
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[expect(clippy::cast_precision_loss, reason = "a file size shown rounded")]
 fn size(bytes: u64) -> String {
     match bytes {
         0..1_024 => format!("{bytes} B"),
@@ -272,7 +272,7 @@ impl PullsSurface {
         root.add_named(&page, Some("detail"));
         let stack = root.clone();
         back.connect_clicked(move |_| stack.set_visible_child_name("list"));
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         list.connect_row_activated(move |_, row| {
             let Some(app) = weak.upgrade() else { return };
             let pull =
@@ -289,7 +289,7 @@ impl PullsSurface {
     }
 
     pub fn open(&self, app: &Rc<App>, force: bool) {
-        let project = app.state.borrow().workspace_dir();
+        let project = app.state.borrow().workspace_dir().map(str::to_owned);
         let Some(project) = project else {
             self.failed("Open a project thread to see its pull requests.");
             return;
@@ -447,7 +447,7 @@ impl DevicesSurface {
             .vexpand(true)
             .child(&column)
             .build();
-        Self { root, list, status, app: app.clone() }
+        Self { root, list, status, app: Weak::clone(app) }
     }
 
     pub fn refresh(&self, app: &Rc<App>) {
@@ -488,7 +488,7 @@ impl DevicesSurface {
                 button.add_css_class("flat");
                 button.set_valign(gtk::Align::Center);
                 let id = device.id.clone();
-                let weak = self.app.clone();
+                let weak = Weak::clone(&self.app);
                 button.connect_clicked(move |button| {
                     button.set_sensitive(false);
                     let Some(app) = weak.upgrade() else { return };

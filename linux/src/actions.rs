@@ -6,6 +6,7 @@ use local_studio_core::{Shelf, ThreadStatus};
 
 use crate::app::App;
 use crate::format;
+use crate::panels::Surface;
 use crate::state::{Page, State};
 
 #[derive(Clone, Copy)]
@@ -55,7 +56,7 @@ fn install_window(app: &Rc<App>) {
         ("usage", |app| app.open_page(Page::Usage)),
         ("local", |app| app.open_page(Page::Local)),
         ("toggle-terminal", |app| app.drawer.toggle(app)),
-        ("toggle-diff", |app| app.panel.toggle("diff")),
+        ("toggle-diff", |app| app.panel.toggle(Surface::Diff)),
     ];
     for (name, activate) in plain {
         let action = gio::SimpleAction::new(name, None);
@@ -208,7 +209,7 @@ fn install_global(app: &Rc<App>) {
 }
 
 fn git_request(app: &Rc<App>, progress: &str, call: fn(&local_studio_core::Studio, String, String)) {
-    let Some(dir) = app.state.borrow().workspace_dir() else { return };
+    let Some(dir) = app.state.borrow().workspace_dir().map(str::to_owned) else { return };
     let request = app.core.request();
     app.toast(progress);
     app.core.run(|studio| call(studio, request, dir));
@@ -216,7 +217,7 @@ fn git_request(app: &Rc<App>, progress: &str, call: fn(&local_studio_core::Studi
 
 fn create_pull_request(app: &Rc<App>) {
     let state = app.state.borrow();
-    let Some(dir) = state.workspace_dir() else { return };
+    let Some(dir) = state.workspace_dir().map(str::to_owned) else { return };
     let title = state.info.as_ref().map_or("", |info| info.title.as_str());
     let entry = gtk::Entry::builder().text(title).placeholder_text("Title").activates_default(true).build();
     drop(state);
@@ -246,8 +247,7 @@ fn create_pull_request(app: &Rc<App>) {
 
 fn view_pull_request(app: &Rc<App>) {
     let state = app.state.borrow();
-    let pull =
-        state.workspace_dir().and_then(|dir| state.git.get(&dir)).and_then(|status| status.pull_request.as_ref());
+    let pull = state.workspace_dir().and_then(|dir| state.git.get(dir)).and_then(|status| status.pull_request.as_ref());
     if let Some(pull) = pull {
         gtk::UriLauncher::new(&pull.url).launch(Some(&app.window), None::<&gio::Cancellable>, |_| {});
     }

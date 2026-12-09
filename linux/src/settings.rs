@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
@@ -11,7 +12,7 @@ use local_studio_core::{
 use crate::app::App;
 use crate::format;
 use crate::icons;
-use crate::state::{short_path, Page, State};
+use crate::state::{Page, State};
 
 const CLEANUP_DAYS: [Option<u32>; 6] = [None, Some(1), Some(3), Some(7), Some(14), Some(30)];
 
@@ -164,7 +165,7 @@ impl SettingsDialog {
             .build();
         let refresh = gtk::Button::builder().label("Refresh Providers").valign(gtk::Align::Center).build();
         refresh.add_css_class("flat");
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         refresh.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.core.run(local_studio_core::Studio::load_providers);
@@ -256,7 +257,7 @@ impl SettingsDialog {
             let customized = binding.shortcut != binding.default_shortcut;
             let record = icons::flat(icons::KEYBOARD, &format!("Record Shortcut for {}", binding.title));
             record.set_valign(gtk::Align::Center);
-            let weak = app.clone();
+            let weak = Weak::clone(app);
             let (command, title) = (binding.command.clone(), binding.title.clone());
             record.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
@@ -274,7 +275,7 @@ impl SettingsDialog {
             );
             button.set_valign(gtk::Align::Center);
             button.set_sensitive(customized || binding.shortcut.is_some());
-            let weak = app.clone();
+            let weak = Weak::clone(app);
             let command = binding.command.clone();
             let next = if customized { binding.default_shortcut.clone() } else { None };
             button.connect_clicked(move |_| {
@@ -299,19 +300,16 @@ impl SettingsDialog {
             self.inner.archive_page.remove(&group);
         }
         let mut stored: Vec<adw::PreferencesGroup> = Vec::new();
-        let mut projects: Vec<Option<String>> = Vec::new();
+        let mut projects: Vec<Option<&str>> = Vec::new();
         for row in &state.archived {
-            if !projects.contains(&row.project) {
-                projects.push(row.project.clone());
+            if !projects.contains(&row.project.as_deref()) {
+                projects.push(row.project.as_deref());
             }
         }
         for project in projects {
-            let title = project.as_deref().map_or_else(
-                || "No project".to_string(),
-                |project| state.project_name(Some(project)).unwrap_or_else(|| short_path(project)),
-            );
+            let title = state.project_name(project).unwrap_or(Cow::Borrowed("No project"));
             let group = adw::PreferencesGroup::builder().title(format::escape(&title)).build();
-            for thread in state.archived.iter().filter(|row| row.project == project) {
+            for thread in state.archived.iter().filter(|row| row.project.as_deref() == project) {
                 let row = adw::ActionRow::builder()
                     .title(format::escape(if thread.title.is_empty() { "Untitled thread" } else { &thread.title }))
                     .subtitle(format::relative(thread.updated_at, format::now_ms()))
@@ -393,7 +391,7 @@ fn switch(
     if !subtitle.is_empty() {
         row.set_subtitle(subtitle);
     }
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     row.connect_active_notify(move |row| {
         let active = row.is_active();
         update(&weak, |settings| set(settings, active));
@@ -415,7 +413,7 @@ fn combo(
         row.set_subtitle(subtitle);
     }
     row.set_selected(u32::try_from(get(&current(app))).unwrap_or(0));
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     row.connect_selected_notify(move |row| {
         let index = usize::try_from(row.selected()).unwrap_or(0);
         update(&weak, |settings| set(settings, index));
@@ -438,9 +436,13 @@ fn spin(
         row.set_subtitle(subtitle);
     }
     row.set_value(f64::from(get(&current(app))));
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     row.connect_value_notify(move |row| {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a spin row value is small and rounded"
+        )]
         let value = row.value().round().max(0.0) as u32;
         update(&weak, |settings| set(settings, value));
     });
@@ -462,7 +464,7 @@ fn entry(
     };
     row.set_text(&get(&current(app)));
     row.set_show_apply_button(true);
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     row.connect_apply(move |row| {
         let text = row.text().to_string();
         update(&weak, |settings| set(settings, text));
@@ -507,7 +509,7 @@ fn model_combo(
     );
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one general page built in place")]
 fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::SwitchRow) {
     let page = page("general", "General", icons::SETTINGS);
     let defaults = group(&page, "Project defaults");
@@ -552,7 +554,7 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
         .subtitle("Lets agents see and act in the apps listed in computer.apps of the global settings.json. A thread gets the tools when it opens with this on; turning it off stops every thread from using them.")
         .sensitive(false)
         .build();
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     computer_row.connect_active_notify(move |row| {
         let Some(app) = weak.upgrade() else { return };
         let on = row.is_active();
@@ -902,7 +904,7 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
     (page, computer_row)
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one appearance page built in place")]
 fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
     let page = page("appearance", "Appearance", icons::APPEARANCE);
     let themes = group(&page, "Theme");
@@ -1317,7 +1319,7 @@ fn local_page(app: &Weak<App>, fleet: &crate::fleet::Fleet) -> adw::PreferencesP
     controller.set_description(Some("The Local controller serves models on this machine and links your fleet."));
     let open = gtk::Button::with_label("Open Local");
     open.add_css_class("flat");
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     open.connect_clicked(move |button| {
         let Some(app) = weak.upgrade() else { return };
         if let Some(dialog) =
@@ -1377,7 +1379,7 @@ fn model_row(app: &Weak<App>, state: &State, model: &ModelOption) -> adw::Action
     icons::describe(&star, "Favorite");
     star.set_valign(gtk::Align::Center);
     star.add_css_class("flat");
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     let (provider, id) = (model.provider.clone(), model.id.clone());
     star.connect_toggled(move |star| {
         if let Some(app) = weak.upgrade() {
@@ -1390,7 +1392,7 @@ fn model_row(app: &Weak<App>, state: &State, model: &ModelOption) -> adw::Action
         .valign(gtk::Align::Center)
         .tooltip_text("Show in the model picker")
         .build();
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     let (provider, id) = (model.provider.clone(), model.id.clone());
     visible.connect_active_notify(move |switch| {
         if let Some(app) = weak.upgrade() {

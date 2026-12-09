@@ -114,7 +114,6 @@ fn mods(state: gdk::ModifierType) -> TerminalMods {
 }
 
 impl TerminalView {
-    #[allow(clippy::too_many_lines)]
     pub fn new(colors: &Colors, sink: &Sink) -> Self {
         let area = gtk::DrawingArea::new();
         area.set_hexpand(true);
@@ -182,7 +181,11 @@ impl TerminalView {
         let (cols, rows) = self.grid();
         let (width, height) = self.screen.borrow().cell;
         let scale = f64::from(self.area.scale_factor());
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a cell size in device pixels is small and positive"
+        )]
         TerminalSize { cols, rows, cell_width: (width * scale) as u32, cell_height: (height * scale) as u32 }
     }
 
@@ -279,7 +282,7 @@ impl TerminalView {
                     let pieces = build(area, &screen, index);
                     screen.cache[index] = Some(pieces);
                 }
-                #[allow(clippy::cast_precision_loss)]
+                #[expect(clippy::cast_precision_loss, reason = "a row index is exact in f64")]
                 let y = PAD + index as f64 * height;
                 let selection = screen.lines[index].as_ref().and_then(|line| line.selection);
                 if let Some(pieces) = &screen.cache[index] {
@@ -353,16 +356,28 @@ impl TerminalView {
             let size = {
                 let mut screen = screen.borrow_mut();
                 let (cell_width, cell_height) = screen.cell;
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a column count is small and positive"
+                )]
                 let cols = ((f64::from(width) - 2.0 * PAD) / cell_width).floor().max(2.0) as u16;
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a row count is small and positive"
+                )]
                 let rows = ((f64::from(height) - 2.0 * PAD) / cell_height).floor().max(1.0) as u16;
                 if screen.grid == (cols, rows) {
                     return;
                 }
                 screen.grid = (cols, rows);
                 let scale = f64::from(area.scale_factor());
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a pixel size is small and positive"
+                )]
                 TerminalSize {
                     cols,
                     rows,
@@ -524,7 +539,7 @@ impl TerminalView {
         wheel.connect_scroll(move |controller, _, dy| {
             let Some(area) = area.upgrade() else { return glib::Propagation::Proceed };
             let total = accumulated.get() + dy * 3.0;
-            #[allow(clippy::cast_possible_truncation)]
+            #[expect(clippy::cast_possible_truncation, reason = "a scroll line count fits i32")]
             let lines = total.trunc() as i32;
             accumulated.set(total - f64::from(lines));
             if lines != 0 {
@@ -620,7 +635,11 @@ fn build(area: &gtk::DrawingArea, screen: &Screen, index: usize) -> Vec<Piece> {
                 if underline != pango::Underline::None {
                     attributes.insert(pango::AttrInt::new_underline(underline));
                     if let Some(color) = resolve(style.underline_color, palette) {
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            clippy::cast_sign_loss,
+                            reason = "a color channel is in 0..=1"
+                        )]
                         let channel = |value: f32| (value * 65535.0) as u16;
                         attributes.insert(pango::AttrColor::new_underline_color(
                             channel(color.red()),

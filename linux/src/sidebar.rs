@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
@@ -15,7 +16,7 @@ use crate::state::{initials, Page, State};
 const SETTLED_PAGE: usize = 8;
 
 #[derive(Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools, reason = "each flag marks one independent card state")]
 struct Card {
     row: ThreadRow,
     project: Option<String>,
@@ -64,7 +65,7 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one sidebar layout built in place")]
     pub fn new(app: Weak<App>) -> Self {
         let header = adw::HeaderBar::new();
         header.set_show_end_title_buttons(false);
@@ -112,7 +113,7 @@ impl Sidebar {
 
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let factory = gtk::SignalListItemFactory::new();
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         factory.connect_setup(move |_, object| {
             let Some(item) = object.downcast_ref::<gtk::ListItem>() else { return };
             let holder = adw::Bin::new();
@@ -120,7 +121,7 @@ impl Sidebar {
             item.set_child(Some(&holder));
             item.set_focusable(false);
         });
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         factory.connect_bind(move |_, object| {
             let Some(item) = object.downcast_ref::<gtk::ListItem>() else { return };
             let Some(holder) = item.child().and_downcast::<adw::Bin>() else { return };
@@ -136,7 +137,7 @@ impl Sidebar {
         list.add_css_class("ls-list");
         list.set_focusable(true);
         install_list_keys(&app, &list, &search);
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         list.connect_activate(move |list, position| {
             let Some(app) = weak.upgrade() else { return };
             let entry = list
@@ -189,7 +190,7 @@ impl Sidebar {
             (Page::Local, icons::SERVER, "Local"),
         ] {
             let button = icons::flat(icon, tooltip);
-            let weak = app.clone();
+            let weak = Weak::clone(&app);
             button.connect_clicked(move |_| {
                 let Some(app) = weak.upgrade() else { return };
                 let current = app.state.borrow().page;
@@ -205,7 +206,7 @@ impl Sidebar {
         root.append(&bulk);
         root.append(&footer_box);
 
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         search.connect_search_changed(move |entry| {
             let Some(app) = weak.upgrade() else { return };
             let query = entry.text().trim().to_string();
@@ -467,7 +468,7 @@ impl Sidebar {
         self.bulk_unpin.set_visible(marked.iter().any(|id| state.row(id).is_some_and(|row| row.pinned)));
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one pass over every sidebar section")]
     fn entries_for(&self, state: &State) -> Vec<Entry> {
         let now = format::now_ms();
         let query = state.search.trim().to_lowercase();
@@ -480,7 +481,7 @@ impl Sidebar {
                         .filter(|hit| state.filter.is_none() || hit.project == state.filter)
                         .map(|hit| Entry::Hit {
                             hit: hit.clone(),
-                            project: state.project_name(hit.project.as_deref()),
+                            project: state.project_name(hit.project.as_deref()).map(Cow::into_owned),
                             query: query.clone(),
                             selected: selected(&hit.thread),
                         })
@@ -552,7 +553,7 @@ impl Sidebar {
                 hint += 1;
                 entries.push(Entry::Thread(Box::new(Card {
                     row: (**row).clone(),
-                    project: state.project_name(row.project.as_deref()),
+                    project: state.project_name(row.project.as_deref()).map(Cow::into_owned),
                     slim,
                     selected: selected(&row.id),
                     marked: marked.contains(&row.id),
@@ -625,7 +626,7 @@ impl Sidebar {
 
 fn install_row_controllers(app: &Weak<App>, item: &gtk::ListItem, holder: &adw::Bin) {
     let menu = gtk::GestureClick::builder().button(3).build();
-    let (weak, item_ref, holder_ref) = (app.clone(), item.downgrade(), holder.downgrade());
+    let (weak, item_ref, holder_ref) = (Weak::clone(app), item.downgrade(), holder.downgrade());
     menu.connect_pressed(move |_, _, x, y| {
         let (Some(app), Some(item), Some(holder)) = (weak.upgrade(), item_ref.upgrade(), holder_ref.upgrade()) else {
             return;
@@ -645,7 +646,7 @@ fn install_row_controllers(app: &Weak<App>, item: &gtk::ListItem, holder: &adw::
     });
     holder.add_controller(menu);
     let click = gtk::GestureClick::builder().button(1).build();
-    let (weak, item_ref) = (app.clone(), item.downgrade());
+    let (weak, item_ref) = (Weak::clone(app), item.downgrade());
     click.connect_released(move |gesture, presses, _, _| {
         let (Some(app), Some(item)) = (weak.upgrade(), item_ref.upgrade()) else { return };
         let Some(entry) = entry_of(&item) else { return };
@@ -709,7 +710,7 @@ fn install_row_dnd(app: &Weak<App>, item: &gtk::ListItem, holder: &adw::Bin) {
             holder.set_tooltip_text(None);
         }
     });
-    let (weak, item_ref, badge_holder) = (app.clone(), item.downgrade(), holder.downgrade());
+    let (weak, item_ref, badge_holder) = (Weak::clone(app), item.downgrade(), holder.downgrade());
     drop.connect_drop(move |_, value, _, _| {
         if let Some(holder) = badge_holder.upgrade() {
             holder.remove_css_class("ls-drop-target");
@@ -844,7 +845,7 @@ fn entry_thread(entry: &Entry) -> Option<&str> {
 fn install_list_keys(app: &Weak<App>, list: &gtk::ListView, search: &gtk::SearchEntry) {
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let (weak, watched) = (app.clone(), list.downgrade());
+    let (weak, watched) = (Weak::clone(app), list.downgrade());
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         let (Some(app), Some(list)) = (weak.upgrade(), watched.upgrade()) else { return glib::Propagation::Proceed };
         if !list.is_focus() {
@@ -855,7 +856,7 @@ fn install_list_keys(app: &Weak<App>, list: &gtk::ListView, search: &gtk::Search
     });
     list.add_controller(keys);
     let focus = gtk::EventControllerFocus::new();
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     focus.connect_leave(move |_| {
         if let Some(app) = weak.upgrade() {
             app.sidebar.set_ring(false);
@@ -864,7 +865,7 @@ fn install_list_keys(app: &Weak<App>, list: &gtk::ListView, search: &gtk::Search
     list.add_controller(focus);
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let (weak, field) = (app.clone(), search.downgrade());
+    let (weak, field) = (Weak::clone(app), search.downgrade());
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         let (Some(app), Some(field)) = (weak.upgrade(), field.upgrade()) else { return glib::Propagation::Proceed };
         if !crate::keyboard::plain(modifiers) {
@@ -961,7 +962,7 @@ fn highlight(text: &str, query: &str) -> String {
     out
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one thread row built in place")]
 fn thread_widget(app: &Weak<App>, card: &Card) -> gtk::Widget {
     let row = &card.row;
     let project = card.project.as_deref();
@@ -1114,7 +1115,7 @@ fn rename_entry(app: &Weak<App>, row: &ThreadRow) -> gtk::Widget {
     let entry = gtk::Entry::builder().text(&row.title).hexpand(true).build();
     entry.add_css_class("ls-rename");
     let finish = {
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         let id = row.id.clone();
         let original = row.title.clone();
         move |entry: &gtk::Entry, commit: bool| {

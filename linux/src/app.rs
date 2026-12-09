@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -20,6 +21,7 @@ use crate::goto::GotoFile;
 use crate::header::Header;
 use crate::pages::UsagePage;
 use crate::panels::Panel;
+use crate::panels::Surface;
 use crate::pulls::PullsPage;
 use crate::search::ProjectSearch;
 use crate::settings::SettingsDialog;
@@ -422,7 +424,7 @@ impl App {
                 self.state.borrow_mut().subagents.insert(thread, agents);
                 if focused {
                     self.header.set_agents(running);
-                    if self.panel.showing("agents") {
+                    if self.panel.showing(Surface::Agents) {
                         self.panel.agents.render(self);
                     }
                 }
@@ -552,8 +554,8 @@ impl App {
             }
             Update::TurnUndone { request: _, thread: _, outcome } => {
                 crate::flows::turn_undone(self, &outcome);
-                if self.panel.showing("diff") {
-                    self.panel.refresh("diff", false);
+                if self.panel.showing(Surface::Diff) {
+                    self.panel.refresh(Surface::Diff, false);
                 }
             }
             Update::TurnDiff { request, thread: _, outcome } => self.panel.diff.turn_loaded(&request, outcome),
@@ -808,7 +810,7 @@ impl App {
     pub fn new_thread(self: &Rc<Self>, project: Option<String>) {
         {
             let mut state = self.state.borrow_mut();
-            let project = project.or_else(|| state.current_project());
+            let project = project.or_else(|| state.current_project().map(str::to_owned));
             state.selected = None;
             state.info = None;
             state.queue.clear();
@@ -873,13 +875,13 @@ impl App {
         state.drafts += 1;
         let draft = format!("gtk-draft-{}", state.drafts);
         state.draft = Some(draft.clone());
-        let project = state.draft_project.clone().or_else(|| state.current_project());
-        let model = state.active_model();
+        let project = state.draft_project.clone().or_else(|| state.current_project().map(str::to_owned));
+        let model = state.active_model().map(Cow::into_owned);
         let worktree = self.branches.choice(&state, &draft);
         let settings = ThreadSettings {
             provider: model.as_ref().map(|model| model.provider.clone()),
             model: model.as_ref().map(|model| model.model.clone()),
-            thinking_level: state.active_thinking(),
+            thinking_level: state.active_thinking().map(str::to_owned),
             worktree,
         };
         let compare = std::mem::take(&mut state.draft_settings.compare);
@@ -993,8 +995,8 @@ impl App {
         self.drawer.set_blink(settings.terminal_cursor_blink);
     }
 
-    pub fn open_surface(self: &Rc<Self>, kind: &str) {
-        if kind == "terminal" {
+    pub fn open_surface(self: &Rc<Self>, kind: Surface) {
+        if kind == Surface::Terminal {
             self.drawer.show(self);
         } else {
             self.panel.show(kind);

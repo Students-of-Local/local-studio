@@ -49,7 +49,7 @@ fn period_heading(period: UsagePeriod) -> &'static str {
     }
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[expect(clippy::cast_precision_loss, reason = "a token count shown as a fraction")]
 fn ratio(part: u64, whole: u64) -> Option<f64> {
     (whole > 0).then(|| part as f64 / whole as f64)
 }
@@ -84,7 +84,7 @@ impl UsageView {
         let mut periods = Vec::new();
         for period in PERIODS {
             let button = parts::button(&gtk::Label::new(Some(period_title(period))), false);
-            let weak = app.clone();
+            let weak = Weak::clone(app);
             button.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
                     app.usage.set_period(&app, period);
@@ -179,7 +179,7 @@ impl UsageView {
     }
 
     fn fill_hero(&self, report: &UsageReport, metric: Metric) {
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss, reason = "a bucket count is exact in f64")]
         let buckets = report.series.len().max(1) as f64;
         let unit = if report.series_step_ms < DAY_MS { "hour" } else { "day" };
         let chart = format!("{}, {}", metric.title(), period_heading(report.period).to_lowercase());
@@ -187,7 +187,7 @@ impl UsageView {
         self.sparkline.area.update_property(&[gtk::accessible::Property::Label(&chart)]);
         match metric {
             Metric::Tokens => {
-                #[allow(clippy::cast_precision_loss)]
+                #[expect(clippy::cast_precision_loss, reason = "a token count shown as an average")]
                 let average = report.total_tokens as f64 / buckets;
                 self.hero.set(
                     "Tokens",
@@ -195,7 +195,7 @@ impl UsageView {
                     "tokens",
                     &format!("{} per {unit}", numbers::compact_f64(average)),
                 );
-                #[allow(clippy::cast_precision_loss)]
+                #[expect(clippy::cast_precision_loss, reason = "a token count plots as f64")]
                 let series: Vec<f64> = report.series.iter().map(|bucket| bucket.tokens as f64).collect();
                 self.sparkline.set(&series);
             }
@@ -275,7 +275,7 @@ impl UsageView {
 }
 
 fn per_million(report: &UsageReport) -> Option<String> {
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a token count shown as a rate")]
     let tokens = report.total_tokens as f64;
     (report.total_tokens > 0 && report.cost_usd > 0.0)
         .then(|| format!("{} per million tokens", numbers::cost(report.cost_usd / tokens * 1_000_000.0)))
@@ -337,9 +337,9 @@ fn per_request(report: &UsageReport) -> Figure {
     if report.requests == 0 {
         return Figure::new(None, "tokens", None);
     }
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a request count shown as an average")]
     let count = report.requests as f64;
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a token count shown as an average")]
     let tokens = report.total_tokens as f64 / count;
     Figure::new(
         Some(numbers::compact_f64(tokens)),

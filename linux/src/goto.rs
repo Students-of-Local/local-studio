@@ -8,6 +8,7 @@ use local_studio_core::SearchHit;
 use crate::app::{App, Target};
 use crate::format;
 use crate::icons;
+use crate::panels::Surface;
 
 pub struct GotoFile {
     pub dialog: adw::Dialog,
@@ -47,7 +48,7 @@ impl GotoFile {
             let Some(app) = weak.upgrade() else { return };
             let text = entry.text();
             let query = text.trim();
-            let root = app.state.borrow().workspace_dir();
+            let root = app.state.borrow().workspace_dir().map(str::to_owned);
             let Some(root) = root.filter(|_| !query.is_empty() && app.core.is_live()) else { return };
             let request = app.ask(Target::GotoFile);
             app.goto.pending.replace(request.clone());
@@ -96,7 +97,7 @@ impl GotoFile {
         let hits = self.hits.borrow();
         let Some(hit) = usize::try_from(index).ok().and_then(|index| hits.get(index)) else { return };
         self.dialog.close();
-        app.panel.show("files");
+        app.panel.show(Surface::Files);
         app.panel.files.open_file(app, &hit.relative);
     }
 

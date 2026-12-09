@@ -79,7 +79,7 @@ impl BranchBar {
     }
 
     fn request(&self, app: &Rc<App>) {
-        let project = app.state.borrow().current_project();
+        let project = app.state.borrow().current_project().map(str::to_owned);
         let Some(project) = project else { return };
         let request = app.ask(Target::Branches);
         let query = self.branch.search_text();
@@ -134,8 +134,7 @@ impl BranchBar {
 
     pub fn render(&self, state: &State) {
         let project = state.current_project();
-        let is_git =
-            project.as_deref().and_then(|project| state.project(project)).is_some_and(|project| project.is_git);
+        let is_git = project.and_then(|project| state.project(project)).is_some_and(|project| project.is_git);
         self.root.set_visible(state.page == Page::Thread && state.selected.is_none() && is_git);
         if !self.touched.get() {
             self.use_worktree.set(state.settings.new_thread_workspace == NewThreadWorkspace::Worktree);
@@ -147,8 +146,7 @@ impl BranchBar {
         ]);
         self.mode.set_label(if worktree { "New worktree" } else { "Local checkout" });
         self.mode.set_icon(Some(if worktree { icons::FOLDER_NEW } else { icons::FOLDER }));
-        let current =
-            project.as_deref().and_then(|project| state.git.get(project)).and_then(|status| status.branch.as_deref());
+        let current = project.and_then(|project| state.git.get(project)).and_then(|status| status.branch.as_deref());
         if worktree {
             self.branch.button.set_sensitive(true);
             self.branch.button.set_tooltip_text(Some("Branch for the new worktree"));
@@ -170,15 +168,12 @@ impl BranchBar {
 
     pub fn choice(&self, state: &State, draft: &str) -> WorktreeChoice {
         let project = state.current_project();
-        let is_git =
-            project.as_deref().and_then(|project| state.project(project)).is_some_and(|project| project.is_git);
+        let is_git = project.and_then(|project| state.project(project)).is_some_and(|project| project.is_git);
         if !is_git || !self.worktree() {
             return WorktreeChoice::Local;
         }
-        let default = project
-            .as_deref()
-            .and_then(|project| state.git.get(project))
-            .and_then(|status| status.default_branch.as_deref());
+        let default =
+            project.and_then(|project| state.git.get(project)).and_then(|status| status.default_branch.as_deref());
         let base = default.map(|default| {
             if state.settings.new_worktrees_start_from_origin && !default.starts_with("origin/") {
                 format!("origin/{default}")

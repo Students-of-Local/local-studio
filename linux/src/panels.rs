@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
 use adw::prelude::*;
@@ -9,15 +9,48 @@ use crate::diffview::DiffView;
 use crate::icons;
 use crate::surfaces::{AgentsSurface, BrowserSurface, DevicesSurface, FilesSurface, PullsSurface};
 
-pub const SURFACES: [(&str, &str, &str, char); 7] = [
-    ("browser", "Browser", icons::WEB, 'b'),
-    ("terminal", "Terminal", icons::TERMINAL, 't'),
-    ("files", "Files", icons::FOLDER, 'f'),
-    ("diff", "Diff", icons::SPLIT, 'd'),
-    ("pulls", "Pull requests", icons::PULL_REQUESTS, 'p'),
-    ("agents", "Agents", icons::AGENT, 'a'),
-    ("devices", "Device", icons::DEVICE, 'm'),
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    Browser,
+    Terminal,
+    Files,
+    Diff,
+    Pulls,
+    Agents,
+    Devices,
+}
+
+const SURFACES: [(Surface, &str, &str, char); 7] = [
+    (Surface::Browser, "Browser", icons::WEB, 'b'),
+    (Surface::Terminal, "Terminal", icons::TERMINAL, 't'),
+    (Surface::Files, "Files", icons::FOLDER, 'f'),
+    (Surface::Diff, "Diff", icons::SPLIT, 'd'),
+    (Surface::Pulls, "Pull requests", icons::PULL_REQUESTS, 'p'),
+    (Surface::Agents, "Agents", icons::AGENT, 'a'),
+    (Surface::Devices, "Device", icons::DEVICE, 'm'),
 ];
+
+impl Surface {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Browser => "browser",
+            Self::Terminal => "terminal",
+            Self::Files => "files",
+            Self::Diff => "diff",
+            Self::Pulls => "pulls",
+            Self::Agents => "agents",
+            Self::Devices => "devices",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        SURFACES.iter().map(|surface| surface.0).find(|surface| surface.name() == name)
+    }
+
+    pub fn from_letter(letter: char) -> Option<Self> {
+        SURFACES.iter().find(|surface| surface.3 == letter).map(|surface| surface.0)
+    }
+}
 
 pub struct Panel {
     pub root: gtk::Box,
@@ -25,8 +58,8 @@ pub struct Panel {
     stack: gtk::Stack,
     launcher: gtk::Box,
     maximize: gtk::ToggleButton,
-    open: RefCell<Vec<&'static str>>,
-    active: RefCell<Option<&'static str>>,
+    open: RefCell<Vec<Surface>>,
+    active: Cell<Option<Surface>>,
     pub diff: DiffView,
     pub files: FilesSurface,
     pub pulls: PullsSurface,
@@ -37,7 +70,7 @@ pub struct Panel {
 }
 
 impl Panel {
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one panels layout built in place")]
     pub fn new(app: Weak<App>) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("ls-panel");
@@ -55,7 +88,7 @@ impl Panel {
         let menu = gio::Menu::new();
         for (kind, title, _, letter) in SURFACES {
             let item = gio::MenuItem::new(Some(&format!("{title}  ({})", letter.to_ascii_uppercase())), None);
-            item.set_action_and_target_value(Some("win.panel-open"), Some(&kind.to_variant()));
+            item.set_action_and_target_value(Some("win.panel-open"), Some(&kind.name().to_variant()));
             menu.append_item(&item);
         }
         add.set_menu_model(Some(&menu));
@@ -92,13 +125,13 @@ impl Panel {
             key.add_css_class("ls-keycap");
             row.append(&key);
             let button = gtk::Button::builder().child(&row).action_name("win.panel-open").build();
-            button.set_action_target_value(Some(&kind.to_variant()));
+            button.set_action_target_value(Some(&kind.name().to_variant()));
             button.add_css_class("flat");
             button.set_size_request(260, -1);
             launcher.append(&button);
         }
         let keys = gtk::EventControllerKey::new();
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         keys.connect_key_pressed(move |_, key, _, modifiers| {
             if !modifiers.is_empty() {
                 return glib::Propagation::Proceed;
@@ -107,8 +140,8 @@ impl Panel {
             let Some(letter) = key.to_unicode().map(|letter| letter.to_ascii_lowercase()) else {
                 return glib::Propagation::Proceed;
             };
-            match SURFACES.iter().find(|surface| surface.3 == letter) {
-                Some((kind, ..)) => {
+            match Surface::from_letter(letter) {
+                Some(kind) => {
                     app.open_surface(kind);
                     glib::Propagation::Stop
                 }
@@ -135,21 +168,20 @@ impl Panel {
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&stack);
 
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         refresh.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
-            let active = *app.panel.active.borrow();
-            if let Some(kind) = active {
+            if let Some(kind) = app.panel.active.get() {
                 app.panel.refresh(kind, true);
             }
         });
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         maximize.connect_toggled(move |button| {
             if let Some(app) = weak.upgrade() {
                 app.set_panel_maximized(button.is_active());
             }
         });
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         close.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.panel.hide();
@@ -162,7 +194,7 @@ impl Panel {
             launcher,
             maximize,
             open: RefCell::new(Vec::new()),
-            active: RefCell::new(None),
+            active: Cell::new(None),
             diff,
             files,
             pulls,
@@ -184,18 +216,17 @@ impl Panel {
             return;
         }
         self.root.set_visible(true);
-        let active = *self.active.borrow();
-        match active {
+        match self.active.get() {
             Some(kind) => self.activate(kind),
             None => self.show_launcher(),
         }
     }
 
     pub fn launcher_visible(&self) -> bool {
-        self.root.is_visible() && self.active.borrow().is_none()
+        self.root.is_visible() && self.active.get().is_none()
     }
 
-    pub fn toggle(&self, kind: &'static str) {
+    pub fn toggle(&self, kind: Surface) {
         if self.showing(kind) {
             self.hide();
             return;
@@ -203,11 +234,11 @@ impl Panel {
         self.show(kind);
     }
 
-    pub fn showing(&self, kind: &str) -> bool {
-        self.root.is_visible() && *self.active.borrow() == Some(kind).and_then(canonical)
+    pub fn showing(&self, kind: Surface) -> bool {
+        self.root.is_visible() && self.active.get() == canonical(kind)
     }
 
-    pub fn show(&self, kind: &str) {
+    pub fn show(&self, kind: Surface) {
         let Some(kind) = canonical(kind) else { return };
         self.root.set_visible(true);
         if !self.open.borrow().contains(&kind) {
@@ -216,18 +247,18 @@ impl Panel {
         self.activate(kind);
     }
 
-    fn activate(&self, kind: &'static str) {
-        self.active.replace(Some(kind));
-        self.stack.set_visible_child_name(kind);
+    fn activate(&self, kind: Surface) {
+        self.active.set(Some(kind));
+        self.stack.set_visible_child_name(kind.name());
         self.render_strip();
         self.refresh(kind, false);
-        if kind == "browser" {
+        if kind == Surface::Browser {
             self.browser.focus();
         }
     }
 
     fn show_launcher(&self) {
-        self.active.replace(None);
+        self.active.set(None);
         self.stack.set_visible_child_name("launcher");
         self.render_strip();
         if self.root.is_visible() {
@@ -235,11 +266,11 @@ impl Panel {
         }
     }
 
-    pub fn close_tab(&self, kind: &str) {
+    pub fn close_tab(&self, kind: Surface) {
         let position = self.open.borrow().iter().position(|open| *open == kind);
         let Some(position) = position else { return };
         self.open.borrow_mut().remove(position);
-        let was_active = self.active.borrow().is_some_and(|active| active == kind);
+        let was_active = self.active.get() == Some(kind);
         if was_active {
             let next = {
                 let open = self.open.borrow();
@@ -255,8 +286,7 @@ impl Panel {
     }
 
     pub fn close_active(&self) -> bool {
-        let active = *self.active.borrow();
-        match active {
+        match self.active.get() {
             Some(kind) if self.root.is_visible() => {
                 self.close_tab(kind);
                 true
@@ -265,18 +295,14 @@ impl Panel {
         }
     }
 
-    pub fn close_where(&self, keep: impl Fn(usize, &str) -> bool) {
-        let kept: Vec<&'static str> = self
-            .open
-            .borrow()
-            .iter()
-            .enumerate()
-            .filter(|(index, kind)| keep(*index, kind))
-            .map(|(_, kind)| *kind)
-            .collect();
-        self.open.replace(kept);
-        let active = *self.active.borrow();
-        match active {
+    pub fn close_where(&self, keep: impl Fn(usize, Surface) -> bool) {
+        let mut index = 0;
+        self.open.borrow_mut().retain(|kind| {
+            let kept = keep(index, *kind);
+            index += 1;
+            kept
+        });
+        match self.active.get() {
             Some(kind) if self.open.borrow().contains(&kind) => self.render_strip(),
             _ => {
                 let first = self.open.borrow().first().copied();
@@ -288,21 +314,25 @@ impl Panel {
         }
     }
 
-    pub fn index_of(&self, kind: &str) -> Option<usize> {
+    pub fn index_of(&self, kind: Surface) -> Option<usize> {
         self.open.borrow().iter().position(|open| *open == kind)
     }
 
     pub fn step_tab(&self, offset: isize) {
-        let open = self.open.borrow().clone();
-        let count = open.len();
-        if count == 0 {
-            return;
-        }
-        let active = *self.active.borrow();
-        let current = active.and_then(|active| open.iter().position(|kind| *kind == active)).unwrap_or(0);
-        let next = (current + count).checked_add_signed(offset).map_or(0, |next| next % count);
+        let next = {
+            let open = self.open.borrow();
+            let count = open.len();
+            if count == 0 {
+                return;
+            }
+            let current =
+                self.active.get().and_then(|active| open.iter().position(|kind| *kind == active)).unwrap_or(0);
+            let next = (current + count).checked_add_signed(offset).map_or(0, |next| next % count);
+            open.get(next).copied()
+        };
+        let Some(next) = next else { return };
         self.root.set_visible(true);
-        self.activate(open[next]);
+        self.activate(next);
     }
 
     pub fn set_maximized(&self, maximized: bool) {
@@ -315,7 +345,7 @@ impl Panel {
         while let Some(child) = self.strip.first_child() {
             self.strip.remove(&child);
         }
-        let active = *self.active.borrow();
+        let active = self.active.get();
         for kind in self.open.borrow().iter().copied() {
             let Some((_, title, icon, _)) = SURFACES.iter().find(|surface| surface.0 == kind) else { continue };
             let tab = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -327,11 +357,11 @@ impl Panel {
             tab.append(&gtk::Label::new(Some(title)));
             let close = icons::flat(icons::CLOSE, &format!("Close {title} (Ctrl+W)"));
             close.set_action_name(Some("win.panel-close"));
-            close.set_action_target_value(Some(&kind.to_variant()));
+            close.set_action_target_value(Some(&kind.name().to_variant()));
             close.add_css_class("ls-tab-close");
             tab.append(&close);
             let click = gtk::GestureClick::builder().button(0).build();
-            let weak = self.app.clone();
+            let weak = Weak::clone(&self.app);
             let holder = tab.downgrade();
             click.connect_pressed(move |gesture, _, x, y| {
                 let (Some(app), Some(tab)) = (weak.upgrade(), holder.upgrade()) else { return };
@@ -346,28 +376,28 @@ impl Panel {
         }
     }
 
-    pub fn refresh(&self, kind: &str, force: bool) {
+    pub fn refresh(&self, kind: Surface, force: bool) {
         let Some(app) = self.app.upgrade() else { return };
         match kind {
-            "diff" => self.diff.refresh(&app),
-            "files" => self.files.open(&app, force),
-            "pulls" => self.pulls.open(&app, force),
-            "agents" => self.agents.render(&app),
-            "devices" => self.devices.refresh(&app),
-            _ => {}
+            Surface::Diff => self.diff.refresh(&app),
+            Surface::Files => self.files.open(&app, force),
+            Surface::Pulls => self.pulls.open(&app, force),
+            Surface::Agents => self.agents.render(&app),
+            Surface::Devices => self.devices.refresh(&app),
+            Surface::Browser | Surface::Terminal => {}
         }
     }
 }
 
-fn canonical(kind: &str) -> Option<&'static str> {
-    SURFACES.iter().map(|surface| surface.0).find(|known| *known == kind && *known != "terminal")
+fn canonical(kind: Surface) -> Option<Surface> {
+    (kind != Surface::Terminal).then_some(kind)
 }
 
-fn tab_menu(kind: &str) -> gio::Menu {
+fn tab_menu(kind: Surface) -> gio::Menu {
     let menu = gio::Menu::new();
-    let target = kind.to_variant();
+    let target = kind.name().to_variant();
     let section = gio::Menu::new();
-    if kind == "files" {
+    if kind == Surface::Files {
         section.append(Some("Copy Path"), Some("win.panel-copy-path"));
     }
     for (label, action) in [

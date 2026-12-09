@@ -6,6 +6,7 @@ use local_studio_core::SearchHit;
 
 use crate::app::{App, Target};
 use crate::format;
+use crate::panels::Surface;
 
 pub struct ProjectSearch {
     pub dialog: adw::Dialog,
@@ -39,11 +40,11 @@ impl ProjectSearch {
         view.add_top_bar(&header);
         view.set_content(Some(&scroller));
         dialog.set_child(Some(&view));
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         entry.connect_search_changed(move |entry| {
             let Some(app) = weak.upgrade() else { return };
             let query = entry.text().trim().to_string();
-            let root = app.state.borrow().workspace_dir();
+            let root = app.state.borrow().workspace_dir().map(str::to_owned);
             let Some(root) = root.filter(|_| !query.is_empty()) else {
                 app.search.list.remove_all();
                 return;
@@ -63,7 +64,7 @@ impl ProjectSearch {
             let hit = usize::try_from(row.index()).ok().and_then(|index| app.search.hits.borrow().get(index).cloned());
             if let Some(hit) = hit {
                 app.search.dialog.close();
-                app.panel.show("files");
+                app.panel.show(Surface::Files);
                 app.panel.files.open_file(&app, &hit.relative);
             }
         });

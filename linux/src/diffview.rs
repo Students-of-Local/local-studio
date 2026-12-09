@@ -377,7 +377,7 @@ impl DiffView {
     }
 
     fn load_bases(app: &Rc<App>) {
-        let Some(dir) = app.state.borrow().workspace_dir() else { return };
+        let Some(dir) = app.state.borrow().workspace_dir().map(str::to_owned) else { return };
         let request = app.ask(Target::DiffBases);
         app.core.run(|studio| studio.list_branches(request, dir, String::new(), 100));
     }
@@ -394,7 +394,7 @@ impl DiffView {
     pub fn refresh(&self, app: &Rc<App>) {
         let (dir, thread) = {
             let state = app.state.borrow();
-            (state.workspace_dir(), state.selected.clone())
+            (state.workspace_dir().map(str::to_owned), state.selected.clone())
         };
         let Some(dir) = dir else {
             self.message("Open a project thread to see its changes.");

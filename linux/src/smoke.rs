@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -8,6 +9,7 @@ use gtk::glib;
 use local_studio_core::{Block, Connection, ItemKind, KernelState, ModelKey, ToolState};
 
 use crate::app::App;
+use crate::panels::Surface;
 
 const PROMPT: &str = "Use the bash tool to run exactly this command once: `echo smoke-ok > smoke.txt && cat smoke.txt`. Then reply with only the word done.";
 const MARK: &str = "smoke-ok";
@@ -376,7 +378,7 @@ fn start_draft(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) 
     let (chip, daemon, unset) = {
         let state = app.state.borrow();
         (
-            (state.active_model(), state.active_thinking()),
+            (state.active_model().map(Cow::into_owned), state.active_thinking().map(str::to_owned)),
             (state.daemon_model.clone(), state.daemon_thinking.clone()),
             state.settings.default_model.is_none() && state.settings.default_thinking_level.is_none(),
         )
@@ -486,7 +488,7 @@ fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, pr
             }
             phase.set(Phase::Workspace);
             app.composer.type_text(app, "look at @notes");
-            app.panel.show("files");
+            app.panel.show(Surface::Files);
             app.sidebar.search_text("smoke");
         }
         _ => {}

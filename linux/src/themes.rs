@@ -188,7 +188,7 @@ pub fn pick_import(app: &Rc<App>) {
     });
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one theme editor built in place")]
 pub fn editor(app: &Rc<App>) {
     let settings = app.state.borrow().settings.clone();
     let current = find(&settings).unwrap_or_else(|| {
@@ -241,12 +241,16 @@ pub fn editor(app: &Rc<App>) {
     view.set_content(Some(&column));
     dialog.set_child(Some(&view));
     let read = {
-        let (name, dark, buttons) = (name.clone(), dark.clone(), buttons.clone());
+        let (name, dark, buttons) = (name, dark.clone(), buttons.clone());
         move || {
             let hex = |index: usize| {
                 buttons.get(index).map_or_else(String::new, |button| {
                     let rgba = button.rgba();
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a color channel is clamped to 0..=1"
+                    )]
                     let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
                     format!("#{:02x}{:02x}{:02x}", channel(rgba.red()), channel(rgba.green()), channel(rgba.blue()))
                 })
@@ -278,7 +282,7 @@ pub fn editor(app: &Rc<App>) {
         let preview = preview.clone();
         button.connect_rgba_notify(move |_| preview());
     }
-    let toggled = preview.clone();
+    let toggled = preview;
     dark.connect_active_notify(move |_| toggled());
     let weak = Rc::downgrade(app);
     let closing = dialog.clone();

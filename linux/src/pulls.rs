@@ -41,7 +41,7 @@ impl PullDetail {
         self.content.set_child(Some(&label));
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one pull request detail built in place")]
     pub fn show(&self, detail: &PullRequestDetail) {
         let pull = &detail.pull;
         let column = gtk::Box::new(gtk::Orientation::Vertical, 18);
@@ -244,7 +244,7 @@ impl PullsPage {
         root.set_position(400);
         root.set_shrink_start_child(false);
         root.set_shrink_end_child(false);
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         filter.connect_active_name_notify(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.pulls.render();
@@ -274,7 +274,7 @@ impl PullsPage {
     }
 
     pub fn refresh(&self, app: &Rc<App>) {
-        let project = app.state.borrow().current_project();
+        let project = app.state.borrow().current_project().map(str::to_owned);
         self.project.replace(project.clone());
         let Some(project) = project else {
             self.status.set_label("Add a project to see its pull requests.");

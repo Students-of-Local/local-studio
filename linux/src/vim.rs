@@ -137,9 +137,10 @@ impl Text {
 
     fn line(&self, location: usize) -> Line {
         let at = location.min(self.length());
-        let start = self.chars[..at].iter().rposition(|ch| *ch == '\n').map_or(0, |index| index + 1);
-        let contents_end =
-            self.chars[start..].iter().position(|ch| *ch == '\n').map_or(self.length(), |index| start + index);
+        let before = self.chars.get(..at).unwrap_or_default();
+        let start = before.iter().rposition(|ch| *ch == '\n').map_or(0, |index| index + 1);
+        let after = self.chars.get(start..).unwrap_or_default();
+        let contents_end = after.iter().position(|ch| *ch == '\n').map_or(self.length(), |index| start + index);
         let end = if contents_end < self.length() { contents_end + 1 } else { contents_end };
         Line { start, end, contents_end }
     }
@@ -282,7 +283,7 @@ impl Text {
 
     fn slice(&self, start: usize, end: usize) -> String {
         let end = end.min(self.length());
-        self.chars[start.min(end)..end].iter().collect()
+        self.chars.get(start.min(end)..end).unwrap_or_default().iter().collect()
     }
 
     fn vertical(&self, line: Line, count: usize, down: bool) -> Option<Line> {
@@ -591,7 +592,7 @@ impl Machine {
         }
     }
 
-    fn put(&mut self, view: &gtk::TextView, after: bool, count: usize) {
+    fn put(&self, view: &gtk::TextView, after: bool, count: usize) {
         if self.register.text.is_empty() {
             return;
         }

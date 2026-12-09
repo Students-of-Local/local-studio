@@ -32,7 +32,7 @@ impl SetupCard {
             let button = gtk::Button::with_label(label);
             button.add_css_class("flat");
             button.add_css_class("ls-small-toggle");
-            let (weak, thread) = (app.clone(), Rc::clone(&thread));
+            let (weak, thread) = (Weak::clone(app), Rc::clone(&thread));
             button.connect_clicked(move |_| {
                 let thread = thread.borrow();
                 let (Some(app), Some(thread)) = (weak.upgrade(), thread.as_deref()) else { return };

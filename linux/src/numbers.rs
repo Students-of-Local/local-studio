@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use gtk::glib;
@@ -14,8 +15,8 @@ const SUNDAY_FIRST: [&str; 8] = ["ja", "zh", "ko", "he", "hi", "th", "fil", "ar"
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 struct Locale {
-    language: String,
-    region: String,
+    language: Cow<'static, str>,
+    region: Cow<'static, str>,
     decimal: char,
     group: &'static str,
 }
@@ -26,16 +27,22 @@ impl Locale {
             keys.iter().find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty())).unwrap_or_default();
         let base = tag.split(['.', '@']).next().unwrap_or_default();
         let mut parts = base.split(['_', '-']);
-        let language = parts.next().unwrap_or_default().to_lowercase();
-        let region = parts.next().unwrap_or_default().to_uppercase();
-        let (language, region) = if language.is_empty() || language == "c" || language == "posix" {
-            ("en".to_string(), "US".to_string())
-        } else {
-            (language, region)
-        };
+        let language = parts.next().unwrap_or_default();
+        let region = parts.next().unwrap_or_default();
+        let (language, region) =
+            if language.is_empty() || language.eq_ignore_ascii_case("c") || language.eq_ignore_ascii_case("posix") {
+                (Cow::Borrowed("en"), Cow::Borrowed("US"))
+            } else {
+                folded(language, region)
+            };
         let (decimal, group) = separators(&language, &region);
         Self { language, region, decimal, group }
     }
+}
+
+#[expect(clippy::disallowed_methods, reason = "a locale code is kept in the case its tables use")]
+fn folded(language: &str, region: &str) -> (Cow<'static, str>, Cow<'static, str>) {
+    (Cow::Owned(language.to_lowercase()), Cow::Owned(region.to_uppercase()))
 }
 
 fn separators(language: &str, region: &str) -> (char, &'static str) {
@@ -103,7 +110,7 @@ pub fn count(value: u64) -> String {
 pub fn percent(value: f64) -> String {
     let locale = numbers();
     let number = whole(value);
-    match locale.language.as_str() {
+    match &*locale.language {
         "fr" => format!("{number}\u{202f}%"),
         "tr" => format!("%{number}"),
         language if SPACED_PERCENT.contains(&language) => format!("{number}\u{a0}%"),
@@ -126,7 +133,7 @@ fn units(language: &str) -> ([&'static str; 4], bool) {
 
 pub fn compact(value: u64) -> String {
     let (suffixes, full_thousands) = units(&numbers().language);
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a count shown rounded to one decimal")]
     let mut scaled = value as f64;
     let mut unit = 0;
     while unit < suffixes.len() && (scaled * 10.0).round() / 10.0 >= 1000.0 {
@@ -137,11 +144,11 @@ pub fn compact(value: u64) -> String {
         return count(value);
     }
     let mut number = fixed(scaled, 1);
-    let zero = format!("{}0", numbers().decimal);
-    if number.ends_with(&zero) {
-        number.truncate(number.len() - zero.len());
+    if let Some(kept) = number.strip_suffix('0').and_then(|rest| rest.strip_suffix(numbers().decimal)) {
+        number.truncate(kept.len());
     }
-    format!("{number}{}", suffixes[unit - 1])
+    number.push_str(suffixes.get(unit - 1).copied().unwrap_or_default());
+    number
 }
 
 pub fn parse_day(day: &str) -> Option<i64> {
@@ -152,14 +159,26 @@ pub fn parse_day(day: &str) -> Option<i64> {
     ((1..=12).contains(&month) && (1..=31).contains(&date)).then(|| days_from_civil(year, month, date))
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is finite, clamped at zero and rounded"
+)]
+fn rounded(value: f64) -> u64 {
+    if value.is_finite() {
+        value.max(0.0).round() as u64
+    } else {
+        0
+    }
+}
+
 pub fn compact_f64(value: f64) -> String {
-    compact(if value.is_finite() { value.max(0.0).round() as u64 } else { 0 })
+    compact(rounded(value))
 }
 
 pub fn tokens(value: f64) -> String {
-    let text = compact_f64(value);
-    format!("{text} token{}", if text == "1" { "" } else { "s" })
+    let value = rounded(value);
+    format!("{} token{}", compact(value), if value == 1 { "" } else { "s" })
 }
 
 pub fn plural(count: u64, noun: &str) -> String {
@@ -173,10 +192,12 @@ pub fn cost(usd: f64) -> String {
     } else if usd >= 0.01 || usd <= 0.0 {
         fixed(usd, 2)
     } else {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a small positive digit count")]
         let places = ((-usd.log10()).ceil() as usize + 1).min(12);
-        let text = fixed(usd, places);
-        text.trim_end_matches('0').to_string()
+        let mut text = fixed(usd, places);
+        let kept = text.trim_end_matches('0').len();
+        text.truncate(kept);
+        text
     };
     if numbers().decimal == '.' {
         format!("${number}")
@@ -218,27 +239,30 @@ pub fn today() -> i64 {
 
 pub fn first_weekday() -> i64 {
     let locale = dates();
-    let sunday = match (locale.language.as_str(), locale.region.as_str()) {
+    let sunday = match (&*locale.language, &*locale.region) {
         ("en", "US" | "CA" | "PH" | "") | ("pt", "BR") | ("es", "MX" | "US") => true,
         (language, _) => SUNDAY_FIRST.contains(&language),
     };
     i64::from(!sunday)
 }
 
-pub fn month_name(month: i64) -> String {
+pub fn month_name(month: i64) -> Cow<'static, str> {
     let index = usize::try_from(month - 1).unwrap_or_default().min(11);
     i32::try_from(month)
         .ok()
         .and_then(|month| glib::DateTime::from_utc(2001, month, 1, 0, 0, 0.0).ok())
         .and_then(|date| date.format("%b").ok())
-        .map_or_else(|| MONTHS[index].to_string(), |name| name.trim().to_string())
+        .map_or_else(
+            || Cow::Borrowed(MONTHS.get(index).copied().unwrap_or_default()),
+            |name| Cow::Owned(name.trim().to_owned()),
+        )
 }
 
 pub fn day(days: i64, year: bool) -> String {
     let (number, month, date) = civil(days);
     let locale = dates();
     let name = month_name(month);
-    match (locale.language.as_str(), locale.region.as_str(), year) {
+    match (&*locale.language, &*locale.region, year) {
         ("en", "US" | "CA" | "PH" | "", true) => format!("{name} {date}, {number}"),
         ("en", "US" | "CA" | "PH" | "", false) => format!("{name} {date}"),
         ("ja" | "zh", _, true) => format!("{number}年{month}月{date}日"),
@@ -278,7 +302,7 @@ pub fn ago(milliseconds: i64) -> String {
 }
 
 pub fn gigabytes(bytes: u64) -> String {
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a byte count shown in whole gigabytes")]
     let value = bytes as f64 / 1_073_741_824.0;
     whole(value)
 }

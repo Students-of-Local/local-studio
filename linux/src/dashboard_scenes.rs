@@ -166,7 +166,7 @@ fn snapshot(pod: LocalController) -> LocalSnapshot {
     }
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "fixture sizes are small and positive")]
 fn mib(gib: f64) -> u64 {
     (gib * 1024.0) as u64
 }
@@ -293,7 +293,12 @@ fn telemetry_gpu(index: u32, used: f64, watts: f64, temperature: f64) -> LocalGp
     }
 }
 
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "fixture token counts are small and positive"
+)]
 fn token_history() -> TokenHistory {
     let daily = (0_u64..378)
         .map(|day| {
@@ -322,15 +327,16 @@ fn token_history() -> TokenHistory {
     }
 }
 
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a fixture position is small and positive")]
 fn decode_series() -> Vec<f64> {
     (0..288)
         .map(|index| {
             let position = f64::from(index) / 6.0;
-            let slot = position as usize;
-            let lower = SPIKES[slot.min(SPIKES.len() - 1)];
-            let upper = SPIKES[(slot + 1).min(SPIKES.len() - 1)];
-            (lower + (upper - lower) * position.fract()) * 3.1
+            match SPIKES.get(position as usize..).unwrap_or_default() {
+                [lower, upper, ..] => (lower + (upper - lower) * position.fract()) * 3.1,
+                [last] => last * 3.1,
+                [] => 0.0,
+            }
         })
         .collect()
 }

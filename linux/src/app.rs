@@ -45,7 +45,6 @@ pub enum Target {
     PagePulls,
     PagePull,
     Devices,
-    ThreadSearch,
     ProjectSearch,
     DiffBases,
     GotoFile,
@@ -517,10 +516,8 @@ impl App {
                 }
             }
             Update::ThreadSearch { request, hits } => {
-                if self.take_request(&request) == Some(Target::ThreadSearch) {
-                    self.sidebar.search_loaded(&request, hits);
-                    dirty.sidebar = true;
-                }
+                self.sidebar.search_loaded(&request, hits);
+                dirty.sidebar = true;
             }
             Update::Notification { thread, kind, title, body } => self.notify(&thread, kind, &title, &body),
             Update::ComputerUse { thread, state } => {
@@ -675,7 +672,7 @@ impl App {
                     return;
                 }
                 match self.take_request(&request) {
-                    Some(Target::Mentions | Target::Commands | Target::ThreadSearch) => {}
+                    Some(Target::Mentions | Target::Commands) => {}
                     Some(Target::PanelPulls | Target::PanelPull) => self.panel.pulls.failed(&message),
                     Some(Target::PagePulls | Target::PagePull) => self.pulls.failed(&message),
                     Some(Target::Files | Target::Preview) => self.panel.files.failed(&message),

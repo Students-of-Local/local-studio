@@ -7,7 +7,7 @@ use gtk::{gdk, gio, glib};
 use local_studio_core::{ComputerUse, Shelf, ThreadRow, ThreadSearchHit, ThreadStatus};
 
 use crate::actions;
-use crate::app::{App, Dirty, Target};
+use crate::app::{App, Dirty};
 use crate::format;
 use crate::icons;
 use crate::state::{initials, Page, State};
@@ -212,7 +212,7 @@ impl Sidebar {
             let query = entry.text().trim().to_string();
             app.state.borrow_mut().search.clone_from(&query);
             if !query.is_empty() && app.core.is_live() {
-                let request = app.ask(Target::ThreadSearch);
+                let request = app.core.request();
                 app.sidebar.pending.replace(request.clone());
                 app.core.run(|studio| studio.search_threads(request, query, 50));
             }

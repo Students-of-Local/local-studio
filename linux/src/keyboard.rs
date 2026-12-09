@@ -246,7 +246,9 @@ pub fn cycle_focus(app: &Rc<App>, offset: isize) {
         None if offset > 0 => 0,
         None => count - 1,
     };
-    focus(app, order[next]);
+    if let Some(region) = order.get(next) {
+        focus(app, *region);
+    }
 }
 
 pub fn focus(app: &Rc<App>, region: Region) {
@@ -342,16 +344,15 @@ pub fn cycle_recent(app: &Rc<App>, step: isize) {
         let Some((threads, index)) = cycle.as_mut() else { return };
         let count = threads.len();
         *index = (*index + count).checked_add_signed(step).map_or(0, |next| next % count);
-        threads[*index].clone()
+        threads.get(*index).cloned()
     };
-    app.select_thread(Some(target));
+    app.select_thread(target);
 }
 
 pub fn end_recent_cycle(app: &Rc<App>) {
     let ended = app.keys.cycle.borrow_mut().take().is_some();
     if ended {
-        let selected = app.state.borrow().selected.clone();
-        app.keys.visited(selected.as_deref());
+        app.keys.visited(app.state.borrow().selected.as_deref());
     }
 }
 
@@ -372,15 +373,15 @@ pub fn copy_message(app: &Rc<App>) -> bool {
 }
 
 fn matches_binding(app: &App, command: &str, fallback: &str, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
-    let shortcut = app
-        .state
-        .borrow()
+    let state = app.state.borrow();
+    let shortcut = state
         .keybindings
         .iter()
         .find(|binding| binding.command == command)
-        .map_or_else(|| Some(fallback.to_string()), |binding| binding.shortcut.clone());
+        .map_or(Some(fallback), |binding| binding.shortcut.as_deref());
     let Some(shortcut) = shortcut else { return false };
-    let accelerator = crate::format::accelerator(&shortcut);
+    let accelerator = crate::format::accelerator(shortcut);
+    drop(state);
     let Some((keyval, wanted)) = gtk::accelerator_parse(&accelerator) else { return false };
     let mask = gdk::ModifierType::CONTROL_MASK
         | gdk::ModifierType::ALT_MASK
@@ -504,7 +505,7 @@ pub fn timeline_key(app: &Rc<App>, key: gdk::Key, modifiers: gdk::ModifierType) 
                 focus(app, Region::Composer);
                 if input != '/' {
                     let view = app.composer.view();
-                    view.buffer().insert_interactive_at_cursor(&input.to_string(), view.is_editable());
+                    view.buffer().insert_interactive_at_cursor(input.encode_utf8(&mut [0; 4]), view.is_editable());
                 }
             }
         }

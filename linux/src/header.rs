@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
 use adw::prelude::*;
 
 use local_studio_core::ComputerAccess;
@@ -27,7 +30,6 @@ pub struct Header {
 }
 
 impl Header {
-    #[allow(clippy::too_many_lines)]
     pub fn build(editors: &gtk::gio::Menu) -> Self {
         let bar = adw::HeaderBar::new();
         let toggle = gtk::ToggleButton::builder().icon_name(icons::SIDEBAR).build();
@@ -189,26 +191,26 @@ impl Header {
             Some(thread) => state
                 .info
                 .as_ref()
-                .and_then(|info| info.project.clone())
-                .or_else(|| state.row(thread).and_then(|row| row.project.clone())),
-            None => state.draft_project.clone(),
+                .and_then(|info| info.project.as_deref())
+                .or_else(|| state.row(thread).and_then(|row| row.project.as_deref())),
+            None => state.draft_project.as_deref(),
         };
-        let project_name = state.project_name(project.as_deref());
+        let project_name = state.project_name(project);
         self.project.set_label(project_name.as_deref().unwrap_or_default());
         self.slash.set_visible(project_name.is_some());
-        self.render_scripts(state, project.as_deref(), workspace);
+        self.render_scripts(state, project, workspace);
         self.project.set_visible(project_name.is_some());
         let title = match &state.selected {
             Some(thread) => state
                 .info
                 .as_ref()
-                .map(|info| info.title.clone())
+                .map(|info| info.title.as_str())
                 .filter(|title| !title.is_empty())
-                .or_else(|| state.row(thread).map(|row| row.title.clone()))
-                .unwrap_or_else(|| "Thread".to_string()),
-            None => "New thread".to_string(),
+                .or_else(|| state.row(thread).map(|row| row.title.as_str()))
+                .unwrap_or("Thread"),
+            None => "New thread",
         };
-        self.title.set_label(&title);
+        self.title.set_label(title);
         self.render_computer(state, on_thread);
         let menu = match state.selected.as_deref() {
             Some(thread) => Some(actions::thread_menu(state, thread)),
@@ -219,27 +221,32 @@ impl Header {
         self.crumb.set_menu_model(menu.as_ref());
         let status = state
             .workspace_dir()
-            .and_then(|dir| state.git.get(&dir).cloned())
-            .or_else(|| state.current_project().and_then(|project| state.git.get(&project).cloned()));
-        let branch = status.as_ref().and_then(|status| {
-            let mut parts = vec![status.branch.clone()?];
+            .and_then(|dir| state.git.get(&dir))
+            .or_else(|| state.current_project().and_then(|project| state.git.get(&project)));
+        let branch = status.and_then(|status| {
+            let mut line = status.branch.clone()?;
             if status.ahead > 0 {
-                parts.push(format!("↑{}", status.ahead));
+                write!(line, " ↑{}", status.ahead).ok();
             }
             if status.behind > 0 {
-                parts.push(format!("↓{}", status.behind));
+                write!(line, " ↓{}", status.behind).ok();
             }
             if status.changed_files > 0 {
-                parts.push(format!("· {} changed", status.changed_files));
+                write!(line, " · {} changed", status.changed_files).ok();
             }
-            Some(parts.join(" "))
+            Some(Cow::Owned(line))
         });
         let branch = branch.or_else(|| {
-            state.selected.as_deref().and_then(|thread| state.row(thread)).and_then(|row| row.branch.clone())
+            state
+                .selected
+                .as_deref()
+                .and_then(|thread| state.row(thread))
+                .and_then(|row| row.branch.as_deref())
+                .map(Cow::Borrowed)
         });
         self.branch.set_visible(on_thread && branch.is_some());
         self.branch.set_label(branch.as_deref().unwrap_or_default());
-        let primary = status.as_ref().filter(|status| status.is_repo).and_then(|status| {
+        let primary = status.filter(|status| status.is_repo).and_then(|status| {
             if status.dirty || status.changed_files > 0 {
                 Some(("Commit", "win.git-commit", "Commit every change (message generated from the changed paths)"))
             } else if status.behind > 0 {

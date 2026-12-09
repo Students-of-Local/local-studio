@@ -492,7 +492,7 @@ impl App {
             Update::SearchResults { request, results } => match self.take_request(&request) {
                 Some(Target::Mentions) => self.composer.extras.mentions_loaded(&request, &results),
                 Some(Target::ProjectSearch) => self.search.loaded(&request, &results),
-                Some(Target::GotoFile) => self.goto.loaded(&request, &results),
+                Some(Target::GotoFile) => self.goto.loaded(&request, results),
                 _ => {}
             },
             Update::PullRequests { request, pulls } => match self.take_request(&request) {

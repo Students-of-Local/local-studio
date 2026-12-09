@@ -42,17 +42,18 @@ impl GotoFile {
         view.add_top_bar(&header);
         view.set_content(Some(&scroller));
         dialog.set_child(Some(&view));
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         entry.connect_search_changed(move |entry| {
             let Some(app) = weak.upgrade() else { return };
-            let query = entry.text().trim().to_string();
+            let text = entry.text();
+            let query = text.trim();
             let root = app.state.borrow().workspace_dir();
             let Some(root) = root.filter(|_| !query.is_empty() && app.core.is_live()) else { return };
             let request = app.ask(Target::GotoFile);
             app.goto.pending.replace(request.clone());
-            app.core.run(|studio| studio.search_files(request, root, query, 40));
+            app.core.run(|studio| studio.search_files(request, root, query.to_owned(), 40));
         });
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         entry.connect_activate(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let index = app.goto.list.selected_row().map_or(0, |row| row.index());
@@ -92,21 +93,21 @@ impl GotoFile {
     }
 
     fn open(&self, app: &std::rc::Rc<App>, index: i32) {
-        let hit = usize::try_from(index).ok().and_then(|index| self.hits.borrow().get(index).cloned());
-        let Some(hit) = hit else { return };
+        let hits = self.hits.borrow();
+        let Some(hit) = usize::try_from(index).ok().and_then(|index| hits.get(index)) else { return };
         self.dialog.close();
         app.panel.show("files");
         app.panel.files.open_file(app, &hit.relative);
     }
 
-    pub fn loaded(&self, request: &str, hits: &[SearchHit]) {
+    pub fn loaded(&self, request: &str, hits: Vec<SearchHit>) {
         if *self.pending.borrow() != request {
             return;
         }
         self.list.remove_all();
         self.status.set_visible(hits.is_empty());
         self.status.set_label("No matching files.");
-        for hit in hits {
+        for hit in &hits {
             let row = adw::ActionRow::builder()
                 .title(format::escape(&crate::state::short_path(&hit.relative)))
                 .subtitle(format::escape(&hit.relative))
@@ -118,10 +119,10 @@ impl GotoFile {
         if let Some(first) = self.list.row_at_index(0) {
             self.list.select_row(Some(&first));
         }
-        self.hits.replace(hits.to_vec());
+        self.hits.replace(hits);
     }
 
-    pub fn set_fixture(&self, query: &str, hits: &[SearchHit]) {
+    pub fn set_fixture(&self, query: &str, hits: Vec<SearchHit>) {
         self.entry.set_text(query);
         self.pending.replace("fixture".to_string());
         self.loaded("fixture", hits);

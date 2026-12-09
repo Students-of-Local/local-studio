@@ -132,7 +132,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "30-go-to-file" => {
             conversation(app, false);
             app.goto.present(app);
-            app.goto.set_fixture("side", &mentions());
+            app.goto.set_fixture("side", mentions());
         }
         "31-composer-meter-stash" => {
             conversation(app, false);

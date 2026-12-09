@@ -689,7 +689,7 @@ theorem reportOfLt : ∀ (i : Nat), i < 3 → ∃ report : Report, report.varian
   | 2, _ => ⟨.neverStarted, rfl⟩
   | _ + 3, h => (notAddLt 3 _ h).elim
 
-theorem seenOfLt : ∀ (i : Nat), i < 13 → ∃ seen : Seen, seen.variant = i
+theorem seenOfLt : ∀ (i : Nat), i < 14 → ∃ seen : Seen, seen.variant = i
   | 0, _ => ⟨.sent, rfl⟩
   | 1, _ => ⟨.sentWhileBusy, rfl⟩
   | 2, _ => ⟨.started, rfl⟩
@@ -703,7 +703,8 @@ theorem seenOfLt : ∀ (i : Nat), i < 13 → ∃ seen : Seen, seen.variant = i
   | 10, _ => ⟨.rowGone, rfl⟩
   | 11, _ => ⟨.handedOverRunning, rfl⟩
   | 12, _ => ⟨.handedOverIdle, rfl⟩
-  | _ + 13, h => (notAddLt 13 _ h).elim
+  | 13, _ => ⟨.dropped, rfl⟩
+  | _ + 14, h => (notAddLt 14 _ h).elim
 
 theorem wfOf {index : Nat} {args : List Val} {post : TerminalOut → Prop}
     (run : execProg (entryProgForBody Captured.program index) 200 { args := args } post) :

@@ -27,6 +27,7 @@ inductive Seen where
   | rowGone
   | handedOverRunning
   | handedOverIdle
+  | dropped
 
 inductive Report where
   | nothing
@@ -52,6 +53,7 @@ def Seen.variant : Seen → Nat
   | .rowGone => 10
   | .handedOverRunning => 11
   | .handedOverIdle => 12
+  | .dropped => 13
 
 def Report.variant : Report → Nat
   | .nothing => 0

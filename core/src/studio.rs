@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use decide::{Phase, Report, Seen};
+use decide::{Phase, Report, Run, Seen};
 use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent, RequestRejected};
 use eukhe_client::saved_sessions;
 use eukhe_types::ai::{ServiceTier, UserContent, UserContentBlock};
@@ -714,7 +714,7 @@ struct Thread {
     prompt: Option<String>,
     run_started_at: Option<i64>,
     failed_at: Option<i64>,
-    run: Phase,
+    run: Run,
     sent: Sent,
     stopping: Option<Instant>,
     reopen: bool,
@@ -725,16 +725,16 @@ struct Thread {
 
 impl Thread {
     fn owed(&self) -> bool {
-        decide::owed(self.run)
+        self.run.owed()
     }
 
     fn step(&mut self, seen: Seen) -> Report {
-        let was = self.run;
-        self.run = decide::next(was, seen);
-        if !decide::owed(was) && decide::owed(self.run) {
+        let was = self.run.owed();
+        let report = self.run.step(seen);
+        if !was && self.run.owed() {
             self.failed_at = None;
         }
-        decide::report(was, seen)
+        report
     }
 }
 
@@ -963,7 +963,7 @@ impl Actor {
             if let Some(live) = thread.live.take() {
                 thread.reopen = live.state.busy || thread.owed();
             }
-            thread.run = Phase::Idle;
+            thread.step(Seen::Dropped);
             thread.stopping = None;
             thread.run_started_at = None;
         }
@@ -2694,7 +2694,7 @@ impl Actor {
             if let Some(live) = thread.live.take() {
                 self.by_active.remove(&live.active);
             }
-            thread.run = Phase::Idle;
+            thread.step(Seen::Dropped);
             thread.stopping = None;
             thread.run_started_at = None;
         }
@@ -2784,7 +2784,7 @@ impl Actor {
                 false
             }
             Report::Nothing => {
-                match thread.run {
+                match thread.run.phase() {
                     Phase::Idle => thread.run_started_at = None,
                     Phase::Sent if waiting => self.later(
                         left.unwrap_or(START_GRACE),
@@ -2958,7 +2958,7 @@ impl Actor {
             self.by_active.remove(&active);
             if let Some(thread) = self.threads.get_mut(id) {
                 thread.live = None;
-                thread.run = Phase::Idle;
+                thread.step(Seen::Dropped);
                 thread.run_started_at = None;
             }
             self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: Map::default() }).await?;
@@ -3775,7 +3775,7 @@ fn truncate(text: &str, limit: usize) -> String {
 }
 
 fn starting(thread: &Thread) -> bool {
-    match thread.run {
+    match thread.run.phase() {
         Phase::Sent => {
             !thread.live.as_ref().is_some_and(|live| live.state.busy) && pending_left(thread.sent.at).is_some()
         }

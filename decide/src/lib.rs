@@ -23,6 +23,7 @@ pub enum Seen {
     RowGone,
     HandedOverRunning,
     HandedOverIdle,
+    Dropped,
 }
 
 #[cfg_attr(not(anneal), derive(Clone, Copy))]
@@ -62,7 +63,8 @@ pub fn becomes(phase: Phase, seen: Seen, to: Phase) -> bool {
         | Seen::SnapshotNeverStarted
         | Seen::RosterIdle
         | Seen::RowGone
-        | Seen::HandedOverIdle => is_idle(to),
+        | Seen::HandedOverIdle
+        | Seen::Dropped => is_idle(to),
     }
 }
 
@@ -76,7 +78,8 @@ pub fn reports(phase: Phase, seen: Seen, report: Report) -> bool {
         | Seen::RosterRunning
         | Seen::RowGone
         | Seen::HandedOverRunning
-        | Seen::HandedOverIdle => is_nothing(report),
+        | Seen::HandedOverIdle
+        | Seen::Dropped => is_nothing(report),
         Seen::Ended | Seen::SnapshotDelivered | Seen::RosterIdle => match phase {
             Phase::Idle => is_nothing(report),
             Phase::Sent | Phase::Open => is_finished(report),
@@ -118,16 +121,28 @@ fn is_never_started(report: Report) -> bool {
 }
 
 #[cfg(not(anneal))]
-#[must_use]
-pub fn next(phase: Phase, seen: Seen) -> Phase {
-    [Phase::Idle, Phase::Sent, Phase::Open].into_iter().find(|&to| becomes(phase, seen, to)).unwrap_or_default()
-}
+#[derive(Clone, Copy, Default)]
+pub struct Run(Phase);
 
 #[cfg(not(anneal))]
-#[must_use]
-pub fn report(phase: Phase, seen: Seen) -> Report {
-    [Report::Nothing, Report::Finished, Report::NeverStarted]
-        .into_iter()
-        .find(|&what| reports(phase, seen, what))
-        .unwrap_or(Report::Nothing)
+impl Run {
+    #[must_use]
+    pub fn phase(self) -> Phase {
+        self.0
+    }
+
+    #[must_use]
+    pub fn owed(self) -> bool {
+        owed(self.0)
+    }
+
+    pub fn step(&mut self, seen: Seen) -> Report {
+        let was = self.0;
+        self.0 =
+            [Phase::Idle, Phase::Sent, Phase::Open].into_iter().find(|&to| becomes(was, seen, to)).unwrap_or_default();
+        [Report::Nothing, Report::Finished, Report::NeverStarted]
+            .into_iter()
+            .find(|&what| reports(was, seen, what))
+            .unwrap_or(Report::Nothing)
+    }
 }

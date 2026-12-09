@@ -1,11 +1,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
-use eukhe_client::daemon_client::DaemonClient;
-use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
     highlight, highlight_lines, Block, CodeSegment, CommandKind, Connection, DaemonLaunch, Delivery, DiffLineKind,
     FollowUpBehavior, ImageAttachment, Item, ItemKind, ModelKey, ModelOption, NotificationKind, Project, PromptDraft,
@@ -13,10 +11,13 @@ use local_studio_core::{
     SyntaxKind, ThreadRow, ThreadSearchHit, ThreadSettings, ThreadStatus, ToolState, TranscriptOp, TurnDiffOutcome,
     UndoOutcome, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
-use serde_json::Map;
 
+#[path = "support/daemon.rs"]
+mod daemon;
 #[path = "support/real_model.rs"]
 mod real_model;
+
+use daemon::{stop_daemon, Signal};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(150);
 const MARK: &str = "smoke-ok";
@@ -39,30 +40,6 @@ fn bash_prompt(command: &str) -> String {
 
 fn first_prompt() -> String {
     bash_prompt("echo smoke-ok > smoke.txt && cat smoke.txt")
-}
-
-#[derive(Default)]
-struct Signal {
-    pending: Mutex<bool>,
-    ready: Condvar,
-}
-
-impl Waker for Signal {
-    fn wake(&self) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ready.notify_one();
-    }
-}
-
-impl Signal {
-    fn wait(&self, timeout: Duration) {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut pending, _) = self
-            .ready
-            .wait_timeout_while(pending, timeout, |pending| !*pending)
-            .unwrap_or_else(PoisonError::into_inner);
-        *pending = false;
-    }
 }
 
 #[derive(Default)]
@@ -1312,16 +1289,4 @@ fn second_run(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     harness.studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
     harness.pump_until("usage report loaded", |view| view.usage.is_some())?;
     real_model::check_usage(harness.view.usage.as_ref().context("usage")?)
-}
-
-fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
-        client
-            .request_ok(DaemonCommand::Shutdown { id: None, force: Some(true), if_idle: None, rest: Map::default() })
-            .await?;
-        println!("ok   daemon stopped");
-        anyhow::Ok(())
-    })
 }

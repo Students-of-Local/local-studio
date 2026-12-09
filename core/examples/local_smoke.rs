@@ -4,18 +4,21 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
-use eukhe_client::daemon_client::DaemonClient;
-use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
     DaemonLaunch, LocalController, LocalEndpoint, LocalEngineState, LocalMachineStatus, LocalSnapshot, Studio,
     StudioConfig, Update, Waker,
 };
-use serde_json::{json, Map};
+use serde_json::json;
+
+#[path = "support/daemon.rs"]
+mod daemon;
+
+use daemon::{stop_daemon, Signal};
 
 const CONTROLLER_PORT: u16 = 18091;
 const OK: u8 = 0;
@@ -24,30 +27,6 @@ const HANG: u8 = 2;
 const SLOW_FOR: Duration = Duration::from_secs(4);
 const HANG_FOR: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_secs(3);
-
-#[derive(Default)]
-struct Signal {
-    pending: Mutex<bool>,
-    ready: Condvar,
-}
-
-impl Waker for Signal {
-    fn wake(&self) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ready.notify_one();
-    }
-}
-
-impl Signal {
-    fn wait(&self, timeout: Duration) {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut pending, _) = self
-            .ready
-            .wait_timeout_while(pending, timeout, |pending| !*pending)
-            .unwrap_or_else(PoisonError::into_inner);
-        *pending = false;
-    }
-}
 
 struct Stub {
     port: u16,
@@ -228,17 +207,6 @@ fn listening() -> Vec<u16> {
 fn write_private(path: &Path, content: &str) -> anyhow::Result<()> {
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?.write_all(content.as_bytes())?;
     Ok(())
-}
-
-fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
-        client
-            .request_ok(DaemonCommand::Shutdown { id: None, force: Some(true), if_idle: None, rest: Map::default() })
-            .await?;
-        anyhow::Ok(())
-    })
 }
 
 fn main() -> anyhow::Result<()> {

@@ -2,12 +2,10 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, ensure, Context};
-use eukhe_client::daemon_client::DaemonClient;
-use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
     Connection, DaemonLaunch, Delivery, Project, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadSearchHit,
     ThreadStatus, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
@@ -15,8 +13,12 @@ use local_studio_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+#[path = "support/daemon.rs"]
+mod daemon;
 #[path = "support/real_model.rs"]
 mod real_model;
+
+use daemon::{stop_daemon, Signal};
 
 const THREADS: usize = 5000;
 const LISTED_AFTER_RESTART: usize = THREADS - 2 + 1;
@@ -152,30 +154,6 @@ const WORDS: [&str; 96] = [
 ];
 const VERBS: [&str; 12] =
     ["Fix", "Refactor", "Speed up", "Debug", "Document", "Remove", "Add", "Rewrite", "Test", "Review", "Split", "Port"];
-
-#[derive(Default)]
-struct Signal {
-    pending: Mutex<bool>,
-    ready: Condvar,
-}
-
-impl Waker for Signal {
-    fn wake(&self) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ready.notify_one();
-    }
-}
-
-impl Signal {
-    fn wait(&self, timeout: Duration) {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut pending, _) = self
-            .ready
-            .wait_timeout_while(pending, timeout, |pending| !*pending)
-            .unwrap_or_else(PoisonError::into_inner);
-        *pending = false;
-    }
-}
 
 #[derive(Default)]
 struct View {
@@ -334,18 +312,6 @@ struct Planted {
     typed: String,
     doomed: String,
     inner: String,
-}
-
-fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
-        client
-            .request_ok(DaemonCommand::Shutdown { id: None, force: Some(true), if_idle: None, rest: Map::default() })
-            .await?;
-        println!("ok   daemon stopped");
-        anyhow::Ok(())
-    })
 }
 
 struct Dice(u64);

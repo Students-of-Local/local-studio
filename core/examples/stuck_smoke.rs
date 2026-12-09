@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context};
@@ -9,10 +9,14 @@ use local_studio_core::{
     Connection, DaemonLaunch, ItemKind, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadStatus, ToolState,
     TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 
+#[path = "support/daemon.rs"]
+mod daemon;
 #[path = "support/real_model.rs"]
 mod real_model;
+
+use daemon::{stop_daemon, Signal};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 const STOP_BOUND: Duration = Duration::from_secs(20);
@@ -20,30 +24,6 @@ const CRASH_BOUND: Duration = Duration::from_secs(45);
 const DELETE_BOUND: Duration = Duration::from_secs(20);
 const PROMPT: &str =
     "Use the bash tool to run exactly this command once: `sleep 90 && echo slept`. Then reply with only the word done.";
-
-#[derive(Default)]
-struct Signal {
-    pending: Mutex<bool>,
-    ready: Condvar,
-}
-
-impl Waker for Signal {
-    fn wake(&self) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ready.notify_one();
-    }
-}
-
-impl Signal {
-    fn wait(&self, timeout: Duration) {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut pending, _) = self
-            .ready
-            .wait_timeout_while(pending, timeout, |pending| !*pending)
-            .unwrap_or_else(PoisonError::into_inner);
-        *pending = false;
-    }
-}
 
 #[derive(Default)]
 struct Watch {
@@ -135,7 +115,7 @@ fn daemon_call(socket: &Path, command: DaemonCommand) -> anyhow::Result<(Value, 
 }
 
 fn roster_summary(socket: &Path, thread: &str) -> anyhow::Result<(Value, Option<Value>)> {
-    let (hello, data) = daemon_call(socket, DaemonCommand::RosterSubscribe { id: None, rest: Map::default() })?;
+    let (hello, data) = daemon_call(socket, DaemonCommand::RosterSubscribe { id: None, rest: daemon::no_rest() })?;
     let summary = data
         .get("roster")
         .and_then(Value::as_array)
@@ -156,7 +136,7 @@ fn daemon_view(socket: &Path, thread: &str) -> anyhow::Result<(Option<u32>, bool
     let worker = pid_of(summary.as_ref().and_then(|summary| summary.get("workerPid")));
     let active = summary.as_ref().and_then(|summary| summary.get("activeSessionId")).and_then(Value::as_str);
     let Some(active) = active else { return Ok((worker, false)) };
-    let command = DaemonCommand::GetState { id: None, active_session_id: active.to_string(), rest: Map::default() };
+    let command = DaemonCommand::GetState { id: None, active_session_id: active.to_string(), rest: daemon::no_rest() };
     let streaming = daemon_call(socket, command)
         .is_ok_and(|(_, state)| state.get("isStreaming").and_then(Value::as_bool) == Some(true));
     Ok((worker, streaming))
@@ -224,12 +204,6 @@ fn agree(
         }
         signal.wait(Duration::from_millis(100));
     }
-}
-
-fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
-    daemon_call(socket, DaemonCommand::Shutdown { id: None, force: Some(true), if_idle: None, rest: Map::default() })?;
-    println!("ok   daemon stopped");
-    Ok(())
 }
 
 fn start_long_turn(studio: &Studio, signal: &Signal, watch: &mut Watch, draft: &str) -> anyhow::Result<String> {

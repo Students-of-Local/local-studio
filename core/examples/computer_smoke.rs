@@ -3,7 +3,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
@@ -14,10 +14,14 @@ use local_studio_core::{
     PromptDraft, Studio, StudioConfig, ToolImage, ToolKind, ToolState, TranscriptOp, Update, UsagePeriod, UsageReport,
     Waker, WorktreeChoice,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
+#[path = "support/daemon.rs"]
+mod daemon;
 #[path = "support/real_model.rs"]
 mod real_model;
+
+use daemon::{stop_daemon, Signal};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(180);
 const APP: &str = "gtk4-demo";
@@ -36,30 +40,6 @@ const STOP_BOUND: Duration = Duration::from_secs(20);
 const TYPING_SHOWS: Duration = Duration::from_secs(10);
 const STILL: Duration = Duration::from_secs(3);
 const PROMPT: &str = "Call the computer_observe tool exactly twice and no other tool: first with the arguments {\"window\": {\"app\": \"gtk4-demo\", \"title\": \"GTK Demo\"}}, then with {\"window\": {\"app\": \"gtk4-demo\", \"title\": \"Aspect Frame\"}}. Whatever they return, do not retry; reply with only the word done.";
-
-#[derive(Default)]
-struct Signal {
-    pending: Mutex<bool>,
-    ready: Condvar,
-}
-
-impl Waker for Signal {
-    fn wake(&self) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ready.notify_one();
-    }
-}
-
-impl Signal {
-    fn wait(&self, timeout: Duration) {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut pending, _) = self
-            .ready
-            .wait_timeout_while(pending, timeout, |pending| !*pending)
-            .unwrap_or_else(PoisonError::into_inner);
-        *pending = false;
-    }
-}
 
 struct App(Child);
 
@@ -536,7 +516,7 @@ fn tool_offered(socket: &Path, thread: &str) -> anyhow::Result<ComputerAccess> {
                 id: None,
                 active_session_id: active,
                 name: OBSERVE.to_string(),
-                rest: Map::default(),
+                rest: daemon::no_rest(),
             })
             .await?;
         client.close();
@@ -560,7 +540,7 @@ fn daemon_switch(socket: &Path, work: &Path) -> anyhow::Result<bool> {
                 lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
                 env: None,
                 launch_env: None,
-                rest: Map::default(),
+                rest: daemon::no_rest(),
             })
             .await?;
         let active = created.get("activeSessionId").and_then(Value::as_str).context("no session id")?.to_string();
@@ -569,10 +549,10 @@ fn daemon_switch(socket: &Path, work: &Path) -> anyhow::Result<bool> {
                 id: None,
                 active_session_id: active.clone(),
                 name: OBSERVE.to_string(),
-                rest: Map::default(),
+                rest: daemon::no_rest(),
             })
             .await?;
-        client.request_ok(DaemonCommand::Kill { id: None, active_session_id: active, rest: Map::default() }).await?;
+        client.request_ok(DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() }).await?;
         client.close();
         Ok(data.get("toolDefinition").is_some())
     })
@@ -842,7 +822,7 @@ fn capture() -> anyhow::Result<Vec<u8>> {
 }
 
 async fn live_session(client: &DaemonClient, thread: &str) -> anyhow::Result<String> {
-    let roster = client.request_ok(DaemonCommand::RosterSubscribe { id: None, rest: Map::default() }).await?;
+    let roster = client.request_ok(DaemonCommand::RosterSubscribe { id: None, rest: daemon::no_rest() }).await?;
     roster
         .get("roster")
         .and_then(Value::as_array)
@@ -862,7 +842,7 @@ fn daemon_streaming(socket: &Path, thread: &str) -> anyhow::Result<bool> {
         let (client, _events) = DaemonClient::connect(socket).await?;
         let active = live_session(&client, thread).await?;
         let state = client
-            .request_ok(DaemonCommand::GetState { id: None, active_session_id: active, rest: Map::default() })
+            .request_ok(DaemonCommand::GetState { id: None, active_session_id: active, rest: daemon::no_rest() })
             .await?;
         client.close();
         state.get("isStreaming").and_then(Value::as_bool).context("the daemon state has no isStreaming")
@@ -1107,18 +1087,6 @@ fn stopped(config: StudioConfig, socket: &Path, gtk: &Path) -> anyhow::Result<()
     })();
     session.studio.shutdown();
     outcome
-}
-
-fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
-        client
-            .request_ok(DaemonCommand::Shutdown { id: None, force: Some(true), if_idle: None, rest: Map::default() })
-            .await?;
-        println!("ok   daemon stopped");
-        anyhow::Ok(())
-    })
 }
 
 fn main() -> anyhow::Result<()> {

@@ -4,50 +4,28 @@ use std::net::TcpListener;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
-use eukhe_client::daemon_client::DaemonClient;
-use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
     Block, Connection, CustomProvider, DaemonLaunch, Delivery, Item, ItemKind, LocalEngine, ModelOption, PromptDraft,
     ProviderApi, ProviderCredential, ProviderKey, ProviderKind, ProviderModel, ProviderStatus, Studio, StudioConfig,
     ThreadRow, ThreadSettings, ThreadStatus, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 
+#[path = "support/daemon.rs"]
+mod daemon;
 #[path = "support/real_model.rs"]
 mod real_model;
+
+use daemon::{stop_daemon, Signal};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(90);
 const KEY: &str = "sk-stub-local-smoke-0001";
 const WRONG_KEY: &str = "sk-stub-wrong-0002";
 const OPENAI_KEY: &str = "sk-openai-smoke-not-real";
-
-#[derive(Default)]
-struct Signal {
-    pending: Mutex<bool>,
-    ready: Condvar,
-}
-
-impl Waker for Signal {
-    fn wake(&self) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ready.notify_one();
-    }
-}
-
-impl Signal {
-    fn wait(&self, timeout: Duration) {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut pending, _) = self
-            .ready
-            .wait_timeout_while(pending, timeout, |pending| !*pending)
-            .unwrap_or_else(PoisonError::into_inner);
-        *pending = false;
-    }
-}
 
 #[derive(Default)]
 struct View {
@@ -333,18 +311,6 @@ fn stop_stub(mut child: Child) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
-        client
-            .request_ok(DaemonCommand::Shutdown { id: None, force: Some(true), if_idle: None, rest: Map::default() })
-            .await?;
-        println!("ok   daemon stopped");
-        anyhow::Ok(())
-    })
-}
-
 fn mode(path: &Path) -> anyhow::Result<u32> {
     Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
 }
@@ -574,7 +540,7 @@ fn add_and_chat(harness: &mut Harness, agent: &Path, port: u16, project: &str) -
 
     studio.set_model(thread.clone(), "stub-endpoint".to_string(), "stub-2".to_string());
     studio.send(harness.request(), thread.clone(), prompt("ping again"), Delivery::Default);
-    let watched = thread.clone();
+    let watched = thread;
     harness.pump_until("a thread opened before the model existed switches to it and gets the reply", move |view| {
         view.answer(&watched).contains("Stub reply from stub-2 (key ok).")
             && view.thread_models.get(&watched).map(String::as_str) == Some("stub-endpoint/stub-2")
@@ -727,7 +693,7 @@ fn local_fleet(harness: &mut Harness, port: u16, project: &str) -> anyhow::Resul
     let request = harness.request();
     studio.use_local_engine(request.clone(), engine.id.clone());
     harness.answer("Use this engine", &request)?;
-    let provider = engine.provider.clone();
+    let provider = engine.provider;
     let shown = provider.clone();
     harness.pump_until("engine provider reaches the picker", move |view| {
         view.has_model(&shown, "stub-1") && view.engines.iter().any(|engine| engine.provider == shown && engine.added)

@@ -1,19 +1,20 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context};
-use eukhe_client::daemon_client::DaemonClient;
-use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
     Connection, Delivery, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadStatus, TranscriptOp, Update,
     UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
-use serde_json::Map;
 
+#[path = "support/daemon.rs"]
+mod daemon;
 #[path = "support/real_model.rs"]
 mod real_model;
+
+use daemon::{stop_daemon, Signal};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 const HOLD: Duration = Duration::from_secs(3);
@@ -21,30 +22,6 @@ const SLOW: &str = "Use the bash tool to run exactly this command once: `sleep 6
 const QUICK: &str = "Reply with only the word ok.";
 const AGAIN: &str = "Reply with only the word again.";
 const RENAMED: &str = "order-renamed";
-
-#[derive(Default)]
-struct Signal {
-    pending: Mutex<bool>,
-    ready: Condvar,
-}
-
-impl Waker for Signal {
-    fn wake(&self) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ready.notify_one();
-    }
-}
-
-impl Signal {
-    fn wait(&self, timeout: Duration) {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut pending, _) = self
-            .ready
-            .wait_timeout_while(pending, timeout, |pending| !*pending)
-            .unwrap_or_else(PoisonError::into_inner);
-        *pending = false;
-    }
-}
 
 #[derive(Default)]
 struct Watch {
@@ -195,18 +172,6 @@ impl Session {
     }
 }
 
-fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
-        client
-            .request_ok(DaemonCommand::Shutdown { id: None, force: Some(true), if_idle: None, rest: Map::default() })
-            .await?;
-        println!("ok   daemon stopped");
-        anyhow::Ok(())
-    })
-}
-
 fn prompt(text: &str) -> PromptDraft {
     PromptDraft { text: text.to_string(), images: Vec::new(), files: Vec::new() }
 }
@@ -258,7 +223,7 @@ fn second_run(config: StudioConfig, names: Vec<(String, &'static str)>) -> anyho
         session.pump("slow thread opened", move |watch| watch.opened.contains(&opened))?;
         session.hold("slow thread opened (attach)", &["quick", "slow"])?;
         session.studio.select_thread(Some(quick.clone()));
-        let opened = quick.clone();
+        let opened = quick;
         session.pump("quick thread opened", move |watch| watch.opened.contains(&opened))?;
         session.hold("quick thread opened, slow detached", &["quick", "slow"])?;
         session.studio.select_thread(None);

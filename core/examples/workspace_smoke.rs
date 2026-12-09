@@ -2,12 +2,10 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
-use eukhe_client::daemon_client::DaemonClient;
-use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
     Branch, ColorScheme, Connection, DaemonLaunch, Device, DiffLineKind, DiffScope, FileContent, FileDiff, FileEntry,
     GitStatus, Keybinding, LocalDashboard, LocalSnapshot, MergeMethod, NewThreadWorkspace, ProjectScript,
@@ -17,10 +15,13 @@ use local_studio_core::{
     TerminalRow, TerminalScroll, TerminalSelect, TerminalSize, ThreadRow, ThreadSettings, ThreadStatus, Update,
     UsagePeriod, UsageReport, Waker, WorktreeChoice, WritingStyle,
 };
-use serde_json::Map;
 
+#[path = "support/daemon.rs"]
+mod daemon;
 #[path = "support/real_model.rs"]
 mod real_model;
+
+use daemon::{stop_daemon, Signal};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(90);
 const PNG: &[u8] = &[
@@ -29,30 +30,6 @@ const PNG: &[u8] = &[
     0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00,
     0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
-
-#[derive(Default)]
-struct Signal {
-    pending: Mutex<bool>,
-    ready: Condvar,
-}
-
-impl Waker for Signal {
-    fn wake(&self) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ready.notify_one();
-    }
-}
-
-impl Signal {
-    fn wait(&self, timeout: Duration) {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut pending, _) = self
-            .ready
-            .wait_timeout_while(pending, timeout, |pending| !*pending)
-            .unwrap_or_else(PoisonError::into_inner);
-        *pending = false;
-    }
-}
 
 #[derive(Default)]
 struct View {
@@ -558,7 +535,7 @@ fn project_scripts_and_settings(harness: &mut Harness, project: &str) -> anyhow:
         "setup script flags imported"
     );
     ensure!(scripts[1].id == "hello" && scripts[1].icon.as_deref() == Some("test"), "second script imported");
-    let mut edited = scripts.clone();
+    let mut edited = scripts;
     edited[1].keybinding = Some("CMD+SHIFT+1".to_string());
     harness.studio.set_project_scripts(project.clone(), edited);
     harness.pump_until("scripts edited", |view| {
@@ -579,7 +556,7 @@ fn project_scripts_and_settings(harness: &mut Harness, project: &str) -> anyhow:
         ..ProjectSettings::default()
     };
     harness.studio.update_project_settings(project.clone(), overrides);
-    let id = project.clone();
+    let id = project;
     harness.pump_until("project overrides change the effective settings only for the project", move |view| {
         view.project_settings.iter().rev().find(|(owner, _, _)| *owner == id).is_some_and(|(_, settings, effective)| {
             settings.default_model.as_deref() == Some(real_model::MODEL)
@@ -687,7 +664,7 @@ fn thread_links_and_forge(harness: &mut Harness, project: &str) -> anyhow::Resul
     harness.answer("PR checked out into its own worktree", &request)?;
     let worktree = harness.view.done.last().map(|(_, path)| path.clone()).context("pr worktree")?;
     ensure!(worktree.contains("pr-7-feature"), "worktree named after the PR");
-    let id = worktree.clone();
+    let id = worktree;
     harness.pump_until("PR worktree on the PR branch", move |view| {
         view.status(&id).is_some_and(|status| status.branch.as_deref() == Some("pr-7"))
     })?;
@@ -699,7 +676,7 @@ fn thread_links_and_forge(harness: &mut Harness, project: &str) -> anyhow::Resul
     let merged = std::fs::read_to_string(fixtures.join("last-merge.txt"))?;
     ensure!(merged.contains("--squash"), "repository default resolved to squash: {merged}");
     let request = harness.request();
-    harness.studio.merge_pull_request(request.clone(), project.clone(), 7, Some(MergeMethod::Rebase));
+    harness.studio.merge_pull_request(request.clone(), project, 7, Some(MergeMethod::Rebase));
     harness.answer("merge with an explicit method", &request)?;
     ensure!(std::fs::read_to_string(fixtures.join("last-merge.txt"))?.contains("--rebase"), "rebase");
 
@@ -713,7 +690,7 @@ fn thread_links_and_forge(harness: &mut Harness, project: &str) -> anyhow::Resul
     harness.answer("clone a repository into a new project", &request)?;
     let checkout = harness.view.done.last().map(|(_, path)| path.clone()).context("clone path")?;
     ensure!(Path::new(&checkout).join(".git").is_dir(), "cloned");
-    let id = checkout.clone();
+    let id = checkout;
     harness.pump_until("cloned folder added as a project", move |view| view.projects.contains(&id))?;
     Ok(())
 }
@@ -748,7 +725,7 @@ fn text_generation_and_cleanup(harness: &mut Harness, project: &str) -> anyhow::
     std::fs::create_dir_all(Path::new(&project).join(".github"))?;
     std::fs::write(Path::new(&project).join(".github/pull_request_template.md"), PR_TEMPLATE)?;
     let request = harness.request();
-    harness.studio.create_pull_request(request.clone(), project.clone(), String::new(), String::new(), false);
+    harness.studio.create_pull_request(request.clone(), project, String::new(), String::new(), false);
     harness.answer("PR title and body from the text model with the template", &request)?;
     let created = std::fs::read_to_string(fixtures.join("last-create.txt"))?;
     let body = created.split_once("--body\n").map(|(_, body)| body.trim()).context("gh got no --body")?;
@@ -874,7 +851,7 @@ fn git_basics(harness: &mut Harness, repo: &Path) -> anyhow::Result<String> {
         view.settings.is_some() && view.keybindings.is_some()
     })?;
     harness.pump_until("daemon connected", |view| matches!(view.connection, Some(Connection::Ready)))?;
-    harness.studio.add_project(project.clone());
+    harness.studio.add_project(project);
     harness.pump_until("project added", |view| !view.projects.is_empty())?;
     let project = harness.view.projects[0].clone();
 
@@ -946,7 +923,7 @@ fn diffs_and_worktree(harness: &mut Harness, project: &str) -> anyhow::Result<()
     ensure!(harness.view.diffs.last().is_some_and(|(_, files)| files.is_empty()), "no turns → empty diff");
 
     let request = harness.request();
-    harness.studio.create_worktree(request.clone(), project.clone(), "smoke/worktree".to_string(), Some("main".into()));
+    harness.studio.create_worktree(request.clone(), project, "smoke/worktree".to_string(), Some("main".into()));
     harness.answer("worktree created", &request)?;
     let worktree = harness.view.done.last().map(|(_, path)| path.clone()).context("worktree path")?;
     ensure!(Path::new(&worktree).join("README.md").is_file(), "worktree checked out");
@@ -1008,7 +985,7 @@ fn files(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     println!("     file hits {:?}", hits.iter().map(|hit| &hit.relative).collect::<Vec<_>>());
     ensure!(hits.first().is_some_and(|hit| hit.relative == "src/main.rs"), "src/main.rs ranks first");
     let request = harness.request();
-    harness.studio.search_text(request.clone(), project.clone(), "hello".to_string(), 10);
+    harness.studio.search_text(request.clone(), project, "hello".to_string(), 10);
     harness.answer("text search", &request)?;
     let hits = harness.view.hits.last().map(|(_, hits)| hits.clone()).unwrap_or_default();
     println!("     text hits {hits:?}");
@@ -1166,7 +1143,7 @@ fn reflow_and_scroll(harness: &mut Harness, terminal: &str) -> anyhow::Result<()
     })?;
     let scroll = TerminalScroll { lines: -10, x: 0.0, y: 0.0, mods: TerminalMods::default() };
     harness.studio.terminal_scroll(&terminal, scroll);
-    let id = terminal.clone();
+    let id = terminal;
     harness.pump_until("scrolling moves the viewport into history", move |view| {
         view.screen(&id).is_some_and(|screen| {
             screen.viewport_offset + 10 == screen.scrollback_len && screen.row_of("300").is_none()
@@ -1278,7 +1255,7 @@ fn settings_providers_usage(harness: &mut Harness, project: &str) -> anyhow::Res
     usage_consistent(&report)?;
 
     let request = harness.request();
-    harness.studio.load_diff(request.clone(), project.clone(), DiffScope::LatestTurn { thread });
+    harness.studio.load_diff(request.clone(), project, DiffScope::LatestTurn { thread });
     harness.answer("latest-turn diff after a turn", &request)?;
     Ok(())
 }
@@ -1449,16 +1426,4 @@ fn second_run(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
 fn which(program: &str) -> bool {
     Command::new("/usr/bin/which").arg(program).output().is_ok_and(|output| output.status.success())
         || std::env::var_os("HOME").is_some_and(|home| Path::new(&home).join(".bun/bin").join(program).is_file())
-}
-
-fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
-        client
-            .request_ok(DaemonCommand::Shutdown { id: None, force: Some(true), if_idle: None, rest: Map::default() })
-            .await?;
-        println!("ok   daemon stopped");
-        anyhow::Ok(())
-    })
 }

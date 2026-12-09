@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context};
@@ -9,11 +9,15 @@ use local_studio_core::{
     Block, Connection, DaemonLaunch, Item, ItemKind, NotificationKind, PromptDraft, Studio, StudioConfig, ThreadInfo,
     ThreadRow, ThreadStatus, ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+#[path = "support/daemon.rs"]
+mod daemon;
 #[path = "support/real_model.rs"]
 mod real_model;
+
+use daemon::{stop_daemon, Signal};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 const MARK: &str = "step-done";
@@ -22,30 +26,6 @@ const DIRECT_TIMEOUT_MS: u64 = 5_000;
 const PROMPT: &str = "Say one short sentence about what you will do, then use the bash tool to run exactly this command once: `sleep 3 && echo step-done`. After it finishes, reply with only the word done.";
 
 const SHORT_PROMPT: &str = "Use the bash tool to run exactly this command once: `sleep 1 && echo step-done`. After it finishes, reply with only the word done.";
-
-#[derive(Default)]
-struct Signal {
-    pending: Mutex<bool>,
-    ready: Condvar,
-}
-
-impl Waker for Signal {
-    fn wake(&self) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ready.notify_one();
-    }
-}
-
-impl Signal {
-    fn wait(&self, timeout: Duration) {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut pending, _) = self
-            .ready
-            .wait_timeout_while(pending, timeout, |pending| !*pending)
-            .unwrap_or_else(PoisonError::into_inner);
-        *pending = false;
-    }
-}
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Progress {
@@ -251,18 +231,6 @@ fn pump(
     }
 }
 
-fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
-        client
-            .request_ok(DaemonCommand::Shutdown { id: None, force: Some(true), if_idle: None, rest: Map::default() })
-            .await?;
-        println!("ok   daemon stopped");
-        anyhow::Ok(())
-    })
-}
-
 fn settle(studio: &Studio, signal: &Signal, watch: &mut Watch) {
     let until = Instant::now() + QUIET;
     while let Some(left) = until.checked_duration_since(Instant::now()) {
@@ -307,7 +275,7 @@ impl Observer {
                 .and_then(Value::as_u64)
                 .and_then(|pid| u32::try_from(pid).ok())
                 .context("the daemon hello names no supervisor pid")?;
-            let data = client.request_ok(DaemonCommand::RosterSubscribe { id: None, rest: Map::default() }).await?;
+            let data = client.request_ok(DaemonCommand::RosterSubscribe { id: None, rest: daemon::no_rest() }).await?;
             let active = data
                 .get("roster")
                 .and_then(Value::as_array)
@@ -329,7 +297,7 @@ impl Observer {
 
     fn streaming(&self) -> anyhow::Result<bool> {
         let command =
-            DaemonCommand::GetState { id: None, active_session_id: self.active.clone(), rest: Map::default() };
+            DaemonCommand::GetState { id: None, active_session_id: self.active.clone(), rest: daemon::no_rest() };
         let state = self.runtime.block_on(self.client.request_ok_with_timeout(command, DIRECT_TIMEOUT_MS))?;
         state.get("isStreaming").and_then(Value::as_bool).context("the session worker reported no isStreaming")
     }

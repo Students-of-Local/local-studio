@@ -515,8 +515,8 @@ impl App {
                     self.panel.devices.loaded(&devices);
                 }
             }
-            Update::ThreadSearch { request, hits } => {
-                self.sidebar.search_loaded(&request, hits);
+            Update::ThreadSearch { hits, .. } => {
+                self.sidebar.search_loaded(hits);
                 dirty.sidebar = true;
             }
             Update::Notification { thread, kind, title, body } => self.notify(&thread, kind, &title, &body),

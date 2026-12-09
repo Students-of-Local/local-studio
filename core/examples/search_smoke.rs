@@ -9,11 +9,11 @@ use anyhow::{bail, ensure, Context};
 use eukhe_client::daemon_client::DaemonClient;
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    Connection, DaemonLaunch, Project, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadSearchHit, ThreadStatus,
-    TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
+    Connection, DaemonLaunch, Delivery, Project, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadSearchHit,
+    ThreadStatus, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
-use serde::Serialize;
-use serde_json::{json, Map};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 #[path = "support/real_model.rs"]
 mod real_model;
@@ -34,6 +34,7 @@ const TEXT_TYPO: &str = "periwinkel";
 const RENAMED: &str = "Xylophone quarantine notes";
 const TYPED: &str = "zeppelin";
 const APPENDED: &str = "marzipanolith";
+const SENT: &str = "quillobrant";
 const DOOMED_TITLE: &str = "Retire the quokkaflux importer";
 const DOOMED: &str = "quokkaflux";
 const INNER_TEXT: &str = "Call refreshGlockenspielLedger before the 数据库连接池 is ready.";
@@ -184,6 +185,8 @@ struct View {
     started: HashMap<String, String>,
     opened: Vec<String>,
     answers: HashMap<String, Vec<ThreadSearchHit>>,
+    newest: String,
+    superseded: usize,
     settled: Vec<String>,
     usage: Option<UsageReport>,
 }
@@ -204,6 +207,9 @@ fn apply(view: &mut View, update: Update) {
         }
         Update::Transcript { thread, op: TranscriptOp::Reset { .. } } => view.opened.push(thread),
         Update::ThreadSearch { request, hits } => {
+            if request != view.newest {
+                view.superseded += 1;
+            }
             view.answers.insert(request, hits);
         }
         Update::RequestDone { request, .. } => view.settled.push(request),
@@ -275,9 +281,7 @@ impl Session {
         let begun = Instant::now();
         let deadline = begun + STEP_TIMEOUT;
         loop {
-            for update in self.studio.tick() {
-                apply(&mut self.view, update);
-            }
+            self.drain();
             if done(&self.view) {
                 let took = begun.elapsed();
                 println!("ok   {step} ({} ms)", took.as_millis());
@@ -294,7 +298,14 @@ impl Session {
         self.asked += 1;
         let request = format!("search-{}", self.asked);
         self.studio.search_threads(request.clone(), query.to_string(), LIMIT);
+        self.view.newest.clone_from(&request);
         request
+    }
+
+    fn drain(&mut self) {
+        for update in self.studio.tick() {
+            apply(&mut self.view, update);
+        }
     }
 
     fn search(&mut self, query: &str) -> anyhow::Result<(Vec<ThreadSearchHit>, Duration)> {
@@ -302,9 +313,7 @@ impl Session {
         let begun = Instant::now();
         let deadline = begun + STEP_TIMEOUT;
         loop {
-            for update in self.studio.tick() {
-                apply(&mut self.view, update);
-            }
+            self.drain();
             if let Some(hits) = self.view.answers.remove(&request) {
                 return Ok((hits, begun.elapsed()));
             }
@@ -666,12 +675,19 @@ fn typing(session: &mut Session, word: &str, pause: Duration) -> anyhow::Result<
     let mut last = String::new();
     for end in 1..=word.len() {
         last = session.ask(&word[..end]);
+        session.drain();
         std::thread::sleep(pause);
     }
     session.pump(
         &format!("the newest of {} queries answered, typed {} ms apart", word.len(), pause.as_millis()),
         |view| view.answers.contains_key(&last),
     )?;
+    ensure!(
+        session.view.superseded == 0,
+        "{} answers delivered for superseded queries, typed {} ms apart",
+        session.view.superseded,
+        pause.as_millis()
+    );
     Ok(())
 }
 
@@ -779,6 +795,28 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
         })?;
         let hits = timed(&mut session, "a message just sent", APPENDED)?;
         first(&hits, &fresh, APPENDED)?;
+        let prompt =
+            format!("Run the bash command `sleep 5`, then reply with only the word ok. Ignore this tag: {SENT}");
+        session.studio.send(
+            "send-while-running".to_string(),
+            fresh.clone(),
+            PromptDraft { text: prompt, images: Vec::new(), files: Vec::new() },
+            Delivery::Default,
+        );
+        let id = fresh.clone();
+        session.pump("second prompt running", move |view| {
+            view.row(&id).is_some_and(|row| matches!(row.status, ThreadStatus::Working))
+        })?;
+        let hits = timed(&mut session, "a message sent while its run is going", SENT)?;
+        first(&hits, &fresh, SENT)?;
+        ensure!(
+            session.view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Working)),
+            "precondition: the run of the second prompt ended before its search was answered"
+        );
+        let id = fresh.clone();
+        session.pump("second prompt answered", move |view| {
+            view.row(&id).is_some_and(|row| matches!(row.status, ThreadStatus::Done | ThreadStatus::Idle))
+        })?;
         Ok(fresh)
     })();
     session.close();
@@ -798,6 +836,8 @@ fn second_run(config: StudioConfig, planted: &Planted, fresh: &str) -> anyhow::R
         first(&hits, &planted.text, "xylophone")?;
         let hits = timed(&mut session, "sent, after a restart", APPENDED)?;
         first(&hits, fresh, APPENDED)?;
+        let hits = timed(&mut session, "sent while running, after a restart", SENT)?;
+        first(&hits, fresh, SENT)?;
         session.studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
         session.pump("usage report loaded", |view| view.usage.is_some())?;
         real_model::check_usage(session.view.usage.as_ref().context("usage")?)
@@ -806,12 +846,31 @@ fn second_run(config: StudioConfig, planted: &Planted, fresh: &str) -> anyhow::R
     outcome
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Archive {
+    Off,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentSettings<Kept> {
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+    #[serde(default)]
+    session_archive_max_age_days: Kept,
+    #[serde(default)]
+    session_archive_max_sessions: Kept,
+}
+
 fn keep_every_session(agent_dir: &Path) -> anyhow::Result<()> {
     let path = agent_dir.join("settings.json");
-    let mut settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-    let object = settings.as_object_mut().context("settings.json is not an object")?;
-    object.insert("sessionArchiveMaxAgeDays".to_string(), json!("off"));
-    object.insert("sessionArchiveMaxSessions".to_string(), json!("off"));
+    let read: AgentSettings<Option<Value>> = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let settings = AgentSettings {
+        rest: read.rest,
+        session_archive_max_age_days: Archive::Off,
+        session_archive_max_sessions: Archive::Off,
+    };
     std::fs::write(&path, serde_json::to_vec_pretty(&settings)?)?;
     Ok(())
 }

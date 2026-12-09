@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use decide::{Phase, Report, Run, Seen};
@@ -25,8 +25,8 @@ use crate::daemon::{self, DaemonQuery};
 use crate::images;
 use crate::model::{
     Block, ComputerAccess, ComputerUse, Connection, DaemonMismatch, Delivery, ItemKind, ModelKey, ModelOption,
-    NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, ThreadInfo, ThreadRow, ThreadSettings,
-    TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
+    NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, ThreadInfo, ThreadRow, ThreadSearchHit,
+    ThreadSettings, TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
 use crate::oneshot::TextGen;
 use crate::search;
@@ -99,14 +99,25 @@ pub trait Waker: Send + Sync {
 }
 
 pub(crate) struct Mailbox {
-    updates: Mutex<Vec<Update>>,
+    queue: Mutex<Queue>,
     waker: Arc<dyn Waker>,
 }
 
+#[derive(Default)]
+struct Queue {
+    updates: Vec<Update>,
+    asked: u64,
+}
+
 impl Mailbox {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn push(&self, update: Update) {
         let was_empty = {
-            let mut updates = self.updates.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut queue = self.lock();
+            let updates = &mut queue.updates;
             let was_empty = updates.is_empty();
             updates.push(update);
             was_empty
@@ -125,7 +136,8 @@ impl Mailbox {
             return;
         }
         let was_empty = {
-            let mut updates = self.updates.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut queue = self.lock();
+            let updates = &mut queue.updates;
             let was_empty = updates.is_empty();
             updates.extend(batch);
             was_empty
@@ -137,7 +149,8 @@ impl Mailbox {
 
     fn push_threads(&self, threads: Vec<ThreadRow>) {
         let was_empty = {
-            let mut updates = self.updates.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut queue = self.lock();
+            let updates = &mut queue.updates;
             updates.retain(|update| !matches!(update, Update::Threads { .. }));
             let was_empty = updates.is_empty();
             updates.push(Update::Threads { threads });
@@ -150,7 +163,8 @@ impl Mailbox {
 
     pub(crate) fn push_frame(&self, terminal: &str, frame: TerminalFrame) {
         let was_empty = {
-            let mut updates = self.updates.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut queue = self.lock();
+            let updates = &mut queue.updates;
             let was_empty = updates.is_empty();
             let pending = updates.iter_mut().rev().find_map(|update| match update {
                 Update::TerminalFrame { terminal: id, frame } if id == terminal => Some(frame),
@@ -167,8 +181,30 @@ impl Mailbox {
         }
     }
 
+    fn ask_search(&self) -> u64 {
+        let mut queue = self.lock();
+        queue.asked += 1;
+        queue.updates.retain(|update| !matches!(update, Update::ThreadSearch { .. }));
+        queue.asked
+    }
+
+    pub(crate) fn answer_search(&self, asked: u64, request: String, hits: Vec<ThreadSearchHit>) {
+        let was_empty = {
+            let mut queue = self.lock();
+            if queue.asked != asked {
+                return;
+            }
+            let was_empty = queue.updates.is_empty();
+            queue.updates.push(Update::ThreadSearch { request, hits });
+            was_empty
+        };
+        if was_empty {
+            self.waker.wake();
+        }
+    }
+
     fn drain(&self) -> Vec<Update> {
-        std::mem::take(&mut *self.updates.lock().unwrap_or_else(PoisonError::into_inner))
+        std::mem::take(&mut self.lock().updates)
     }
 }
 
@@ -410,7 +446,7 @@ impl Studio {
             .enable_all()
             .build()
             .map_err(|error| StudioError::Runtime { message: error.to_string() })?;
-        let mailbox = Arc::new(Mailbox { updates: Mutex::new(Vec::new()), waker });
+        let mailbox = Arc::new(Mailbox { queue: Mutex::default(), waker });
         let (client_slot, client_watch) = watch::channel(None);
         let query = DaemonQuery::new(client_watch.clone(), session_dir.clone());
         let home = home.to_string_lossy().into_owned();
@@ -632,7 +668,8 @@ impl Studio {
     }
 
     pub fn search_threads(&self, request: String, query: String, limit: u32) {
-        if self.asks.send(search::Ask { request, query, limit }).is_err() {
+        let asked = self.mailbox.ask_search();
+        if self.asks.send(search::Ask { asked, request, query, limit }).is_err() {
             self.mailbox.notice(NoticeLevel::Error, "The Local Studio thread search has stopped.");
         }
     }
@@ -1615,6 +1652,23 @@ impl Actor {
         self.dirty = true;
     }
 
+    fn text_with(&self, id: &str, sent: &str) -> String {
+        let text = self
+            .threads
+            .get(id)
+            .and_then(|thread| thread.text.as_deref())
+            .or_else(|| self.saved.get(id).map(|saved| &*saved.text))
+            .unwrap_or_default();
+        transcript::search_text_with(text, sent)
+    }
+
+    fn note_sent(&mut self, id: &str, text: String) {
+        let Some(thread) = self.threads.get_mut(id) else { return };
+        thread.text = Some(Arc::from(text));
+        self.retext.push(id.to_owned());
+        self.dirty = true;
+    }
+
     fn roster_for(&self, id: &str) -> Option<&RosterRow> {
         self.roster.values().find(|row| row.session_id == id)
     }
@@ -2025,6 +2079,7 @@ impl Actor {
         });
         self.save();
         self.dirty = true;
+        let indexed = self.text_with(id, &message);
         let command = DaemonCommand::Prompt {
             id: None,
             active_session_id: active,
@@ -2040,6 +2095,7 @@ impl Actor {
             self.emit_info(id);
             return Err(error);
         }
+        self.note_sent(id, indexed);
         Ok(())
     }
 

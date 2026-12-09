@@ -2,10 +2,11 @@ use std::sync::{mpsc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use local_studio_search::{Fresh, Index};
 
-use crate::model::{ThreadSearchHit, Update};
+use crate::model::ThreadSearchHit;
 use crate::studio::Mailbox;
 
 pub(crate) struct Ask {
+    pub(crate) asked: u64,
     pub(crate) request: String,
     pub(crate) query: String,
     pub(crate) limit: u32,
@@ -65,6 +66,6 @@ pub(crate) fn serve(shared: &Shared, mailbox: &Mailbox, asks: &mpsc::Receiver<As
             ask = newer;
         }
         let hits = shared.answer(&ask);
-        mailbox.push(Update::ThreadSearch { request: ask.request, hits });
+        mailbox.answer_search(ask.asked, ask.request, hits);
     }
 }

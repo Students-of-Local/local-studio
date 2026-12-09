@@ -26,6 +26,7 @@ def catalog []: nothing -> table {
     [
         [name law modes paths];
         [pin sound [fast push full] ""]
+        [version sound [fast push full] '^Cargo\.toml$|^controller/package\.json$']
         [comments sound [fast push full] ""]
         [workflows sound [fast push full] '^\.github/|^gate\.nu$']
         [fmt sound [fast push full] '\.rs$|(^|/)(rustfmt|Cargo)\.toml$|^rust-toolchain\.toml$']
@@ -139,6 +140,19 @@ def check-pin [ctx: record]: nothing -> record {
         return { status: fail, note: $"the hashes of a published Eukhe release never change, so ($HASHES) changes only in the commit that moves the pin in Cargo.toml:\n($moved | str join "\n")" }
     }
     { status: pass, note: "" }
+}
+
+export def version-of [repo: path]: nothing -> string {
+    let version = (open ($repo | path join "Cargo.toml") | get workspace.package.version)
+    let controller = (open ($repo | path join "controller" "package.json") | get version)
+    if $controller != $version {
+        error make { msg: $"controller/package.json holds version ($controller), and Cargo.toml [workspace.package] holds ($version): the app bundles the controller, and a release is cut from one version" }
+    }
+    $version
+}
+
+def check-version [ctx: record]: nothing -> record {
+    try { version-of $ctx.tree | ignore; { status: pass, note: "" } } catch { |failure| { status: fail, note: $failure.msg } }
 }
 
 def gate-flow []: nothing -> record {
@@ -450,6 +464,7 @@ def check-selftest [ctx: record]: nothing -> record {
 def check [name: string, ctx: record]: nothing -> record {
     match $name {
         "pin" => (check-pin $ctx)
+        "version" => (check-version $ctx)
         "comments" => (check-comments $ctx)
         "workflows" => (check-workflows $ctx)
         "fmt" => (check-fmt $ctx)
@@ -660,7 +675,7 @@ def flow-plant [name: string, says: string, find: string, put: string]: nothing 
     { name: $name, mode: fast, expect: [workflows], says: $"planted\\.yml ($says)", plant: [(edit ".github/workflows/planted.yml" "" (second-flow | str replace $find $put))] }
 }
 
-def plants [tag: string, revision: string, unpinned: path, hashes: string]: nothing -> list<record> {
+def plants [tag: string, revision: string, unpinned: path, hashes: string, version: string]: nothing -> list<record> {
     let mac = if $nu.os-info.name == "macos" { [macos] } else { [] }
     let flow = ".github/workflows/gate.yml"
     let bumped = [
@@ -720,6 +735,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string]: noth
         { name: sidebar-order-flipped, mode: push, expect: [smokes], says: 'timed out waiting for: (both pinned in pin order|pinned reordered)|\norder_smoke\n', needs: [login], plant: [(edit "core/src/threads.rs" ".then_with(|| right_key.cmp(left_key))" ".then_with(|| left_key.cmp(right_key))")] }
         { name: wrong-screenshot-loaded, mode: push, expect: [smokes], says: '\ncomputer_smoke\n(?s:.*)is not the screenshot that call.s thumbnail was made from', needs: [login linux computer], plant: [(edit "core/src/studio.rs" "AgentMessage::ToolResult(result) if result.tool_call_id == call =>" "AgentMessage::ToolResult(result) if result.tool_call_id != call =>")] }
         { name: run-end-never-finished, mode: fast, expect: [anneal], says: 'VERIFICATION FAILED', needs: [anneal], plant: [(edit "decide/src/lib.rs" "            Phase::Idle => is_nothing(report),\n            Phase::Sent | Phase::Open => is_finished(report),\n        },\n        Seen::SnapshotWaiting" "            Phase::Idle => is_nothing(report),\n            Phase::Sent | Phase::Open => is_never_started(report),\n        },\n        Seen::SnapshotWaiting")] }
+        { name: version-out-of-sync, mode: fast, expect: [version], says: 'controller/package\.json holds version', plant: [(edit "controller/package.json" $"\"version\": \"($version)\"" $"\"version\": \"($version)9\"")] }
         { name: type-error-swift, mode: push, expect: [macos], needs: [macos], plant: [(edit "macos/Sources/Design/Clock.swift" "" "let gatePlant: Int = \"planted\"\n")] }
         { name: unpinned-eukhe-bin, mode: push, expect: [smokes], env: { EUKHE_BIN: $unpinned }, plant: [(edit $ts "" $right_type)] }
         { name: weakened-check, law: ran, mode: push, expect: [selftest], plant: [(edit "gate.nu" "def check-fmt [ctx: record]: nothing -> record {\n" "def check-fmt [ctx: record]: nothing -> record {\n    return { status: pass, note: \"\" }\n")] }
@@ -819,8 +835,9 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
     "#!/bin/sh\necho eukhe 0.0.0\n" | save -f $unpinned
     ^chmod +x $unpinned
     let hashes = (held $repo $base $HASHES)
+    let version = (git $repo ["show" $"($base):Cargo.toml"] | from toml | get workspace.package.version)
     let desktop = (held $repo $base $"core/examples/($COMPUTER).rs" | is-not-empty)
-    let all = (plants $tag $revision $unpinned $hashes)
+    let all = (plants $tag $revision $unpinned $hashes $version)
     let unknown = ($only | where $it not-in $all.name)
     if ($unknown | is-not-empty) {
         error make { msg: $"no selftest plant named ($unknown | str join ', '); there are: ($all.name | str join ', ')" }

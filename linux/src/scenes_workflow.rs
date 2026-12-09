@@ -41,7 +41,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "42-skills-trigger" => {
             conversation(app, false);
             app.composer.type_text(app, "Use $re");
-            app.composer.extras.skills_loaded(&skills());
+            app.composer.extras.skills_loaded(skills());
         }
         "43-project-defaults" => {
             app.apply(base());

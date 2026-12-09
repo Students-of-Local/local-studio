@@ -429,7 +429,7 @@ impl App {
             }
             Update::Skills { request, skills } => {
                 if self.take_request(&request) == Some(Target::Skills) {
-                    self.composer.extras.skills_loaded(&skills);
+                    self.composer.extras.skills_loaded(skills);
                 }
             }
             Update::MessageImage { request, mime_type: _, data } => {
@@ -498,7 +498,7 @@ impl App {
             Update::PullRequests { request, pulls } => match self.take_request(&request) {
                 Some(Target::PanelPulls) => self.panel.pulls.loaded(&pulls),
                 Some(Target::PagePulls) => self.pulls.loaded(&pulls),
-                Some(Target::HashPulls) => self.composer.extras.pulls_loaded(&pulls),
+                Some(Target::HashPulls) => self.composer.extras.pulls_loaded(pulls),
                 _ => {}
             },
             Update::PullRequestDetail { request, detail } => match self.take_request(&request) {

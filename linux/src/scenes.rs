@@ -152,7 +152,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "32-pull-request-trigger" => {
             conversation(app, false);
             app.composer.type_text(app, "Follow up on #4");
-            app.composer.extras.pulls_loaded(&pulls());
+            app.composer.extras.pulls_loaded(pulls());
         }
         "33-onboarding" => {
             app.apply(vec![

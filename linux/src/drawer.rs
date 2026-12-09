@@ -14,6 +14,21 @@ const RECENT_LINES: u32 = 200;
 const PREVIEW_COLS: u16 = 100;
 const PREVIEW_ROWS: u16 = 14;
 
+#[derive(Clone, Copy)]
+enum Command {
+    Copy,
+    Paste,
+    CopyRecent,
+    AddToChat,
+}
+
+const COMMANDS: [(Command, &str); 4] = [
+    (Command::Copy, "copy"),
+    (Command::Paste, "paste"),
+    (Command::CopyRecent, "copy-recent"),
+    (Command::AddToChat, "add-to-chat"),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
     Stacked,
@@ -162,14 +177,15 @@ impl Drawer {
 
     pub fn run_script(&self, app: &Rc<App>, project: &str, script: &str) {
         let pane = self.attach(Layout::SideBySide);
-        let name = app
-            .state
-            .borrow()
-            .scripts
-            .get(project)
-            .and_then(|scripts| scripts.iter().find(|known| known.id == script).map(|known| known.name.clone()))
-            .unwrap_or_else(|| script.to_string());
-        pane.status.set_label(&format!("▶ {name}"));
+        {
+            let state = app.state.borrow();
+            let name = state
+                .scripts
+                .get(project)
+                .and_then(|scripts| scripts.iter().find(|known| known.id == script))
+                .map_or(script, |known| known.name.as_str());
+            pane.status.set_label(&format!("▶ {name}"));
+        }
         pane.status.set_visible(true);
         let request = app.core.request();
         pane.request.replace(Some(request.clone()));
@@ -186,9 +202,8 @@ impl Drawer {
             }
             panes.remove(index)
         };
-        let id = pane.id.borrow().clone();
-        if let Some(id) = id {
-            app.core.run(|studio| studio.close_terminal(&id));
+        if let Some(id) = pane.id.borrow().as_deref() {
+            app.core.run(|studio| studio.close_terminal(id));
         }
         let remaining = self.panes.borrow().len();
         self.focused.set(index.min(remaining.saturating_sub(1)));
@@ -202,8 +217,8 @@ impl Drawer {
 
     fn relayout(&self) {
         let panes = self.panes.borrow();
-        let widgets: Vec<gtk::Widget> = panes.iter().map(|pane| pane.root.clone().upcast()).collect();
-        for widget in &widgets {
+        for pane in panes.iter() {
+            let widget = pane.root.upcast_ref::<gtk::Widget>();
             if let Some(parent) = widget.parent() {
                 if let Some(paned) = parent.downcast_ref::<gtk::Paned>() {
                     if paned.start_child().as_ref() == Some(widget) {
@@ -220,11 +235,12 @@ impl Drawer {
             Layout::Stacked => gtk::Orientation::Vertical,
             Layout::SideBySide => gtk::Orientation::Horizontal,
         };
-        let content = widgets.into_iter().rev().fold(None::<gtk::Widget>, |rest, widget| match rest {
-            None => Some(widget),
+        let content = panes.iter().rev().fold(None::<gtk::Widget>, |rest, pane| match rest {
+            None => Some(pane.root.clone().upcast()),
             Some(rest) => {
+                let widget = pane.root.upcast_ref::<gtk::Widget>();
                 let split = gtk::Paned::new(orientation);
-                split.set_start_child(Some(&widget));
+                split.set_start_child(Some(widget));
                 split.set_end_child(Some(&rest));
                 split.set_wide_handle(false);
                 split.set_shrink_start_child(false);
@@ -242,14 +258,14 @@ impl Drawer {
         let id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let size: Rc<Cell<Option<TerminalSize>>> = Rc::new(Cell::new(None));
         let sink: Sink = {
-            let (weak, id, size) = (self.app.clone(), Rc::clone(&id), Rc::clone(&size));
+            let (weak, id, size) = (Weak::clone(&self.app), Rc::clone(&id), Rc::clone(&size));
             Rc::new(move |input| {
                 if let Some(app) = weak.upgrade() {
                     handle(&app, &id, &size, input);
                 }
             })
         };
-        let view = TerminalView::new(&crate::colors::current(), &sink);
+        let view = TerminalView::new(crate::colors::current(), &sink);
         view.set_font(&self.font.borrow());
         view.set_blink(self.blink.get());
         let status = gtk::Label::new(None);
@@ -265,12 +281,12 @@ impl Drawer {
         root.set_child(Some(&view.area));
         root.add_overlay(&status);
         let actions = gio::SimpleActionGroup::new();
-        for name in ["copy", "paste", "copy-recent", "add-to-chat"] {
+        for (which, name) in COMMANDS {
             let action = gio::SimpleAction::new(name, None);
-            let (weak, id) = (self.app.clone(), Rc::clone(&id));
-            action.connect_activate(move |action, _| {
+            let (weak, id) = (Weak::clone(&self.app), Rc::clone(&id));
+            action.connect_activate(move |_, _| {
                 if let Some(app) = weak.upgrade() {
-                    command(&app, &id, action.name().as_str());
+                    command(&app, &id, which);
                 }
             });
             actions.add_action(&action);
@@ -320,10 +336,10 @@ impl Drawer {
     pub fn exited(&self, terminal: &str, code: Option<i32>) {
         let Some(pane) = self.pane_by_id(terminal) else { return };
         pane.id.replace(None);
-        pane.status.set_label(&match code {
-            Some(code) if code != 0 => format!("Process exited with code {code}"),
-            _ => "Process exited".to_string(),
-        });
+        match code {
+            Some(code) if code != 0 => pane.status.set_label(&format!("Process exited with code {code}")),
+            _ => pane.status.set_label("Process exited"),
+        }
         pane.status.set_visible(true);
     }
 
@@ -345,20 +361,23 @@ impl Drawer {
     }
 
     pub fn type_text(&self, app: &Rc<App>, text: &str) {
-        let id = self.panes.borrow().get(self.focused.get()).and_then(|pane| pane.id.borrow().clone());
-        let Some(id) = id else { return };
+        let panes = self.panes.borrow();
+        let Some(pane) = panes.get(self.focused.get()) else { return };
+        let id = pane.id.borrow();
+        let Some(id) = id.as_deref() else { return };
+        let mut encoded = [0; 4];
         for ch in text.chars() {
-            let key = crate::terminal::text_key(&ch.to_string());
-            app.core.run(|studio| studio.terminal_key(&id, key));
+            let key = crate::terminal::text_key(ch.encode_utf8(&mut encoded));
+            app.core.run(|studio| studio.terminal_key(id, key));
         }
         let key = crate::terminal::return_key();
-        app.core.run(|studio| studio.terminal_key(&id, key));
+        app.core.run(|studio| studio.terminal_key(id, key));
     }
 
     pub fn add_focused_to_chat(&self, app: &Rc<App>) {
         let pane = self.panes.borrow().get(self.focused.get()).cloned();
         if let Some(pane) = pane {
-            command(app, &pane.id, "add-to-chat");
+            command(app, &pane.id, Command::AddToChat);
         }
     }
 
@@ -386,21 +405,20 @@ impl Drawer {
 }
 
 fn handle(app: &Rc<App>, id: &Rc<RefCell<Option<String>>>, size: &Rc<Cell<Option<TerminalSize>>>, input: Input) {
-    let terminal = id.borrow().clone();
     match input {
         Input::Key(key) => {
-            if let Some(terminal) = terminal {
-                app.core.run(|studio| studio.terminal_key(&terminal, key));
+            if let Some(terminal) = id.borrow().as_deref() {
+                app.core.run(|studio| studio.terminal_key(terminal, key));
             }
         }
         Input::Mouse(mouse) => {
-            if let Some(terminal) = terminal {
-                app.core.run(|studio| studio.terminal_mouse(&terminal, mouse));
+            if let Some(terminal) = id.borrow().as_deref() {
+                app.core.run(|studio| studio.terminal_mouse(terminal, mouse));
             }
         }
         Input::Scroll(scroll) => {
-            if let Some(terminal) = terminal {
-                app.core.run(|studio| studio.terminal_scroll(&terminal, scroll));
+            if let Some(terminal) = id.borrow().as_deref() {
+                app.core.run(|studio| studio.terminal_scroll(terminal, scroll));
             }
         }
         Input::Focus(focused) => {
@@ -410,14 +428,14 @@ fn handle(app: &Rc<App>, id: &Rc<RefCell<Option<String>>>, size: &Rc<Cell<Option
                 }
             }
             app.terminal_focus(focused);
-            if let Some(terminal) = terminal {
-                app.core.run(|studio| studio.terminal_focus(&terminal, focused));
+            if let Some(terminal) = id.borrow().as_deref() {
+                app.core.run(|studio| studio.terminal_focus(terminal, focused));
             }
         }
         Input::Resize(next) => {
             size.set(Some(next));
-            if let Some(terminal) = terminal {
-                app.core.run(|studio| studio.resize_terminal(&terminal, next));
+            if let Some(terminal) = id.borrow().as_deref() {
+                app.core.run(|studio| studio.resize_terminal(terminal, next));
             }
         }
         Input::Menu(x, y) => {
@@ -430,52 +448,52 @@ fn handle(app: &Rc<App>, id: &Rc<RefCell<Option<String>>>, size: &Rc<Cell<Option
             crate::actions::popup_menu(&pane.root, &model, x, y);
         }
         Input::Shortcut(key) => match key {
-            gdk::Key::c => command(app, id, "copy"),
-            gdk::Key::v => command(app, id, "paste"),
+            gdk::Key::c => command(app, id, Command::Copy),
+            gdk::Key::v => command(app, id, Command::Paste),
             gdk::Key::t => app.drawer.add(app, app.drawer.layout.get()),
             gdk::Key::d => app.drawer.add(app, Layout::SideBySide),
             gdk::Key::e => app.drawer.add(app, Layout::Stacked),
             gdk::Key::w => app.drawer.close_focused(app),
-            _ => command(app, id, "add-to-chat"),
+            _ => command(app, id, Command::AddToChat),
         },
     }
 }
 
-fn command(app: &Rc<App>, id: &Rc<RefCell<Option<String>>>, name: &str) {
-    let terminal = id.borrow().clone();
+fn command(app: &Rc<App>, id: &Rc<RefCell<Option<String>>>, which: Command) {
     let selected = app.drawer.pane_for(id).is_some_and(|(_, pane)| pane.has_selection.get());
-    let Some(terminal) = terminal else {
+    let terminal = id.borrow();
+    let Some(terminal) = terminal.as_deref() else {
         let text = app.drawer.pane_for(id).map(|(_, pane)| pane.view.text()).unwrap_or_default();
-        match name {
-            "copy" | "copy-recent" => app.window.clipboard().set_text(&text),
-            "add-to-chat" => add_to_chat(app, &text),
-            _ => {}
+        match which {
+            Command::Copy | Command::CopyRecent => app.window.clipboard().set_text(&text),
+            Command::AddToChat => add_to_chat(app, &text),
+            Command::Paste => {}
         }
         return;
     };
-    match name {
-        "paste" => {
+    match which {
+        Command::Paste => {
             let weak = Rc::downgrade(app);
+            let terminal = terminal.to_owned();
             app.window.clipboard().read_text_async(None::<&gio::Cancellable>, move |result| {
                 let (Some(app), Ok(Some(text))) = (weak.upgrade(), result) else { return };
-                let text = text.to_string();
-                app.core.run(|studio| studio.terminal_paste(&terminal, text));
+                app.core.run(|studio| studio.terminal_paste(&terminal, text.into()));
             });
         }
-        "copy" => {
+        Command::Copy => {
             let request = app.ask(Target::TerminalCopy);
-            app.core.run(|studio| studio.terminal_selection_text(request, &terminal));
+            app.core.run(|studio| studio.terminal_selection_text(request, terminal));
         }
-        "copy-recent" => {
+        Command::CopyRecent => {
             let request = app.ask(Target::TerminalCopy);
-            app.core.run(|studio| studio.terminal_recent_output(request, &terminal, RECENT_LINES));
+            app.core.run(|studio| studio.terminal_recent_output(request, terminal, RECENT_LINES));
         }
-        _ => {
+        Command::AddToChat => {
             let request = app.ask(Target::TerminalChat);
             if selected {
-                app.core.run(|studio| studio.terminal_selection_text(request, &terminal));
+                app.core.run(|studio| studio.terminal_selection_text(request, terminal));
             } else {
-                app.core.run(|studio| studio.terminal_recent_output(request, &terminal, CONTEXT_LINES));
+                app.core.run(|studio| studio.terminal_recent_output(request, terminal, CONTEXT_LINES));
             }
         }
     }

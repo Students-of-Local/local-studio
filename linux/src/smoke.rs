@@ -293,7 +293,7 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
             follow_up(app, phase, failed, project);
         }
         Phase::Workspace => {
-            let mention = app.composer.extras.suggestions().iter().any(|item| item == "@notes.md");
+            let mention = app.composer.extras.has_suggestion("@notes.md");
             let file = app.panel.files.names().iter().any(|name| name == "notes.md");
             let hits = app.sidebar.hit_count() > 0;
             if mention && file && hits {
@@ -535,7 +535,7 @@ fn terminal(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
             phase.set(Phase::Chat);
             app.drawer.add_focused_to_chat(app);
         }
-        Phase::Chat if app.composer.extras.context_texts().iter().any(|text| text.contains(&expected)) => {
+        Phase::Chat if app.composer.extras.has_context(&expected) => {
             println!("ok   Add to Chat put the recent terminal output in the composer");
             phase.set(Phase::Keys);
         }

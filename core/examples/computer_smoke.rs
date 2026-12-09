@@ -607,7 +607,8 @@ fn tool_offered(socket: &Path, thread: &str) -> anyhow::Result<ComputerAccess> {
             })
             .await?;
         client.close();
-        Ok(if ToolReply::deserialize(&data)?.offered { ComputerAccess::Offered } else { ComputerAccess::NotOffered })
+        let offered = Option::<ToolReply>::deserialize(&data)?.is_some_and(|reply| reply.offered);
+        Ok(if offered { ComputerAccess::Offered } else { ComputerAccess::NotOffered })
     })
 }
 
@@ -641,7 +642,7 @@ fn daemon_switch(socket: &Path, work: &Path) -> anyhow::Result<bool> {
             .await?;
         client.request_ok(DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() }).await?;
         client.close();
-        Ok(ToolReply::deserialize(&data)?.offered)
+        Ok(Option::<ToolReply>::deserialize(&data)?.is_some_and(|reply| reply.offered))
     })
 }
 

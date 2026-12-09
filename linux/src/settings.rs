@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -122,14 +123,14 @@ impl SettingsDialog {
 
     fn refresh_kernel(&self, state: &State) {
         let (subtitle, button) = match &state.kernel {
-            Some(KernelState::Installed { python }) => (format!("Installed · {python}"), None),
+            Some(KernelState::Installed { python }) => (Cow::Owned(format!("Installed · {python}")), None),
             Some(KernelState::Installing { detail }) => {
-                (format!("Installing… {}", detail.as_deref().unwrap_or_default()), None)
+                (Cow::Owned(format!("Installing… {}", detail.as_deref().unwrap_or_default())), None)
             }
-            Some(KernelState::Missing) => ("Not installed".to_string(), Some("Install")),
-            Some(KernelState::Failed { message }) => (format!("Install failed: {message}"), Some("Retry")),
-            Some(KernelState::Unavailable { reason }) => (reason.clone(), Some("Retry")),
-            Some(KernelState::Checking) | None => ("Checking…".to_string(), None),
+            Some(KernelState::Missing) => (Cow::Borrowed("Not installed"), Some("Install")),
+            Some(KernelState::Failed { message }) => (Cow::Owned(format!("Install failed: {message}")), Some("Retry")),
+            Some(KernelState::Unavailable { reason }) => (Cow::Borrowed(reason.as_str()), Some("Retry")),
+            Some(KernelState::Checking) | None => (Cow::Borrowed("Checking…"), None),
         };
         self.inner.kernel.set_subtitle(&format::escape(subtitle.trim()));
         self.inner.kernel_button.set_visible(button.is_some());
@@ -173,13 +174,17 @@ impl SettingsDialog {
         });
         group.set_header_suffix(Some(&refresh));
         if let Some(daemon) = &state.daemon {
-            let mut parts = Vec::new();
-            parts.extend(daemon.version.as_ref().map(|version| format!("Version {version}")));
-            parts.extend(daemon.pid.map(|pid| format!("Supervisor PID {pid}")));
-            parts.push(daemon.socket.clone());
+            let mut subtitle = String::new();
+            if let Some(version) = &daemon.version {
+                write!(subtitle, "Version {version} · ").ok();
+            }
+            if let Some(pid) = daemon.pid {
+                write!(subtitle, "Supervisor PID {pid} · ").ok();
+            }
+            subtitle.push_str(&daemon.socket);
             let row = adw::ActionRow::builder()
                 .title("Eukhe daemon")
-                .subtitle(format::escape(&parts.join(" · ")))
+                .subtitle(format::escape(&subtitle))
                 .subtitle_selectable(true)
                 .build();
             let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -189,9 +194,9 @@ impl SettingsDialog {
             row.add_prefix(&dot);
             group.add(&row);
         }
-        let usable: Vec<&local_studio_core::ProviderStatus> =
-            state.providers.iter().filter(|provider| provider.configured && provider.model_count > 0).collect();
-        if usable.is_empty() {
+        let mut usable =
+            state.providers.iter().filter(|provider| provider.configured && provider.model_count > 0).peekable();
+        if usable.peek().is_none() {
             group.add(
                 &adw::ActionRow::builder()
                     .title(if state.providers_loaded {
@@ -205,17 +210,14 @@ impl SettingsDialog {
         for provider in usable {
             let hidden = state.hidden.iter().filter(|key| key.provider == provider.id).count();
             let count = if provider.model_count == 1 {
-                "1 model".to_string()
+                Cow::Borrowed("1 model")
             } else {
-                format!("{} models", provider.model_count)
+                Cow::Owned(format!("{} models", provider.model_count))
             };
-            let row = adw::ExpanderRow::builder()
-                .title(format::escape(&provider.name))
-                .subtitle(if hidden > 0 { format!("{count} · {hidden} hidden") } else { count })
-                .build();
-            let models: Vec<&local_studio_core::ModelOption> =
-                state.models.iter().filter(|model| model.provider == provider.id).collect();
-            if models.is_empty() {
+            let subtitle = if hidden > 0 { Cow::Owned(format!("{count} · {hidden} hidden")) } else { count };
+            let row = adw::ExpanderRow::builder().title(format::escape(&provider.name)).subtitle(&*subtitle).build();
+            let mut models = state.models.iter().filter(|model| model.provider == provider.id).peekable();
+            if models.peek().is_none() {
                 row.add_row(&adw::ActionRow::builder().title("No models in the catalog.").build());
             }
             for model in models {
@@ -291,8 +293,7 @@ impl SettingsDialog {
             group.add(&adw::ActionRow::builder().title("Keybindings load with the core").build());
         }
         self.inner.keys_page.add(&group);
-        let stored = vec![group];
-        self.inner.keys.replace(stored);
+        self.inner.keys.replace(vec![group]);
     }
 
     fn refresh_archive(&self, state: &State) {
@@ -375,8 +376,11 @@ pub fn change(app: &Rc<App>, edit: impl FnOnce(&mut Settings)) {
     app.core.run(|studio| studio.update_settings(settings));
 }
 
-fn current(app: &Weak<App>) -> Settings {
-    app.upgrade().map(|app| app.state.borrow().settings.clone()).unwrap_or_default()
+fn read<R>(app: &Weak<App>, get: impl FnOnce(&Settings) -> R) -> R {
+    match app.upgrade() {
+        Some(app) => get(&app.state.borrow().settings),
+        None => get(&Settings::default()),
+    }
 }
 
 fn switch(
@@ -387,7 +391,7 @@ fn switch(
     get: fn(&Settings) -> bool,
     set: fn(&mut Settings, bool),
 ) {
-    let row = adw::SwitchRow::builder().title(title).active(get(&current(app))).build();
+    let row = adw::SwitchRow::builder().title(title).active(read(app, get)).build();
     if !subtitle.is_empty() {
         row.set_subtitle(subtitle);
     }
@@ -412,7 +416,7 @@ fn combo(
     if !subtitle.is_empty() {
         row.set_subtitle(subtitle);
     }
-    row.set_selected(u32::try_from(get(&current(app))).unwrap_or(0));
+    row.set_selected(u32::try_from(read(app, &get)).unwrap_or(0));
     let weak = Weak::clone(app);
     row.connect_selected_notify(move |row| {
         let index = usize::try_from(row.selected()).unwrap_or(0);
@@ -435,7 +439,7 @@ fn spin(
     if !subtitle.is_empty() {
         row.set_subtitle(subtitle);
     }
-    row.set_value(f64::from(get(&current(app))));
+    row.set_value(f64::from(read(app, get)));
     let weak = Weak::clone(app);
     row.connect_value_notify(move |row| {
         #[expect(
@@ -454,7 +458,7 @@ fn entry(
     app: &Weak<App>,
     title: &str,
     secret: bool,
-    get: fn(&Settings) -> String,
+    get: fn(&Settings) -> &str,
     set: fn(&mut Settings, String),
 ) {
     let row: adw::EntryRow = if secret {
@@ -462,7 +466,7 @@ fn entry(
     } else {
         adw::EntryRow::builder().title(title).build()
     };
-    row.set_text(&get(&current(app)));
+    read(app, |settings| row.set_text(get(settings)));
     row.set_show_apply_button(true);
     let weak = Weak::clone(app);
     row.connect_apply(move |row| {
@@ -478,18 +482,18 @@ fn model_combo(
     title: &str,
     subtitle: &str,
     models: &[ModelOption],
-    get: fn(&Settings) -> (Option<String>, Option<String>),
+    get: fn(&Settings) -> (Option<&str>, Option<&str>),
     set: fn(&mut Settings, Option<String>, Option<String>),
 ) {
-    let keys: Vec<(String, String)> = models.iter().map(|model| (model.provider.clone(), model.id.clone())).collect();
-    let mut names = vec!["Automatic".to_string()];
-    names.extend(
-        models.iter().map(|model| {
-            format!("{} · {}", if model.name.is_empty() { &model.id } else { &model.name }, model.provider)
-        }),
-    );
-    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let lookup = keys.clone();
+    let keys: Rc<[(String, String)]> = models.iter().map(|model| (model.provider.clone(), model.id.clone())).collect();
+    let names: Vec<String> = models
+        .iter()
+        .map(|model| format!("{} · {}", if model.name.is_empty() { &model.id } else { &model.name }, model.provider))
+        .collect();
+    let mut refs = Vec::with_capacity(names.len() + 1);
+    refs.push("Automatic");
+    refs.extend(names.iter().map(String::as_str));
+    let lookup = Rc::clone(&keys);
     combo(
         group,
         app,
@@ -519,7 +523,7 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
         "Default model",
         "Used for new threads",
         &state.models,
-        |settings| (settings.default_provider.clone(), settings.default_model.clone()),
+        |settings| (settings.default_provider.as_deref(), settings.default_model.as_deref()),
         |settings, provider, model| {
             settings.default_provider = provider;
             settings.default_model = model;
@@ -815,7 +819,7 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
         app,
         "Add project starts in",
         false,
-        |settings| settings.add_project_base_directory.clone(),
+        |settings| settings.add_project_base_directory.as_str(),
         |settings, value| {
             settings.add_project_base_directory = value;
         },
@@ -877,7 +881,7 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
         "Text generation model",
         "Titles, commit messages and pull requests",
         &state.models,
-        |settings| (settings.text_generation_provider.clone(), settings.text_generation_model.clone()),
+        |settings| (settings.text_generation_provider.as_deref(), settings.text_generation_model.as_deref()),
         |settings, provider, model| {
             settings.text_generation_provider = provider;
             settings.text_generation_model = model;
@@ -908,11 +912,12 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
 fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
     let page = page("appearance", "Appearance", icons::APPEARANCE);
     let themes = group(&page, "Theme");
-    let names: Vec<String> = crate::themes::all(&current(app)).into_iter().map(|theme| theme.name).collect();
-    let mut labels = vec!["Default (follows color scheme)".to_string()];
-    labels.extend(names.iter().cloned());
-    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    let lookup = names.clone();
+    let names: Rc<[String]> = read(app, crate::themes::all).into_iter().map(|theme| theme.name.into_owned()).collect();
+    let mut refs = Vec::with_capacity(names.len() + 1);
+    refs.push("Default (follows color scheme)");
+    refs.extend(names.iter().map(String::as_str));
+    let lookup = Rc::clone(&names);
+    let choices = Rc::clone(&names);
     combo(
         &themes,
         app,
@@ -926,7 +931,7 @@ fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
                 .and_then(|theme| lookup.iter().position(|name| name == theme))
                 .map_or(0, |index| index + 1)
         },
-        move |settings, index| settings.theme = index.checked_sub(1).and_then(|index| names.get(index).cloned()),
+        move |settings, index| settings.theme = index.checked_sub(1).and_then(|index| choices.get(index).cloned()),
     );
     let actions =
         adw::ActionRow::builder().title("Custom themes").subtitle("Import a VS Code theme or edit your own").build();
@@ -1052,7 +1057,7 @@ fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
         app,
         "Interface font",
         false,
-        |settings| settings.interface_font.clone(),
+        |settings| settings.interface_font.as_str(),
         |settings, value| {
             settings.interface_font = value;
         },
@@ -1073,7 +1078,7 @@ fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
         app,
         "Prompt font",
         false,
-        |settings| settings.prompt_font.clone(),
+        |settings| settings.prompt_font.as_str(),
         |settings, value| {
             settings.prompt_font = value;
         },
@@ -1094,7 +1099,7 @@ fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
         app,
         "Code font",
         false,
-        |settings| settings.code_font.clone(),
+        |settings| settings.code_font.as_str(),
         |settings, value| {
             settings.code_font = value;
         },
@@ -1115,7 +1120,7 @@ fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
         app,
         "Terminal font",
         false,
-        |settings| settings.terminal_font.clone(),
+        |settings| settings.terminal_font.as_str(),
         |settings, value| {
             settings.terminal_font = value;
         },
@@ -1232,7 +1237,7 @@ fn source_control_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
         app,
         "Custom instructions",
         false,
-        |settings| settings.writing_instructions.clone(),
+        |settings| settings.writing_instructions.as_str(),
         |settings, value| {
             settings.writing_instructions = value;
         },
@@ -1253,7 +1258,7 @@ fn source_control_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
         "Source control writer model",
         "",
         &state.models,
-        |settings| (settings.source_control_provider.clone(), settings.source_control_model.clone()),
+        |settings| (settings.source_control_provider.as_deref(), settings.source_control_model.as_deref()),
         |settings, provider, model| {
             settings.source_control_provider = provider;
             settings.source_control_model = model;
@@ -1335,7 +1340,7 @@ fn local_page(app: &Weak<App>, fleet: &crate::fleet::Fleet) -> adw::PreferencesP
         app,
         "Controller URL",
         false,
-        |settings| settings.local_controller_url.clone(),
+        |settings| settings.local_controller_url.as_str(),
         |settings, value| {
             settings.local_controller_url = value;
         },
@@ -1345,7 +1350,7 @@ fn local_page(app: &Weak<App>, fleet: &crate::fleet::Fleet) -> adw::PreferencesP
         app,
         "Fleet key",
         true,
-        |settings| settings.fleet_key.clone(),
+        |settings| settings.fleet_key.as_str(),
         |settings, value| settings.fleet_key = value,
     );
     switch(

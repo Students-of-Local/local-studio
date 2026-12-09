@@ -1,21 +1,72 @@
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio};
 use local_studio_core::Settings;
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::app::App;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Theme {
-    pub name: String,
+    pub name: Text,
+    #[serde(default = "dark_default", deserialize_with = "lenient_bool")]
     pub dark: bool,
-    pub canvas: String,
-    pub sidebar: String,
-    pub card: String,
-    pub text: String,
-    pub accent: String,
+    pub canvas: Text,
+    pub sidebar: Text,
+    pub card: Text,
+    pub text: Text,
+    pub accent: Text,
+}
+
+type Text = Cow<'static, str>;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Lenient<T> {
+    Value(T),
+    Other(IgnoredAny),
+}
+
+impl<T> Lenient<T> {
+    fn value(self) -> Option<T> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::Other(_) => None,
+        }
+    }
+
+    fn get(&self) -> Option<&T> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::Other(_) => None,
+        }
+    }
+}
+
+fn dark_default() -> bool {
+    true
+}
+
+fn lenient_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    Ok(Lenient::deserialize(deserializer)?.value().unwrap_or(true))
+}
+
+#[derive(Deserialize)]
+struct VsCodeTheme {
+    name: Option<Lenient<String>>,
+    #[serde(rename = "type")]
+    kind: Option<Lenient<String>>,
+    #[serde(default, deserialize_with = "present")]
+    colors: Option<Lenient<HashMap<String, Lenient<String>>>>,
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 const BUILTIN: [(&str, bool, &str, &str, &str, &str, &str); 7] = [
@@ -45,59 +96,35 @@ impl Theme {
              .ls-composer {{ background: {card}; }}\n.ls-bubble {{ background: alpha({text}, 0.08); }}\n"
         )
     }
-
-    fn json(&self) -> serde_json::Value {
-        serde_json::json!({
-            "name": self.name,
-            "dark": self.dark,
-            "canvas": self.canvas,
-            "sidebar": self.sidebar,
-            "card": self.card,
-            "text": self.text,
-            "accent": self.accent,
-        })
-    }
-
-    fn from_json(value: &serde_json::Value) -> Option<Self> {
-        let get = |key: &str| value.get(key).and_then(serde_json::Value::as_str).map(str::to_string);
-        Some(Self {
-            name: get("name")?,
-            dark: value.get("dark").and_then(serde_json::Value::as_bool).unwrap_or(true),
-            canvas: get("canvas")?,
-            sidebar: get("sidebar")?,
-            card: get("card")?,
-            text: get("text")?,
-            accent: get("accent")?,
-        })
-    }
 }
 
 fn custom(settings: &Settings) -> Vec<Theme> {
-    serde_json::from_str::<serde_json::Value>(&settings.custom_themes)
-        .ok()
-        .and_then(|value| value.as_array().map(|themes| themes.iter().filter_map(Theme::from_json).collect()))
+    serde_json::from_str::<Vec<Lenient<Theme>>>(&settings.custom_themes)
+        .map(|themes| themes.into_iter().filter_map(Lenient::value).collect())
         .unwrap_or_default()
 }
 
-pub fn store(settings: &mut Settings, theme: &Theme) {
+pub fn store(settings: &mut Settings, theme: Theme) {
     let mut themes = custom(settings);
     themes.retain(|known| known.name != theme.name);
-    themes.push(theme.clone());
-    settings.custom_themes = serde_json::Value::Array(themes.iter().map(Theme::json).collect()).to_string();
-    settings.theme = Some(theme.name.clone());
+    settings.theme = Some((*theme.name).to_owned());
+    themes.push(theme);
+    if let Ok(text) = serde_json::to_string(&themes) {
+        settings.custom_themes = text;
+    }
 }
 
 pub fn all(settings: &Settings) -> Vec<Theme> {
     let mut themes: Vec<Theme> = BUILTIN
         .iter()
-        .map(|(name, dark, canvas, sidebar, card, text, accent)| Theme {
-            name: (*name).to_string(),
-            dark: *dark,
-            canvas: (*canvas).to_string(),
-            sidebar: (*sidebar).to_string(),
-            card: (*card).to_string(),
-            text: (*text).to_string(),
-            accent: (*accent).to_string(),
+        .map(|&(name, dark, canvas, sidebar, card, text, accent)| Theme {
+            name: Cow::Borrowed(name),
+            dark,
+            canvas: Cow::Borrowed(canvas),
+            sidebar: Cow::Borrowed(sidebar),
+            card: Cow::Borrowed(card),
+            text: Cow::Borrowed(text),
+            accent: Cow::Borrowed(accent),
         })
         .collect();
     for theme in custom(settings) {
@@ -112,13 +139,12 @@ pub fn find(settings: &Settings) -> Option<Theme> {
     all(settings).into_iter().find(|theme| theme.name == name)
 }
 
-fn color(colors: &serde_json::Value, keys: &[&str]) -> Option<String> {
-    keys.iter().find_map(|key| colors.get(*key).and_then(serde_json::Value::as_str)).map(|value| {
+fn color(colors: &HashMap<String, Lenient<String>>, keys: &[&str]) -> Option<Text> {
+    keys.iter().find_map(|key| colors.get(*key).and_then(Lenient::get)).map(|value| {
         let value = value.trim();
-        if value.len() == 9 && value.starts_with('#') {
-            value[..7].to_string()
-        } else {
-            value.to_string()
+        match value.get(..7) {
+            Some(rgb) if value.len() == 9 && value.starts_with('#') => Cow::Owned(rgb.to_owned()),
+            _ => Cow::Owned(value.to_owned()),
         }
     })
 }
@@ -130,37 +156,28 @@ fn luminance(hex: &str) -> f64 {
 
 pub fn import_vscode(path: &Path) -> Result<Theme, String> {
     let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
-    let cleaned: String = text
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .fold(String::new(), |mut out, line| {
-            out.push_str(line);
-            out.push('\n');
-            out
-        })
-        .replace(",\n}", "\n}")
-        .replace(",\n  }", "\n  }");
-    let json: serde_json::Value =
-        serde_json::from_str(&cleaned).map_err(|error| format!("Not a VS Code theme: {error}"))?;
-    let colors = json.get("colors").ok_or("The theme has no \"colors\" section.")?;
-    let canvas = color(colors, &["editor.background"]).ok_or("The theme has no editor.background colour.")?;
+    let mut kept = String::with_capacity(text.len());
+    for line in text.lines().filter(|line| !line.trim_start().starts_with("//")) {
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    let cleaned = kept.replace(",\n}", "\n}").replace(",\n  }", "\n  }");
+    let json: VsCodeTheme = serde_json::from_str(&cleaned).map_err(|error| format!("Not a VS Code theme: {error}"))?;
+    let colors = json.colors.ok_or("The theme has no \"colors\" section.")?.value().unwrap_or_default();
+    let canvas = color(&colors, &["editor.background"]).ok_or("The theme has no editor.background colour.")?;
     let theme = Theme {
         name: json
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
+            .name
+            .and_then(Lenient::value)
             .or_else(|| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| "Imported".to_string()),
-        dark: json
-            .get("type")
-            .and_then(serde_json::Value::as_str)
-            .map_or_else(|| luminance(&canvas) < 0.5, |kind| kind != "light"),
-        sidebar: color(colors, &["sideBar.background", "activityBar.background"]).unwrap_or_else(|| canvas.clone()),
-        card: color(colors, &["editorWidget.background", "input.background", "sideBar.background"])
+            .map_or(Cow::Borrowed("Imported"), Cow::Owned),
+        dark: json.kind.and_then(Lenient::value).map_or_else(|| luminance(&canvas) < 0.5, |kind| kind != "light"),
+        sidebar: color(&colors, &["sideBar.background", "activityBar.background"]).unwrap_or_else(|| canvas.clone()),
+        card: color(&colors, &["editorWidget.background", "input.background", "sideBar.background"])
             .unwrap_or_else(|| canvas.clone()),
-        text: color(colors, &["editor.foreground", "foreground"]).unwrap_or_else(|| "#e6e6e6".to_string()),
-        accent: color(colors, &["button.background", "focusBorder", "textLink.foreground"])
-            .unwrap_or_else(|| "#346bf1".to_string()),
+        text: color(&colors, &["editor.foreground", "foreground"]).unwrap_or(Cow::Borrowed("#e6e6e6")),
+        accent: color(&colors, &["button.background", "focusBorder", "textLink.foreground"])
+            .unwrap_or(Cow::Borrowed("#346bf1")),
         canvas,
     };
     Ok(theme)
@@ -179,9 +196,9 @@ pub fn pick_import(app: &Rc<App>) {
         let Some(path) = file.path() else { return };
         match import_vscode(&path) {
             Ok(theme) => {
-                let label = theme.name.clone();
-                crate::settings::change(&app, move |settings| store(settings, &theme));
-                app.toast(&format!("Imported theme “{label}”"));
+                let message = format!("Imported theme “{}”", theme.name);
+                crate::settings::change(&app, move |settings| store(settings, theme));
+                app.toast(&message);
             }
             Err(error) => app.toast(&error),
         }
@@ -190,24 +207,26 @@ pub fn pick_import(app: &Rc<App>) {
 
 #[expect(clippy::too_many_lines, reason = "one theme editor built in place")]
 pub fn editor(app: &Rc<App>) {
-    let settings = app.state.borrow().settings.clone();
-    let current = find(&settings).unwrap_or_else(|| {
-        let mut theme = all(&settings).into_iter().next().unwrap_or(Theme {
-            name: String::new(),
-            dark: true,
-            canvas: "#0a0a0a".to_string(),
-            sidebar: "#111111".to_string(),
-            card: "#111111".to_string(),
-            text: "#ececec".to_string(),
-            accent: "#346bf1".to_string(),
-        });
-        theme.name = "My Theme".to_string();
-        theme
-    });
+    let current = {
+        let state = app.state.borrow();
+        find(&state.settings).unwrap_or_else(|| {
+            let mut theme = all(&state.settings).into_iter().next().unwrap_or(Theme {
+                name: Cow::Borrowed(""),
+                dark: true,
+                canvas: Cow::Borrowed("#0a0a0a"),
+                sidebar: Cow::Borrowed("#111111"),
+                card: Cow::Borrowed("#111111"),
+                text: Cow::Borrowed("#ececec"),
+                accent: Cow::Borrowed("#346bf1"),
+            });
+            theme.name = Cow::Borrowed("My Theme");
+            theme
+        })
+    };
     let dialog = adw::Dialog::builder().title("Theme Editor").content_width(420).build();
     let page = adw::PreferencesPage::new();
     let group = adw::PreferencesGroup::builder().description("Changes preview live. Save to keep the theme.").build();
-    let name = adw::EntryRow::builder().title("Name").text(&current.name).build();
+    let name = adw::EntryRow::builder().title("Name").text(&*current.name).build();
     let dark = adw::SwitchRow::builder().title("Dark theme").active(current.dark).build();
     group.add(&name);
     group.add(&dark);
@@ -220,7 +239,7 @@ pub fn editor(app: &Rc<App>) {
         ("Accent", &current.accent),
     ] {
         let button = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::new()));
-        button.set_rgba(&gdk::RGBA::parse(value.as_str()).unwrap_or(gdk::RGBA::BLACK));
+        button.set_rgba(&gdk::RGBA::parse(&**value).unwrap_or(gdk::RGBA::BLACK));
         button.set_valign(gtk::Align::Center);
         let row = adw::ActionRow::builder().title(label).build();
         row.add_suffix(&button);
@@ -256,13 +275,13 @@ pub fn editor(app: &Rc<App>) {
                 })
             };
             Theme {
-                name: name.text().trim().to_string(),
+                name: Cow::Owned(name.text().trim().to_owned()),
                 dark: dark.is_active(),
-                canvas: hex(0),
-                sidebar: hex(1),
-                card: hex(2),
-                text: hex(3),
-                accent: hex(4),
+                canvas: Cow::Owned(hex(0)),
+                sidebar: Cow::Owned(hex(1)),
+                card: Cow::Owned(hex(2)),
+                text: Cow::Owned(hex(3)),
+                accent: Cow::Owned(hex(4)),
             }
         }
     };
@@ -293,7 +312,7 @@ pub fn editor(app: &Rc<App>) {
             app.toast("Give the theme a name first.");
             return;
         }
-        crate::settings::change(&app, move |settings| store(settings, &theme));
+        crate::settings::change(&app, move |settings| store(settings, theme));
         closing.close();
     });
     let weak = Rc::downgrade(app);

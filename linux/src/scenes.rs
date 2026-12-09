@@ -117,7 +117,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "26-pull-requests-page" => {
             app.apply(base());
             app.open_page(Page::PullRequests);
-            app.pulls.set_fixture(&pulls(), &pull_detail());
+            app.pulls.set_fixture(pulls(), &pull_detail());
         }
         "28-panel-launcher" => {
             conversation(app, false);

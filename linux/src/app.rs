@@ -499,7 +499,7 @@ impl App {
             },
             Update::PullRequests { request, pulls } => match self.take_request(&request) {
                 Some(Target::PanelPulls) => self.panel.pulls.loaded(&pulls),
-                Some(Target::PagePulls) => self.pulls.loaded(&pulls),
+                Some(Target::PagePulls) => self.pulls.loaded(pulls),
                 Some(Target::HashPulls) => self.composer.extras.pulls_loaded(pulls),
                 _ => {}
             },

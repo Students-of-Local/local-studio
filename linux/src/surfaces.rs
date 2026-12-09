@@ -244,7 +244,7 @@ pub struct PullsSurface {
     list: gtk::ListBox,
     status: gtk::Label,
     detail: PullDetail,
-    pulls: RefCell<Vec<PullRequest>>,
+    pulls: RefCell<Vec<u64>>,
     loaded_for: RefCell<Option<String>>,
 }
 
@@ -275,14 +275,14 @@ impl PullsSurface {
         let weak = Weak::clone(app);
         list.connect_row_activated(move |_, row| {
             let Some(app) = weak.upgrade() else { return };
-            let pull =
-                usize::try_from(row.index()).ok().and_then(|index| app.panel.pulls.pulls.borrow().get(index).cloned());
+            let number =
+                usize::try_from(row.index()).ok().and_then(|index| app.panel.pulls.pulls.borrow().get(index).copied());
             let project = app.panel.pulls.loaded_for.borrow().clone();
-            if let (Some(pull), Some(project)) = (pull, project) {
-                app.panel.pulls.detail.message(&format!("Loading #{}…", pull.number));
+            if let (Some(number), Some(project)) = (number, project) {
+                app.panel.pulls.detail.message(&format!("Loading #{number}…"));
                 app.panel.pulls.root.set_visible_child_name("detail");
                 let request = app.ask(Target::PanelPull);
-                app.core.run(|studio| studio.load_pull_request(request, project, pull.number));
+                app.core.run(|studio| studio.load_pull_request(request, project, number));
             }
         });
         Self { root, list, status, detail, pulls: RefCell::new(Vec::new()), loaded_for: RefCell::new(None) }
@@ -312,7 +312,7 @@ impl PullsSurface {
         }
         self.status.set_visible(pulls.is_empty());
         self.status.set_label("No pull requests for this repository.");
-        self.pulls.replace(pulls.to_vec());
+        self.pulls.replace(pulls.iter().map(|pull| pull.number).collect());
     }
 
     pub fn detail(&self, detail: &PullRequestDetail) {

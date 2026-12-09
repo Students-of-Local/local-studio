@@ -246,7 +246,7 @@ impl Workspace {
         self.read_project(project, |entry| entry.cloned().unwrap_or_default())
     }
 
-    fn read_project<T>(&self, project: &str, read: impl FnOnce(Option<&ProjectEntry>) -> T) -> T {
+    pub(super) fn read_project<T>(&self, project: &str, read: impl FnOnce(Option<&ProjectEntry>) -> T) -> T {
         read(self.inner.project_file.lock().unwrap_or_else(PoisonError::into_inner).projects.get(project))
     }
 

@@ -21,10 +21,31 @@ pub(crate) fn parse(text: &str) -> Vec<FileDiff> {
     files
 }
 
+#[derive(Clone, Copy)]
+enum Status {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Copied,
+}
+
+impl Status {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Modified => "modified",
+            Self::Added => "added",
+            Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
+            Self::Copied => "copied",
+        }
+    }
+}
+
 struct Builder {
     old_path: Option<String>,
     new_path: Option<String>,
-    status: &'static str,
+    status: Status,
     binary: bool,
     additions: u32,
     deletions: u32,
@@ -40,7 +61,7 @@ impl Builder {
         Self {
             old_path,
             new_path,
-            status: "modified",
+            status: Status::Modified,
             binary: false,
             additions: 0,
             deletions: 0,
@@ -100,20 +121,20 @@ impl Builder {
             self.in_hunk = true;
             self.hunks.push(DiffHunk { header: line.to_string(), lines: Vec::new() });
         } else if line.starts_with("new file mode") {
-            self.status = "added";
+            self.status = Status::Added;
         } else if line.starts_with("deleted file mode") {
-            self.status = "deleted";
+            self.status = Status::Deleted;
         } else if let Some(path) = line.strip_prefix("rename from ") {
-            self.status = "renamed";
+            self.status = Status::Renamed;
             self.old_path = Some(unquote(path));
         } else if let Some(path) = line.strip_prefix("rename to ") {
-            self.status = "renamed";
+            self.status = Status::Renamed;
             self.new_path = Some(unquote(path));
         } else if let Some(path) = line.strip_prefix("copy from ") {
-            self.status = "copied";
+            self.status = Status::Copied;
             self.old_path = Some(unquote(path));
         } else if let Some(path) = line.strip_prefix("copy to ") {
-            self.status = "copied";
+            self.status = Status::Copied;
             self.new_path = Some(unquote(path));
         } else if let Some(path) = line.strip_prefix("--- ") {
             if let Some(path) = strip_side(path, "a/") {
@@ -129,19 +150,20 @@ impl Builder {
     }
 
     fn finish(self) -> FileDiff {
-        let path = match self.status {
-            "deleted" => self.old_path.clone().or_else(|| self.new_path.clone()),
-            _ => self.new_path.clone().or_else(|| self.old_path.clone()),
-        }
-        .unwrap_or_default();
-        let old_path = match self.status {
-            "renamed" | "copied" => self.old_path.filter(|old| *old != path),
-            _ => None,
+        let (old, new) = (self.old_path, self.new_path);
+        let (path, old_path) = match (self.status, new) {
+            (Status::Deleted, new) => (old.or(new), None),
+            (Status::Renamed | Status::Copied, Some(new)) => {
+                let old = old.filter(|old| *old != new);
+                (Some(new), old)
+            }
+            (Status::Renamed | Status::Copied, None) => (old, None),
+            (Status::Modified | Status::Added, new) => (new.or(old), None),
         };
         FileDiff {
-            path,
+            path: path.unwrap_or_default(),
             old_path,
-            status: self.status.to_string(),
+            status: self.status.name().to_string(),
             additions: self.additions,
             deletions: self.deletions,
             binary: self.binary,
@@ -155,8 +177,11 @@ fn strip_side(path: &str, prefix: &str) -> Option<String> {
     if path == "/dev/null" {
         return None;
     }
-    let path = unquote(path);
-    Some(path.strip_prefix(prefix).map_or_else(|| path.clone(), str::to_string))
+    let mut path = unquote(path);
+    if path.starts_with(prefix) {
+        path.drain(..prefix.len());
+    }
+    Some(path)
 }
 
 fn split_header(header: &str) -> (Option<String>, Option<String>) {

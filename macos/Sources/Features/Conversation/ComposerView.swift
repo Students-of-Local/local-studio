@@ -10,6 +10,7 @@ struct ComposerView: View {
     @State private var recall: PromptRecall?
     @State private var hovering = false
     @State private var editMode = VimMode.insert
+    @State private var caret = 0
 
     var body: some View {
         let conversation = store.conversation
@@ -38,6 +39,7 @@ struct ComposerView: View {
                 focusToken: conversation.focusRequest,
                 markdownShortcuts: store.pages.settings?.richTextComposer ?? true,
                 vimMode: vimEnabled,
+                ghost: conversation.ghost(text: draft.text, caret: caret),
                 height: $height,
                 onCaret: { text, caret in caretMoved(text: text, caret: caret) },
                 onKey: { key, caret in handle(key, caret: caret, draft: draft, suggestions: suggestions) },
@@ -163,6 +165,8 @@ struct ComposerView: View {
     }
 
     private func caretMoved(text: String, caret: Int) {
+        self.caret = caret
+        store.conversation.suggest(text: text, caret: caret)
         if let recall, recall.text != text {
             self.recall = nil
         }
@@ -219,7 +223,10 @@ struct ComposerView: View {
         case .down:
             return recallNext(draft: draft, caret: caret)
         case .tab:
-            return false
+            guard let ghost = store.conversation.ghost(text: draft.text, caret: caret) else { return false }
+            store.conversation.acceptSuggestion()
+            draft.text += ghost
+            return true
         case .escape:
             store.focus(.timeline)
             return true

@@ -25,7 +25,7 @@ pub fn scenes() -> Vec<&'static str> {
     all
 }
 
-pub const SCENES: [&str; 63] = [
+pub const SCENES: [&str; 64] = [
     "01-empty",
     "02-new-thread",
     "03-conversation",
@@ -89,6 +89,7 @@ pub const SCENES: [&str; 63] = [
     "61-prompt-undone",
     "62-computer-use",
     "63-computer-driving",
+    "64-composer-ghost",
 ];
 
 pub const FOCUSED: &str = "t-sidebar";

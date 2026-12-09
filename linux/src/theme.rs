@@ -56,6 +56,7 @@ window, dialog { font-size: 13px; }
 .ls-send { min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; }
 .ls-stop { min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; background: #e5484d; color: white; }
 .ls-placeholder { color: alpha(currentColor, 0.4); font-size: 14px; }
+.ls-ghost { color: alpha(currentColor, 0.4); }
 .ls-working { font-size: 12px; color: alpha(currentColor, 0.55); }
 .ls-hero { font-size: 22px; font-weight: 600; }
 .ls-metric { background: var(--card-bg-color); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px 14px; }

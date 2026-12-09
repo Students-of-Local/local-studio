@@ -152,6 +152,13 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             let message = "Eukhe could not fetch its Python kernel (network unreachable)".to_string();
             app.banners.render_kernel(Some(&local_studio_core::KernelState::Failed { message }), true);
         }
+        "64-composer-ghost" => {
+            conversation(app, false);
+            let before = "Then reply with only the wo".to_string();
+            app.composer.type_text(app, &before);
+            let suggestion = Some(local_studio_core::Suggestion { before, text: "rd done".to_string() });
+            app.apply(vec![Update::Suggestion { composer: FOCUSED.to_string(), suggestion }]);
+        }
         _ => crate::scenes_providers::stage(app, scene),
     }
 }

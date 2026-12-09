@@ -625,6 +625,7 @@ pub struct Settings {
     pub snapshot_sound: SnapshotSound,
     pub snapshot_flash: bool,
     pub snapshot_animations: bool,
+    pub autocomplete: bool,
 }
 
 impl Default for Settings {
@@ -704,6 +705,7 @@ impl Default for Settings {
             snapshot_sound: SnapshotSound::SoftPop,
             snapshot_flash: true,
             snapshot_animations: true,
+            autocomplete: true,
         }
     }
 }

@@ -45,6 +45,7 @@ final class ConversationStore {
     @ObservationIgnored private let core: CoreHandle
     @ObservationIgnored private let requests: RequestCenter
     @ObservationIgnored private var drafts: [String: ComposerDraft] = [:]
+    private(set) var suggestion: Suggestion?
     @ObservationIgnored private(set) var commandsRequest: String?
     @ObservationIgnored private var sentPrompts: [String] = []
     private(set) var outgoing: [String: [OutgoingMessage]] = [:]
@@ -502,6 +503,34 @@ final class ConversationStore {
         guard thread == self.thread, self.queued != queued else { return }
         self.queued = queued
         settleOutgoing()
+    }
+
+    func suggest(text: String, caret: Int) {
+        let (before, after) = Self.split(text, at: caret)
+        let composer = thread ?? ""
+        core.run { $0.suggest(composer: composer, before: before, after: after) }
+    }
+
+    func setSuggestion(composer: String, suggestion: Suggestion?) {
+        guard composer == (thread ?? "") else { return }
+        self.suggestion = suggestion
+    }
+
+    func ghost(text: String, caret: Int) -> String? {
+        guard let suggestion else { return nil }
+        let (before, after) = Self.split(text, at: caret)
+        return ghostText(suggestion: suggestion, before: before, after: after)
+    }
+
+    func acceptSuggestion() {
+        let composer = thread ?? ""
+        core.run { $0.acceptSuggestion(composer: composer) }
+    }
+
+    private static func split(_ text: String, at caret: Int) -> (String, String) {
+        let string = text as NSString
+        let at = min(max(caret, 0), string.length)
+        return (string.substring(to: at), string.substring(from: at))
     }
 
     func setComposerText(thread: String, text: String) {

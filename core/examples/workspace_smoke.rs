@@ -287,6 +287,7 @@ impl Harness {
             | Update::Transcript { .. }
             | Update::Queue { .. }
             | Update::ComposerText { .. }
+            | Update::Suggestion { .. }
             | Update::Models { .. }
             | Update::DaemonDefault { .. }
             | Update::Commands { .. }

@@ -59,6 +59,13 @@ impl<T> Loose<T> {
     fn present(&self) -> bool {
         !matches!(self, Self::Absent)
     }
+
+    pub(crate) fn into_value(self) -> Option<T> {
+        match self {
+            Self::Is(value) => Some(value),
+            Self::Other(_) | Self::Absent => None,
+        }
+    }
 }
 
 impl<T: Copy> Loose<T> {

@@ -83,11 +83,12 @@ impl<'a> Args<'a> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Ledger {
-    #[serde(default, rename = "ranEffects")]
-    ran: Option<Vec<RanEffect>>,
-    #[serde(default, rename = "unknownEffects")]
-    unknown: Option<Vec<UnknownEffect>>,
+    #[serde(default)]
+    ran_effects: Loose<Vec<RanEffect>>,
+    #[serde(default)]
+    unknown_effects: Loose<Vec<UnknownEffect>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,10 +196,10 @@ impl Transcript {
 
     pub(crate) fn ledger<'a>(&mut self, state: impl Deserializer<'a>) {
         let Ok(ledger) = Ledger::deserialize(state) else { return };
-        if let Some(ran) = ledger.ran {
+        if let Some(ran) = ledger.ran_effects.into_value() {
             self.ran = ran;
         }
-        if let Some(unknown) = ledger.unknown {
+        if let Some(unknown) = ledger.unknown_effects.into_value() {
             self.unknown = unknown;
         }
     }

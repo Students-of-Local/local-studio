@@ -1,9 +1,12 @@
+use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::path::Path;
 
 use eukhe_types::slash_commands::parse_slash_command;
-use serde_json::Value;
+use serde::{Deserialize, Deserializer};
 
 use crate::model::{CommandKind, SkillEntry, SkillSource, SlashCommand};
+use crate::session::{Loose, Text};
 
 const SESSION_COMMANDS: [(&str, &str); 6] = [
     ("compact", "Compact the conversation context"),
@@ -28,31 +31,85 @@ struct Resource {
     source: SkillSource,
 }
 
+#[derive(Default, Deserialize)]
+struct Listed<'a> {
+    #[serde(borrow, default)]
+    skills: Loose<Vec<Loose<Entry<'a>>>>,
+    #[serde(borrow, default)]
+    prompts: Loose<Vec<Loose<Entry<'a>>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry<'a> {
+    #[serde(borrow)]
+    name: Cow<'a, str>,
+    #[serde(borrow)]
+    file_path: Cow<'a, str>,
+    #[serde(borrow, default)]
+    description: Text<'a>,
+    #[serde(default)]
+    source_info: Loose<SourceInfo>,
+}
+
+#[derive(Deserialize)]
+struct SourceInfo {
+    #[serde(default)]
+    origin: Loose<Origin>,
+    #[serde(default)]
+    scope: Loose<Scope>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Origin {
+    Package,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Scope {
+    User,
+    Project,
+    Temporary,
+    #[serde(other)]
+    Other,
+}
+
+impl SourceInfo {
+    fn source(&self) -> SkillSource {
+        if matches!(self.origin.value(), Some(Origin::Package)) {
+            return SkillSource::System;
+        }
+        match self.scope.value() {
+            Some(Scope::User) => SkillSource::Personal,
+            Some(Scope::Project) => SkillSource::Repo,
+            Some(Scope::Temporary) => SkillSource::App,
+            Some(Scope::Other) | None => SkillSource::System,
+        }
+    }
+}
+
+fn resources(list: &Loose<Vec<Loose<Entry<'_>>>>) -> Vec<Resource> {
+    list.get()
+        .into_iter()
+        .flatten()
+        .filter_map(Loose::get)
+        .map(|entry| Resource {
+            name: entry.name.as_ref().to_owned(),
+            file_path: entry.file_path.as_ref().to_owned(),
+            description: entry.description.get().unwrap_or_default().to_owned(),
+            source: entry.source_info.get().map_or(SkillSource::System, SourceInfo::source),
+        })
+        .collect()
+}
+
 impl Resources {
-    pub(crate) fn parse(data: &Value) -> Self {
-        let list = |key: &str| -> Vec<Resource> {
-            data.get(key)
-                .and_then(Value::as_array)
-                .map(|entries| {
-                    entries
-                        .iter()
-                        .filter_map(|entry| {
-                            Some(Resource {
-                                name: entry.get("name")?.as_str()?.to_string(),
-                                file_path: entry.get("filePath")?.as_str()?.to_string(),
-                                description: entry
-                                    .get("description")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_string(),
-                                source: source(entry.get("sourceInfo")),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        Self { skills: list("skills"), templates: list("prompts") }
+    pub(crate) fn parse<'a>(data: impl Deserializer<'a>) -> Self {
+        let listed = Listed::deserialize(data).unwrap_or_default();
+        Self { skills: resources(&listed.skills), templates: resources(&listed.prompts) }
     }
 
     pub(crate) fn skills(&self) -> Vec<SkillEntry> {
@@ -68,28 +125,29 @@ impl Resources {
     }
 
     pub(crate) fn commands(&self) -> Vec<SlashCommand> {
-        let mut commands: Vec<SlashCommand> = vec![SlashCommand {
-            name: "model".to_string(),
-            description: "Switch the response model for this thread".to_string(),
-            source: "app".to_string(),
+        let mut commands = Vec::with_capacity(1 + SESSION_COMMANDS.len() + self.templates.len() + self.skills.len());
+        commands.push(SlashCommand {
+            name: "model".to_owned(),
+            description: "Switch the response model for this thread".to_owned(),
+            source: "app".to_owned(),
             kind: CommandKind::Command,
-        }];
+        });
         commands.extend(SESSION_COMMANDS.iter().map(|(name, description)| SlashCommand {
-            name: (*name).to_string(),
-            description: (*description).to_string(),
-            source: "session".to_string(),
+            name: (*name).to_owned(),
+            description: (*description).to_owned(),
+            source: "session".to_owned(),
             kind: CommandKind::Command,
         }));
         commands.extend(self.templates.iter().map(|template| SlashCommand {
             name: template.name.clone(),
             description: template.description.clone(),
-            source: source_label(template.source).to_string(),
+            source: source_label(template.source).to_owned(),
             kind: CommandKind::Template,
         }));
         commands.extend(self.skills.iter().map(|skill| SlashCommand {
             name: format!("skill:{}", skill.name),
             description: skill.description.clone(),
-            source: source_label(skill.source).to_string(),
+            source: source_label(skill.source).to_owned(),
             kind: CommandKind::Skill,
         }));
         commands
@@ -98,61 +156,60 @@ impl Resources {
     pub(crate) fn expand(&self, text: &str) -> String {
         if let Some((name, args)) = parse_slash_command(text) {
             if let Some(skill_name) = name.strip_prefix("skill:") {
-                if let Some(block) = self.skills.iter().find(|skill| skill.name == skill_name).and_then(skill_block) {
-                    return if args.trim().is_empty() { block } else { format!("{block}\n\n{args}") };
+                let mut out = String::new();
+                if self
+                    .skills
+                    .iter()
+                    .find(|skill| skill.name == skill_name)
+                    .is_some_and(|skill| write_skill(&mut out, skill))
+                {
+                    if !args.trim().is_empty() {
+                        out.push_str("\n\n");
+                        out.push_str(&args);
+                    }
+                    return out;
                 }
-                return text.to_string();
+                return text.to_owned();
             }
             if let Some(template) = self.templates.iter().find(|template| template.name == name) {
                 if let Ok(content) = std::fs::read_to_string(&template.file_path) {
                     return substitute_args(&strip_frontmatter(&content), &words(&args));
                 }
             }
-            return text.to_string();
+            return text.to_owned();
         }
-        let mut blocks: Vec<String> = Vec::new();
+        let mut out = String::new();
         let mut used: Vec<&str> = Vec::new();
         for token in text.split(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '(' | ')')) {
             let Some(name) = token.strip_prefix('$') else { continue };
             if used.contains(&name) {
                 continue;
             }
-            if let Some(block) = self.skills.iter().find(|skill| skill.name == name).and_then(skill_block) {
+            if self.skills.iter().find(|skill| skill.name == name).is_some_and(|skill| write_skill(&mut out, skill)) {
                 used.push(name);
-                blocks.push(block);
+                out.push_str("\n\n");
             }
         }
-        if blocks.is_empty() {
-            return text.to_string();
+        if out.is_empty() {
+            return text.to_owned();
         }
-        blocks.push(text.to_string());
-        blocks.join("\n\n")
+        out.push_str(text);
+        out
     }
 }
 
-fn skill_block(skill: &Resource) -> Option<String> {
-    let content = std::fs::read_to_string(&skill.file_path).ok()?;
-    let base = Path::new(&skill.file_path).parent().map(|dir| dir.display().to_string()).unwrap_or_default();
-    Some(format!(
+fn write_skill(out: &mut String, skill: &Resource) -> bool {
+    let Ok(content) = std::fs::read_to_string(&skill.file_path) else { return false };
+    let base = Path::new(&skill.file_path).parent().unwrap_or_else(|| Path::new(""));
+    write!(
+        out,
         "<skill name=\"{}\" location=\"{}\">\nReferences are relative to {}.\n\n{}\n</skill>",
         skill.name,
         skill.file_path,
-        base,
+        base.display(),
         strip_frontmatter(&content).trim()
-    ))
-}
-
-fn source(info: Option<&Value>) -> SkillSource {
-    let text = |key: &str| info.and_then(|info| info.get(key)).and_then(Value::as_str).unwrap_or_default();
-    if text("origin") == "package" {
-        return SkillSource::System;
-    }
-    match text("scope") {
-        "user" => SkillSource::Personal,
-        "project" => SkillSource::Repo,
-        "temporary" => SkillSource::App,
-        _ => SkillSource::System,
-    }
+    )
+    .is_ok()
 }
 
 fn source_label(source: SkillSource) -> &'static str {
@@ -172,7 +229,7 @@ fn strip_frontmatter(content: &str) -> String {
     if rest.get(1..end).is_none_or(str::is_empty) {
         return normalized;
     }
-    rest.get(end + 4..).unwrap_or_default().trim().to_string()
+    rest.get(end + 4..).unwrap_or_default().trim().to_owned()
 }
 
 fn words(args: &str) -> Vec<String> {
@@ -206,63 +263,50 @@ fn words(args: &str) -> Vec<String> {
     words
 }
 
-fn substitute_args(content: &str, args: &[String]) -> String {
-    let all = args.join(" ");
-    let chars: Vec<char> = content.chars().collect();
-    let mut out = String::with_capacity(content.len());
-    let mut index = 0;
-    while let Some(&c) = chars.get(index) {
-        if c != '$' {
-            out.push(c);
-            index += 1;
-            continue;
+fn push_joined<'a>(out: &mut String, words: impl IntoIterator<Item = &'a String>) {
+    for (index, word) in words.into_iter().enumerate() {
+        if index > 0 {
+            out.push(' ');
         }
-        let rest: String = chars[index..].iter().take(10).collect();
-        if rest.starts_with("$ARGUMENTS") {
-            out.push_str(&all);
-            index += "$ARGUMENTS".len();
-            continue;
-        }
-        match chars.get(index + 1) {
-            Some('@') => {
-                out.push_str(&all);
-                index += 2;
-            }
-            Some('{') => {
-                let close = chars[index + 2..].iter().position(|c| *c == '}');
-                let inner: Option<String> = close.map(|close| chars[index + 2..index + 2 + close].iter().collect());
-                if let (Some(close), Some(range)) = (close, inner.as_deref().and_then(|inner| inner.strip_prefix("@:")))
-                {
-                    let mut parts = range.splitn(2, ':');
-                    let start = parts.next().and_then(|start| start.parse::<usize>().ok()).unwrap_or(1);
-                    let skip = start.saturating_sub(1);
-                    let slice: Vec<&str> = match parts.next().and_then(|length| length.parse::<usize>().ok()) {
-                        Some(length) => args.iter().skip(skip).take(length).map(String::as_str).collect(),
-                        None => args.iter().skip(skip).map(String::as_str).collect(),
-                    };
-                    out.push_str(&slice.join(" "));
-                    index += 2 + close + 1;
-                } else {
-                    out.push('$');
-                    index += 1;
-                }
-            }
-            Some(digit) if digit.is_ascii_digit() => {
-                let mut end = index + 1;
-                while chars.get(end).is_some_and(char::is_ascii_digit) {
-                    end += 1;
-                }
-                let number: String = chars[index + 1..end].iter().collect();
-                if let Some(value) = number.parse::<usize>().ok().and_then(|n| args.get(n.saturating_sub(1))) {
-                    out.push_str(value);
-                }
-                index = end;
-            }
-            _ => {
-                out.push('$');
-                index += 1;
-            }
-        }
+        out.push_str(word);
     }
+}
+
+fn substitute_args(content: &str, args: &[String]) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(at) = rest.find('$') {
+        let (before, tail) = rest.split_at(at);
+        out.push_str(before);
+        let after_dollar = tail.strip_prefix('$').unwrap_or(tail);
+        let digits = after_dollar.len() - after_dollar.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let range = after_dollar
+            .strip_prefix('{')
+            .and_then(|inner| inner.split_once('}'))
+            .and_then(|(inner, after)| Some((inner.strip_prefix("@:")?, after)));
+        rest = if let Some(after) = tail.strip_prefix("$ARGUMENTS").or_else(|| after_dollar.strip_prefix('@')) {
+            push_joined(&mut out, args);
+            after
+        } else if let Some((range, after)) = range {
+            let mut parts = range.splitn(2, ':');
+            let start = parts.next().and_then(|start| start.parse::<usize>().ok()).unwrap_or(1);
+            let picked = args.iter().skip(start.saturating_sub(1));
+            match parts.next().and_then(|length| length.parse::<usize>().ok()) {
+                Some(length) => push_joined(&mut out, picked.take(length)),
+                None => push_joined(&mut out, picked),
+            }
+            after
+        } else if digits > 0 {
+            let (number, after) = after_dollar.split_at(digits);
+            if let Some(value) = number.parse::<usize>().ok().and_then(|n| args.get(n.saturating_sub(1))) {
+                out.push_str(value);
+            }
+            after
+        } else {
+            out.push('$');
+            after_dollar
+        };
+    }
+    out.push_str(rest);
     out
 }

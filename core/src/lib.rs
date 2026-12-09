@@ -1,5 +1,3 @@
-#![cfg_attr(feature = "ffi", allow(unsafe_code))]
-
 mod autocomplete;
 mod computer;
 mod daemon;

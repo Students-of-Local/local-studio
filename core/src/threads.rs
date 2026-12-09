@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eukhe_client::saved_sessions::strip_signal_reply_rules;
-use serde_json::Value;
+use eukhe_types::daemon::agent_roster::RuntimeKind;
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer};
 
 use crate::model::{Project, Shelf, Subagent, ThreadRow, ThreadStatus};
-use crate::session::model_ref;
+use crate::session::{Loose, Text, WireModel};
 use crate::store::{StoredProject, ThreadFlags};
 use crate::workspace::model::PullRequest;
 
@@ -79,107 +81,230 @@ pub(crate) struct Facts {
     pub(crate) pull_request: Option<PullRequest>,
 }
 
-pub(crate) fn saved_rows(data: &Value) -> Vec<SavedRow> {
-    let Some(rows) = data.get("sessions").and_then(Value::as_array) else { return Vec::new() };
-    rows.iter()
-        .filter(|row| {
-            row.get("rlmDepth").and_then(Value::as_u64).unwrap_or(0) == 0
-                && row.get("parentSessionPath").is_none_or(Value::is_null)
-        })
-        .filter_map(|row| {
-            let text = |key: &str| row.get(key).and_then(Value::as_str);
-            let model = row.get("model").and_then(model_ref);
-            let title = text("name").filter(|name| !name.trim().is_empty()).map(str::to_string).or_else(|| {
-                text("firstMessage")
-                    .map(strip_signal_reply_rules)
-                    .filter(|first| !first.trim().is_empty())
-                    .map(str::to_string)
-            });
-            Some(SavedRow {
-                id: text("id")?.to_string(),
-                path: text("path")?.to_string(),
-                cwd: text("cwd").unwrap_or_default().to_string(),
-                title,
-                created: text("created").and_then(parse_rfc3339),
-                provider: model.as_ref().map(|model| model.provider.clone()).filter(|value| !value.is_empty()),
-                model: model.map(|model| model.id),
-                text: Arc::from(text("allMessagesText").unwrap_or_default()),
-            })
+#[derive(Default, Deserialize)]
+struct SavedList<'a> {
+    #[serde(borrow, default)]
+    sessions: Vec<Loose<Saved<'a>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Saved<'a> {
+    #[serde(borrow)]
+    id: &'a str,
+    #[serde(borrow)]
+    path: &'a str,
+    #[serde(default)]
+    rlm_depth: Loose<u64>,
+    #[serde(default)]
+    parent_session_path: Option<IgnoredAny>,
+    #[serde(borrow, default)]
+    name: Text<'a>,
+    #[serde(borrow, default)]
+    first_message: Text<'a>,
+    #[serde(borrow, default)]
+    cwd: Text<'a>,
+    #[serde(borrow, default)]
+    created: Text<'a>,
+    #[serde(borrow, default)]
+    all_messages_text: Text<'a>,
+    #[serde(borrow, default)]
+    model: WireModel<'a>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry<'a> {
+    #[serde(borrow)]
+    summary: Summary<'a>,
+    #[serde(borrow, default)]
+    status: Text<'a>,
+    #[serde(borrow, default)]
+    status_label: Text<'a>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Summary<'a> {
+    #[serde(default)]
+    runtime_kind: Loose<RuntimeKind>,
+    #[serde(default)]
+    rlm_depth: Loose<u64>,
+    #[serde(borrow, default)]
+    parent_session_path: Text<'a>,
+    #[serde(borrow, default)]
+    session_id: Text<'a>,
+    #[serde(borrow, default)]
+    active_session_id: Text<'a>,
+    #[serde(borrow, default)]
+    session_file: Text<'a>,
+    #[serde(borrow, default)]
+    cwd: Text<'a>,
+    #[serde(borrow, default)]
+    session_name: Text<'a>,
+    #[serde(borrow, default)]
+    first_message: Text<'a>,
+    #[serde(borrow, default)]
+    label: Text<'a>,
+    #[serde(borrow, default)]
+    note: Text<'a>,
+    #[serde(borrow, default)]
+    last_activity_at: Text<'a>,
+    #[serde(borrow, default)]
+    modified: Text<'a>,
+    #[serde(borrow, default)]
+    created: Text<'a>,
+    #[serde(default)]
+    has_registered_cron_job: Loose<bool>,
+    #[serde(borrow, default)]
+    activity: Text<'a>,
+    #[serde(borrow, default)]
+    worker_instance_id: Text<'a>,
+    #[serde(default)]
+    worker_pid: Loose<u64>,
+    #[serde(borrow, default)]
+    rlm_child_id: Text<'a>,
+    #[serde(borrow, default)]
+    parent_session_id: Text<'a>,
+    #[serde(borrow, default)]
+    parent_active_session_id: Text<'a>,
+    #[serde(default)]
+    usage: Loose<Usage>,
+    #[serde(borrow, default)]
+    current_tool: Loose<CurrentTool<'a>>,
+    #[serde(borrow, default)]
+    model: WireModel<'a>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Usage {
+    #[serde(default)]
+    input_tokens: Loose<u64>,
+    #[serde(default)]
+    output_tokens: Loose<u64>,
+}
+
+#[derive(Deserialize)]
+struct CurrentTool<'a> {
+    #[serde(borrow, default)]
+    name: Text<'a>,
+}
+
+impl Summary<'_> {
+    fn child(&self) -> bool {
+        matches!(self.runtime_kind.get(), Some(RuntimeKind::Subagent))
+            || self.rlm_depth.value().unwrap_or(0) > 0
+            || self.parent_session_path.filled().is_some()
+    }
+
+    fn title(&self) -> Option<String> {
+        nonblank(self.session_name.filled()).or_else(|| first_line(self.first_message.filled()))
+    }
+}
+
+impl Entry<'_> {
+    fn running(&self) -> bool {
+        self.status.get() == Some("running")
+    }
+}
+
+fn nonblank(name: Option<&str>) -> Option<String> {
+    name.filter(|name| !name.trim().is_empty()).map(str::to_owned)
+}
+
+fn first_line(first: Option<&str>) -> Option<String> {
+    first.map(strip_signal_reply_rules).filter(|first| !first.trim().is_empty()).map(str::to_owned)
+}
+
+fn provider_and_id(model: &WireModel<'_>) -> (Option<String>, Option<String>) {
+    let (provider, id) = model.model_ref().map(|model| (model.provider, model.id)).unzip();
+    (provider.filter(|provider| !provider.is_empty()), id)
+}
+
+pub(crate) fn saved_rows<'a>(data: impl Deserializer<'a>) -> Vec<SavedRow> {
+    let list = SavedList::deserialize(data).unwrap_or_default();
+    list.sessions
+        .iter()
+        .filter_map(Loose::get)
+        .filter(|row| row.rlm_depth.value().unwrap_or(0) == 0 && row.parent_session_path.is_none())
+        .map(|row| {
+            let (provider, model) = provider_and_id(&row.model);
+            SavedRow {
+                id: row.id.to_owned(),
+                path: row.path.to_owned(),
+                cwd: row.cwd.get().unwrap_or_default().to_owned(),
+                title: nonblank(row.name.get()).or_else(|| first_line(row.first_message.get())),
+                created: row.created.get().and_then(parse_rfc3339),
+                provider,
+                model,
+                text: Arc::from(row.all_messages_text.get().unwrap_or_default()),
+            }
         })
         .collect()
 }
 
-pub(crate) fn roster_row(entry: &Value) -> Option<RosterRow> {
-    let summary = entry.get("summary")?;
-    let text = |key: &str| summary.get(key).and_then(Value::as_str).filter(|value| !value.is_empty());
-    if text("runtimeKind") == Some("subagent")
-        || summary.get("rlmDepth").and_then(Value::as_u64).unwrap_or(0) > 0
-        || text("parentSessionPath").is_some()
-    {
+pub(crate) fn roster_row<'a>(entry: impl Deserializer<'a>) -> Option<RosterRow> {
+    let entry = Entry::deserialize(entry).ok()?;
+    let summary = &entry.summary;
+    if summary.child() {
         return None;
     }
-    let model = summary.get("model").and_then(model_ref);
-    let status = entry.get("status").and_then(Value::as_str).unwrap_or_default();
-    let label = entry.get("statusLabel").and_then(Value::as_str).unwrap_or_default();
+    let (provider, model) = provider_and_id(&summary.model);
     Some(RosterRow {
-        session_id: text("sessionId")?.to_string(),
-        active_session_id: text("activeSessionId").map(str::to_string),
-        session_file: text("sessionFile").map(str::to_string),
-        cwd: text("cwd").unwrap_or_default().to_string(),
-        title: text("sessionName").filter(|name| !name.trim().is_empty()).map(str::to_string).or_else(|| {
-            text("firstMessage")
-                .map(strip_signal_reply_rules)
-                .filter(|first| !first.trim().is_empty())
-                .map(str::to_string)
-        }),
-        provider: model.as_ref().map(|model| model.provider.clone()).filter(|value| !value.is_empty()),
-        model: model.map(|model| model.id),
-        note: text("note").map(str::to_string),
-        running: status == "running",
-        failed: label == "failed",
-        updated_at: text("lastActivityAt").or_else(|| text("modified")).and_then(parse_rfc3339),
-        monitoring: summary.get("hasRegisteredCronJob").and_then(Value::as_bool).unwrap_or(false)
-            || text("activity") == Some("monitoring"),
-        worker: text("workerInstanceId")
-            .map(str::to_string)
-            .or_else(|| summary.get("workerPid").and_then(Value::as_u64).map(|pid| pid.to_string())),
+        session_id: summary.session_id.filled()?.to_owned(),
+        active_session_id: summary.active_session_id.filled().map(str::to_owned),
+        session_file: summary.session_file.filled().map(str::to_owned),
+        cwd: summary.cwd.filled().unwrap_or_default().to_owned(),
+        title: summary.title(),
+        provider,
+        model,
+        note: summary.note.filled().map(str::to_owned),
+        running: entry.running(),
+        failed: entry.status_label.get() == Some("failed"),
+        updated_at: summary.last_activity_at.filled().or_else(|| summary.modified.filled()).and_then(parse_rfc3339),
+        monitoring: summary.has_registered_cron_job.value().unwrap_or(false)
+            || summary.activity.filled() == Some("monitoring"),
+        worker: summary
+            .worker_instance_id
+            .filled()
+            .map(str::to_owned)
+            .or_else(|| summary.worker_pid.value().map(|pid| pid.to_string())),
     })
 }
 
-pub(crate) fn child_row(agent_id: &str, entry: &Value) -> Option<ChildRow> {
-    let summary = entry.get("summary")?;
-    let text = |key: &str| summary.get(key).and_then(Value::as_str).filter(|value| !value.is_empty());
-    let child = text("runtimeKind") == Some("subagent")
-        || summary.get("rlmDepth").and_then(Value::as_u64).unwrap_or(0) > 0
-        || text("parentSessionPath").is_some();
-    if !child {
+pub(crate) fn child_row<'a>(agent_id: &str, entry: impl Deserializer<'a>) -> Option<ChildRow> {
+    let entry = Entry::deserialize(entry).ok()?;
+    let summary = &entry.summary;
+    if !summary.child() {
         return None;
     }
-    let status = entry.get("status").and_then(Value::as_str).unwrap_or_default();
-    let label = entry.get("statusLabel").and_then(Value::as_str);
-    let usage = summary.get("usage");
-    let tokens = |key: &str| usage.and_then(|usage| usage.get(key)).and_then(Value::as_u64).unwrap_or(0);
+    let tokens = |pick: fn(&Usage) -> Option<u64>| summary.usage.get().and_then(pick).unwrap_or(0);
     Some(ChildRow {
-        parent_session_id: text("parentSessionId").map(str::to_string),
-        parent_active_session_id: text("parentActiveSessionId").map(str::to_string),
+        parent_session_id: summary.parent_session_id.filled().map(str::to_owned),
+        parent_active_session_id: summary.parent_active_session_id.filled().map(str::to_owned),
         agent: Subagent {
-            id: text("rlmChildId").unwrap_or(agent_id).to_string(),
-            title: text("sessionName")
-                .or_else(|| text("label"))
-                .or_else(|| text("firstMessage"))
-                .map_or_else(|| "Subagent".to_string(), clean_title),
-            status: label.or_else(|| text("activity")).unwrap_or(status).to_string(),
-            running: status == "running",
-            started_at: text("created").and_then(parse_rfc3339),
+            id: summary.rlm_child_id.filled().unwrap_or(agent_id).to_owned(),
+            title: summary
+                .session_name
+                .filled()
+                .or_else(|| summary.label.filled())
+                .or_else(|| summary.first_message.filled())
+                .map_or_else(|| "Subagent".to_owned(), clean_title),
+            status: entry
+                .status_label
+                .get()
+                .or_else(|| summary.activity.filled())
+                .unwrap_or(entry.status.get().unwrap_or_default())
+                .to_owned(),
+            running: entry.running(),
+            started_at: summary.created.filled().and_then(parse_rfc3339),
             duration_ms: None,
-            tokens: tokens("inputTokens").saturating_add(tokens("outputTokens")),
-            current_tool: summary
-                .get("currentTool")
-                .and_then(|tool| tool.get("name"))
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            note: text("note").map(str::to_string),
-            model: summary.get("model").and_then(model_ref).map(|model| model.id),
+            tokens: tokens(|usage| usage.input_tokens.value())
+                .saturating_add(tokens(|usage| usage.output_tokens.value())),
+            current_tool: summary.current_tool.get().and_then(|tool| tool.name.get()).map(str::to_owned),
+            note: summary.note.filled().map(str::to_owned),
+            model: summary.model.model_ref().map(|model| model.id),
             answer: None,
         },
     })
@@ -188,24 +313,23 @@ pub(crate) fn child_row(agent_id: &str, entry: &Value) -> Option<ChildRow> {
 pub(crate) fn clean_title(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
     if line.chars().count() <= TITLE_LIMIT {
-        return line.to_string();
+        return line.to_owned();
     }
     let mut cut: String = line.chars().take(TITLE_LIMIT).collect();
     cut.push('…');
     cut
 }
 
-pub(crate) fn project_for(cwd: &str, flags: &ThreadFlags, projects: &[StoredProject]) -> Option<String> {
-    if let Some(project) = flags.project.as_ref().filter(|project| projects.iter().any(|known| &known.path == *project))
-    {
-        return Some(project.clone());
+pub(crate) fn project_for<'a>(cwd: &str, project: Option<&'a str>, projects: &'a [StoredProject]) -> Option<&'a str> {
+    if let Some(project) = project.filter(|project| projects.iter().any(|known| known.path == *project)) {
+        return Some(project);
     }
     let cwd = Path::new(cwd);
     projects
         .iter()
         .filter(|project| cwd.starts_with(&project.path))
         .max_by_key(|project| project.path.len())
-        .map(|project| project.path.clone())
+        .map(|project| project.path.as_str())
 }
 
 pub(crate) fn project_record(project: &StoredProject) -> Project {
@@ -231,14 +355,14 @@ pub(crate) fn git_head(cwd: &str) -> GitHead {
     };
     let branch = std::fs::read_to_string(git_dir.join("HEAD"))
         .ok()
-        .and_then(|head| head.trim().strip_prefix("ref: refs/heads/").map(str::to_string));
+        .and_then(|head| head.trim().strip_prefix("ref: refs/heads/").map(str::to_owned));
     GitHead { branch, worktree }
 }
 
-fn git_dir(start: &Path) -> Option<(PathBuf, PathBuf)> {
+fn git_dir(start: &Path) -> Option<(PathBuf, &Path)> {
     start.ancestors().find_map(|dir| {
         let candidate = dir.join(".git");
-        candidate.exists().then(|| (candidate, dir.to_path_buf()))
+        candidate.exists().then_some((candidate, dir))
     })
 }
 
@@ -291,7 +415,7 @@ pub(crate) fn row(
     } else {
         (Shelf::Active, facts.activity_at, facts.activity_at)
     };
-    let project = project_for(&facts.cwd, flags, projects);
+    let project = project_for(&facts.cwd, flags.project.as_deref(), projects).map(str::to_owned);
     (
         ThreadRow {
             id: facts.id,
@@ -361,7 +485,13 @@ pub(crate) fn parse_rfc3339(text: &str) -> Option<i64> {
     let seconds = clock_parts.next()?;
     let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
     let second: i64 = whole.parse().ok()?;
-    let millis: i64 = format!("{fraction:0<3}").get(..3)?.parse().ok()?;
+    let digits = fraction.get(..fraction.len().min(3))?;
+    let millis = match digits.len() {
+        0 => 0,
+        1 => digits.parse::<i64>().ok()? * 100,
+        2 => digits.parse::<i64>().ok()? * 10,
+        _ => digits.parse::<i64>().ok()?,
+    };
     let days = days_from_civil(year, month, day);
     Some(((days * 24 + hour) * 60 + minute) * 60_000 + second * 1000 + millis - offset_ms)
 }

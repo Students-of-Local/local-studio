@@ -343,9 +343,9 @@ impl Composer {
     }
 
     fn ghost(&self) -> Option<String> {
-        let suggestion = self.suggestion.borrow().clone()?;
         let (before, after) = self.around_cursor();
-        local_studio_core::ghost_text(suggestion, before, after)
+        let suggestion = self.suggestion.borrow();
+        local_studio_core::ghost_text(suggestion.as_ref()?, &before, &after)
     }
 
     fn paint(&self) {

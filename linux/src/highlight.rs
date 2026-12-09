@@ -90,7 +90,7 @@ pub fn segments(
     if let Some(found) = STORE.with(|store| store.borrow().segments.get(&key).cloned()) {
         return Some(found);
     }
-    let (code, language, path) = (code.to_string(), language.map(str::to_string), path.map(str::to_string));
+    let (language, path) = (language.map(str::to_owned), path.map(str::to_owned));
     if code.len() <= ASYNC_BYTES {
         let found = Rc::new(local_studio_core::highlight(code, language, path));
         remember_segments(key, &found);
@@ -99,7 +99,8 @@ pub fn segments(
     if !STORE.with(|store| store.borrow_mut().pending.insert(key.clone())) {
         return None;
     }
-    let handle = gio::spawn_blocking(move || local_studio_core::highlight(code, language, path));
+    let code = code.to_owned();
+    let handle = gio::spawn_blocking(move || local_studio_core::highlight(&code, language, path));
     glib::MainContext::default().spawn_local(async move {
         let result = handle.await;
         STORE.with(|store| store.borrow_mut().pending.remove(&key));
@@ -123,16 +124,17 @@ pub fn lines(
         return Some(found);
     }
     let bytes: usize = lines.iter().map(String::len).sum();
-    let (owned, language, path) = (lines.to_vec(), language.map(str::to_string), path.map(str::to_string));
+    let (language, path) = (language.map(str::to_owned), path.map(str::to_owned));
     if bytes <= ASYNC_BYTES {
-        let found = Rc::new(local_studio_core::highlight_lines(owned, language, path));
+        let found = Rc::new(local_studio_core::highlight_lines(lines, language, path));
         remember_lines(key, &found);
         return Some(found);
     }
     if !STORE.with(|store| store.borrow_mut().pending.insert(key.clone())) {
         return None;
     }
-    let handle = gio::spawn_blocking(move || local_studio_core::highlight_lines(owned, language, path));
+    let owned = lines.to_vec();
+    let handle = gio::spawn_blocking(move || local_studio_core::highlight_lines(&owned, language, path));
     glib::MainContext::default().spawn_local(async move {
         let result = handle.await;
         STORE.with(|store| store.borrow_mut().pending.remove(&key));

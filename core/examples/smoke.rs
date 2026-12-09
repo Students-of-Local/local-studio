@@ -428,7 +428,7 @@ fn expect_kinds(label: &str, segments: &[CodeSegment], expected: &[(&str, Syntax
 
 fn check_highlight() -> anyhow::Result<()> {
     let rust = "use std::fmt;\n// note\npub fn add(left: i32, name: &str) -> Option<String> {\n    let total = 42;\n    println!(\"sum {}\", total);\n    self.count += 1;\n    None\n}\n";
-    let segments = highlight(rust.to_string(), Some("rs".to_string()), None);
+    let segments = highlight(rust, Some("rs".to_string()), None);
     if segments.iter().map(|segment| segment.text.as_str()).collect::<String>() != rust {
         bail!("rust highlight does not cover the input");
     }
@@ -452,7 +452,7 @@ fn check_highlight() -> anyhow::Result<()> {
         ],
     )?;
     let typescript = "// greet\nexport interface User { name: string; age: number }\nconst greet = (user: User): string => `hi ${user.name}`;\nconsole.log(greet({ name: \"a\", age: 3 }), true);\n";
-    let segments = highlight(typescript.to_string(), Some("ts".to_string()), None);
+    let segments = highlight(typescript, Some("ts".to_string()), None);
     expect_kinds(
         "typescript",
         &segments,
@@ -472,12 +472,12 @@ fn check_highlight() -> anyhow::Result<()> {
         ],
     )?;
     let unknown = "frobnicate the widgets\n";
-    let segments = highlight(unknown.to_string(), Some("zzz-unknown".to_string()), None);
+    let segments = highlight(unknown, Some("zzz-unknown".to_string()), None);
     if segments != [CodeSegment { text: unknown.to_string(), kind: SyntaxKind::Plain }] {
         bail!("unknown language was not plain: {segments:?}");
     }
     let lines = highlight_lines(
-        vec!["/* open".to_string(), "still */ let x = 1;".to_string()],
+        &["/* open".to_string(), "still */ let x = 1;".to_string()],
         None,
         Some("web/app.js".to_string()),
     );
@@ -1097,13 +1097,10 @@ fn learned(harness: &mut Harness, when: &str) -> anyhow::Result<Suggestion> {
 fn no_stale_suggestion(harness: &mut Harness, learned: &Suggestion) -> anyhow::Result<()> {
     let typed = format!("{TYPED}{}", &learned.text[..1]);
     ensure!(
-        local_studio_core::ghost_text(learned.clone(), typed, String::new()).as_deref() == Some(&learned.text[1..]),
+        local_studio_core::ghost_text(learned, &typed, "").as_deref() == Some(&learned.text[1..]),
         "typing the next letter of the ghost did not keep the rest of it"
     );
-    ensure!(
-        local_studio_core::ghost_text(learned.clone(), TYPED.to_string(), "x".to_string()).is_none(),
-        "a ghost showed with text after the caret"
-    );
+    ensure!(local_studio_core::ghost_text(learned, TYPED, "x").is_none(), "a ghost showed with text after the caret");
     harness.view.suggestions.clear();
     harness.studio.suggest(COMPOSER.to_string(), TYPED.to_string(), String::new());
     harness.studio.suggest(COMPOSER.to_string(), ASTRAY.to_string(), String::new());
@@ -1114,7 +1111,7 @@ fn no_stale_suggestion(harness: &mut Harness, learned: &Suggestion) -> anyhow::R
         let Some(answer) = answer else { continue };
         ensure!(answer.before == TYPED, "a suggestion came for text never asked about: {answer:?}");
         ensure!(
-            local_studio_core::ghost_text(answer.clone(), ASTRAY.to_string(), String::new()).is_none(),
+            local_studio_core::ghost_text(answer, ASTRAY, "").is_none(),
             "a suggestion for older text would show as a ghost on newer text: {answer:?}"
         );
     }

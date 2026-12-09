@@ -47,7 +47,7 @@ fn clean_reply(reply: &str) -> String {
 impl Workspace {
     async fn write_text(&self, settings: &Settings, prompt: String) -> Option<String> {
         let (provider, model) = writer_model(settings)?;
-        let reply = self.inner.text.one_shot(prompt, provider, Some(model)).await.ok()?;
+        let reply = self.inner.text.one_shot(prompt, provider.as_deref(), Some(&model)).await.ok()?;
         Some(clean_reply(&reply)).filter(|text| !text.is_empty())
     }
 

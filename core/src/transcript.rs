@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use crate::session::{Loose, Text};
 use eukhe_types::ai::{
     AssistantContentBlock, AssistantMessage, ImageContent, StopReason, ToolCall, ToolResultMessage, UserContent,
     UserContentBlock,
@@ -7,14 +9,14 @@ use eukhe_types::ai::{
 use eukhe_types::daemon::{SessionEvent, StreamUpdate};
 use eukhe_types::effects::{run_report_text, treated_not_run, RanEffect, RunReport, UnknownEffect};
 use eukhe_types::session::AgentMessage;
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::computer::{self, Tool};
+use crate::images;
 use crate::model::{
     Block, FileChange, ImageThumbnail, Item, ItemKind, NoticeLevel, ReportLine, ToolImage, ToolKind, ToolState,
     TranscriptOp,
 };
-use crate::{computer, images};
 
 const NO_REPLY: &str = "The turn ended without a reply.";
 const ABORTED: &str = "Operation aborted";
@@ -48,6 +50,44 @@ pub(crate) fn search_text_with(text: &str, sent: &str) -> String {
     let mut search = SearchText::after(text);
     search.push(sent);
     search.text
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct Args<'a> {
+    #[serde(borrow, default)]
+    script: Text<'a>,
+    #[serde(borrow, default)]
+    path: Text<'a>,
+    #[serde(borrow, default)]
+    input: Text<'a>,
+    #[serde(borrow, default)]
+    pattern: Text<'a>,
+    #[serde(borrow, default)]
+    code: Text<'a>,
+    #[serde(borrow, default)]
+    i: Text<'a>,
+    #[serde(borrow, flatten)]
+    pub(crate) named: computer::Window<'a>,
+    #[serde(borrow, default)]
+    pub(crate) window: Loose<computer::Window<'a>>,
+}
+
+impl<'a> Args<'a> {
+    fn read(args: impl Deserializer<'a>) -> Self {
+        Self::deserialize(args).unwrap_or_default()
+    }
+
+    fn parse(arguments: &'a str) -> Self {
+        serde_json::from_str(arguments).unwrap_or_default()
+    }
+}
+
+#[derive(Deserialize)]
+struct Ledger {
+    #[serde(default, rename = "ranEffects")]
+    ran: Option<Vec<RanEffect>>,
+    #[serde(default, rename = "unknownEffects")]
+    unknown: Option<Vec<UnknownEffect>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,7 +135,7 @@ impl Transcript {
         self.turn = 0;
         self.open = None;
         let ordered = ordered_for_display(messages);
-        for message in &ordered {
+        for &message in &ordered {
             match message {
                 AgentMessage::User(user) => {
                     self.user(&user.content, millis(user.timestamp));
@@ -141,7 +181,7 @@ impl Transcript {
             }
         }
         if run_open {
-            if let Some(AgentMessage::Assistant(last)) = ordered.last() {
+            if let Some(AgentMessage::Assistant(last)) = ordered.last().copied() {
                 self.adopt_partial(last);
             }
         } else {
@@ -153,11 +193,12 @@ impl Transcript {
         TranscriptOp::Reset { items: self.items.clone() }
     }
 
-    pub(crate) fn ledger(&mut self, state: &Value) {
-        if let Some(ran) = state.get("ranEffects").and_then(|ran| Vec::deserialize(ran).ok()) {
+    pub(crate) fn ledger<'a>(&mut self, state: impl Deserializer<'a>) {
+        let Ok(ledger) = Ledger::deserialize(state) else { return };
+        if let Some(ran) = ledger.ran {
             self.ran = ran;
         }
-        if let Some(unknown) = state.get("unknownEffects").and_then(|unknown| Vec::deserialize(unknown).ok()) {
+        if let Some(unknown) = ledger.unknown {
             self.unknown = unknown;
         }
     }
@@ -235,23 +276,24 @@ impl Transcript {
     }
 
     fn retire(&mut self) -> Vec<TranscriptOp> {
-        let newest: Vec<usize> = self
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| matches!(item.kind, ItemKind::TurnSummary { newest: true, .. }))
-            .map(|(index, _)| index)
-            .collect();
-        newest
-            .into_iter()
-            .filter_map(|index| {
-                self.modify(index, |kind| {
-                    if let ItemKind::TurnSummary { newest, .. } = kind {
-                        *newest = false;
-                    }
-                })
-            })
-            .collect()
+        self.modify_where(
+            |kind| matches!(kind, ItemKind::TurnSummary { newest: true, .. }),
+            |kind| {
+                if let ItemKind::TurnSummary { newest, .. } = kind {
+                    *newest = false;
+                }
+            },
+        )
+    }
+
+    fn modify_where(&mut self, pick: impl Fn(&ItemKind) -> bool, change: impl Fn(&mut ItemKind)) -> Vec<TranscriptOp> {
+        let mut ops = Vec::new();
+        for index in 0..self.items.len() {
+            if self.items.get(index).is_some_and(|item| pick(&item.kind)) {
+                ops.extend(self.modify(index, &change));
+            }
+        }
+        ops
     }
 
     pub(crate) fn items(&self) -> &[Item] {
@@ -266,9 +308,9 @@ impl Transcript {
         self.items.iter().rev().find(|item| matches!(item.kind, ItemKind::User { .. })).and_then(|item| item.created_at)
     }
 
-    pub(crate) fn first_user_text(&self) -> Option<String> {
+    pub(crate) fn first_user_text(&self) -> Option<&str> {
         self.items.iter().find_map(|item| match &item.kind {
-            ItemKind::User { text, .. } if !text.trim().is_empty() => Some(text.clone()),
+            ItemKind::User { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
             ItemKind::User { .. }
             | ItemKind::Assistant { .. }
             | ItemKind::Tool { .. }
@@ -302,10 +344,10 @@ impl Transcript {
         text.text
     }
 
-    pub(crate) fn last_answer(&self) -> Option<String> {
+    pub(crate) fn last_answer(&self) -> Option<&str> {
         self.items.iter().rev().find_map(|item| match &item.kind {
             ItemKind::Assistant { blocks, .. } => blocks.iter().rev().find_map(|block| match block {
-                Block::Text { text } => Some(text.clone()),
+                Block::Text { text } => Some(text.as_str()),
                 Block::Thinking { .. } => None,
             }),
             ItemKind::User { .. }
@@ -317,7 +359,7 @@ impl Transcript {
         })
     }
 
-    pub(crate) fn set_entries(&mut self, entries: &[(String, String)]) -> Vec<TranscriptOp> {
+    pub(crate) fn set_entries(&mut self, entries: Vec<(String, String)>) -> Vec<TranscriptOp> {
         let users: Vec<usize> = self
             .items
             .iter()
@@ -326,15 +368,16 @@ impl Transcript {
             .map(|(index, _)| index)
             .collect();
         let mut ops = Vec::new();
-        for (index, (entry, text)) in users.into_iter().rev().zip(entries.iter().rev()) {
-            let matches =
-                matches!(&self.items[index].kind, ItemKind::User { text: shown, .. } if shown.trim() == text.trim());
+        for (index, (entry, text)) in users.into_iter().rev().zip(entries.into_iter().rev()) {
+            let matches = self.items.get(index).is_some_and(
+                |item| matches!(&item.kind, ItemKind::User { text: shown, .. } if shown.trim() == text.trim()),
+            );
             if !matches {
                 break;
             }
             ops.extend(self.modify(index, |kind| {
                 if let ItemKind::User { entry: slot, .. } = kind {
-                    *slot = Some(entry.clone());
+                    *slot = Some(entry);
                 }
             }));
         }
@@ -526,16 +569,18 @@ impl Transcript {
         }
     }
 
-    fn tool_started(&mut self, call_id: &str, name: &str, args: &Value) -> Vec<TranscriptOp> {
+    #[expect(clippy::disallowed_types, reason = "a tool call's arguments are schema-free JSON")]
+    fn tool_started(&mut self, call_id: &str, name: &str, args: &serde_json::Value) -> Vec<TranscriptOp> {
         let arguments = arguments_text(args);
+        let parsed = Args::read(args);
         match self.live_card(call_id) {
             Some(index) => self
                 .modify(index, |kind| {
                     if let ItemKind::Tool { arguments: slot, summary, kind: tool_kind, name, state, .. } = kind {
-                        if arguments != "null" {
+                        if !args.is_null() {
                             *slot = arguments;
-                            *tool_kind = classify(name, args);
-                            *summary = summarize(name, args);
+                            *tool_kind = classify(name, &parsed);
+                            *summary = summarize(name, &parsed);
                         }
                         *state = ToolState::Running;
                     }
@@ -546,8 +591,8 @@ impl Transcript {
                 ItemKind::Tool {
                     call_id: call_id.to_string(),
                     name: name.to_string(),
-                    kind: classify(name, args),
-                    summary: summarize(name, args),
+                    kind: classify(name, &parsed),
+                    summary: summarize(name, &parsed),
                     arguments,
                     state: ToolState::Running,
                     output: String::new(),
@@ -607,7 +652,7 @@ impl Transcript {
         vec![self.push(
             ItemKind::Tool {
                 call_id: result.tool_call_id.clone(),
-                kind: classify(&name, &Value::Null),
+                kind: classify(&name, &Args::default()),
                 summary: String::new(),
                 arguments: String::new(),
                 state,
@@ -697,7 +742,7 @@ impl Transcript {
         };
         self.streaming = Some(index);
         if matches!(last.stop_reason, StopReason::Stop) {
-            if let ItemKind::Assistant { streaming, .. } = &mut self.items[index].kind {
+            if let Some(ItemKind::Assistant { streaming, .. }) = self.items.get_mut(index).map(|item| &mut item.kind) {
                 *streaming = true;
             }
         }
@@ -753,20 +798,17 @@ impl Transcript {
             ));
             target = target.map(|index| if index >= position { index + 1 } else { index });
         }
+        let additions = open.files.iter().map(|file| file.additions).sum();
+        let deletions = open.files.iter().map(|file| file.deletions).sum();
         if let (Some(index), false) = (target, open.files.is_empty()) {
-            let files = open.files.clone();
+            let files = open.files;
             ops.extend(self.modify(index, |kind| {
                 if let ItemKind::Assistant { changed_files, .. } = kind {
                     *changed_files = files;
                 }
             }));
         }
-        self.settled.push(SettledTurn {
-            turn,
-            additions: open.files.iter().map(|file| file.additions).sum(),
-            deletions: open.files.iter().map(|file| file.deletions).sum(),
-            files: open.absolute,
-        });
+        self.settled.push(SettledTurn { turn, additions, deletions, files: open.absolute });
         ops
     }
 
@@ -774,14 +816,14 @@ impl Transcript {
         if call.id.is_empty() || call.name.is_empty() {
             return None;
         }
-        let args = Value::Object(call.arguments.clone());
-        let arguments = arguments_text(&args);
+        let parsed = Args::read(&call.arguments);
+        let arguments = arguments_text(&call.arguments);
         match self.live_card(&call.id) {
             Some(index) => self.modify(index, |kind| {
                 if let ItemKind::Tool { arguments: slot, summary, kind: tool_kind, name, started_at, .. } = kind {
                     *slot = arguments;
-                    *tool_kind = classify(name, &args);
-                    *summary = summarize(name, &args);
+                    *tool_kind = classify(name, &parsed);
+                    *summary = summarize(name, &parsed);
                     started_at.get_or_insert(at);
                 }
             }),
@@ -789,8 +831,8 @@ impl Transcript {
                 ItemKind::Tool {
                     call_id: call.id.clone(),
                     name: call.name.clone(),
-                    kind: classify(&call.name, &args),
-                    summary: summarize(&call.name, &args),
+                    kind: classify(&call.name, &parsed),
+                    summary: summarize(&call.name, &parsed),
                     arguments,
                     state: ToolState::Pending,
                     output: String::new(),
@@ -805,26 +847,15 @@ impl Transcript {
     }
 
     fn abort_pending_cards(&mut self) -> Vec<TranscriptOp> {
-        let pending: Vec<usize> = self
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| {
-                matches!(item.kind, ItemKind::Tool { state: ToolState::Pending | ToolState::Running, .. })
-            })
-            .map(|(index, _)| index)
-            .collect();
-        pending
-            .into_iter()
-            .filter_map(|index| {
-                self.modify(index, |kind| {
-                    if let ItemKind::Tool { state, output, .. } = kind {
-                        *state = ToolState::Aborted;
-                        *output = ABORTED.to_string();
-                    }
-                })
-            })
-            .collect()
+        self.modify_where(
+            |kind| matches!(kind, ItemKind::Tool { state: ToolState::Pending | ToolState::Running, .. }),
+            |kind| {
+                if let ItemKind::Tool { state, output, .. } = kind {
+                    *state = ToolState::Aborted;
+                    ABORTED.clone_into(output);
+                }
+            },
+        )
     }
 
     pub(crate) fn driving(&self) -> Option<(&str, Option<String>, Option<i64>)> {
@@ -837,9 +868,9 @@ impl Transcript {
                 arguments,
                 started_at,
                 ..
-            } if computer::drives(name) => {
-                let target = serde_json::from_str(arguments).ok().and_then(|args| computer::target(name, &args));
-                Some((call_id.as_str(), target, started_at.or(item.created_at)))
+            } => {
+                let tool = Tool::parse(name).filter(|tool| tool.drives())?;
+                Some((call_id.as_str(), tool.target(&Args::parse(arguments)), started_at.or(item.created_at)))
             }
             _ => None,
         })
@@ -854,9 +885,9 @@ impl Transcript {
                 arguments,
                 started_at: Some(started),
                 ..
-            } if computer::drives(name) && *started >= at => {
-                let target = serde_json::from_str(arguments).ok().and_then(|args| computer::target(name, &args));
-                Some(computer::label(target.as_deref()))
+            } if *started >= at => {
+                let tool = Tool::parse(name).filter(|tool| tool.drives())?;
+                Some(computer::label(tool.target(&Args::parse(arguments)).as_deref()))
             }
             _ => None,
         })
@@ -922,76 +953,99 @@ impl Transcript {
     }
 }
 
-pub(crate) fn classify(name: &str, args: &Value) -> ToolKind {
-    let lower = name.to_ascii_lowercase();
-    match lower.as_str() {
-        "read" => ToolKind::Read,
-        "edit" | "write" => ToolKind::Edit,
-        "grep" | "glob" | "find" | "search" => ToolKind::Search,
-        "bash" => ToolKind::Command,
-        _ if computer::is_tool(name) => ToolKind::Computer,
-        "python" | "ipython" => {
-            let code = args.get("code").and_then(Value::as_str).unwrap_or_default();
-            if code.contains("rlm.spawn") {
-                ToolKind::Agent
-            } else {
-                ToolKind::Command
-            }
+pub(crate) fn classify(name: &str, args: &Args<'_>) -> ToolKind {
+    let is = |names: &[&str]| names.iter().any(|known| name.eq_ignore_ascii_case(known));
+    let has =
+        |part: &str| name.as_bytes().windows(part.len()).any(|window| window.eq_ignore_ascii_case(part.as_bytes()));
+    if is(&["read"]) {
+        ToolKind::Read
+    } else if is(&["edit", "write"]) {
+        ToolKind::Edit
+    } else if is(&["grep", "glob", "find", "search"]) {
+        ToolKind::Search
+    } else if is(&["bash"]) {
+        ToolKind::Command
+    } else if Tool::parse(name).is_some() {
+        ToolKind::Computer
+    } else if is(&["python", "ipython"]) {
+        if args.code.get().is_some_and(|code| code.contains("rlm.spawn")) {
+            ToolKind::Agent
+        } else {
+            ToolKind::Command
         }
-        "workflow" | "worker_assign" | "worker_forward" | "worker_status" => ToolKind::Agent,
-        _ if lower.contains("web") || lower.contains("fetch") || lower.contains("browser") => ToolKind::Web,
-        _ => ToolKind::Other,
+    } else if is(&["workflow", "worker_assign", "worker_forward", "worker_status"]) {
+        ToolKind::Agent
+    } else if has("web") || has("fetch") || has("browser") {
+        ToolKind::Web
+    } else {
+        ToolKind::Other
     }
 }
 
-pub(crate) fn summarize(name: &str, args: &Value) -> String {
-    let text = |key: &str| args.get(key).and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty());
-    let first_line = |value: &str| value.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_string);
+pub(crate) fn summarize(name: &str, args: &Args<'_>) -> String {
+    let first_line = |value: &str| value.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned);
+    let code = args.code.trimmed();
+    let intent = || args.i.trimmed().map(str::to_owned);
     let summary = match name {
-        "bash" => text("script").and_then(first_line),
-        "read" | "write" => text("path").map(str::to_string),
-        "edit" => text("input").map(edited_paths).filter(|paths| !paths.is_empty()),
-        "grep" => text("pattern").map(str::to_string),
-        "glob" => text("pattern").or_else(|| text("path")).map(str::to_string),
+        "bash" => args.script.trimmed().and_then(first_line),
+        "read" | "write" => args.path.trimmed().map(str::to_owned),
+        "edit" => args.input.trimmed().map(edited_paths).filter(|paths| !paths.is_empty()),
+        "grep" => args.pattern.trimmed().map(str::to_owned),
+        "glob" => args.pattern.trimmed().or_else(|| args.path.trimmed()).map(str::to_owned),
         "python" | "ipython" => {
-            if text("code").is_some_and(|code| code.contains("rlm.spawn")) {
-                text("i").map(str::to_string)
+            if code.is_some_and(|code| code.contains("rlm.spawn")) {
+                intent()
             } else {
-                text("code").and_then(first_line)
+                code.and_then(first_line)
             }
         }
-        _ => computer::target(name, args),
+        _ => Tool::parse(name).and_then(|tool| tool.target(args)),
     };
-    let summary = summary.or_else(|| text("i").map(str::to_string)).unwrap_or_default();
+    let summary = summary.or_else(intent).unwrap_or_default();
     truncate(&summary, SUMMARY_LIMIT)
 }
 
 fn edited_paths(input: &str) -> String {
-    let paths: Vec<&str> = input
+    let mut paths = input
         .lines()
         .filter_map(|line| line.trim().strip_prefix('['))
         .filter_map(|rest| rest.split_once('#').map(|(path, _)| path))
-        .filter(|path| !path.is_empty())
-        .collect();
-    match paths.as_slice() {
-        [] => String::new(),
-        [only] => (*only).to_string(),
-        [first, rest @ ..] => format!("{first} +{}", rest.len()),
+        .filter(|path| !path.is_empty());
+    let Some(first) = paths.next() else { return String::new() };
+    match paths.count() {
+        0 => first.to_owned(),
+        rest => format!("{first} +{rest}"),
     }
 }
 
-fn file_changes(details: Option<&Value>) -> Vec<(FileChange, String)> {
-    let Some(files) = details.and_then(|details| details.get("files")).and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    files
+#[derive(Default, Deserialize)]
+struct Details<'a> {
+    #[serde(borrow, default)]
+    files: Vec<Loose<ChangedFile<'a>>>,
+}
+
+#[derive(Deserialize)]
+struct ChangedFile<'a> {
+    #[serde(borrow)]
+    diff: Cow<'a, str>,
+    #[serde(borrow, default)]
+    path: Text<'a>,
+    #[serde(borrow, default)]
+    absolute: Text<'a>,
+}
+
+fn file_changes<'a>(details: Option<impl Deserializer<'a>>) -> Vec<(FileChange, String)> {
+    let details = details.map(Details::deserialize).and_then(Result::ok).unwrap_or_default();
+    details
+        .files
         .iter()
-        .filter_map(|file| {
-            let diff = file.get("diff")?.as_str()?.to_string();
-            let path = file.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
-            let absolute = file.get("absolute").and_then(Value::as_str).map_or_else(|| path.clone(), str::to_string);
+        .filter_map(Loose::get)
+        .map(|file| {
+            let path = file.path.get().unwrap_or_default().to_owned();
+            let absolute = file.absolute.get().map_or_else(|| path.clone(), str::to_owned);
+            let diff = file.diff.as_ref().to_owned();
             let (additions, deletions) = count_lines(&diff);
-            Some((FileChange { path, additions, deletions, diff }, absolute))
+            (FileChange { path, additions, deletions, diff }, absolute)
         })
         .collect()
 }
@@ -1000,12 +1054,21 @@ fn combine(changes: &[(FileChange, String)]) -> Option<FileChange> {
     match changes {
         [] => None,
         [(only, _)] => Some(only.clone()),
-        [(first, _), ..] => Some(FileChange {
-            path: format!("{} +{}", first.path, changes.len() - 1),
-            additions: changes.iter().map(|(change, _)| change.additions).sum(),
-            deletions: changes.iter().map(|(change, _)| change.deletions).sum(),
-            diff: changes.iter().map(|(change, _)| change.diff.as_str()).collect::<Vec<_>>().join("\n"),
-        }),
+        [(first, _), ..] => {
+            let mut diff = String::with_capacity(changes.iter().map(|(change, _)| change.diff.len() + 1).sum());
+            for (index, (change, _)) in changes.iter().enumerate() {
+                if index > 0 {
+                    diff.push('\n');
+                }
+                diff.push_str(&change.diff);
+            }
+            Some(FileChange {
+                path: format!("{} +{}", first.path, changes.len() - 1),
+                additions: changes.iter().map(|(change, _)| change.additions).sum(),
+                deletions: changes.iter().map(|(change, _)| change.deletions).sum(),
+                diff,
+            })
+        }
     }
 }
 
@@ -1055,14 +1118,14 @@ pub(crate) fn ended_in_error(messages: &[AgentMessage]) -> bool {
         .unwrap_or(false)
 }
 
-fn ordered_for_display(messages: &[AgentMessage]) -> Vec<AgentMessage> {
-    let mut ordered = messages.to_vec();
+fn ordered_for_display(messages: &[AgentMessage]) -> Vec<&AgentMessage> {
+    let mut ordered: Vec<&AgentMessage> = messages.iter().collect();
     let Some(position) = ordered.iter().position(|message| matches!(message, AgentMessage::CompactionSummary(_)))
     else {
         return ordered;
     };
     let summary = ordered.remove(position);
-    let target = match &summary {
+    let target = match summary {
         AgentMessage::CompactionSummary(compaction) => compaction.retained_message_count.map_or_else(
             || ordered.iter().filter(|message| timestamp(message) < compaction.timestamp).count(),
             |count| usize::try_from(count).unwrap_or(usize::MAX),
@@ -1132,29 +1195,26 @@ pub(crate) fn user_parts(content: &UserContent) -> (String, u32) {
     match content {
         UserContent::Text(text) => (text.clone(), 0),
         UserContent::Blocks(blocks) => {
-            let mut texts = Vec::new();
-            let mut images = 0u32;
-            for block in blocks {
-                match block {
-                    UserContentBlock::Text(text) => texts.push(&*text.text),
-                    UserContentBlock::Image(_) => images = images.saturating_add(1),
-                    UserContentBlock::Raw(_) => {}
-                }
-            }
-            (texts.join("\n"), images)
+            let images = blocks.iter().filter(|block| matches!(block, UserContentBlock::Image(_))).count();
+            (output_text(blocks), u32::try_from(images).unwrap_or(u32::MAX))
         }
     }
 }
 
 fn output_text(content: &[UserContentBlock]) -> String {
-    content
-        .iter()
-        .filter_map(|block| match block {
-            UserContentBlock::Text(text) => Some(&*text.text),
-            UserContentBlock::Image(_) | UserContentBlock::Raw(_) => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut out = String::new();
+    let mut texts = content.iter().filter_map(|block| match block {
+        UserContentBlock::Text(text) => Some(&*text.text),
+        UserContentBlock::Image(_) | UserContentBlock::Raw(_) => None,
+    });
+    if let Some(first) = texts.next() {
+        out.push_str(first);
+        for text in texts {
+            out.push('\n');
+            out.push_str(text);
+        }
+    }
+    out
 }
 
 pub(crate) fn tool_image(image: &ImageContent) -> ToolImage {
@@ -1175,8 +1235,8 @@ fn tool_images(content: &[UserContentBlock]) -> Vec<ToolImage> {
         .collect()
 }
 
-fn arguments_text(arguments: &Value) -> String {
-    serde_json::to_string_pretty(arguments).unwrap_or_else(|_| arguments.to_string())
+fn arguments_text(arguments: &impl Serialize) -> String {
+    serde_json::to_string_pretty(arguments).unwrap_or_default()
 }
 
 fn answered_at(assistant: &AssistantMessage) -> i64 {

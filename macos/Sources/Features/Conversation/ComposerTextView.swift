@@ -15,6 +15,7 @@ struct ComposerTextView: NSViewRepresentable {
     let focusToken: Int
     let markdownShortcuts: Bool
     let vimMode: Bool
+    let ghost: String?
     @Binding var height: CGFloat
     let onCaret: (String, Int) -> Void
     let onKey: (ComposerKey, Int) -> Bool
@@ -85,6 +86,10 @@ struct ComposerTextView: NSViewRepresentable {
         textView.onFiles = onFiles
         textView.onKey = onKey
         textView.markdownShortcuts = markdownShortcuts
+        if textView.ghost != ghost {
+            textView.ghost = ghost
+            textView.needsDisplay = true
+        }
         if textView.vimEnabled != vimMode {
             textView.vimEnabled = vimMode
             let coordinator = context.coordinator
@@ -192,6 +197,7 @@ final class ComposerNSTextView: NSTextView {
     var onFiles: (([URL]) -> Void)?
     var onKey: ((ComposerKey, Int) -> Bool)?
     var markdownShortcuts = false
+    var ghost: String?
     var focusOnWindow = false
     private(set) var keyFlags: NSEvent.ModifierFlags?
     private(set) lazy var vim = ComposerVim()
@@ -201,6 +207,21 @@ final class ComposerNSTextView: NSTextView {
                 vim.reset()
             }
         }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let ghost, !ghost.isEmpty, let layout = layoutManager, let container = textContainer else { return }
+        let length = (string as NSString).length
+        guard length > 0 else { return }
+        let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: length - 1, length: 1), actualCharacterRange: nil)
+        let last = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        let origin = NSPoint(x: last.maxX + textContainerOrigin.x, y: last.minY + textContainerOrigin.y)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize),
+            .foregroundColor: NSColor.tertiaryLabelColor,
+        ]
+        (ghost as NSString).draw(at: origin, withAttributes: attributes)
     }
 
     override func viewDidMoveToWindow() {

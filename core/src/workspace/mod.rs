@@ -13,7 +13,7 @@ pub mod model;
 pub(crate) mod process;
 mod projects;
 mod providers;
-mod settings;
+pub(crate) mod settings;
 mod setup;
 mod terminal;
 mod time;
@@ -163,6 +163,10 @@ impl Workspace {
 
     pub(crate) fn settings(&self) -> channel::Receiver<Settings> {
         self.inner.settings.subscribe()
+    }
+
+    pub(crate) fn autocomplete_on(&self) -> bool {
+        self.inner.settings.borrow().autocomplete
     }
 
     fn current_settings(&self) -> Settings {

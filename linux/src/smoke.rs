@@ -21,6 +21,7 @@ const STUB_NAME: &str = "Smoke Stub";
 const FOLLOW_UP: &str = "Smoke follow-up: without using any tools, reply with only the word again.";
 const REJECTED: &str = "smoke rejected send";
 const MISSING: &str = "smoke-missing-thread";
+const GHOST_TYPED: &str = "Then reply with only the wo";
 const KERNEL_PROMPT: &str =
     "List the files here and count them with Python: use the python tool once, then reply with only the count.";
 const KERNEL_TIMEOUT: Duration = Duration::from_mins(15);
@@ -36,6 +37,8 @@ enum Phase {
     Undone,
     FollowUp,
     Rejected,
+    Ghost,
+    Accepting,
     Workspace,
     Commands,
     Terminal,
@@ -225,6 +228,8 @@ fn drive(
                 | Phase::Adding
                 | Phase::Removing
                 | Phase::Keys
+                | Phase::Ghost
+                | Phase::Accepting
         ) {
             step(&app, &poll_phase, &poll_failed);
         }
@@ -285,7 +290,9 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
             phase.set(Phase::Undoing);
         }
         Phase::Undoing | Phase::Undone => undo(app, phase, failed, project),
-        Phase::FollowUp | Phase::Rejected => follow_up(app, phase, failed, project),
+        Phase::FollowUp | Phase::Rejected | Phase::Ghost | Phase::Accepting => {
+            follow_up(app, phase, failed, project);
+        }
         Phase::Workspace => {
             let mention = app.composer.extras.suggestions().iter().any(|item| item == "@notes.md");
             let file = app.panel.files.names().iter().any(|name| name == "notes.md");
@@ -453,9 +460,35 @@ fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, pr
                 return;
             }
             println!("ok   a rejected send removed its bubble and returned the text to the composer");
-            app.composer.set_text("");
             let thread = app.state.borrow().threads.first().map(|row| row.id.clone());
             app.select_thread(thread);
+            app.composer.type_text(app, GHOST_TYPED);
+            phase.set(Phase::Ghost);
+        }
+        Phase::Ghost => {
+            let Some(ghost) = app.composer.shown_ghost() else { return };
+            if !ghost.starts_with("rd") {
+                finish(app, phase, failed, false, &format!("the composer showed {ghost:?} after {GHOST_TYPED:?}"));
+                return;
+            }
+            app.composer.type_text(app, &format!("{GHOST_TYPED}x"));
+            if let Some(stale) = app.composer.shown_ghost() {
+                finish(app, phase, failed, false, &format!("the ghost {stale:?} stayed up after the text left it"));
+                return;
+            }
+            app.composer.type_text(app, GHOST_TYPED);
+            phase.set(Phase::Accepting);
+        }
+        Phase::Accepting => {
+            let Some(ghost) = app.composer.shown_ghost() else { return };
+            let accepted = app.composer.take_ghost(app);
+            let text = app.composer.text();
+            if !accepted || text != format!("{GHOST_TYPED}{ghost}") || app.composer.shown_ghost().is_some() {
+                finish(app, phase, failed, false, &format!("Tab on the ghost {ghost:?} left the composer at {text:?}"));
+                return;
+            }
+            println!("ok   the composer drew the learned ghost {ghost:?} at the caret, dropped it when the text left it, and Tab took it");
+            app.composer.set_text("");
             if let Err(error) = std::fs::write(std::path::Path::new(project).join("notes.md"), "smoke notes\n") {
                 finish(app, phase, failed, false, &format!("write notes.md: {error}"));
                 return;

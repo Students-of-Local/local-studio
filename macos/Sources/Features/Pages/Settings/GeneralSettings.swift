@@ -209,6 +209,12 @@ private struct GeneralSettingsForm: View {
             SettingRow(.richText) {
                 Toggle(SettingKey.richText.title, isOn: bind(\.richTextComposer))
             }
+            SettingRow(.autocomplete) {
+                Toggle(isOn: bind(\.autocomplete)) {
+                    Text(SettingKey.autocomplete.title)
+                    Text("Ghost text learned from the prompts you send; Tab accepts.")
+                }
+            }
             SettingRow(.collapseComposer) {
                 Toggle(SettingKey.collapseComposer.title, isOn: bind(\.collapseComposerOnScroll))
             }

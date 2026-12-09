@@ -253,6 +253,7 @@ impl Harness {
             | Update::ThreadSearch { .. }
             | Update::Queue { .. }
             | Update::ComposerText { .. }
+            | Update::Suggestion { .. }
             | Update::Commands { .. }
             | Update::Skills { .. }
             | Update::Subagents { .. }

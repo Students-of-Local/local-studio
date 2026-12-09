@@ -12,12 +12,16 @@ use local_studio_core::{
     Connection, DaemonLaunch, Project, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadSearchHit, ThreadStatus,
     TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
+use serde::Serialize;
 use serde_json::{json, Map};
 
 #[path = "support/real_model.rs"]
 mod real_model;
 
 const THREADS: usize = 5000;
+const LISTED_AFTER_RESTART: usize = THREADS - 2 + 1;
+const VOCABULARY: usize = 30_000;
+const ZIPF_SCALE: u64 = 1 << 32;
 const LIMIT: u32 = 50;
 const STEP_TIMEOUT: Duration = Duration::from_secs(150);
 const LIST_BOUND: Duration = Duration::from_secs(10);
@@ -30,6 +34,23 @@ const TEXT_TYPO: &str = "periwinkel";
 const RENAMED: &str = "Xylophone quarantine notes";
 const TYPED: &str = "zeppelin";
 const APPENDED: &str = "marzipanolith";
+const DOOMED_TITLE: &str = "Retire the quokkaflux importer";
+const DOOMED: &str = "quokkaflux";
+const INNER_TEXT: &str = "Call refreshGlockenspielLedger before the 数据库连接池 is ready.";
+const INNER: &str = "glockenspiel";
+const INNER_CJK: &str = "连接";
+const TYPOS: [(&str, &str); 4] = [
+    ("a missing letter", "zepelin"),
+    ("an extra letter", "zeppelinn"),
+    ("a wrong letter", "zeppelim"),
+    ("two swapped letters", "zepplein"),
+];
+const SYLLABLES: [&str; 50] = [
+    "ba", "be", "ca", "co", "da", "de", "di", "do", "en", "er", "fa", "ga", "in", "ka", "la", "le", "li", "lo", "ma",
+    "me", "mi", "mo", "na", "ne", "ni", "no", "on", "or", "pa", "pe", "po", "ra", "re", "ri", "ro", "sa", "se", "si",
+    "so", "ta", "te", "ti", "to", "un", "ur", "va", "ve", "vi", "za", "zo",
+];
+const SUFFIXES: [&str; 4] = ["", "s", "ing", "ed"];
 const WORDS: [&str; 96] = [
     "build",
     "cache",
@@ -164,8 +185,6 @@ struct View {
     opened: Vec<String>,
     answers: HashMap<String, Vec<ThreadSearchHit>>,
     settled: Vec<String>,
-    newest: Option<String>,
-    stale: Vec<String>,
     usage: Option<UsageReport>,
 }
 
@@ -185,9 +204,6 @@ fn apply(view: &mut View, update: Update) {
         }
         Update::Transcript { thread, op: TranscriptOp::Reset { .. } } => view.opened.push(thread),
         Update::ThreadSearch { request, hits } => {
-            if view.newest.as_ref() != Some(&request) {
-                view.stale.push(request.clone());
-            }
             view.answers.insert(request, hits);
         }
         Update::RequestDone { request, .. } => view.settled.push(request),
@@ -277,7 +293,6 @@ impl Session {
     fn ask(&mut self, query: &str) -> String {
         self.asked += 1;
         let request = format!("search-{}", self.asked);
-        self.view.newest = Some(request.clone());
         self.studio.search_threads(request.clone(), query.to_string(), LIMIT);
         request
     }
@@ -307,6 +322,8 @@ struct Planted {
     title: String,
     text: String,
     typed: String,
+    doomed: String,
+    inner: String,
 }
 
 fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
@@ -334,17 +351,59 @@ impl Dice {
     fn below(&mut self, bound: usize) -> usize {
         usize::try_from(self.next() % u64::try_from(bound).unwrap_or(1)).unwrap_or(0)
     }
+}
 
-    fn word(&mut self) -> &'static str {
-        WORDS[self.below(WORDS.len())]
+struct Vocabulary {
+    words: Vec<String>,
+    reach: Vec<u64>,
+    seen: Vec<bool>,
+}
+
+impl Vocabulary {
+    fn new() -> Self {
+        let mut words: Vec<String> = Vec::with_capacity(VOCABULARY);
+        words.extend(WORDS.iter().map(|word| (*word).to_owned()));
+        for coined in 0..VOCABULARY - WORDS.len() {
+            let mut word = String::with_capacity(12);
+            word.push_str(SYLLABLES[coined % SYLLABLES.len()]);
+            word.push_str(SYLLABLES[coined / SYLLABLES.len() % SYLLABLES.len()]);
+            if coined >= SYLLABLES.len() * SYLLABLES.len() {
+                word.push_str(SYLLABLES[coined / (SYLLABLES.len() * SYLLABLES.len()) % SYLLABLES.len()]);
+                word.push_str(SUFFIXES[coined % SUFFIXES.len()]);
+            }
+            words.push(word);
+        }
+        let mut total = 0;
+        let reach = (1..)
+            .take(VOCABULARY)
+            .map(|rank: u64| {
+                total += ZIPF_SCALE / rank;
+                total
+            })
+            .collect();
+        Self { words, reach, seen: vec![false; VOCABULARY] }
     }
 
-    fn sentence(&mut self, out: &mut String, words: usize) {
+    fn word(&mut self, dice: &mut Dice) -> &str {
+        let total = self.reach.last().copied().unwrap_or(1);
+        let at = dice.next() % total;
+        let rank = self.reach.partition_point(|&reach| reach <= at);
+        if let Some(seen) = self.seen.get_mut(rank) {
+            *seen = true;
+        }
+        self.words.get(rank).map_or("", String::as_str)
+    }
+
+    fn distinct(&self) -> usize {
+        self.seen.iter().filter(|&&seen| seen).count()
+    }
+
+    fn sentence(&mut self, dice: &mut Dice, out: &mut String, words: usize) {
         for at in 0..words {
             if at > 0 {
                 out.push(' ');
             }
-            out.push_str(self.word());
+            out.push_str(self.word(dice));
         }
         out.push_str(". ");
     }
@@ -377,26 +436,93 @@ fn civil(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
-fn entry(kind: &str, at: i64, index: usize, parent: Option<&str>, fields: &serde_json::Value) -> serde_json::Value {
-    let mut line = json!({ "type": kind, "id": format!("{index:08x}"), "parentId": parent, "timestamp": iso(at) });
-    if let (Some(line), Some(fields)) = (line.as_object_mut(), fields.as_object()) {
-        line.extend(fields.iter().map(|(key, value)| (key.clone(), value.clone())));
-    }
-    line
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Line<'a> {
+    Session {
+        version: u8,
+        id: &'a str,
+        timestamp: &'a str,
+        cwd: &'a str,
+    },
+    SessionInfo {
+        #[serde(flatten)]
+        link: Link<'a>,
+        name: &'a str,
+    },
+    Message {
+        #[serde(flatten)]
+        link: Link<'a>,
+        message: Message<'a>,
+    },
 }
 
-fn assistant(text: &str, at: i64) -> serde_json::Value {
-    let zero = json!({ "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 });
-    json!({
-        "role": "assistant",
-        "content": [{ "type": "text", "text": text }],
-        "api": "anthropic-messages",
-        "provider": real_model::PROVIDER,
-        "model": real_model::MODEL,
-        "usage": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0, "cost": zero },
-        "stopReason": "stop",
-        "timestamp": at,
-    })
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Link<'a> {
+    id: &'a str,
+    parent_id: Option<&'a str>,
+    timestamp: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "role", rename_all = "lowercase")]
+enum Message<'a> {
+    User {
+        content: &'a str,
+        timestamp: i64,
+    },
+    Assistant {
+        content: [Text<'a>; 1],
+        api: &'static str,
+        provider: &'static str,
+        model: &'static str,
+        usage: Usage,
+        #[serde(rename = "stopReason")]
+        stop_reason: &'static str,
+        timestamp: i64,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename = "text")]
+struct Text<'a> {
+    text: &'a str,
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Usage {
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    total_tokens: u64,
+    cost: Cost,
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Cost {
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    total: u64,
+}
+
+impl<'a> Message<'a> {
+    fn assistant(text: &'a str, timestamp: i64) -> Self {
+        Self::Assistant {
+            content: [Text { text }],
+            api: "anthropic-messages",
+            provider: real_model::PROVIDER,
+            model: real_model::MODEL,
+            usage: Usage::default(),
+            stop_reason: "stop",
+            timestamp,
+        }
+    }
 }
 
 fn write_session(
@@ -409,34 +535,40 @@ fn write_session(
     at: i64,
 ) -> anyhow::Result<String> {
     let id = format!("01900000-0000-7000-8000-{number:012x}");
+    let stamp = iso(at);
+    let cwd = cwd.to_string_lossy();
     let mut body = String::with_capacity(text.len() * 2 + 1024);
-    let header =
-        json!({ "type": "session", "version": 3, "id": id, "timestamp": iso(at), "cwd": cwd.to_string_lossy() });
-    writeln!(body, "{header}")?;
-    let mut lines = Vec::new();
+    let header = Line::Session { version: 3, id: &id, timestamp: &stamp, cwd: &cwd };
+    writeln!(body, "{}", serde_json::to_string(&header)?)?;
+    let chunks: Vec<&str> = text.split("\n\n").collect();
+    let count = usize::from(named) + 1 + chunks.len();
+    let ids: Vec<String> = (1..=count).map(|index| format!("{index:08x}")).collect();
+    let link = |at: usize| Link {
+        id: ids.get(at).map_or("", String::as_str),
+        parent_id: at.checked_sub(1).and_then(|before| ids.get(before)).map(String::as_str),
+        timestamp: &stamp,
+    };
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(count);
     if named {
-        lines.push(("session_info", json!({ "name": title })));
+        lines.push(Line::SessionInfo { link: link(lines.len()), name: title });
     }
-    lines.push(("message", json!({ "message": { "role": "user", "content": title, "timestamp": at } })));
-    let mut stamp = at;
-    for (turn, chunk) in text.split("\n\n").enumerate() {
-        stamp += 30_000;
+    lines.push(Line::Message { link: link(lines.len()), message: Message::User { content: title, timestamp: at } });
+    let mut last = at;
+    for (turn, chunk) in chunks.into_iter().enumerate() {
+        last += 30_000;
         let message = if turn % 2 == 0 {
-            assistant(chunk, stamp)
+            Message::assistant(chunk, last)
         } else {
-            json!({ "role": "user", "content": chunk, "timestamp": stamp })
+            Message::User { content: chunk, timestamp: last }
         };
-        lines.push(("message", json!({ "message": message })));
+        lines.push(Line::Message { link: link(lines.len()), message });
     }
-    let mut parent: Option<String> = None;
-    for (index, (kind, fields)) in lines.into_iter().enumerate() {
-        let line = entry(kind, at, index + 1, parent.as_deref(), &fields);
-        parent = line.get("id").and_then(serde_json::Value::as_str).map(str::to_string);
-        writeln!(body, "{line}")?;
+    for line in &lines {
+        writeln!(body, "{}", serde_json::to_string(line)?)?;
     }
     let path = dir.join(format!("{id}.jsonl"));
     std::fs::File::create(&path)?.write_all(body.as_bytes())?;
-    let modified = UNIX_EPOCH + Duration::from_millis(u64::try_from(stamp).unwrap_or(0));
+    let modified = UNIX_EPOCH + Duration::from_millis(u64::try_from(last).unwrap_or(0));
     std::fs::File::options().write(true).open(&path)?.set_modified(modified)?;
     Ok(id)
 }
@@ -445,13 +577,17 @@ fn plant(sessions: &Path, work: &Path) -> anyhow::Result<Planted> {
     std::fs::create_dir_all(sessions)?;
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
     let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+    let mut vocabulary = Vocabulary::new();
     let mut ids = Vec::with_capacity(THREADS);
     let begun = Instant::now();
     let mut bytes = 0;
     for number in 0..THREADS {
         let project = work.join(PROJECTS[number % PROJECTS.len()]);
-        let mut title =
-            format!("{} the {} {} in the {}", VERBS[dice.below(VERBS.len())], dice.word(), dice.word(), dice.word());
+        let verb = VERBS[dice.below(VERBS.len())];
+        let mut title = format!("{verb} the {} ", vocabulary.word(&mut dice));
+        title.push_str(vocabulary.word(&mut dice));
+        title.push_str(" in the ");
+        title.push_str(vocabulary.word(&mut dice));
         let mut text = String::new();
         let turns = 2 + dice.below(10);
         for turn in 0..turns {
@@ -461,7 +597,7 @@ fn plant(sessions: &Path, work: &Path) -> anyhow::Result<Planted> {
             let sentences = 2 + dice.below(if turn % 2 == 0 { 24 } else { 6 });
             for _ in 0..sentences {
                 let words = 6 + dice.below(12);
-                dice.sentence(&mut text, words);
+                vocabulary.sentence(&mut dice, &mut text, words);
             }
         }
         if number == THREADS / 3 {
@@ -470,6 +606,13 @@ fn plant(sessions: &Path, work: &Path) -> anyhow::Result<Planted> {
         if number == THREADS / 2 {
             text.push_str("\n\nWe found that ");
             text.push_str(PLANTED_TEXT);
+        }
+        if number == THREADS / 5 {
+            DOOMED_TITLE.clone_into(&mut title);
+        }
+        if number == THREADS / 6 {
+            text.push_str("\n\n");
+            text.push_str(INNER_TEXT);
         }
         if number == THREADS / 4 {
             text.push_str("\n\nThe ");
@@ -481,10 +624,17 @@ fn plant(sessions: &Path, work: &Path) -> anyhow::Result<Planted> {
         ids.push(write_session(sessions, number, &project, &title, number % 2 == 0, &text, at)?);
     }
     let mut take = |at: usize| ids.get_mut(at).map(std::mem::take).context("planted session");
-    let planted = Planted { title: take(THREADS / 3)?, text: take(THREADS / 2)?, typed: take(THREADS / 4)? };
+    let planted = Planted {
+        title: take(THREADS / 3)?,
+        text: take(THREADS / 2)?,
+        typed: take(THREADS / 4)?,
+        doomed: take(THREADS / 5)?,
+        inner: take(THREADS / 6)?,
+    };
     println!(
-        "ok   {THREADS} saved sessions written ({} MB of message text, {} ms)",
+        "ok   {THREADS} saved sessions written ({} MB of message text, {} distinct words, {} ms)",
         bytes / 1_000_000,
+        vocabulary.distinct(),
         begun.elapsed().as_millis()
     );
     Ok(planted)
@@ -512,32 +662,55 @@ fn first(hits: &[ThreadSearchHit], id: &str, query: &str) -> anyhow::Result<()> 
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum Typing {
-    Drained(Duration),
-    Undrained(Duration),
-}
-
-fn typing(session: &mut Session, word: &str, typing: Typing) -> anyhow::Result<()> {
+fn typing(session: &mut Session, word: &str, pause: Duration) -> anyhow::Result<()> {
     let mut last = String::new();
     for end in 1..=word.len() {
         last = session.ask(&word[..end]);
-        match typing {
-            Typing::Drained(pause) => {
-                std::thread::sleep(pause);
-                for update in session.studio.tick() {
-                    apply(&mut session.view, update);
-                }
-            }
-            Typing::Undrained(pause) => std::thread::sleep(pause),
-        }
+        std::thread::sleep(pause);
     }
-    let (Typing::Drained(pause) | Typing::Undrained(pause)) = typing;
     session.pump(
         &format!("the newest of {} queries answered, typed {} ms apart", word.len(), pause.as_millis()),
         |view| view.answers.contains_key(&last),
     )?;
-    ensure!(session.view.stale.is_empty(), "answers delivered for superseded queries: {:?}", session.view.stale);
+    Ok(())
+}
+
+fn ranking(session: &mut Session, planted: &Planted) -> anyhow::Result<()> {
+    let hits = timed(session, "title", "zeppelin")?;
+    first(&hits, &planted.title, "zeppelin")?;
+    ensure!(
+        hits.iter().any(|hit| hit.thread == planted.typed),
+        "\"zeppelin\" did not find the thread that says it in a message"
+    );
+    let hits = timed(session, "title with typos", TITLE_TYPO)?;
+    first(&hits, &planted.title, TITLE_TYPO)?;
+    for (label, query) in TYPOS {
+        let hits = timed(session, &format!("title with {label}"), query)?;
+        first(&hits, &planted.title, query)?;
+    }
+    for query in [INNER, INNER_CJK] {
+        let hits = timed(session, "inside a word", query)?;
+        first(&hits, &planted.inner, query)?;
+    }
+    let hits = timed(session, "message text", "periwinkle semaphore")?;
+    first(&hits, &planted.text, "periwinkle semaphore")?;
+    let hits = timed(session, "message text with a typo", TEXT_TYPO)?;
+    ensure!(hits.iter().any(|hit| hit.thread == planted.text), "{TEXT_TYPO:?} did not find the periwinkle thread");
+    let harbor =
+        session.view.projects.iter().find(|project| project.name == PROJECTS[0]).map(|project| project.id.clone());
+    let hits = timed(session, "project", "harbor")?;
+    ensure!(
+        hits.len() == LIMIT as usize && hits.iter().all(|hit| hit.project == harbor),
+        "\"harbor\" did not list {LIMIT} threads of the harbor-ops project"
+    );
+    let hits = timed(session, "common words", "cache daemon")?;
+    ensure!(hits.len() == LIMIT as usize, "\"cache daemon\" found {} threads", hits.len());
+    for query in ["d", "de", "dae", "daem", "daemo", "daemon", "daemon s", "daemon so", "daemon soc"] {
+        timed(session, "keystroke", query)?;
+    }
+    typing(session, "daemon socket", Duration::ZERO)?;
+    typing(session, "periwinkle", Duration::from_millis(2))?;
+    typing(session, "semaphore", Duration::from_millis(40))?;
     Ok(())
 }
 
@@ -547,43 +720,28 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
     let outcome = (|| {
         let listed =
             session.pump(&format!("thread list holds all {THREADS} threads"), |view| view.threads.len() >= THREADS)?;
+        session.studio.delete_thread(planted.doomed.clone());
         let (hits, searchable) = session.search(TYPED)?;
         ensure!(hits.iter().any(|hit| hit.thread == planted.typed), "the first search did not find {TYPED:?}");
+        ensure!(
+            session.view.row(&planted.doomed).is_none(),
+            "precondition: the thread deleted right after the list was shown was still listed when the first search \
+             was answered, so the delete did not land while the index was being built"
+        );
         let ready = connected + listed + searchable;
         println!("ok   thread list shown and searchable {} ms after the core started", ready.as_millis());
         ensure!(ready <= LIST_BOUND, "the thread list took {} ms to be searchable", ready.as_millis());
+        let hits = timed(&mut session, "deleted while the index was built", DOOMED)?;
+        ensure!(
+            hits.iter().all(|hit| hit.thread != planted.doomed),
+            "a thread deleted while the index was being built is still found"
+        );
         for name in PROJECTS {
             session.studio.add_project(work.join(name).to_string_lossy().into_owned());
         }
         session.pump("projects added", |view| view.projects.len() == PROJECTS.len())?;
-        session.search(TYPED)?;
-        let hits = timed(&mut session, "title", "zeppelin")?;
-        first(&hits, &planted.title, "zeppelin")?;
-        ensure!(
-            hits.iter().any(|hit| hit.thread == planted.typed),
-            "\"zeppelin\" did not find the thread that says it in a message"
-        );
-        let hits = timed(&mut session, "title with typos", TITLE_TYPO)?;
-        first(&hits, &planted.title, TITLE_TYPO)?;
-        let hits = timed(&mut session, "message text", "periwinkle semaphore")?;
-        first(&hits, &planted.text, "periwinkle semaphore")?;
-        let hits = timed(&mut session, "message text with a typo", TEXT_TYPO)?;
-        ensure!(hits.iter().any(|hit| hit.thread == planted.text), "{TEXT_TYPO:?} did not find the periwinkle thread");
-        let harbor =
-            session.view.projects.iter().find(|project| project.name == PROJECTS[0]).map(|project| project.id.clone());
-        let hits = timed(&mut session, "project", "harbor")?;
-        ensure!(
-            hits.len() == LIMIT as usize && hits.iter().all(|hit| hit.project == harbor),
-            "\"harbor\" did not list {LIMIT} threads of the harbor-ops project"
-        );
-        let hits = timed(&mut session, "common words", "cache daemon")?;
-        ensure!(hits.len() == LIMIT as usize, "\"cache daemon\" found {} threads", hits.len());
-        for query in ["d", "de", "dae", "daem", "daemo", "daemon", "daemon s", "daemon so", "daemon soc"] {
-            timed(&mut session, "keystroke", query)?;
-        }
-        typing(&mut session, "daemon socket", Typing::Drained(Duration::ZERO))?;
-        typing(&mut session, "periwinkle", Typing::Drained(Duration::from_millis(2)))?;
-        typing(&mut session, "semaphore", Typing::Undrained(Duration::from_millis(40)))?;
+        timed(&mut session, "after projects were added", TYPED)?;
+        ranking(&mut session, planted)?;
         session.studio.select_thread(Some(planted.title.clone()));
         let id = planted.title.clone();
         session.pump("planted thread opened", move |view| view.opened.contains(&id))?;
@@ -630,7 +788,7 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
 fn second_run(config: StudioConfig, planted: &Planted, fresh: &str) -> anyhow::Result<()> {
     let (mut session, connected) = Session::open(config)?;
     let outcome = (|| {
-        let listed = session.pump("thread list after a restart", |view| view.threads.len() >= THREADS)?;
+        let listed = session.pump("thread list after a restart", |view| view.threads.len() >= LISTED_AFTER_RESTART)?;
         let (hits, searchable) = session.search(TYPED)?;
         ensure!(hits.iter().any(|hit| hit.thread == planted.typed), "the first search did not find {TYPED:?}");
         let ready = connected + listed + searchable;

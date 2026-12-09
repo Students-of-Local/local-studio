@@ -19,6 +19,7 @@ use crate::{computer, images};
 const NO_REPLY: &str = "The turn ended without a reply.";
 const ABORTED: &str = "Operation aborted";
 const SUMMARY_LIMIT: usize = 160;
+const SEARCH_TEXT_CHARS: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SettledTurn {
@@ -251,14 +252,17 @@ impl Transcript {
 
     pub(crate) fn search_text(&self) -> String {
         let mut text = String::new();
+        let mut room = SEARCH_TEXT_CHARS;
         let mut push = |part: &str| {
-            if part.trim().is_empty() {
+            if part.is_empty() || room == 0 {
                 return;
             }
             if !text.is_empty() {
-                text.push_str("\n\n");
+                text.push(' ');
+                room -= 1;
             }
-            text.push_str(part);
+            text.extend(part.chars().take(room));
+            room = room.saturating_sub(part.chars().count());
         };
         for item in &self.items {
             match &item.kind {

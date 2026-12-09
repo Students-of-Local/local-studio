@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "decide", "kit"]
+members = ["core", "core/search", "decide", "kit"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 local-studio-core = { path = "core" }
+local-studio-search = { path = "core/search" }
 decide = { path = "decide" }
 eukhe-client = { git = "https://github.com/gildrb/eukhe", tag = "eukhe-v0.10.90" }
 eukhe-types = { git = "https://github.com/gildrb/eukhe", tag = "eukhe-v0.10.90" }
@@ -58,6 +59,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.regex-syntax]
+opt-level = 3
+
+[profile.dev.package.local-studio-search]
 opt-level = 3
 
 [profile.dev.package.neo_frizbee]

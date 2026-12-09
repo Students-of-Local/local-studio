@@ -1342,8 +1342,7 @@ dependencies = [
  "ignore",
  "image",
  "libghostty-vt",
- "memchr",
- "neo_frizbee",
+ "local-studio-search",
  "notify",
  "portable-pty",
  "reqwest",
@@ -1365,6 +1364,14 @@ dependencies = [
  "pangocairo",
  "serde_json",
  "webkit6",
+]
+
+[[package]]
+name = "local-studio-search"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "neo_frizbee",
 ]
 
 [[package]]

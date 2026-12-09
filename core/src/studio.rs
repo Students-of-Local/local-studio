@@ -14,6 +14,7 @@ use eukhe_types::daemon::{
 };
 use eukhe_types::session::AgentMessage;
 use eukhe_types::undo::{undo_text, DiffScope};
+use local_studio_search::{Entry, Stale};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, watch};
@@ -100,7 +101,6 @@ pub trait Waker: Send + Sync {
 pub(crate) struct Mailbox {
     updates: Mutex<Vec<Update>>,
     waker: Arc<dyn Waker>,
-    newest_search: Mutex<Option<String>>,
 }
 
 impl Mailbox {
@@ -167,22 +167,8 @@ impl Mailbox {
         }
     }
 
-    fn ask_search(&self, request: &str) {
-        let mut newest = self.newest_search.lock().unwrap_or_else(PoisonError::into_inner);
-        newest.replace(request.to_owned());
-    }
-
-    pub(crate) fn newest_search(&self, request: &str) -> bool {
-        self.newest_search.lock().unwrap_or_else(PoisonError::into_inner).as_deref() == Some(request)
-    }
-
     fn drain(&self) -> Vec<Update> {
-        let newest = self.newest_search.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut updates = std::mem::take(&mut *self.updates.lock().unwrap_or_else(PoisonError::into_inner));
-        updates.retain(|update| {
-            !matches!(update, Update::ThreadSearch { request, .. } if newest.as_deref() != Some(request.as_str()))
-        });
-        updates
+        std::mem::take(&mut *self.updates.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -325,7 +311,7 @@ enum Command {
         request: String,
     },
     Indexed {
-        batch: Vec<search::Fresh>,
+        batch: Vec<local_studio_search::Fresh>,
     },
     ReorderPinned {
         threads: Vec<String>,
@@ -424,7 +410,7 @@ impl Studio {
             .enable_all()
             .build()
             .map_err(|error| StudioError::Runtime { message: error.to_string() })?;
-        let mailbox = Arc::new(Mailbox { updates: Mutex::new(Vec::new()), waker, newest_search: Mutex::new(None) });
+        let mailbox = Arc::new(Mailbox { updates: Mutex::new(Vec::new()), waker });
         let (client_slot, client_watch) = watch::channel(None);
         let query = DaemonQuery::new(client_watch.clone(), session_dir.clone());
         let home = home.to_string_lossy().into_owned();
@@ -646,7 +632,6 @@ impl Studio {
     }
 
     pub fn search_threads(&self, request: String, query: String, limit: u32) {
-        self.mailbox.ask_search(&request);
         if self.asks.send(search::Ask { request, query, limit }).is_err() {
             self.mailbox.notice(NoticeLevel::Error, "The Local Studio thread search has stopped.");
         }
@@ -1228,8 +1213,9 @@ impl Actor {
                 self.mailbox.push(Update::ArchivedThreads { request, threads });
             }
             Command::Indexed { batch } => {
-                self.search.finish(batch);
                 self.reindex_all = true;
+                self.index_rows(None, Some(batch));
+                self.search.wake();
             }
             Command::ReorderPinned { threads } => {
                 for (rank, thread) in threads.iter().enumerate() {
@@ -3579,13 +3565,15 @@ impl Actor {
                 self.first_seen.insert(id.to_owned(), now);
             }
             let mut facts = self.facts(id, now);
-            if !places.contains_key(&facts.cwd) {
+            let (head, pull) = if let Some(place) = places.get(&facts.cwd) {
+                place.clone()
+            } else {
                 let head = self.heads.entry(facts.cwd.clone()).or_insert_with(|| threads::git_head(&facts.cwd)).clone();
                 let pull =
                     head.branch.as_deref().and_then(|branch| self.workspace.thread_pull_request(&facts.cwd, branch));
-                places.insert(facts.cwd.clone(), (head, pull));
-            }
-            let (head, pull) = places.get(&facts.cwd).cloned().unwrap_or_default();
+                places.insert(facts.cwd.clone(), (head.clone(), pull.clone()));
+                (head, pull)
+            };
             facts.pull_request = pull;
             rows.push(threads::row(facts, flags, &self.store.projects, prefs, head, now));
         }
@@ -3663,14 +3651,14 @@ impl Actor {
                 self.workspace.protect_worktrees(protected);
             }
             let previous = self.last_rows.replace(rows.clone());
-            self.index_rows(Some(previous.as_deref().unwrap_or_default()));
+            self.index_rows(Some(previous.as_deref().unwrap_or_default()), None);
             self.mailbox.push_threads(rows);
         } else if self.reindex_all || !self.retext.is_empty() {
-            self.index_rows(None);
+            self.index_rows(None, None);
         }
     }
 
-    fn index_rows(&mut self, previous: Option<&[ThreadRow]>) {
+    fn index_rows(&mut self, previous: Option<&[ThreadRow]>, landed: Option<Vec<local_studio_search::Fresh>>) {
         let Some(rows) = self.last_rows.as_deref() else { return };
         let all = std::mem::take(&mut self.reindex_all);
         let retext = std::mem::take(&mut self.retext);
@@ -3679,13 +3667,13 @@ impl Actor {
         let before: HashMap<&str, &ThreadRow> = previous.iter().map(|row| (row.id.as_str(), row)).collect();
         let now: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
         let gone: Vec<&str> = previous.iter().map(|row| row.id.as_str()).filter(|id| !now.contains(id)).collect();
-        let entries: Vec<search::Entry<'_>> = rows
+        let entries: Vec<Entry<'_>> = rows
             .iter()
             .filter(|row| {
                 all || retext.contains(&row.id)
                     || (changed && before.get(row.id.as_str()).is_none_or(|old| *old != *row))
             })
-            .map(|row| search::Entry {
+            .map(|row| Entry {
                 thread: &row.id,
                 title: &row.title,
                 project: row
@@ -3703,6 +3691,9 @@ impl Actor {
             })
             .collect();
         let mut catalog = self.search.lock();
+        if let Some(batch) = landed {
+            catalog.land(batch);
+        }
         if all {
             catalog.index.begin();
         }
@@ -3719,10 +3710,9 @@ impl Actor {
             catalog.index.sweep();
         }
         if catalog.building {
-            self.reindex_all = !stale.is_empty();
             return;
         }
-        if stale.iter().map(search::Stale::text_len).sum::<usize>() <= INDEX_INLINE_BYTES {
+        if stale.iter().map(Stale::text_len).sum::<usize>() <= INDEX_INLINE_BYTES {
             for doc in stale {
                 catalog.index.insert(doc.prepare());
             }
@@ -3732,7 +3722,7 @@ impl Actor {
         drop(catalog);
         let itself = self.itself.clone();
         tokio::task::spawn_blocking(move || {
-            let batch = stale.into_iter().map(search::Stale::prepare).collect();
+            let batch = stale.into_iter().map(Stale::prepare).collect();
             itself.send(Command::Indexed { batch }).ok();
         });
     }

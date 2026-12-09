@@ -1103,8 +1103,7 @@ dependencies = [
  "ignore",
  "image",
  "libghostty-vt",
- "memchr",
- "neo_frizbee",
+ "local-studio-search",
  "notify",
  "portable-pty",
  "reqwest",
@@ -1122,6 +1121,14 @@ version = "0.1.0"
 dependencies = [
  "local-studio-core",
  "uniffi",
+]
+
+[[package]]
+name = "local-studio-search"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "neo_frizbee",
 ]
 
 [[package]]

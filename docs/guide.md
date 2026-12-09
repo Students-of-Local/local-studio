@@ -149,6 +149,31 @@ private models into the repo; controller inference requests stay passthrough
 (never force eager, disable CUDA graphs or cap output on vLLM or SGLang);
 checks never touch real user state (section 11).
 
+### Rust
+
+The owner's rules for every line of Rust you write or touch:
+
+- Borrow by default: take `&str`, `&[T]`, `&Path`, `&T`; take `String`,
+  `Vec<T>` or `T` only to store it, the caller moving it in. Return borrows
+  tied to the input; `Cow<'a, str>` when mostly borrowed.
+- Fix a borrow error by restructuring (split borrows, `mem::take`,
+  `mem::replace`, `Option::take`, `entry()`, `into_iter()`), never with
+  `.clone()`, `.to_string()` or `.to_owned()`. Clone only an `Arc` handle
+  (`Arc::clone(&x)`), a `Copy` value, or data that must outlive its source.
+- No `Box` by habit. `Arc<str>` and `Arc<[T]>`, not `Arc<String>` or
+  `Arc<Vec<T>>`. `&'static str` or `const` for literals.
+- Collect once, `with_capacity` when the size is known. Build output in one
+  buffer with `Display` and `write!`.
+- Parse strings once at the edge into enums (serde `rename_all` or `tag`,
+  `FromStr` and `Display`) and match the enums inside; never compare a kind,
+  mode or event with `== "literal"`. Typed serde with `#[serde(borrow)]`
+  over `serde_json::Value`, which is only for opaque passthrough. Parse with
+  std: `split_once`, `strip_prefix`, `char_indices`, `parse::<T>`,
+  `eq_ignore_ascii_case`, byte slice patterns, `memchr` on hot paths.
+- No bare `unwrap` or `expect`; errors are enums with `From`. Newtypes over
+  primitives. Private by default. Small enums and newtypes derive `Copy` and
+  pass by value. No code comments.
+
 ## 4. The core in practice
 
 `Studio::new(StudioConfig, Arc<dyn Waker>)` starts the core. `StudioConfig`

@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -20,12 +22,17 @@ use crate::state::{Page, State};
 
 const DEFAULT_CONTROLLER: &str = "http://127.0.0.1:18091";
 
-fn serving(controller: &LocalController) -> Vec<&LocalEndpoint> {
+fn serving(controller: &LocalController) -> impl Iterator<Item = &LocalEndpoint> + Clone {
     controller
         .endpoints
         .iter()
         .filter(|endpoint| endpoint.state == LocalEngineState::Loaded && !endpoint.controller_id.is_empty())
-        .collect()
+}
+
+#[derive(PartialEq, Eq)]
+enum Pending {
+    Load { target: String },
+    Unload { target: String, port: u16 },
 }
 
 struct View {
@@ -47,7 +54,6 @@ struct View {
 }
 
 impl View {
-    #[allow(clippy::too_many_lines)]
     fn build(app: &Weak<App>) -> Self {
         let model = label(" ", &["ls-dash-model"]);
         model.set_ellipsize(pango::EllipsizeMode::Middle);
@@ -65,7 +71,7 @@ impl View {
         titles.append(&elsewhere.button);
         let switch = adw::ButtonContent::builder().icon_name(icons::SWITCH).label("Switch model…").build();
         let switch_button = parts::button(&switch, true);
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         switch_button.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.local.open_switch(&app);
@@ -73,7 +79,7 @@ impl View {
         });
         let stop = adw::ButtonContent::builder().icon_name(icons::STOP).label("Stop model…").build();
         let stop_button = parts::button(&stop, false);
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         stop_button.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.local.confirm_stop(&app);
@@ -137,7 +143,7 @@ impl View {
     }
 
     fn fill(&self, controller: &LocalController, dashboard: Option<&LocalDashboard>, loading: bool, unloading: bool) {
-        let endpoint = serving(controller).first().copied();
+        let endpoint = serving(controller).next();
         self.model.set_label(&controller.headline);
         self.detail.set_label(&header_detail(controller, endpoint, dashboard));
         engines::set_tone(&self.detail, controller);
@@ -173,34 +179,34 @@ impl View {
     }
 }
 
-fn header_detail(
-    controller: &LocalController,
+fn header_detail<'a>(
+    controller: &'a LocalController,
     endpoint: Option<&LocalEndpoint>,
     dashboard: Option<&LocalDashboard>,
-) -> String {
+) -> Cow<'a, str> {
     let loaded = endpoint.filter(|endpoint| !endpoint.stale).and_then(|endpoint| {
         dashboard
             .and_then(|dashboard| dashboard.engines.iter().find(|engine| engine.port == endpoint.port))
             .and_then(|engine| engine.loaded_at_ms)
     });
     match loaded {
-        Some(at) => format!("{} · {}", numbers::loaded(at), controller.detail),
-        None => controller.detail.clone(),
+        Some(at) => Cow::Owned(format!("{} · {}", numbers::loaded(at), controller.detail)),
+        None => Cow::Borrowed(&controller.detail),
     }
 }
 
-fn decode_hint(dashboard: Option<&LocalDashboard>) -> String {
-    let Some(dashboard) = dashboard else { return " ".to_string() };
+fn decode_hint(dashboard: Option<&LocalDashboard>) -> Cow<'static, str> {
+    let Some(dashboard) = dashboard else { return Cow::Borrowed(" ") };
     if let Some(per_request) = dashboard.per_request_tps {
-        return format!("{} per request", numbers::decimal(per_request));
+        return Cow::Owned(format!("{} per request", numbers::decimal(per_request)));
     }
-    if dashboard.decode_tps.is_some() {
-        "No requests in flight".to_string()
+    Cow::Borrowed(if dashboard.decode_tps.is_some() {
+        "No requests in flight"
     } else if dashboard.engines.is_empty() {
-        "No engine running".to_string()
+        "No engine running"
     } else {
-        "The engine reports no metrics".to_string()
-    }
+        "The engine reports no metrics"
+    })
 }
 
 fn figures(dashboard: Option<&LocalDashboard>) -> [Figure; 6] {
@@ -259,7 +265,7 @@ fn memory_figure(dashboard: Option<&LocalDashboard>) -> Figure {
     let free = numbers::gigabytes(
         dashboard.memory_total_bytes - dashboard.memory_used_bytes.min(dashboard.memory_total_bytes),
     );
-    Figure::new(Some(used), &format!("of {total} GB"), Some(format!("{free} GB free")))
+    Figure::new(Some(used), format!("of {total} GB"), Some(format!("{free} GB free")))
 }
 
 fn power_figure(dashboard: Option<&LocalDashboard>) -> Figure {
@@ -271,35 +277,64 @@ fn power_figure(dashboard: Option<&LocalDashboard>) -> Figure {
     let limit = dashboard.power_limit_watts.map(|limit| format!("limit {} W", numbers::whole(limit)));
     match gpu_flag(&dashboard.gpus) {
         Some((text, tone)) => {
-            Figure { value: Some(numbers::whole(watts)), unit: "W".to_string(), hint: Some(text), tone }
+            Figure { value: Some(numbers::whole(watts)), unit: Cow::Borrowed("W"), hint: Some(text), tone }
         }
         None => Figure::new(Some(numbers::whole(watts)), "W", limit),
     }
 }
 
-fn gpu_flag(gpus: &[LocalGpuTelemetry]) -> Option<(String, Tone)> {
-    let mut flags: Vec<(u8, String, Tone)> = Vec::new();
-    for gpu in gpus {
-        let name = format!("G{}", gpu.index);
-        if let Some(temperature) = gpu.temperature_c.filter(|temperature| *temperature >= 88.0) {
-            flags.push((3, format!("{name} too hot, {} °C", numbers::whole(temperature)), Tone::Danger));
-        }
-        if let (Some(watts), Some(limit)) = (gpu.power_watts, gpu.power_limit_watts) {
-            if watts.round() > limit.round() {
-                let over = numbers::whole(watts.round() - limit.round());
-                flags.push((2, format!("{name} {over} W over limit"), Tone::Warning));
-            }
-        }
-        if let Some(temperature) = gpu.temperature_c.filter(|temperature| (80.0..88.0).contains(temperature)) {
-            flags.push((1, format!("{name} running warm, {} °C", numbers::whole(temperature)), Tone::Warning));
-        }
-    }
-    let others = flags.len().saturating_sub(1);
-    let (_, text, tone) = flags.into_iter().rev().max_by_key(|flag| flag.0)?;
-    Some((if others > 0 { format!("{text}, {others} more") } else { text }, tone))
+#[derive(Clone, Copy)]
+enum Flag {
+    Warm(f64),
+    OverLimit(f64),
+    Hot(f64),
 }
 
-fn recipe_list(ready: &[LocalRecipe], choice: &Rc<RefCell<Option<String>>>) -> gtk::ScrolledWindow {
+impl Flag {
+    fn rank(self) -> u8 {
+        match self {
+            Self::Warm(_) => 1,
+            Self::OverLimit(_) => 2,
+            Self::Hot(_) => 3,
+        }
+    }
+}
+
+fn gpu_flag(gpus: &[LocalGpuTelemetry]) -> Option<(String, Tone)> {
+    let flags = gpus.iter().flat_map(|gpu| {
+        let hot = gpu.temperature_c.filter(|temperature| *temperature >= 88.0).map(Flag::Hot);
+        let over = gpu
+            .power_watts
+            .zip(gpu.power_limit_watts)
+            .filter(|(watts, limit)| watts.round() > limit.round())
+            .map(|(watts, limit)| Flag::OverLimit(watts.round() - limit.round()));
+        let warm = gpu.temperature_c.filter(|temperature| (80.0..88.0).contains(temperature)).map(Flag::Warm);
+        [hot, over, warm].into_iter().flatten().map(move |flag| (gpu.index, flag))
+    });
+    let others = flags.clone().count().saturating_sub(1);
+    let (index, flag) = flags.rev().max_by_key(|(_, flag)| flag.rank())?;
+    let mut text = String::new();
+    let tone = match flag {
+        Flag::Hot(temperature) => {
+            write!(text, "G{index} too hot, {} °C", numbers::whole(temperature)).ok();
+            Tone::Danger
+        }
+        Flag::OverLimit(over) => {
+            write!(text, "G{index} {} W over limit", numbers::whole(over)).ok();
+            Tone::Warning
+        }
+        Flag::Warm(temperature) => {
+            write!(text, "G{index} running warm, {} °C", numbers::whole(temperature)).ok();
+            Tone::Warning
+        }
+    };
+    if others > 0 {
+        write!(text, ", {others} more").ok();
+    }
+    Some((text, tone))
+}
+
+fn recipe_list(ready: &[&LocalRecipe], choice: &Rc<RefCell<Option<String>>>) -> gtk::ScrolledWindow {
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
@@ -351,10 +386,9 @@ pub struct LocalPage {
     view: View,
     engines: EngineView,
     selected: RefCell<Option<String>>,
-    shown: RefCell<Option<LocalController>>,
     desired: RefCell<Option<String>>,
     watching: RefCell<Option<String>>,
-    pending: RefCell<HashMap<String, String>>,
+    pending: RefCell<HashMap<String, Pending>>,
     snapshot_request: RefCell<Option<String>>,
     failure: RefCell<Option<String>>,
     building: Cell<bool>,
@@ -396,13 +430,13 @@ impl LocalPage {
         content.append(&notice);
         content.append(&stack);
         let root = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&content).build();
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         root.connect_map(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.local.watch(true);
             }
         });
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         root.connect_unmap(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.local.watch(false);
@@ -423,7 +457,6 @@ impl LocalPage {
             view,
             engines,
             selected: RefCell::new(None),
-            shown: RefCell::new(None),
             desired: RefCell::new(None),
             watching: RefCell::new(None),
             pending: RefCell::new(HashMap::new()),
@@ -475,17 +508,20 @@ impl LocalPage {
     }
 
     fn watch(&self, visible: bool) {
-        let target = if visible { self.desired.borrow().clone() } else { None };
-        if *self.watching.borrow() == target {
+        let desired = self.desired.borrow();
+        let target = if visible { desired.as_deref() } else { None };
+        if self.watching.borrow().as_deref() == target {
             return;
         }
+        let target = target.map(str::to_owned);
+        drop(desired);
         self.watching.replace(target.clone());
         if let Some(app) = self.app.upgrade() {
             app.core.run(|studio| studio.watch_local_dashboard(target));
         }
     }
 
-    fn act(&self, app: &Rc<App>, action: LocalAction, key: String) {
+    fn act(&self, app: &Rc<App>, action: LocalAction, key: Pending) {
         let request = app.core.request();
         self.pending.borrow_mut().insert(request.clone(), key);
         app.core.run(|studio| studio.local_action(request, action));
@@ -496,8 +532,17 @@ impl LocalPage {
         drop(state);
     }
 
-    fn is_pending(&self, key: &str) -> bool {
-        self.pending.borrow().values().any(|pending| pending == key)
+    fn loading(&self, controller: &str) -> bool {
+        self.pending
+            .borrow()
+            .values()
+            .any(|pending| matches!(pending, Pending::Load { target } if target == controller))
+    }
+
+    fn unloading(&self, controller: &str, endpoint: u16) -> bool {
+        self.pending.borrow().values().any(
+            |pending| matches!(pending, Pending::Unload { target, port } if target == controller && *port == endpoint),
+        )
     }
 
     pub fn render(&self, state: &State) {
@@ -517,10 +562,10 @@ impl LocalPage {
             }
             Some(controller) if controller.reachable => {
                 let dashboard = state.dashboard.as_ref().filter(|dashboard| dashboard.controller == controller.target);
-                let loading = self.is_pending(&format!("load:{}", controller.target));
-                let unloading = serving(controller).first().is_some_and(|endpoint| {
-                    self.is_pending(&format!("unload:{}:{}", controller.target, endpoint.port))
-                });
+                let loading = self.loading(&controller.target);
+                let unloading = serving(controller)
+                    .next()
+                    .is_some_and(|endpoint| self.unloading(&controller.target, endpoint.port));
                 self.view.fill(controller, dashboard, loading, unloading);
                 self.stack.set_visible_child_name("dashboard");
             }
@@ -535,8 +580,11 @@ impl LocalPage {
                 .filter(|controller| controller.reachable && controller.has_controller)
                 .map(|controller| controller.target.clone()),
         );
-        self.shown.replace(current.cloned());
         self.watch(self.root.is_mapped());
+    }
+
+    fn shown<'a>(&self, state: &'a State) -> Option<&'a LocalController> {
+        self.current(state.local.as_ref().map_or(&[][..], |snapshot| snapshot.controllers.as_slice()))
     }
 
     fn current<'a>(&self, controllers: &'a [LocalController]) -> Option<&'a LocalController> {
@@ -565,11 +613,17 @@ impl LocalPage {
             .and_then(|snapshot| snapshot.error.as_deref());
         self.notice.set_visible(error.is_some());
         self.notice.set_label(error.unwrap_or_default());
-        let keys: Vec<(String, String, LocalMachineStatus)> = controllers
-            .iter()
-            .map(|controller| (controller.url.clone(), controller.name.clone(), controller.status))
-            .collect();
-        if *self.tab_keys.borrow() != keys {
+        let unchanged =
+            self.tab_keys.borrow().iter().map(|(url, name, status)| (url.as_str(), name.as_str(), *status)).eq(
+                controllers
+                    .iter()
+                    .map(|controller| (controller.url.as_str(), controller.name.as_str(), controller.status)),
+            );
+        if !unchanged {
+            let keys: Vec<(String, String, LocalMachineStatus)> = controllers
+                .iter()
+                .map(|controller| (controller.url.clone(), controller.name.clone(), controller.status))
+                .collect();
             self.rebuild_tabs(&keys);
             self.tab_keys.replace(keys);
         }
@@ -584,7 +638,7 @@ impl LocalPage {
         while let Some(child) = self.tabs.first_child() {
             self.tabs.remove(&child);
         }
-        let mut buttons: Vec<(String, gtk::ToggleButton)> = Vec::new();
+        let mut buttons: Vec<(String, gtk::ToggleButton)> = Vec::with_capacity(keys.len());
         for (url, name, status) in keys {
             let content = gtk::Box::new(gtk::Orientation::Horizontal, 7);
             content.append(&engines::dot(*status));
@@ -597,7 +651,7 @@ impl LocalPage {
             if let Some((_, leader)) = buttons.first() {
                 button.set_group(Some(leader));
             }
-            let weak = self.app.clone();
+            let weak = Weak::clone(&self.app);
             let target = url.clone();
             button.connect_toggled(move |button| {
                 let Some(app) = weak.upgrade() else { return };
@@ -612,12 +666,12 @@ impl LocalPage {
     }
 
     fn render_empty(&self, state: &State) {
-        let error =
-            state.local.as_ref().and_then(|snapshot| snapshot.error.clone()).or_else(|| self.failure.borrow().clone());
+        let failure = self.failure.borrow();
+        let error = state.local.as_ref().and_then(|snapshot| snapshot.error.as_deref()).or(failure.as_deref());
         if let Some(error) = error {
             self.empty.set_icon_name(Some(icons::UNREACHABLE));
             self.empty.set_title("No Local controller answers");
-            self.empty.set_description(Some(&format::escape(&error)));
+            self.empty.set_description(Some(&format::escape(error)));
         } else {
             self.empty.set_icon_name(Some(icons::SERVER));
             self.empty.set_title("Contacting the Local controller…");
@@ -627,9 +681,10 @@ impl LocalPage {
     }
 
     fn open_switch(&self, app: &Rc<App>) {
-        let Some(controller) = self.shown.borrow().clone() else { return };
-        let ready: Vec<LocalRecipe> = controller.recipes.iter().filter(|recipe| recipe.fits).cloned().collect();
-        let replacing = !serving(&controller).is_empty();
+        let state = app.state.borrow();
+        let Some(controller) = self.shown(&state) else { return };
+        let ready: Vec<&LocalRecipe> = controller.recipes.iter().filter(|recipe| recipe.fits).collect();
+        let replacing = serving(controller).next().is_some();
         let heading = if replacing {
             format!("Switch the model on {}", controller.name)
         } else {
@@ -637,21 +692,27 @@ impl LocalPage {
         };
         let body = if ready.is_empty() {
             if controller.recipes.is_empty() {
-                "The registry has no recipes for this machine's hardware yet.".to_string()
+                Some(Cow::Borrowed("The registry has no recipes for this machine's hardware yet."))
             } else {
-                format!(
+                Some(Cow::Owned(format!(
                     "None of the {} registry recipes for this hardware can load automatically yet.",
                     controller.recipes.len()
-                )
+                )))
             }
         } else if replacing {
-            let models: Vec<String> =
-                serving(&controller).iter().flat_map(|endpoint| endpoint.models.iter().cloned()).collect();
-            format!("Switching stops {} first; its requests in flight end.", models.join(", "))
+            let mut body = String::from("Switching stops ");
+            for (index, model) in serving(controller).flat_map(|endpoint| &endpoint.models).enumerate() {
+                if index > 0 {
+                    body.push_str(", ");
+                }
+                body.push_str(model);
+            }
+            body.push_str(" first; its requests in flight end.");
+            Some(Cow::Owned(body))
         } else {
-            String::new()
+            None
         };
-        let dialog = adw::AlertDialog::new(Some(&heading), (!body.is_empty()).then_some(body.as_str()));
+        let dialog = adw::AlertDialog::new(Some(&heading), body.as_deref());
         dialog.add_response("cancel", "Cancel");
         dialog.add_response("run", if replacing { "Switch" } else { "Load" });
         dialog.set_response_appearance("run", adw::ResponseAppearance::Suggested);
@@ -662,24 +723,24 @@ impl LocalPage {
         if !ready.is_empty() {
             dialog.set_extra_child(Some(&recipe_list(&ready, &choice)));
         }
-        let weak = self.app.clone();
+        let weak = Weak::clone(&self.app);
         let target = controller.target.clone();
+        drop(state);
         dialog.connect_response(Some("run"), move |_, _| {
             let Some(app) = weak.upgrade() else { return };
             let Some(recipe) = choice.borrow().clone() else { return };
             let action = LocalAction::RunRecipe { controller: target.clone(), recipe, replace: replacing };
-            app.local.act(&app, action, format!("load:{target}"));
+            app.local.act(&app, action, Pending::Load { target: target.clone() });
         });
         dialog.present(Some(&app.window));
     }
 
     fn confirm_stop(&self, app: &Rc<App>) {
-        let Some(controller) = self.shown.borrow().clone() else { return };
-        let Some(endpoint) = serving(&controller).first().copied().cloned() else { return };
+        let state = app.state.borrow();
+        let Some(controller) = self.shown(&state) else { return };
+        let Some(endpoint) = serving(controller).next() else { return };
         let model = endpoint.models.join(", ");
-        let running = app
-            .state
-            .borrow()
+        let running = state
             .dashboard
             .as_ref()
             .filter(|dashboard| dashboard.controller == controller.target)
@@ -698,12 +759,13 @@ impl LocalPage {
         dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("keep"));
         dialog.set_close_response("keep");
-        let weak = self.app.clone();
+        let weak = Weak::clone(&self.app);
         let (target, port) = (controller.target.clone(), endpoint.port);
+        drop(state);
         dialog.connect_response(Some("stop"), move |_, _| {
             let Some(app) = weak.upgrade() else { return };
             let action = LocalAction::StopPort { controller: target.clone(), port };
-            app.local.act(&app, action, format!("unload:{target}:{port}"));
+            app.local.act(&app, action, Pending::Unload { target: target.clone(), port });
         });
         dialog.present(Some(&app.window));
     }
@@ -718,7 +780,7 @@ fn top_bar(app: &Weak<App>, tabs: &gtk::Box, since: &gtk::Label, online: &gtk::L
         .build();
     let refresh = icons::flat(icons::REFRESH, "Refresh");
     refresh.set_valign(gtk::Align::Center);
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     refresh.connect_clicked(move |_| {
         if let Some(app) = weak.upgrade() {
             app.local.request_snapshot(&app);
@@ -727,7 +789,7 @@ fn top_bar(app: &Weak<App>, tabs: &gtk::Box, since: &gtk::Label, online: &gtk::L
     let manage = gtk::Button::builder().label("Manage Machines").valign(gtk::Align::Center).build();
     manage.add_css_class("ls-dash-button");
     manage.add_css_class("bordered");
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     manage.connect_clicked(move |_| {
         if let Some(app) = weak.upgrade() {
             app.open_settings(Some("local"));

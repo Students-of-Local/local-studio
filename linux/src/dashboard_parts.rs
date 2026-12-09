@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use adw::prelude::*;
 use gtk::pango;
 use local_studio_core::TokenHistory;
@@ -15,14 +17,14 @@ pub enum Tone {
 
 pub struct Figure {
     pub value: Option<String>,
-    pub unit: String,
+    pub unit: Cow<'static, str>,
     pub hint: Option<String>,
     pub tone: Tone,
 }
 
 impl Figure {
-    pub fn new(value: Option<String>, unit: &str, hint: Option<String>) -> Self {
-        Self { value, unit: unit.to_string(), hint, tone: Tone::Plain }
+    pub fn new(value: Option<String>, unit: impl Into<Cow<'static, str>>, hint: Option<String>) -> Self {
+        Self { value, unit: unit.into(), hint, tone: Tone::Plain }
     }
 }
 
@@ -248,33 +250,36 @@ impl TokenSummary {
 
     pub fn set(&self, tokens: Option<&TokenHistory>, empty: &str) {
         self.since.set_label(&since_text(tokens));
-        self.total.set_label(&tokens.map_or_else(|| "—".to_string(), |tokens| numbers::compact(tokens.total)));
-        self.split.set_label(&match tokens {
-            None => " ".to_string(),
-            Some(tokens) if tokens.total == 0 => empty.to_string(),
-            Some(tokens) => {
-                format!("{} read, {} written", numbers::compact(tokens.read), numbers::compact(tokens.written))
+        let Some(tokens) = tokens else {
+            for label in [&self.total, &self.week, &self.busiest, &self.active] {
+                label.set_label("—");
             }
-        });
-        self.week.set_label(&tokens.map_or_else(|| "—".to_string(), |tokens| numbers::compact(tokens.last_week)));
-        self.busiest.set_label(&tokens.map_or_else(
-            || "—".to_string(),
-            |tokens| {
-                tokens.busiest_day.as_deref().and_then(numbers::parse_day).map_or_else(
-                    || "—".to_string(),
-                    |day| format!("{}, {}", numbers::compact(tokens.busiest_tokens), numbers::day(day, false)),
-                )
-            },
-        ));
-        self.active.set_label(&tokens.map_or_else(
-            || "—".to_string(),
-            |tokens| {
-                format!(
-                    "{} of {}",
-                    numbers::count(tokens.active_days.into()),
-                    numbers::count(tokens.tracked_days.into())
-                )
-            },
+            self.split.set_label(" ");
+            return;
+        };
+        self.total.set_label(&numbers::compact(tokens.total));
+        if tokens.total == 0 {
+            self.split.set_label(empty);
+        } else {
+            self.split.set_label(&format!(
+                "{} read, {} written",
+                numbers::compact(tokens.read),
+                numbers::compact(tokens.written)
+            ));
+        }
+        self.week.set_label(&numbers::compact(tokens.last_week));
+        match tokens.busiest_day.as_deref().and_then(numbers::parse_day) {
+            Some(day) => self.busiest.set_label(&format!(
+                "{}, {}",
+                numbers::compact(tokens.busiest_tokens),
+                numbers::day(day, false)
+            )),
+            None => self.busiest.set_label("—"),
+        }
+        self.active.set_label(&format!(
+            "{} of {}",
+            numbers::count(tokens.active_days.into()),
+            numbers::count(tokens.tracked_days.into())
         ));
     }
 
@@ -285,11 +290,11 @@ impl TokenSummary {
     }
 }
 
-pub fn since_text(tokens: Option<&TokenHistory>) -> String {
+pub fn since_text(tokens: Option<&TokenHistory>) -> Cow<'static, str> {
     tokens
         .and_then(|tokens| tokens.since_day.as_deref())
         .and_then(numbers::parse_day)
-        .map_or_else(|| "Tokens".to_string(), |day| format!("Tokens since {}", numbers::day(day, true)))
+        .map_or(Cow::Borrowed("Tokens"), |day| Cow::Owned(format!("Tokens since {}", numbers::day(day, true))))
 }
 
 pub fn columns(left: &impl IsA<gtk::Widget>, summary: &TokenSummary) -> gtk::Box {
@@ -303,7 +308,7 @@ pub fn columns(left: &impl IsA<gtk::Widget>, summary: &TokenSummary) -> gtk::Box
     top
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[expect(clippy::cast_precision_loss, reason = "a daily token count plots as f64")]
 pub fn token_values(tokens: &TokenHistory) -> impl Iterator<Item = f64> + Clone + '_ {
     tokens.daily.iter().map(|value| *value as f64)
 }

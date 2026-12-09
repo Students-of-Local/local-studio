@@ -360,7 +360,11 @@ impl Composer {
         self.ghost.set_visible(true);
     }
 
-    fn take_ghost(&self, app: &App) -> bool {
+    pub fn shown_ghost(&self) -> Option<String> {
+        self.ghost.is_visible().then(|| self.ghost.label().to_string())
+    }
+
+    pub fn take_ghost(&self, app: &App) -> bool {
         let Some(text) = self.ghost() else { return false };
         let composer = Self::composer_id(app);
         app.core.run(|studio| studio.accept_suggestion(composer));

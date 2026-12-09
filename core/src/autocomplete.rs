@@ -105,14 +105,11 @@ fn run(path: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, rec
                 Ask::Suggest { .. } | Ask::Accept { .. } | Ask::Learn { .. } => {}
             }
         }
+        engine.save(mailbox);
         for (composer, suggestion) in answers {
             mailbox.push_suggestion(composer, suggestion);
         }
-        if batch.iter().any(|ask| matches!(ask, Ask::Learn { .. })) {
-            engine.save(mailbox);
-        }
     }
-    engine.save(mailbox);
 }
 
 fn word_char(character: char) -> bool {
@@ -201,10 +198,6 @@ fn typed_like(prompt: &str) -> bool {
     !trimmed.starts_with('/') && prompt.chars().count() <= PROMPT_CHARS && prompt.split('\n').count() <= PROMPT_LINES
 }
 
-fn clears(best: u64, total: u64) -> bool {
-    2 * u128::from(best) > u128::from(total)
-}
-
 fn weight(triple: u32, pair: u32, word: u32, refused: u32) -> u64 {
     let raw = 64 * u64::from(triple) + 8 * u64::from(pair) + u64::from(word);
     raw >> refused.min(8)
@@ -212,7 +205,7 @@ fn weight(triple: u32, pair: u32, word: u32, refused: u32) -> u64 {
 
 fn bump(map: &mut BTreeMap<String, u32>, key: &str) {
     let count = map.entry(key.to_string()).or_default();
-    *count = count.saturating_add(1);
+    *count = decide::counted(*count);
 }
 
 fn count(map: Option<&BTreeMap<String, u32>>, key: &str) -> u32 {
@@ -260,7 +253,7 @@ impl Counts {
             }
         }
         let (word, weight) = best?;
-        clears(weight, total).then(|| word.to_string())
+        decide::clears(weight, total).then(|| word.to_string())
     }
 
     fn follow(&self, context: &[String]) -> Option<String> {
@@ -275,7 +268,7 @@ impl Counts {
             }
         }
         let (word, weight) = best?;
-        clears(weight, total).then(|| word.to_string())
+        decide::clears(weight, total).then(|| word.to_string())
     }
 }
 

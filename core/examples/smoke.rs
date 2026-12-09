@@ -28,6 +28,7 @@ const MINE: &str = "mine";
 const COMPOSER: &str = "smoke-composer";
 const TYPED: &str = "Then reply with only the wo";
 const ASTRAY: &str = "Then reply with only the zq";
+const AUTOCOMPLETE_FILE: &str = "autocomplete.json";
 
 fn bash_prompt(command: &str) -> String {
     format!("Use the bash tool to run exactly this command once: `{command}`. Then reply with only the word done.")
@@ -387,6 +388,8 @@ fn main() -> anyhow::Result<()> {
         &["-c", "user.name=Smoke", "-c", "user.email=smoke@example.com", "commit", "-q", "--allow-empty", "-m", "init"],
     )?;
     std::env::set_var("LOCAL_STUDIO_DATA_DIR", &data);
+    std::fs::create_dir_all(&data)?;
+    std::fs::write(data.join(AUTOCOMPLETE_FILE), "{ broken")?;
     std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent_dir);
     let temp = std::path::absolute(root.join("tmp"))?;
     std::fs::create_dir_all(&temp)?;
@@ -513,6 +516,9 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     studio.add_project(work.to_string_lossy().into_owned());
     harness.pump_until("project added", |view| view.projects.len() == 1)?;
     let project = harness.view.projects[0].id.clone();
+    harness.pump_until("a broken autocomplete.json was reported and set aside", |view| {
+        view.notices.iter().any(|notice| notice.contains("Autocomplete starts over"))
+    })?;
     ensure!(suggestion(harness, TYPED)?.is_none(), "autocomplete suggested before it learned anything");
     println!("ok   autocomplete suggests nothing before any prompt was sent");
     studio.start_thread("draft-1".to_string(), Some(project.clone()), prompt(&first_prompt()), settings());
@@ -903,6 +909,7 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
             && !reply_to(view.items(&first), "Template says hello").trim().is_empty()
             && idle(view, &first)
     })?;
+    set_autocomplete(harness, false)?;
     let mut png = Vec::new();
     image::RgbaImage::from_pixel(640, 320, image::Rgba([40, 90, 200, 255]))
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
@@ -921,6 +928,7 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
             && !reply_to(view.items(&first), IMAGE).trim().is_empty()
             && idle(view, &first)
     })?;
+    set_autocomplete(harness, true)?;
     let seen = reply_to(harness.view.items(&first), IMAGE);
     ensure!(seen.to_lowercase().contains("blue"), "the model did not see the blue image: {seen:?}");
     println!("ok   the model saw the attached image ({})", seen.trim());
@@ -1074,16 +1082,54 @@ fn no_stale_suggestion(harness: &mut Harness, learned: &Suggestion) -> anyhow::R
     Ok(())
 }
 
-fn autocomplete_switch(harness: &mut Harness) -> anyhow::Result<()> {
+fn set_autocomplete(harness: &mut Harness, on: bool) -> anyhow::Result<()> {
     let mut settings = harness.view.settings.clone().context("no settings update")?;
-    settings.autocomplete = false;
-    harness.studio.update_settings(settings.clone());
-    harness.pump_until("autocomplete turned off", |view| view.settings.as_ref().is_some_and(|s| !s.autocomplete))?;
-    ensure!(suggestion(harness, TYPED)?.is_none(), "autocomplete suggested while turned off");
-    settings.autocomplete = true;
+    settings.autocomplete = on;
     harness.studio.update_settings(settings);
-    harness.pump_until("autocomplete turned on", |view| view.settings.as_ref().is_some_and(|s| s.autocomplete))?;
+    let step = if on { "autocomplete turned on" } else { "autocomplete turned off" };
+    harness.pump_until(step, |view| view.settings.as_ref().is_some_and(|settings| settings.autocomplete == on))
+}
+
+fn autocomplete_switch(harness: &mut Harness) -> anyhow::Result<()> {
+    set_autocomplete(harness, false)?;
+    ensure!(suggestion(harness, TYPED)?.is_none(), "autocomplete suggested while turned off");
+    set_autocomplete(harness, true)?;
     println!("ok   autocomplete suggests nothing while its switch is off");
+    Ok(())
+}
+
+fn learned_file() -> anyhow::Result<serde_json::Value> {
+    let data = std::env::var_os("LOCAL_STUDIO_DATA_DIR").context("LOCAL_STUDIO_DATA_DIR is not set")?;
+    let bytes = std::fs::read(Path::new(&data).join(AUTOCOMPLETE_FILE))?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn refusals(file: &serde_json::Value) -> Option<u64> {
+    file["refused"]["word"].as_u64()
+}
+
+fn feedback(harness: &mut Harness) -> anyhow::Result<()> {
+    suggestion(harness, TYPED)?.context("no ghost to type past")?;
+    ensure!(suggestion(harness, &format!("{TYPED}x"))?.is_none(), "a ghost showed for a word nobody sent");
+    let refused = refusals(&learned_file()?);
+    ensure!(refused == Some(1), "typing past the ghost was not saved as one refusal: {refused:?}");
+    let again = suggestion(harness, TYPED)?.context("the refused word was no longer offered")?;
+    harness.studio.accept_suggestion(COMPOSER.to_string());
+    suggestion(harness, &format!("{TYPED}{}", again.text))?;
+    let refused = refusals(&learned_file()?);
+    ensure!(refused.is_none(), "accepting the ghost left its refusal: {refused:?}");
+    println!("ok   typing past a ghost is saved as a refusal and Tab clears it");
+    Ok(())
+}
+
+fn learned_only_typed_prose() -> anyhow::Result<()> {
+    let file = learned_file()?;
+    let words = file["words"].as_object().context("autocomplete.json holds no words")?;
+    ensure!(words.contains_key("word"), "autocomplete.json lost the learned word: {file}");
+    for skipped in ["echo", "smoke", "txt", "please", "hello", "template", "skill", "fills", "image", "color"] {
+        ensure!(!words.contains_key(skipped), "autocomplete learned {skipped:?}, which it must skip: {file}");
+    }
+    println!("ok   autocomplete learned no code, no slash command and nothing sent while it was off");
     Ok(())
 }
 
@@ -1106,7 +1152,9 @@ fn second_run(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     })?;
     let answer = learned(harness, "after a restart")?;
     no_stale_suggestion(harness, &answer)?;
+    feedback(harness)?;
     autocomplete_switch(harness)?;
+    learned_only_typed_prose()?;
     harness.studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
     harness.pump_until("usage report loaded", |view| view.usage.is_some())?;
     real_model::check_usage(harness.view.usage.as_ref().context("usage")?)

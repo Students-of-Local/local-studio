@@ -159,7 +159,7 @@ impl Session {
             }
             self.signal.wait(left.min(Duration::from_millis(100)));
         }
-        let seen = &self.watch.orders[from..];
+        let seen = self.watch.orders.get(from..).unwrap_or_default();
         if seen.iter().any(|order| order != expected) {
             bail!("{step}: the sidebar order changed with no new user message: expected {expected:?}, saw {seen:?}");
         }
@@ -185,46 +185,48 @@ fn first_run(config: StudioConfig, work: &Path) -> anyhow::Result<Vec<(String, &
     let outcome = (|| {
         session.studio.add_project(work.to_string_lossy().into_owned());
         session.pump("project added", |watch| watch.projects.len() == 1)?;
-        let project = session.watch.projects[0].clone();
+        let project = session.watch.projects.pop().context("project id")?;
         let settings = || real_model::thread_settings(WorktreeChoice::Local);
         session.studio.start_thread("draft-slow".to_string(), Some(project.clone()), prompt(SLOW), settings());
         session.pump("slow thread started", |watch| watch.started.contains_key("draft-slow"))?;
-        let slow = session.watch.started["draft-slow"].clone();
+        let slow = session.watch.started.remove("draft-slow").context("slow thread id")?;
         session.watch.names.push((slow, "slow"));
         session.pump("slow thread working", |watch| watch.status("slow") == Some(ThreadStatus::Working))?;
         std::thread::sleep(Duration::from_secs(1));
         session.studio.start_thread("draft-quick".to_string(), Some(project), prompt(QUICK), settings());
         session.pump("quick thread started", |watch| watch.started.contains_key("draft-quick"))?;
-        let quick = session.watch.started["draft-quick"].clone();
+        let quick = session.watch.started.remove("draft-quick").context("quick thread id")?;
         session.watch.names.push((quick, "quick"));
         session.pump("quick thread answered before the slow one", |watch| {
             settled(watch, "quick") && watch.status("slow") == Some(ThreadStatus::Working)
         })?;
         session.pump("slow thread answered after its tool step", |watch| settled(watch, "slow"))?;
         session.hold("both answered", &["quick", "slow"])?;
-        Ok(session.watch.names.clone())
+        Ok(std::mem::take(&mut session.watch.names))
     })();
     session.close();
     outcome
 }
 
-fn second_run(config: StudioConfig, names: Vec<(String, &'static str)>) -> anyhow::Result<()> {
+fn second_run(config: StudioConfig, names: Vec<(String, &'static str)>) -> anyhow::Result<Vec<(String, &'static str)>> {
     let mut session = Session::open(config, names)?;
     let outcome = (|| {
         session.pump("both threads listed after a restart", |watch| watch.order().len() == 2)?;
         session.hold("restart with both threads unloaded", &["quick", "slow"])?;
-        let slow = session.watch.names[0].0.clone();
-        let quick = session.watch.names[1].0.clone();
+        let (slow, quick) = match session.watch.names.as_slice() {
+            [(slow, _), (quick, _)] => (slow.clone(), quick.clone()),
+            names => bail!("expected the slow and quick threads, have {}", names.len()),
+        };
         session.studio.rename_thread(slow.clone(), RENAMED.to_string());
         session.pump("slow thread renamed", |watch| watch.row("slow").is_some_and(|row| row.title == RENAMED))?;
         session.hold("title write", &["quick", "slow"])?;
         session.studio.select_thread(Some(slow.clone()));
-        let opened = slow.clone();
-        session.pump("slow thread opened", move |watch| watch.opened.contains(&opened))?;
+        session.pump("slow thread opened", |watch| watch.opened.contains(&slow))?;
         session.hold("slow thread opened (attach)", &["quick", "slow"])?;
-        session.studio.select_thread(Some(quick.clone()));
-        let opened = quick;
-        session.pump("quick thread opened", move |watch| watch.opened.contains(&opened))?;
+        session.studio.select_thread(Some(quick));
+        session.pump("quick thread opened", |watch| {
+            watch.row("quick").is_some_and(|row| watch.opened.contains(&row.id))
+        })?;
         session.hold("quick thread opened, slow detached", &["quick", "slow"])?;
         session.studio.select_thread(None);
         session.hold("selection cleared", &["quick", "slow"])?;
@@ -235,7 +237,7 @@ fn second_run(config: StudioConfig, names: Vec<(String, &'static str)>) -> anyho
             settled(watch, "slow") && watch.order() == ["slow", "quick"]
         })?;
         session.hold("after the new user message", &["slow", "quick"])?;
-        Ok(())
+        Ok(std::mem::take(&mut session.watch.names))
     })();
     session.close();
     outcome
@@ -274,7 +276,7 @@ fn main() -> anyhow::Result<()> {
         launch: Some(local_studio_core::DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
     };
     let outcome = first_run(config(), &work)
-        .and_then(|names| second_run(config(), names.clone()).map(|()| names))
+        .and_then(|names| second_run(config(), names))
         .and_then(|names| third_run(config(), names));
     let stopped = stop_daemon(&socket);
     outcome?;

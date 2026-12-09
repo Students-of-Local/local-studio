@@ -77,6 +77,7 @@ struct Choice<'a> {
 }
 
 #[derive(Serialize)]
+#[expect(clippy::struct_field_names, reason = "the OpenAI usage object names its fields so")]
 struct Usage {
     prompt_tokens: u32,
     completion_tokens: u32,

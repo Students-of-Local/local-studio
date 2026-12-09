@@ -9,7 +9,7 @@ use local_studio_core::{
     Block, Connection, DaemonLaunch, Item, ItemKind, NotificationKind, PromptDraft, Studio, StudioConfig, ThreadInfo,
     ThreadRow, ThreadStatus, ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
-use serde_json::Value;
+use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 #[path = "support/daemon.rs"]
@@ -41,6 +41,23 @@ enum EndSeen {
     Events,
 }
 
+#[derive(Clone, Copy)]
+enum Vanish {
+    NoStartTime,
+    IdleBetween { busy_updates: u32, start: Option<i64> },
+}
+
+impl std::fmt::Display for Vanish {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoStartTime => f.write_str("busy without a start time: the counter would vanish"),
+            Self::IdleBetween { busy_updates, start } => {
+                write!(f, "busy=false after {busy_updates} busy updates, then busy again (start {start:?})")
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Watch {
     connection: Option<Connection>,
@@ -49,8 +66,8 @@ struct Watch {
     thread: Option<String>,
     working_seen: bool,
     busy_infos: u32,
-    idle_while_working: Vec<String>,
-    pending_idle: Option<String>,
+    idle_while_working: Vec<Vanish>,
+    pending_idle: Option<Vanish>,
     starts: Vec<i64>,
     finished: bool,
     progress: Progress,
@@ -116,14 +133,11 @@ fn on_info(watch: &mut Watch, thread: &str, info: &ThreadInfo) {
             Some(start) if watch.starts.last() != Some(&start) => watch.starts.push(start),
             Some(_) => {}
             None => {
-                watch.idle_while_working.push("busy without a start time: the counter would vanish".to_string());
+                watch.idle_while_working.push(Vanish::NoStartTime);
             }
         }
     } else if watch.busy_infos > 0 {
-        watch.pending_idle = Some(format!(
-            "busy=false after {} busy updates, then busy again (start {:?})",
-            watch.busy_infos, info.run_started_at
-        ));
+        watch.pending_idle = Some(Vanish::IdleBetween { busy_updates: watch.busy_infos, start: info.run_started_at });
     }
 }
 
@@ -256,6 +270,49 @@ fn one_finished_notification(watch: &Watch, turn: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Hello {
+    supervisor_pid: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct Roster<'a> {
+    #[serde(borrow, default)]
+    roster: Vec<RosterEntry<'a>>,
+}
+
+#[derive(Deserialize)]
+struct RosterEntry<'a> {
+    #[serde(borrow)]
+    summary: Option<Summary<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Summary<'a> {
+    #[serde(borrow)]
+    session_id: Option<&'a str>,
+    #[serde(borrow)]
+    active_session_id: Option<&'a str>,
+}
+
+impl<'a> Roster<'a> {
+    fn active_session(&self, thread: &str) -> Option<&'a str> {
+        self.roster
+            .iter()
+            .filter_map(|entry| entry.summary.as_ref())
+            .find(|summary| summary.session_id == Some(thread))
+            .and_then(|summary| summary.active_session_id)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionState {
+    is_streaming: Option<bool>,
+}
+
 struct Observer {
     runtime: tokio::runtime::Runtime,
     client: DaemonClient,
@@ -269,24 +326,14 @@ impl Observer {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         let (client, events, active, supervisor) = runtime.block_on(async {
             let (client, events) = DaemonClient::connect(socket).await?;
-            let supervisor = client
-                .hello()
-                .get("supervisorPid")
-                .and_then(Value::as_u64)
-                .and_then(|pid| u32::try_from(pid).ok())
+            let supervisor = Hello::deserialize(client.hello())?
+                .supervisor_pid
                 .context("the daemon hello names no supervisor pid")?;
             let data = client.request_ok(DaemonCommand::RosterSubscribe { id: None, rest: daemon::no_rest() }).await?;
-            let active = data
-                .get("roster")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| entry.get("summary"))
-                .find(|summary| summary.get("sessionId").and_then(Value::as_str) == Some(thread))
-                .and_then(|summary| summary.get("activeSessionId"))
-                .and_then(Value::as_str)
+            let active = Roster::deserialize(&data)?
+                .active_session(thread)
                 .context("the roster names no active session for the thread")?
-                .to_string();
+                .to_owned();
             if !client.upgrade_direct(&active).await? {
                 bail!("the daemon gave no direct link to the thread's session worker");
             }
@@ -299,7 +346,7 @@ impl Observer {
         let command =
             DaemonCommand::GetState { id: None, active_session_id: self.active.clone(), rest: daemon::no_rest() };
         let state = self.runtime.block_on(self.client.request_ok_with_timeout(command, DIRECT_TIMEOUT_MS))?;
-        state.get("isStreaming").and_then(Value::as_bool).context("the session worker reported no isStreaming")
+        SessionState::deserialize(&state)?.is_streaming.context("the session worker reported no isStreaming")
     }
 }
 
@@ -325,18 +372,17 @@ impl Drop for Paused {
     }
 }
 
-fn end_during_resync(studio: &Studio, signal: &Signal, socket: &Path, project: &str) -> anyhow::Result<()> {
+fn end_during_resync(studio: &Studio, signal: &Signal, socket: &Path, project: String) -> anyhow::Result<()> {
     let mut watch = Watch::default();
     studio.start_thread(
         "draft-resync".to_string(),
-        Some(project.to_string()),
+        Some(project),
         PromptDraft { text: SHORT_PROMPT.to_string(), images: Vec::new(), files: Vec::new() },
         real_model::thread_settings(WorktreeChoice::Local),
     );
     pump(studio, signal, &mut watch, "second thread started", |watch| watch.thread.is_some())?;
-    let thread = watch.thread.clone().context("thread id")?;
-    studio.select_thread(Some(thread.clone()));
-    let observer = Observer::open(socket, &thread)?;
+    studio.select_thread(watch.thread.clone());
+    let observer = Observer::open(socket, watch.thread.as_deref().context("thread id")?)?;
     pump(studio, signal, &mut watch, "its run began", |watch| watch.began)?;
     let paused = Paused::pause(observer.supervisor)?;
     let deadline = Instant::now() + STEP_TIMEOUT;
@@ -380,15 +426,15 @@ fn drive(config: StudioConfig, work: &Path, socket: &Path) -> anyhow::Result<()>
         })?;
         studio.add_project(work.to_string_lossy().into_owned());
         pump(&studio, &signal, &mut watch, "project added", |watch| watch.projects.len() == 1)?;
+        let project = watch.projects.pop().context("project id")?;
         studio.start_thread(
             "draft-working".to_string(),
-            Some(watch.projects[0].clone()),
+            Some(project.clone()),
             PromptDraft { text: PROMPT.to_string(), images: Vec::new(), files: Vec::new() },
             real_model::thread_settings(WorktreeChoice::Local),
         );
         pump(&studio, &signal, &mut watch, "thread started", |watch| watch.thread.is_some())?;
-        let thread = watch.thread.clone().context("thread id")?;
-        studio.select_thread(Some(thread));
+        studio.select_thread(Some(watch.thread.clone().context("thread id")?));
         pump(&studio, &signal, &mut watch, "real turn with a tool step finished", |watch| watch.finished)?;
         pump(&studio, &signal, &mut watch, "the tool succeeded and the model answered after it", |watch| {
             watch.progress == Progress::Answered
@@ -405,7 +451,7 @@ fn drive(config: StudioConfig, work: &Path, socket: &Path) -> anyhow::Result<()>
         println!("ok   busy for the whole turn ({} updates), one start time", watch.busy_infos);
         settle(&studio, &signal, &mut watch);
         one_finished_notification(&watch, "plain run")?;
-        end_during_resync(&studio, &signal, socket, &watch.projects[0])?;
+        end_during_resync(&studio, &signal, socket, project)?;
         studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
         pump(&studio, &signal, &mut watch, "usage report loaded", |watch| watch.usage.is_some())?;
         real_model::check_usage(watch.usage.as_ref().context("usage")?)

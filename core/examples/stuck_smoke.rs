@@ -9,7 +9,7 @@ use local_studio_core::{
     Connection, DaemonLaunch, ItemKind, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadStatus, ToolState,
     TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
-use serde_json::Value;
+use serde::Deserialize;
 
 #[path = "support/daemon.rs"]
 mod daemon;
@@ -103,55 +103,95 @@ fn pump(
     }
 }
 
-fn daemon_call(socket: &Path, command: DaemonCommand) -> anyhow::Result<(Value, Value)> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Hello {
+    supervisor_pid: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct Roster<'a> {
+    #[serde(borrow, default)]
+    roster: Vec<RosterEntry<'a>>,
+}
+
+#[derive(Deserialize)]
+struct RosterEntry<'a> {
+    #[serde(borrow)]
+    summary: Option<Summary<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Summary<'a> {
+    #[serde(borrow)]
+    session_id: Option<&'a str>,
+    #[serde(borrow)]
+    active_session_id: Option<&'a str>,
+    worker_pid: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionState {
+    is_streaming: Option<bool>,
+}
+
+struct RosterView {
+    supervisor: Option<u32>,
+    worker: Option<u32>,
+    active: Option<String>,
+}
+
+fn roster_view(socket: &Path, thread: &str) -> anyhow::Result<RosterView> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
         let (client, _events) = DaemonClient::connect(socket).await?;
-        let hello = client.hello().clone();
-        let data = client.request_ok(command).await;
+        let supervisor = Hello::deserialize(client.hello())?.supervisor_pid;
+        let data = client.request_ok(DaemonCommand::RosterSubscribe { id: None, rest: daemon::no_rest() }).await;
         client.close();
-        anyhow::Ok((hello, data?))
+        let data = data?;
+        let roster = Roster::deserialize(&data)?;
+        let summary = roster
+            .roster
+            .iter()
+            .filter_map(|entry| entry.summary.as_ref())
+            .find(|summary| summary.session_id == Some(thread));
+        anyhow::Ok(RosterView {
+            supervisor,
+            worker: summary.and_then(|summary| summary.worker_pid),
+            active: summary.and_then(|summary| summary.active_session_id).map(str::to_owned),
+        })
     })
 }
 
-fn roster_summary(socket: &Path, thread: &str) -> anyhow::Result<(Value, Option<Value>)> {
-    let (hello, data) = daemon_call(socket, DaemonCommand::RosterSubscribe { id: None, rest: daemon::no_rest() })?;
-    let summary = data
-        .get("roster")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.get("summary"))
-        .find(|summary| summary.get("sessionId").and_then(Value::as_str) == Some(thread))
-        .cloned();
-    Ok((hello, summary))
-}
-
-fn pid_of(value: Option<&Value>) -> Option<u32> {
-    value.and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok())
+fn session_streaming(socket: &Path, active: String) -> anyhow::Result<bool> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    runtime.block_on(async {
+        let (client, _events) = DaemonClient::connect(socket).await?;
+        let state = client
+            .request_ok(DaemonCommand::GetState { id: None, active_session_id: active, rest: daemon::no_rest() })
+            .await;
+        client.close();
+        anyhow::Ok(SessionState::deserialize(&state?)?.is_streaming == Some(true))
+    })
 }
 
 fn daemon_view(socket: &Path, thread: &str) -> anyhow::Result<(Option<u32>, bool)> {
-    let (_, summary) = roster_summary(socket, thread)?;
-    let worker = pid_of(summary.as_ref().and_then(|summary| summary.get("workerPid")));
-    let active = summary.as_ref().and_then(|summary| summary.get("activeSessionId")).and_then(Value::as_str);
-    let Some(active) = active else { return Ok((worker, false)) };
-    let command = DaemonCommand::GetState { id: None, active_session_id: active.to_string(), rest: daemon::no_rest() };
-    let streaming = daemon_call(socket, command)
-        .is_ok_and(|(_, state)| state.get("isStreaming").and_then(Value::as_bool) == Some(true));
-    Ok((worker, streaming))
+    let view = roster_view(socket, thread)?;
+    let Some(active) = view.active else { return Ok((view.worker, false)) };
+    Ok((view.worker, session_streaming(socket, active).unwrap_or(false)))
 }
 
 fn parent_of(pid: u32) -> anyhow::Result<u32> {
     let output = std::process::Command::new("ps").args(["-o", "ppid=", "-p", &pid.to_string()]).output()?;
-    String::from_utf8_lossy(&output.stdout).trim().parse().context("read the worker's parent pid")
+    std::str::from_utf8(&output.stdout)?.trim().parse().context("read the worker's parent pid")
 }
 
 fn kill_worker(socket: &Path, thread: &str) -> anyhow::Result<u32> {
-    let (hello, summary) = roster_summary(socket, thread)?;
-    let supervisor = pid_of(hello.get("supervisorPid")).context("the daemon hello names no supervisor pid")?;
-    let pid = pid_of(summary.as_ref().and_then(|summary| summary.get("workerPid")))
-        .context("the roster names no worker pid for the thread")?;
+    let view = roster_view(socket, thread)?;
+    let supervisor = view.supervisor.context("the daemon hello names no supervisor pid")?;
+    let pid = view.worker.context("the roster names no worker pid for the thread")?;
     let parent = parent_of(pid)?;
     if parent != supervisor {
         bail!("worker {pid} is not a child of this smoke's daemon {supervisor} (parent {parent}); not killing it");
@@ -210,14 +250,14 @@ fn start_long_turn(studio: &Studio, signal: &Signal, watch: &mut Watch, draft: &
     let before = watch.started.len();
     studio.start_thread(
         draft.to_string(),
-        Some(watch.projects[0].clone()),
+        Some(watch.projects.first().cloned().context("project id")?),
         PromptDraft { text: PROMPT.to_string(), images: Vec::new(), files: Vec::new() },
         real_model::thread_settings(WorktreeChoice::Local),
     );
     pump(studio, signal, watch, &format!("{draft}: thread started"), STEP_TIMEOUT, |watch| {
         watch.started.len() > before
     })?;
-    let thread = watch.started.last().cloned().context("thread id")?;
+    let thread = watch.started.pop().context("thread id")?;
     watch.focused = Some(thread.clone());
     watch.tool_running = false;
     watch.busy = None;
@@ -252,12 +292,12 @@ fn drive(config: StudioConfig, work: &Path, socket: &Path) -> anyhow::Result<()>
 
         studio.start_thread(
             "draft-usage".to_string(),
-            Some(watch.projects[0].clone()),
+            Some(watch.projects.first().cloned().context("project id")?),
             PromptDraft { text: "Reply with only the word ok.".to_string(), images: Vec::new(), files: Vec::new() },
             real_model::thread_settings(WorktreeChoice::Local),
         );
         pump(&studio, &signal, &mut watch, "kept thread: started", STEP_TIMEOUT, |watch| !watch.started.is_empty())?;
-        let kept = watch.started[0].clone();
+        let kept = watch.started.pop().context("kept thread id")?;
         pump(
             &studio,
             &signal,

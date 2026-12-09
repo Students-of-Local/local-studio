@@ -1,0 +1,2 @@
+#!/bin/sh
+exec nu "$(dirname "$0")/../gate.nu" fast

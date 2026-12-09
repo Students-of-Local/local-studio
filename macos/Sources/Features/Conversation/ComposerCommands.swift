@@ -28,11 +28,6 @@ struct ComposerCommands: ViewModifier {
                 let index = current.flatMap { levels.firstIndex(of: $0) } ?? -1
                 conversation.setThinkingLevel(levels[(index + 1) % levels.count])
             }
-            .studioCommand("composer.mode", in: store) {
-                let all = AccessMode.all
-                let index = all.firstIndex(of: conversation.access(settings: settings)) ?? -1
-                conversation.setAccess(all[(index + 1) % all.count])
-            }
             .studioCommand("composer.workspace", in: store, enabled: draftWorkspace) {
                 options.chooseWorkspace(worktree: !options.usesWorktree(settings))
             }

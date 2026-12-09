@@ -20,17 +20,6 @@ pub struct ContextUsage {
     pub window: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum AccessMode {
-    #[default]
-    Supervised,
-    AutoAcceptEdits,
-    Auto,
-    FullAccess,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Project {
@@ -56,7 +45,6 @@ pub enum Shelf {
 pub enum ThreadStatus {
     Idle,
     Working,
-    Approval,
     Failed,
     Done,
     Woke,
@@ -110,7 +98,6 @@ pub struct ThreadInfo {
     pub model: Option<ModelRef>,
     pub thinking_level: String,
     pub thinking_levels: Vec<String>,
-    pub access: AccessMode,
     pub busy: bool,
     pub run_started_at: Option<i64>,
     pub compacting: bool,
@@ -121,7 +108,6 @@ pub struct ThreadInfo {
     pub worktree: Option<String>,
     pub service_tier: Option<String>,
     pub service_tiers: Vec<String>,
-    pub goal: Option<Goal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,7 +139,6 @@ pub struct SlashCommand {
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum NotificationKind {
     TurnDone,
-    NeedsApproval,
     Failed,
 }
 
@@ -195,7 +180,6 @@ pub struct ThreadSettings {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub thinking_level: Option<String>,
-    pub access: AccessMode,
     pub worktree: WorktreeChoice,
 }
 
@@ -240,25 +224,6 @@ pub struct Subagent {
     pub note: Option<String>,
     pub model: Option<String>,
     pub answer: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct Goal {
-    pub objective: String,
-    pub status: String,
-    pub active: bool,
-    pub tokens_used: u64,
-    pub token_budget: Option<u64>,
-    pub time_used_seconds: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum ApprovalAnswer {
-    Approve,
-    Deny,
-    AlwaysAllowSession,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -377,16 +342,6 @@ pub enum TranscriptOp {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct Approval {
-    pub request_id: String,
-    pub step: u64,
-    pub command: String,
-    pub effects: Vec<String>,
-    pub agent: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ModelOption {
     pub provider: String,
     pub id: String,
@@ -427,7 +382,6 @@ pub enum Update {
     ThreadStarted { draft: String, thread: String },
     Thread { thread: String, info: ThreadInfo },
     Transcript { thread: String, op: TranscriptOp },
-    Approvals { thread: String, approvals: Vec<Approval> },
     Queue { thread: String, queued: Vec<QueuedMessage> },
     ComposerText { thread: String, text: String },
     Models { models: Vec<ModelOption>, favorites: Vec<ModelKey>, hidden: Vec<ModelKey> },

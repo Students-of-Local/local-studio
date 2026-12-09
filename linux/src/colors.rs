@@ -300,7 +300,7 @@ pub fn css(colors: &Colors) -> String {
         ".ls-meta, .ls-crumb-project {{ color: {muted}; }}\n.ls-shelf {{ color: {secondary}; }}\n\
          .ls-add {{ color: {added}; }}\n.ls-del {{ color: {removed}; }}\n\
          .status-done, .success {{ color: {ok}; }}\n.status-failed, .error {{ color: {error}; }}\n\
-         .status-approval, .warning {{ color: {warn}; }}\n.status-working, .status-monitoring {{ color: {accent}; }}\n\
+         .warning {{ color: {warn}; }}\n.status-working, .status-monitoring {{ color: {accent}; }}\n\
          .status-woke {{ color: {info}; }}\n\
          .ls-code, .ls-tool-detail {{ background: {code_bg}; }}\n.ls-bubble {{ background: {key}; }}\n\
          .ls-tile, .ls-pill, .ls-keycap {{ background: {key}; }}\n\

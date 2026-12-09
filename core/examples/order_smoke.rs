@@ -7,7 +7,7 @@ use anyhow::{bail, Context};
 use eukhe_client::daemon_client::DaemonClient;
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    AccessMode, Connection, Delivery, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadStatus, TranscriptOp, Update,
+    Connection, Delivery, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadStatus, TranscriptOp, Update,
     UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
 use serde_json::Map;
@@ -95,7 +95,6 @@ fn apply(watch: &mut Watch, update: Update) {
         Update::Notice { level, text } => println!("     notice {level:?}: {text}"),
         Update::Transcript { .. }
         | Update::Thread { .. }
-        | Update::Approvals { .. }
         | Update::ArchivedThreads { .. }
         | Update::ThreadSearch { .. }
         | Update::Queue { .. }
@@ -216,7 +215,7 @@ fn first_run(config: StudioConfig, work: &Path) -> anyhow::Result<Vec<(String, &
         session.studio.add_project(work.to_string_lossy().into_owned());
         session.pump("project added", |watch| watch.projects.len() == 1)?;
         let project = session.watch.projects[0].clone();
-        let settings = || real_model::thread_settings(AccessMode::FullAccess, WorktreeChoice::Local);
+        let settings = || real_model::thread_settings(WorktreeChoice::Local);
         session.studio.start_thread("draft-slow".to_string(), Some(project.clone()), prompt(SLOW), settings());
         session.pump("slow thread started", |watch| watch.started.contains_key("draft-slow"))?;
         let slow = session.watch.started["draft-slow"].clone();

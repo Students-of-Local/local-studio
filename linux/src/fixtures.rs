@@ -2,12 +2,12 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use local_studio_core::{
-    AccessMode, Approval, Block, ColorScheme, Connection, ContextUsage, DiffHunk, DiffLine, DiffLineKind, FileChange,
-    FileDiff, GitStatus, Item, ItemKind, Keybinding, LocalController, LocalEndpoint, LocalEngineState, LocalGpu,
-    LocalHardware, LocalJob, LocalMachineStatus, LocalModelUsage, LocalRecipe, LocalRegistry, LocalRegistryMatch,
-    LocalSnapshot, LocalUsage, ModelKey, ModelOption, ModelRef, NoticeLevel, Project, ProviderCredential, ProviderKind,
-    ProviderStatus, QueuedMessage, RegistryModel, RegistryVariant, Settings, Shelf, ThreadInfo, ThreadRow,
-    ThreadStatus, TokenHistory, ToolKind, ToolState, TranscriptOp, Update, UsageDay, UsagePeriod, UsageReport,
+    Block, ColorScheme, Connection, ContextUsage, DiffHunk, DiffLine, DiffLineKind, FileChange, FileDiff, GitStatus,
+    Item, ItemKind, Keybinding, LocalController, LocalEndpoint, LocalEngineState, LocalGpu, LocalHardware, LocalJob,
+    LocalMachineStatus, LocalModelUsage, LocalRecipe, LocalRegistry, LocalRegistryMatch, LocalSnapshot, LocalUsage,
+    ModelKey, ModelOption, ModelRef, NoticeLevel, Project, ProviderCredential, ProviderKind, ProviderStatus,
+    QueuedMessage, RegistryModel, RegistryVariant, Settings, Shelf, ThreadInfo, ThreadRow, ThreadStatus, TokenHistory,
+    ToolKind, ToolState, TranscriptOp, Update, UsageDay, UsagePeriod, UsageReport,
 };
 
 use crate::app::{App, Dirty};
@@ -24,13 +24,12 @@ pub fn scenes() -> Vec<&'static str> {
     all
 }
 
-pub const SCENES: [&str; 60] = [
+pub const SCENES: [&str; 59] = [
     "01-empty",
     "02-new-thread",
     "03-conversation",
     "04-conversation-expanded",
     "05-working-queue",
-    "06-approval",
     "07-sidebar-hidden",
     "08-diff-panel",
     "09-terminal-drawer",
@@ -65,7 +64,7 @@ pub const SCENES: [&str; 60] = [
     "37-scroll-pill-minimap",
     "38-worktree-setup-scripts",
     "39-subagents-panel",
-    "40-goal-fast-mode",
+    "40-fast-mode",
     "41-fan-out-compare",
     "42-skills-trigger",
     "43-project-defaults",
@@ -141,19 +140,6 @@ pub fn stage(app: &Rc<App>, scene: &str) {
                     text: "Also keep the toggle visible when the window is narrow".to_string(),
                     steering: false,
                     sending: false,
-                }],
-            }]);
-        }
-        "06-approval" => {
-            conversation(app, true);
-            app.apply(vec![Update::Approvals {
-                thread: FOCUSED.to_string(),
-                approvals: vec![Approval {
-                    request_id: "approval-1".to_string(),
-                    step: 7,
-                    command: "cargo build -p local-studio-gtk && ./target/debug/local-studio --smoke".to_string(),
-                    effects: vec!["process.spawn".to_string(), "fs.write: target/".to_string()],
-                    agent: None,
                 }],
             }]);
         }
@@ -347,7 +333,7 @@ fn threads() -> Vec<ThreadRow> {
     let mut rows = vec![
         row("t-release", "local-studio", "Ship the 0.4 release notes", Shelf::Pinned, ThreadStatus::Idle, 180),
         row(FOCUSED, "local-studio", "GTK sidebar inbox with shelves", Shelf::Active, ThreadStatus::Idle, 2),
-        row("t-approval", "eukhe", "Daemon reconnect after worker crash", Shelf::Active, ThreadStatus::Approval, 6),
+        row("t-reconnect", "eukhe", "Daemon reconnect after worker crash", Shelf::Active, ThreadStatus::Working, 6),
         row("t-done", "dashboards", "Fleet chart uses the shared palette", Shelf::Active, ThreadStatus::Done, 14),
         row("t-failed", "eukhe", "Bend proof for queue ordering", Shelf::Active, ThreadStatus::Failed, 38),
         row("t-idle", "local-studio", "Composer model picker favorites", Shelf::Active, ThreadStatus::Idle, 95),
@@ -367,7 +353,7 @@ fn threads() -> Vec<ThreadRow> {
                 row.pull_request = Some(pull(412, "Linux client on GTK4 and libadwaita", "OPEN"));
             }
             "t-release" => row.branch = Some("main".to_string()),
-            "t-approval" => {
+            "t-reconnect" => {
                 row.branch = Some("fix/reconnect-backoff".to_string());
                 row.worktree = Some("/home/gil/.local/share/local-studio/worktrees/eukhe/fix-reconnect".to_string());
                 row.additions = 58;
@@ -442,7 +428,6 @@ fn info(live: bool) -> ThreadInfo {
         }),
         thinking_level: "high".to_string(),
         thinking_levels: vec!["off".to_string(), "low".to_string(), "medium".to_string(), "high".to_string()],
-        access: AccessMode::Supervised,
         busy: live,
         run_started_at: live.then(|| format::now_ms() - 47_000),
         compacting: false,
@@ -453,7 +438,6 @@ fn info(live: bool) -> ThreadInfo {
         worktree: None,
         service_tier: None,
         service_tiers: Vec::new(),
-        goal: None,
     }
 }
 

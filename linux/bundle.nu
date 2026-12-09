@@ -13,7 +13,7 @@ def main [--profile (-p): string = "debug"] {
     let cli = (eukhe binary $repo ($target_root | path join "eukhe"))
     let sidecars = (eukhe sidecars $cli)
     if ($sidecars | is-empty) {
-        error make { msg: $"no eukhe-runtime found beside or above ($cli)" }
+        error make { msg: $"no rlm runtime found beside or above ($cli)" }
     }
     let bundle = ($target_root | path join $profile "bundle")
     rm -r -f $bundle

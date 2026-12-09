@@ -86,7 +86,6 @@ final class LogoLoad {
             store.newThread(in: project)
             conversation.newThread.model = ModelKey(provider: "anthropic", model: "claude-haiku-5-5")
             conversation.newThread.thinkingLevel = "low"
-            conversation.newThread.access = .fullAccess
             let text = "Run exactly this one shell command and nothing else, then reply with the single word done: sleep 75 (\(index))"
             let known = Set(store.inbox.threads.map(\.id))
             conversation.composer(project: project).text = text

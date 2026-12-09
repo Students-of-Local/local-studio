@@ -432,13 +432,6 @@ impl App {
                     crate::images::show(self, &data);
                 }
             }
-            Update::Approvals { thread, approvals } => {
-                let mut state = self.state.borrow_mut();
-                if state.selected.as_deref() == Some(thread.as_str()) {
-                    state.approvals = approvals;
-                    dirty.composer = true;
-                }
-            }
             Update::Queue { thread, queued } => {
                 let mut state = self.state.borrow_mut();
                 if state.selected.as_deref() == Some(thread.as_str()) {
@@ -754,7 +747,6 @@ impl App {
             state.selected.clone_from(&thread);
             state.page = Page::Thread;
             state.info = None;
-            state.approvals.clear();
             state.queue.clear();
         }
         self.timeline.clear();
@@ -782,7 +774,6 @@ impl App {
             let project = project.or_else(|| state.current_project());
             state.selected = None;
             state.info = None;
-            state.approvals.clear();
             state.queue.clear();
             state.draft_project = project;
             state.page = Page::Thread;
@@ -853,7 +844,6 @@ impl App {
             provider: model.as_ref().map(|model| model.provider.clone()),
             model: model.map(|model| model.model),
             thinking_level: state.active_thinking(),
-            access: state.active_access(),
             worktree,
         };
         let compare = std::mem::take(&mut state.draft_settings.compare);
@@ -1040,7 +1030,7 @@ impl App {
             let notification = gio::Notification::new(title);
             notification.set_body(Some(body));
             notification.set_priority(match kind {
-                NotificationKind::NeedsApproval | NotificationKind::Failed => gio::NotificationPriority::High,
+                NotificationKind::Failed => gio::NotificationPriority::High,
                 NotificationKind::TurnDone => gio::NotificationPriority::Normal,
             });
             notification.set_default_action_and_target_value("app.open-thread", Some(&thread.to_variant()));
@@ -1049,7 +1039,7 @@ impl App {
         if matches!(mode, NotificationMode::Sound | NotificationMode::NotificationsAndSound) {
             crate::sound::play(match kind {
                 NotificationKind::TurnDone => crate::sound::Sound::Completion,
-                NotificationKind::NeedsApproval | NotificationKind::Failed => crate::sound::Sound::Input,
+                NotificationKind::Failed => crate::sound::Sound::Input,
             });
         }
     }

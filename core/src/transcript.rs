@@ -254,7 +254,6 @@ impl Transcript {
             | SessionEvent::SessionInfoChanged { .. }
             | SessionEvent::ServiceTierChanged { .. }
             | SessionEvent::SessionActionUpdate { .. }
-            | SessionEvent::GoalUpdate { .. }
             | SessionEvent::MemoryUpdate { .. }
             | SessionEvent::BashStart { .. }
             | SessionEvent::BashOutput { .. }
@@ -262,6 +261,10 @@ impl Transcript {
             | SessionEvent::RefineComplete { .. }
             | SessionEvent::RefineFailed { .. }
             | SessionEvent::UnknownEffectsUpdate { .. }
+            | SessionEvent::RanEffectsUpdate { .. }
+            | SessionEvent::RunReport { .. }
+            | SessionEvent::PlanUsage { .. }
+            | SessionEvent::CheckUpdate { .. }
             | SessionEvent::LoopUpdate { .. }
             | SessionEvent::BudgetUpdate { .. }
             | SessionEvent::AcceptanceUpdate { .. }
@@ -796,10 +799,10 @@ fn assistant_parts(assistant: &AssistantMessage) -> AssistantParts<'_> {
     for block in &assistant.content {
         match block {
             AssistantContentBlock::Text(text) if !text.text.trim().is_empty() => {
-                blocks.push(Block::Text { text: text.text.clone() });
+                blocks.push(Block::Text { text: text.text.to_string() });
             }
             AssistantContentBlock::Thinking(thinking) if !thinking.thinking.trim().is_empty() => {
-                blocks.push(Block::Thinking { text: thinking.thinking.clone() });
+                blocks.push(Block::Thinking { text: thinking.thinking.to_string() });
             }
             AssistantContentBlock::ToolCall(call) => calls.push(call),
             AssistantContentBlock::Text(_) | AssistantContentBlock::Thinking(_) => {}
@@ -836,7 +839,7 @@ pub(crate) fn user_parts(content: &UserContent) -> (String, u32) {
             let mut images = 0u32;
             for block in blocks {
                 match block {
-                    UserContentBlock::Text(text) => texts.push(text.text.as_str()),
+                    UserContentBlock::Text(text) => texts.push(&*text.text),
                     UserContentBlock::Image(_) => images = images.saturating_add(1),
                     UserContentBlock::Raw(_) => {}
                 }
@@ -850,7 +853,7 @@ fn output_text(content: &[UserContentBlock]) -> String {
     content
         .iter()
         .filter_map(|block| match block {
-            UserContentBlock::Text(text) => Some(text.text.as_str()),
+            UserContentBlock::Text(text) => Some(&*text.text),
             UserContentBlock::Image(_) => Some("[image]"),
             UserContentBlock::Raw(_) => None,
         })

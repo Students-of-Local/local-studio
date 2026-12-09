@@ -1,12 +1,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gtk::glib;
-use local_studio_core::{AccessMode, NoticeLevel, ThreadStatus, ToolKind, ToolState};
+use local_studio_core::{NoticeLevel, ThreadStatus, ToolKind, ToolState};
 
 use crate::icons;
-
-pub const ACCESS_MODES: [AccessMode; 4] =
-    [AccessMode::Supervised, AccessMode::AutoAcceptEdits, AccessMode::Auto, AccessMode::FullAccess];
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -68,38 +65,10 @@ pub fn gigabytes(bytes: u64) -> String {
     format!("{:.0} GB", bytes as f64 / 1_000_000_000.0)
 }
 
-pub fn access_label(mode: AccessMode) -> &'static str {
-    match mode {
-        AccessMode::Supervised => "Supervised",
-        AccessMode::AutoAcceptEdits => "Auto-accept edits",
-        AccessMode::Auto => "Auto",
-        AccessMode::FullAccess => "Full access",
-    }
-}
-
-pub fn access_detail(mode: AccessMode) -> &'static str {
-    match mode {
-        AccessMode::Supervised => "Ask before commands and file changes.",
-        AccessMode::AutoAcceptEdits => "Apply edits without asking; ask before commands.",
-        AccessMode::Auto => "Supported providers approve routine actions; others still ask.",
-        AccessMode::FullAccess => "Allow commands and edits without prompts.",
-    }
-}
-
-pub fn access_index(mode: AccessMode) -> u32 {
-    match mode {
-        AccessMode::Supervised => 0,
-        AccessMode::AutoAcceptEdits => 1,
-        AccessMode::Auto => 2,
-        AccessMode::FullAccess => 3,
-    }
-}
-
 pub fn status(status: ThreadStatus) -> Option<(&'static str, &'static str, &'static str)> {
     match status {
         ThreadStatus::Idle => None,
         ThreadStatus::Working => Some((icons::WORKING, "Working", "status-working")),
-        ThreadStatus::Approval => Some((icons::APPROVAL, "Approval", "status-approval")),
         ThreadStatus::Failed => Some((icons::ERROR, "Failed", "status-failed")),
         ThreadStatus::Done => Some((icons::DONE, "Done", "status-done")),
         ThreadStatus::Woke => Some((icons::TIME, "Woke", "status-woke")),

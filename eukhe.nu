@@ -48,7 +48,7 @@ export def binary [repo: path, cache: path]: nothing -> path {
 export def sidecars [eukhe: path]: nothing -> list<path> {
     mut dir = ($eukhe | path dirname)
     loop {
-        if ($dir | path join "eukhe-runtime" "pyproject.toml" | path exists) {
+        if ($dir | path join "rlm" "pyproject.toml" | path exists) {
             break
         }
         let parent = ($dir | path dirname)
@@ -58,7 +58,7 @@ export def sidecars [eukhe: path]: nothing -> list<path> {
         $dir = $parent
     }
     let root = $dir
-    ["eukhe-runtime" "skills" "models.bundled.json" "mcp-services.bundled.json"]
+    ["rlm" "skills" "models.bundled.json"]
     | each { |name| $root | path join $name }
     | where { |source| $source | path exists }
 }

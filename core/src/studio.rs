@@ -12,7 +12,6 @@ use eukhe_types::daemon::{
     PromptInput, SessionEvent, StreamingBehavior, WorkerLiveness, IDLE_SHUTDOWN_CAPABILITY,
 };
 use eukhe_types::session::AgentMessage;
-use eukhe_types::shell::ShellVerdict;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, watch};
@@ -21,9 +20,8 @@ use tokio::time::Instant;
 use crate::daemon::{self, DaemonQuery};
 use crate::images;
 use crate::model::{
-    AccessMode, Approval, ApprovalAnswer, Block, Connection, DaemonMismatch, Delivery, ItemKind, ModelKey, ModelOption,
-    NoticeLevel, NotificationKind, PromptDraft, Subagent, ThreadInfo, ThreadRow, ThreadSettings, TranscriptOp, Update,
-    WorktreeChoice,
+    Block, Connection, DaemonMismatch, Delivery, ItemKind, ModelKey, ModelOption, NoticeLevel, NotificationKind,
+    PromptDraft, Subagent, ThreadInfo, ThreadRow, ThreadSettings, TranscriptOp, Update, WorktreeChoice,
 };
 use crate::oneshot::TextGen;
 use crate::session::{self, LiveState};
@@ -40,7 +38,6 @@ const TIMER_PERIOD: Duration = Duration::from_secs(15);
 const EVENT_BURST: usize = 512;
 const NEW_THREAD_TITLE: &str = "New thread";
 const BODY_LIMIT: usize = 140;
-const GRANTABLE_EFFECTS: [&str; 6] = ["read", "write", "exec", "net", "outside", "protected"];
 const GENERATED_TITLE_LIMIT: usize = 80;
 const TITLE_QUESTION: &str =
     "Reply with a concise 3-7 word title for this conversation, no punctuation. Reply with the title only.";
@@ -224,11 +221,6 @@ enum Command {
         thread: String,
         queued: String,
     },
-    AnswerApproval {
-        thread: String,
-        request: String,
-        answer: ApprovalAnswer,
-    },
     RenameThread {
         thread: String,
         title: String,
@@ -274,10 +266,6 @@ enum Command {
     SetThinkingLevel {
         thread: String,
         level: String,
-    },
-    SetAccessMode {
-        thread: String,
-        mode: AccessMode,
     },
     LoadModels {
         answer: Option<(String, String)>,
@@ -515,10 +503,6 @@ impl Studio {
         self.send_command(Command::RemoveQueued { thread, queued });
     }
 
-    pub fn answer_approval(&self, thread: String, request: String, answer: ApprovalAnswer) {
-        self.send_command(Command::AnswerApproval { thread, request, answer });
-    }
-
     pub fn rename_thread(&self, thread: String, title: String) {
         self.send_command(Command::RenameThread { thread, title });
     }
@@ -569,10 +553,6 @@ impl Studio {
 
     pub fn set_thinking_level(&self, thread: String, level: String) {
         self.send_command(Command::SetThinkingLevel { thread, level });
-    }
-
-    pub fn set_access_mode(&self, thread: String, mode: AccessMode) {
-        self.send_command(Command::SetAccessMode { thread, mode });
     }
 
     pub fn load_models(&self) {
@@ -657,7 +637,6 @@ struct Live {
     seen: u64,
     state: LiveState,
     transcript: Transcript,
-    approvals: Vec<(Approval, i64)>,
     sending: Vec<String>,
     shown: HashMap<u64, Vec<Block>>,
 }
@@ -676,7 +655,6 @@ struct Thread {
     stopping: Option<Instant>,
     reopen: bool,
     ended_by_events: bool,
-    allowed_effects: Vec<String>,
     resources: Option<Resources>,
     rlm_children: Vec<Subagent>,
 }
@@ -763,8 +741,14 @@ impl Actor {
         loop {
             if self.client.is_none() && retry_at.is_some_and(|at| at <= Instant::now()) {
                 self.mailbox.push(Update::Connection { state: Connection::Connecting });
-                match daemon::connect(&self.socket, self.launch.as_ref(), self.bundled.as_deref(), self.interactive)
-                    .await
+                match daemon::connect(
+                    &self.socket,
+                    self.launch.as_ref(),
+                    self.bundled.as_deref(),
+                    self.interactive,
+                    &self.mailbox,
+                )
+                .await
                 {
                     Ok((client, receiver)) => {
                         dead = Some(client.reader_dead());
@@ -886,9 +870,6 @@ impl Actor {
             thread.pending_at = None;
             thread.stopping = None;
             thread.run_started_at = None;
-        }
-        if let Some(focused) = self.focused.clone() {
-            self.mailbox.push(Update::Approvals { thread: focused, approvals: Vec::new() });
         }
         self.mailbox
             .push(Update::Connection { state: Connection::Lost { reason: "The Eukhe daemon stopped.".to_string() } });
@@ -1028,7 +1009,6 @@ impl Actor {
             Command::Abort { thread } => self.stop_run(&thread).await,
             Command::SendQueuedNow { thread, queued } => self.send_queued_now(&thread, &queued).await,
             Command::RemoveQueued { thread, queued } => self.remove_queued(&thread, &queued).await,
-            Command::AnswerApproval { thread, request, answer } => self.answer(&thread, request, answer).await,
             Command::RenameThread { thread, title } => self.rename(&thread, &title).await,
             Command::DeleteThread { thread } => self.delete(&thread).await,
             Command::SetArchived { thread, archived } => self.flag(&thread, |flags, _| flags.archived = archived),
@@ -1083,20 +1063,6 @@ impl Actor {
                 if let Err(error) = self.apply_model(&thread, None, None, Some(level)).await {
                     self.mailbox.notice(NoticeLevel::Error, error);
                 }
-            }
-            Command::SetAccessMode { thread, mode } => {
-                if !self.known(&thread) {
-                    self.mailbox.notice(NoticeLevel::Error, format!("Unknown thread {thread}."));
-                    return;
-                }
-                self.store.update(&thread, |flags| flags.access = Some(mode));
-                self.save();
-                if let Some(active) = self.live_active(&thread) {
-                    if let Err(error) = self.apply_access(&thread, &active).await {
-                        self.mailbox.notice(NoticeLevel::Error, error);
-                    }
-                }
-                self.emit_info(&thread);
             }
             Command::LoadModels { answer } if self.client.is_none() => self.models_waiting.push(answer),
             Command::LoadModels { answer } => self.load_models(answer).await,
@@ -1333,7 +1299,6 @@ impl Actor {
             thread: id.to_string(),
             op: crate::model::TranscriptOp::Reset { items: live.transcript.items().to_vec() },
         });
-        self.emit_approvals(id);
         self.emit_queue(id);
     }
 
@@ -1344,16 +1309,6 @@ impl Actor {
         if let Some(info) = self.info(id) {
             self.mailbox.push(Update::Thread { thread: id.to_string(), info });
         }
-    }
-
-    fn emit_approvals(&self, id: &str) {
-        let approvals = self
-            .threads
-            .get(id)
-            .and_then(|thread| thread.live.as_ref())
-            .map(|live| live.approvals.iter().map(|(approval, _)| approval.clone()).collect())
-            .unwrap_or_default();
-        self.mailbox.push(Update::Approvals { thread: id.to_string(), approvals });
     }
 
     fn emit_queue(&self, id: &str) {
@@ -1370,7 +1325,7 @@ impl Actor {
         let thread = self.threads.get(id)?;
         let live = thread.live.as_ref()?;
         let flags = self.store.flags(id);
-        let mut info = live.state.info(id, self.title(id), flags.access.unwrap_or(AccessMode::FullAccess));
+        let mut info = live.state.info(id, self.title(id));
         info.project = threads::project_for(&live.state.cwd, &flags, &self.store.projects);
         let running = self.running(id);
         info.busy = running;
@@ -1495,7 +1450,6 @@ impl Actor {
             seen: attach.snapshot.last_event_sequence,
             state,
             transcript,
-            approvals: Vec::new(),
             sending: Vec::new(),
             shown: HashMap::new(),
         });
@@ -1503,12 +1457,6 @@ impl Actor {
         self.note_user_at(id, last_user_at);
         for turn in settled.into_iter().filter(|turn| !turn.files.is_empty()) {
             self.workspace.record_turn_files(id.to_string(), turn.turn, turn.files);
-        }
-        let allowed = self.threads.get(id).is_some_and(|thread| !thread.allowed_effects.is_empty());
-        if self.store.flags(id).access.is_some() || allowed {
-            if let Err(error) = self.apply_access(id, &attach.active_session_id).await {
-                self.mailbox.notice(NoticeLevel::Warning, error);
-            }
         }
         self.fetch_entries(id, false).await;
         self.settle_pending(id);
@@ -1564,7 +1512,6 @@ impl Actor {
         if live.state.busy
             || thread.pending_run
             || live.state.queue.len() > 0
-            || !live.approvals.is_empty()
             || self.titles.values().any(|title| title == id)
         {
             return;
@@ -1583,39 +1530,6 @@ impl Actor {
         if let Some(thread) = self.threads.get_mut(id) {
             thread.live = None;
         }
-    }
-
-    async fn apply_access(&self, id: &str, active: &str) -> Result<(), String> {
-        let mode = self.store.flags(id).access.unwrap_or(AccessMode::FullAccess);
-        let mut effects: Vec<String> = access_effects(mode).iter().map(|effect| (*effect).to_string()).collect();
-        for effect in self.threads.get(id).map(|thread| thread.allowed_effects.as_slice()).unwrap_or_default() {
-            if !effects.contains(effect) {
-                effects.push(effect.clone());
-            }
-        }
-        let list = effects.join(",");
-        let command = DaemonCommand::Cvar {
-            id: None,
-            active_session_id: active.to_string(),
-            line: format!("set shell.autoEffects {list}"),
-            global: false,
-            rest: Map::default(),
-        };
-        let client = self.client.clone().ok_or_else(|| "Not connected to the Eukhe daemon yet.".to_string())?;
-        let response =
-            client.request(command).await.map_err(|error| format!("Could not set the access mode: {error:#}"))?;
-        if response.success {
-            return Ok(());
-        }
-        let reason = response
-            .data
-            .as_ref()
-            .and_then(|data| data.get("message"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or(response.error)
-            .unwrap_or_else(|| "the daemon refused it".to_string());
-        Err(format!("Could not set the access mode: {reason}"))
     }
 
     async fn start_thread(
@@ -1690,7 +1604,6 @@ impl Actor {
         self.store.update(&id, |flags| {
             flags.activity_at = Some(now);
             flags.project.clone_from(&project_path);
-            flags.access = Some(settings.access);
             flags.fan_out = fan_out;
         });
         self.save();
@@ -1733,7 +1646,6 @@ impl Actor {
                 provider: Some(key.provider),
                 model: Some(key.model),
                 thinking_level: settings.thinking_level.clone(),
-                access: settings.access,
                 worktree: if project.is_some() {
                     WorktreeChoice::NewWorktree { branch, base: base.clone() }
                 } else {
@@ -1919,57 +1831,6 @@ impl Actor {
         }
     }
 
-    async fn answer(&mut self, id: &str, request: String, answer: ApprovalAnswer) {
-        let Some(active) = self.live_active(id) else {
-            self.mailbox.notice(NoticeLevel::Info, "That approval is no longer pending.");
-            return;
-        };
-        let verdict = match answer {
-            ApprovalAnswer::Approve | ApprovalAnswer::AlwaysAllowSession => ShellVerdict::Approve,
-            ApprovalAnswer::Deny => ShellVerdict::Deny,
-        };
-        if answer == ApprovalAnswer::AlwaysAllowSession {
-            let effects: Vec<String> = self
-                .threads
-                .get(id)
-                .and_then(|thread| thread.live.as_ref())
-                .and_then(|live| live.approvals.iter().find(|(approval, _)| approval.request_id == request))
-                .map(|(approval, _)| approval.effects.clone())
-                .unwrap_or_default();
-            if let Some(thread) = self.threads.get_mut(id) {
-                for effect in effects.into_iter().filter(|effect| GRANTABLE_EFFECTS.contains(&effect.as_str())) {
-                    if !thread.allowed_effects.contains(&effect) {
-                        thread.allowed_effects.push(effect);
-                    }
-                }
-            }
-            if let Err(error) = self.apply_access(id, &active).await {
-                self.mailbox.notice(NoticeLevel::Warning, error);
-            }
-        }
-        let command = DaemonCommand::AnswerShellApproval {
-            id: None,
-            active_session_id: active,
-            request_id: request.clone(),
-            verdict,
-            rest: Map::default(),
-        };
-        if let Err(error) = self.call(command).await {
-            self.mailbox.notice(NoticeLevel::Warning, error);
-            self.settle_approval(id, &request);
-        }
-    }
-
-    fn settle_approval(&mut self, id: &str, request: &str) {
-        let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) else { return };
-        let before = live.approvals.len();
-        live.approvals.retain(|(approval, _)| approval.request_id != request);
-        if before != live.approvals.len() {
-            self.emit_approvals(id);
-            self.dirty = true;
-        }
-    }
-
     async fn rename(&mut self, id: &str, title: &str) {
         let title = title.trim().to_string();
         if title.is_empty() {
@@ -2131,7 +1992,6 @@ impl Actor {
         self.store.update(&fork_id, |fork| {
             fork.activity_at = Some(now);
             fork.project = flags.project;
-            fork.access = flags.access;
         });
         self.save();
         self.threads.insert(fork_id.clone(), Thread { path, cwd, ..Thread::default() });
@@ -2463,7 +2323,6 @@ impl Actor {
             info.run_started_at = None;
             info.compacting = false;
             self.mailbox.push(Update::Thread { thread: id.to_string(), info });
-            self.mailbox.push(Update::Approvals { thread: id.to_string(), approvals: Vec::new() });
         }
         self.dirty = true;
     }
@@ -2996,41 +2855,10 @@ impl Actor {
                     thread.pending_run = false;
                     thread.run_started_at = None;
                 }
-                if self.focused.as_deref() == Some(id.as_str()) {
-                    self.mailbox.push(Update::Approvals { thread: id.clone(), approvals: Vec::new() });
-                    if reason != "replaced" {
-                        self.mailbox.notice(NoticeLevel::Info, format!("The thread's session closed ({reason})."));
-                    }
+                if self.focused.as_deref() == Some(id.as_str()) && reason != "replaced" {
+                    self.mailbox.notice(NoticeLevel::Info, format!("The thread's session closed ({reason})."));
                 }
                 self.dirty = true;
-            }
-            DaemonClientEvent::ShellApproval { active_session_id, request, agent } => {
-                let Some(id) = self.by_active.get(&active_session_id).cloned() else { return };
-                let approval = Approval {
-                    request_id: request.request_id,
-                    step: request.step,
-                    command: request.command,
-                    effects: request.effects.iter().map(|effect| effect.as_str().to_string()).collect(),
-                    agent,
-                };
-                let body = truncate(&approval.command, BODY_LIMIT);
-                let Some(live) = self.threads.get_mut(&id).and_then(|thread| thread.live.as_mut()) else { return };
-                live.approvals.retain(|(known, _)| known.request_id != approval.request_id);
-                live.approvals.push((approval, now_ms()));
-                self.emit_approvals(&id);
-                let title = self.title(&id);
-                self.mailbox.push(Update::Notification {
-                    thread: id,
-                    kind: NotificationKind::NeedsApproval,
-                    title,
-                    body,
-                });
-                self.dirty = true;
-            }
-            DaemonClientEvent::ShellApprovalSettled { active_session_id, request_id } => {
-                if let Some(id) = self.by_active.get(&active_session_id).cloned() {
-                    self.settle_approval(&id, &request_id);
-                }
             }
             DaemonClientEvent::SessionBinding { previous_active_session_id, active_session_id } => {
                 if self.utility.as_deref() == Some(previous_active_session_id.as_str()) {
@@ -3292,7 +3120,6 @@ impl Actor {
                 || thread.is_some_and(|thread| thread.pending_run)
                 || roster.is_some_and(|row| row.running),
             run_started_at: thread.and_then(|thread| thread.run_started_at),
-            approval_since: live.and_then(|live| live.approvals.iter().map(|(_, at)| *at).min()),
             failed_at: thread
                 .and_then(|thread| thread.failed_at)
                 .or_else(|| roster.filter(|row| row.failed).map(|row| row.updated_at.unwrap_or(now))),
@@ -3411,15 +3238,6 @@ fn toggle_key(keys: &mut Vec<ModelKey>, key: ModelKey, present: bool) {
     keys.retain(|known| *known != key);
     if present {
         keys.push(key);
-    }
-}
-
-fn access_effects(mode: AccessMode) -> &'static [&'static str] {
-    match mode {
-        AccessMode::Supervised => &["read"],
-        AccessMode::AutoAcceptEdits => &["read", "write"],
-        AccessMode::Auto => &["read", "write", "exec"],
-        AccessMode::FullAccess => &GRANTABLE_EFFECTS,
     }
 }
 

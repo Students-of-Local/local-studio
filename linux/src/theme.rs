@@ -30,7 +30,6 @@ window, dialog { font-size: 13px; }
 .ls-add { color: #3fb950; font-family: monospace; font-size: 11px; }
 .ls-del { color: #f85149; font-family: monospace; font-size: 11px; }
 .status-working { color: #38bdf8; }
-.status-approval { color: #f5a524; }
 .status-failed { color: #f85149; }
 .status-done { color: #34d399; }
 .status-woke { color: #a78bfa; }
@@ -57,9 +56,6 @@ window, dialog { font-size: 13px; }
 .ls-send { min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; }
 .ls-stop { min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; background: #e5484d; color: white; }
 .ls-placeholder { color: alpha(currentColor, 0.4); font-size: 14px; }
-.ls-approval { border-bottom: 1px solid var(--border-color); padding: 4px 6px 10px 6px; margin-bottom: 6px; }
-.ls-approval .kind { color: #f5a524; font-weight: 600; font-size: 12px; }
-.ls-approval .command { font-family: monospace; font-size: 12px; background: alpha(currentColor, 0.05); border-radius: 6px; padding: 6px 8px; }
 .ls-working { font-size: 12px; color: alpha(currentColor, 0.55); }
 .ls-hero { font-size: 22px; font-weight: 600; }
 .ls-metric { background: var(--card-bg-color); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px 14px; }
@@ -74,7 +70,6 @@ window, dialog { font-size: 13px; }
 .ls-diff text { background: transparent; }
 .ls-tool label, .ls-summary label, .ls-composer dropdown label, .ls-panel dropdown label { font-weight: normal; }
 .ls-footer button.active { background: alpha(currentColor, 0.1); }
-.ls-approval button { min-height: 28px; padding: 0 14px; border-radius: 8px; }
 .ls-user-row { margin-top: 14px; }
 .ls-thread.marked { background: alpha(var(--accent-bg-color), 0.10); border-color: alpha(var(--accent-bg-color), 0.30); }
 .ls-bulk { padding: 4px 6px 4px 14px; border-top: 1px solid var(--border-color); }
@@ -113,8 +108,6 @@ window, dialog { font-size: 13px; }
 .ls-pr-badge.merged { color: #a78bfa; background: alpha(#a78bfa, 0.12); }
 .ls-pr-badge.closed { color: #f87171; background: alpha(#f87171, 0.12); }
 .ls-pr-badge.draft { color: alpha(currentColor, 0.6); background: alpha(currentColor, 0.08); }
-.ls-goal { background: alpha(var(--accent-bg-color), 0.08); border: 1px solid alpha(var(--accent-bg-color), 0.3); border-radius: 10px; padding: 6px 10px; }
-.ls-goal.active { border-color: alpha(var(--accent-bg-color), 0.6); }
 .ls-compare-on { color: var(--accent-color); }
 .ls-thumb { border-radius: 10px; }
 .ls-thumb-button { padding: 0; border-radius: 10px; }

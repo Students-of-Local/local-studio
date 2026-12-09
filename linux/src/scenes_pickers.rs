@@ -6,14 +6,10 @@ use local_studio_core::{Branch, GitStatus, Update};
 use crate::app::{App, Dirty};
 use crate::fixtures::{base, conversation, project_id, FOCUSED};
 
-pub const SCENES: [&str; 5] = ["picker-access", "picker-thinking", "picker-branches", "picker-project", "picker-stash"];
+pub const SCENES: [&str; 4] = ["picker-thinking", "picker-branches", "picker-project", "picker-stash"];
 
 pub fn stage(app: &Rc<App>, scene: &str) {
     match scene {
-        "picker-access" => {
-            conversation(app, false);
-            app.composer.open_picker("access");
-        }
         "picker-thinking" => {
             conversation(app, false);
             let info = app.state.borrow().info.clone();

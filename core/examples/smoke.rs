@@ -7,11 +7,11 @@ use anyhow::{bail, ensure, Context};
 use eukhe_client::daemon_client::DaemonClient;
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    highlight, highlight_lines, AccessMode, ApprovalAnswer, Block, CodeSegment, CommandKind, Connection, DaemonLaunch,
-    Delivery, FollowUpBehavior, ImageAttachment, Item, ItemKind, ModelKey, ModelOption, NotificationKind, Project,
-    PromptDraft, ResponseStreaming, Settings, Shelf, SkillEntry, SkillSource, SlashCommand, Studio, StudioConfig,
-    SyntaxKind, ThreadRow, ThreadSearchHit, ThreadSettings, ThreadStatus, ToolState, TranscriptOp, Update, UsagePeriod,
-    UsageReport, Waker, WorktreeChoice,
+    highlight, highlight_lines, Block, CodeSegment, CommandKind, Connection, DaemonLaunch, Delivery, FollowUpBehavior,
+    ImageAttachment, Item, ItemKind, ModelKey, ModelOption, NotificationKind, Project, PromptDraft, ResponseStreaming,
+    Settings, Shelf, SkillEntry, SkillSource, SlashCommand, Studio, StudioConfig, SyntaxKind, ThreadRow,
+    ThreadSearchHit, ThreadSettings, ThreadStatus, ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker,
+    WorktreeChoice,
 };
 use serde_json::Map;
 
@@ -64,10 +64,6 @@ struct View {
     started: HashMap<String, String>,
     transcripts: HashMap<String, Vec<Item>>,
     resets: HashMap<String, u32>,
-    answered: HashSet<String>,
-    approvals: u32,
-    always: HashSet<String>,
-    approvals_by_thread: HashMap<String, u32>,
     done_by_thread: HashMap<String, u32>,
     notices: Vec<String>,
     settings: Option<Settings>,
@@ -154,19 +150,6 @@ impl Harness {
                 self.view.started.insert(draft, thread);
             }
             Update::Transcript { thread, op } => self.transcript(&thread, op)?,
-            Update::Approvals { thread, approvals } => {
-                for approval in approvals {
-                    if self.view.answered.insert(format!("{thread}/{}", approval.request_id)) {
-                        println!("     approval {} {:?}", approval.command, approval.effects);
-                        self.view.approvals += 1;
-                        *self.view.approvals_by_thread.entry(thread.clone()).or_default() += 1;
-                        let always =
-                            self.view.always.iter().any(|draft| self.view.thread(draft).as_ref() == Some(&thread));
-                        let answer = if always { ApprovalAnswer::AlwaysAllowSession } else { ApprovalAnswer::Approve };
-                        self.studio.answer_approval(thread.clone(), approval.request_id, answer);
-                    }
-                }
-            }
             Update::ComposerText { thread, text } => self.view.composer.push((thread, text)),
             Update::Models { models, hidden, .. } => {
                 self.view.models = Some(models);
@@ -341,15 +324,15 @@ fn check_summary_covers_tools(items: &[Item]) -> anyhow::Result<()> {
 }
 
 fn idle(view: &View, thread: &str) -> bool {
-    view.row(thread).is_some_and(|row| !matches!(row.status, ThreadStatus::Working | ThreadStatus::Approval))
+    view.row(thread).is_some_and(|row| !matches!(row.status, ThreadStatus::Working))
 }
 
 fn prompt(text: &str) -> PromptDraft {
     PromptDraft { text: text.to_string(), images: Vec::new(), files: Vec::new() }
 }
 
-fn settings(access: AccessMode) -> ThreadSettings {
-    real_model::thread_settings(access, WorktreeChoice::Local)
+fn settings() -> ThreadSettings {
+    real_model::thread_settings(WorktreeChoice::Local)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -478,7 +461,6 @@ fn check_highlight() -> anyhow::Result<()> {
 }
 
 struct Ids {
-    work: PathBuf,
     first: String,
     second: String,
     project: String,
@@ -507,12 +489,7 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     studio.add_project(work.to_string_lossy().into_owned());
     harness.pump_until("project added", |view| view.projects.len() == 1)?;
     let project = harness.view.projects[0].id.clone();
-    studio.start_thread(
-        "draft-1".to_string(),
-        Some(project.clone()),
-        prompt(&first_prompt()),
-        settings(AccessMode::Supervised),
-    );
+    studio.start_thread("draft-1".to_string(), Some(project.clone()), prompt(&first_prompt()), settings());
     harness.pump_until("first thread started", |view| view.thread("draft-1").is_some())?;
     let first = harness.view.thread("draft-1").context("no first thread")?;
     studio.select_thread(Some(first.clone()));
@@ -520,13 +497,14 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
         "draft-2".to_string(),
         Some(project.clone()),
         prompt(&bash_prompt("echo smoke-ok > again.txt && cat again.txt")),
-        settings(AccessMode::FullAccess),
+        settings(),
     );
     harness.pump_until("second thread started while the first runs", |view| {
         view.thread("draft-2").is_some()
-            && view.statuses.get(&first).is_some_and(|history| {
-                history.iter().any(|status| matches!(status, ThreadStatus::Working | ThreadStatus::Approval))
-            })
+            && view
+                .statuses
+                .get(&first)
+                .is_some_and(|history| history.iter().any(|status| matches!(status, ThreadStatus::Working)))
     })?;
     let second = harness.view.thread("draft-2").context("no second thread")?;
     harness.pump_until("focused turn streamed a real tool card, a turn summary and the reply", |view| {
@@ -540,11 +518,7 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     }
     file_holds(work, "smoke.txt", MARK)?;
     file_holds(work, "again.txt", MARK)?;
-    println!("ok   both real bash calls wrote their files");
-    let asked = harness.view.approvals_by_thread.get(&first).copied().unwrap_or(0);
-    ensure!(asked >= 1, "the supervised write never asked for approval");
-    ensure!(!harness.view.approvals_by_thread.contains_key(&second), "the full-access thread asked for approval");
-    println!("ok   supervised write asked ({asked}), full access did not");
+    println!("ok   both real bash calls ran unasked and wrote their files");
     check_summary_covers_tools(harness.view.items(&first))?;
     println!("ok   turn summary covers every tool span of its turn");
     let rows = harness.view.threads.clone();
@@ -587,7 +561,7 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     }
     println!("ok   reopened transcript equals the live fold ({} items)", live.len());
     let hidden = catalog(harness)?;
-    Ok(Ids { work: work.to_path_buf(), first, second, project, hidden, title: String::new() })
+    Ok(Ids { first, second, project, hidden, title: String::new() })
 }
 
 fn catalog(harness: &mut Harness) -> anyhow::Result<ModelKey> {
@@ -702,36 +676,9 @@ fn curate(harness: &mut Harness, ids: &mut Ids) -> anyhow::Result<()> {
 }
 
 fn round_four(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
-    let studio = Arc::clone(&harness.studio);
-    harness.view.always.insert("draft-always".to_string());
-    studio.start_thread(
-        "draft-always".to_string(),
-        Some(ids.project.clone()),
-        prompt(&bash_prompt("echo always-1 > always1.txt")),
-        settings(AccessMode::Supervised),
-    );
-    harness.pump_until("always-allow thread answered", |view| {
-        view.thread("draft-always").is_some_and(|id| view.done_by_thread.get(&id) == Some(&1) && idle(view, &id))
-    })?;
-    let always = harness.view.thread("draft-always").context("no always-allow thread")?;
-    studio.send(
-        "send-always".to_string(),
-        always.clone(),
-        prompt(&bash_prompt("echo always-2 > always2.txt")),
-        Delivery::Queue,
-    );
-    harness.pump_until("second write finished", |view| {
-        view.done_by_thread.get(&always) == Some(&2) && idle(view, &always)
-    })?;
-    file_holds(&ids.work, "always1.txt", "always-1")?;
-    file_holds(&ids.work, "always2.txt", "always-2")?;
-    if harness.view.approvals_by_thread.get(&always) != Some(&1) {
-        bail!("always-allow asked again: {:?}", harness.view.approvals_by_thread.get(&always));
-    }
-    println!("ok   always allow this session widened the effects (1 approval for 2 real writes)");
     round_four_resources(harness, ids)?;
     round_four_settings(harness, ids)?;
-    round_four_sessions(harness, ids, &always)
+    round_four_sessions(harness, ids)
 }
 
 fn user_texts(view: &View, thread: &str) -> Vec<String> {
@@ -867,18 +814,18 @@ fn round_four_settings(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn round_four_sessions(harness: &mut Harness, ids: &Ids, always: &str) -> anyhow::Result<()> {
+fn round_four_sessions(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     let studio = Arc::clone(&harness.studio);
-    studio.restart_thread(always.to_string());
+    studio.restart_thread(ids.first.clone());
     harness.pump_until("agent session restarted", |view| {
-        view.notices.iter().any(|notice| notice == "The agent session restarted.") && view.row(always).is_some()
+        view.notices.iter().any(|notice| notice == "The agent session restarted.") && view.row(&ids.first).is_some()
     })?;
     let fan = ModelKey { provider: real_model::PROVIDER.to_string(), model: real_model::MODEL.to_string() };
     studio.start_threads(
         "draft-fan".to_string(),
         Some(ids.project.clone()),
         prompt(FAN),
-        settings(AccessMode::FullAccess),
+        settings(),
         vec![fan.clone(), fan],
     );
     harness.pump_until("fan-out threads answered in their own worktrees", |view| {

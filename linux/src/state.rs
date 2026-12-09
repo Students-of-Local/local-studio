@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
 use local_studio_core::{
-    AccessMode, Approval, Connection, DaemonMismatch, GitStatus, KernelState, Keybinding, LocalDashboard, LocalEngine,
-    LocalSnapshot, ModelKey, ModelOption, Project, ProjectScript, ProjectSettings, ProviderStatus, QueuedMessage,
-    Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsagePeriod, UsageReport,
+    Connection, DaemonMismatch, GitStatus, KernelState, Keybinding, LocalDashboard, LocalEngine, LocalSnapshot,
+    ModelKey, ModelOption, Project, ProjectScript, ProjectSettings, ProviderStatus, QueuedMessage, Settings,
+    SetupStage, Subagent, ThreadInfo, ThreadRow, UsagePeriod, UsageReport,
 };
 
 #[derive(Clone, Default)]
@@ -34,7 +34,6 @@ pub enum Page {
 pub struct DraftSettings {
     pub model: Option<ModelKey>,
     pub thinking: Option<String>,
-    pub access: Option<AccessMode>,
     pub compare: Vec<ModelKey>,
 }
 
@@ -61,7 +60,6 @@ pub struct State {
     pub drafts: u64,
     pub draft_settings: DraftSettings,
     pub info: Option<ThreadInfo>,
-    pub approvals: Vec<Approval>,
     pub queue: Vec<QueuedMessage>,
     pub models: Vec<ModelOption>,
     pub favorites: Vec<ModelKey>,
@@ -162,15 +160,6 @@ impl State {
                 _ => None,
             })
             .or_else(|| self.daemon_model.clone())
-    }
-
-    pub fn active_access(&self) -> AccessMode {
-        if self.selected.is_some() {
-            if let Some(info) = &self.info {
-                return info.access;
-            }
-        }
-        self.draft_settings.access.unwrap_or(self.settings.default_access)
     }
 
     pub fn thinking_levels(&self) -> Vec<String> {

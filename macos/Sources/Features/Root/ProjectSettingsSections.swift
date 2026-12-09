@@ -7,7 +7,7 @@ struct ProjectDefaultsSection: View {
 
     var body: some View {
         let overrides = store.inbox.projectSettings[project]
-        let settings = overrides?.settings ?? ProjectSettings(defaultProvider: nil, defaultModel: nil, defaultThinkingLevel: nil, defaultAccess: nil, newThreadWorkspace: nil, newWorktreesStartFromOrigin: nil)
+        let settings = overrides?.settings ?? ProjectSettings(defaultProvider: nil, defaultModel: nil, defaultThinkingLevel: nil, newThreadWorkspace: nil, newWorktreesStartFromOrigin: nil)
         let effective = overrides?.effective ?? store.pages.settings
         Section {
             Picker("Default model", selection: modelBinding(settings)) {
@@ -22,13 +22,6 @@ struct ProjectDefaultsSection: View {
                 Divider()
                 ForEach(thinkingLevels, id: \.self) { level in
                     Text(level.capitalized).tag(String?.some(level))
-                }
-            }
-            Picker("Permissions", selection: binding(settings, \.defaultAccess)) {
-                Text(inherit(effective.map { Self.accessTitle($0.defaultAccess) } ?? "Supervised")).tag(AccessMode?.none)
-                Divider()
-                ForEach([AccessMode.supervised, .autoAcceptEdits, .auto, .fullAccess], id: \.self) { mode in
-                    Text(Self.accessTitle(mode)).tag(AccessMode?.some(mode))
                 }
             }
             Picker("New threads", selection: binding(settings, \.newThreadWorkspace)) {
@@ -100,15 +93,6 @@ struct ProjectDefaultsSection: View {
             var next = settings
             next[keyPath: path] = value
             store.inbox.updateProjectSettings(project, next)
-        }
-    }
-
-    static func accessTitle(_ mode: AccessMode) -> String {
-        switch mode {
-        case .supervised: "Supervised"
-        case .autoAcceptEdits: "Auto-accept edits"
-        case .auto: "Auto"
-        case .fullAccess: "Full access"
         }
     }
 

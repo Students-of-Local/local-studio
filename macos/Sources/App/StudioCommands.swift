@@ -220,7 +220,6 @@ struct StudioCommands: Commands {
             }
             Divider()
             button("Effort", "composer.effort")
-            button("Access Mode", "composer.mode")
             button("Workspace", "composer.workspace")
             button("Branch", "composer.branch")
             button("Previous Worktree", "composer.previousWorktree")

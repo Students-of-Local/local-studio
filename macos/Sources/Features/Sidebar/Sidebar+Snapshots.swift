@@ -169,7 +169,7 @@ enum ShellFixtures {
         row("t-pinned", 0, "Native shell parity plan", shelf: .pinned, minutes: 180, pinned: true, branch: "core/eukhe", provider: "anthropic", model: "claude-opus",
             pull: PullRequest(number: 412, title: "Native shell", url: "https://github.com/demo/local-studio/pull/412", state: "OPEN", checks: "passing", head: "core/eukhe", base: "main")),
         row("t-active-1", 0, "Sidebar inbox with shelves and snooze", shelf: .active, status: .working, minutes: 3, branch: "swift/s1", provider: "openai-codex", model: "gpt-5", diff: (248, 37)),
-        row("t-active-2", 1, "Approve the daemon socket migration", shelf: .active, status: .approval, minutes: 12, branch: "feat/socket-path", provider: "anthropic", model: "claude-sonnet",
+        row("t-active-2", 1, "Review the daemon socket migration", shelf: .active, status: .woke, minutes: 12, branch: "feat/socket-path", provider: "anthropic", model: "claude-sonnet",
             pull: PullRequest(number: 88, title: "Socket path", url: "https://github.com/demo/eukhe/pull/88", state: "MERGED", checks: "passing", head: "feat/socket-path", base: "main")),
         row("t-active-3", 0, "Fix flaky terminal resize test", shelf: .active, status: .failed, minutes: 26, branch: "fix/pty-resize", provider: "anthropic", diff: (12, 4), fanOut: "fan-1"),
         row("t-active-7", 0, "Fix flaky terminal resize test", shelf: .active, status: .done, minutes: 27, branch: "fix/pty-resize-2", provider: "openai-codex", diff: (9, 2), fanOut: "fan-1"),
@@ -202,9 +202,9 @@ enum ShellFixtures {
         .thread(thread: "t-active-1", info: ThreadInfo(
             thread: "t-active-1", project: projects[0].id, title: "Sidebar inbox with shelves and snooze", cwd: projects[0].path,
             model: ModelRef(provider: "openai-codex", id: "gpt-5", name: "GPT-5", reasoning: true),
-            thinkingLevel: "medium", thinkingLevels: ["low", "medium", "high"], access: .supervised,
+            thinkingLevel: "medium", thinkingLevels: ["low", "medium", "high"],
             busy: true, runStartedAt: ago(3), compacting: false, retryAttempt: 0, queued: 0,
-            context: nil, branch: "swift/s1", worktree: nil, serviceTier: nil, serviceTiers: [], goal: nil
+            context: nil, branch: "swift/s1", worktree: nil, serviceTier: nil, serviceTiers: []
         )),
         .gitStatus(project: projects[0].id, status: GitStatus(
             branch: "swift/s1", upstream: "origin/swift/s1", ahead: 2, behind: 0, dirty: true,
@@ -235,7 +235,7 @@ enum ShellFixtures {
     ]
 
     static let messageHits = [
-        ThreadSearchHit(thread: "t-active-2", title: "Approve the daemon socket migration", snippet: "We should move the sidebar socket path under the data root so the daemon and the app agree on it.", project: projects[1].id),
+        ThreadSearchHit(thread: "t-active-2", title: "Review the daemon socket migration", snippet: "We should move the sidebar socket path under the data root so the daemon and the app agree on it.", project: projects[1].id),
         ThreadSearchHit(thread: "t-settled-4", title: "Settled thread number 4", snippet: "Collapsed shelves keep their state; the sidebar remembers which ones you folded across launches.", project: projects[1].id),
     ]
 
@@ -273,7 +273,7 @@ enum ShellFixtures {
             .projectScripts(project: projects[0].id, scripts: scripts),
             .projectSettings(
                 project: projects[0].id,
-                settings: ProjectSettings(defaultProvider: "openai-codex", defaultModel: "gpt-5", defaultThinkingLevel: nil, defaultAccess: .autoAcceptEdits, newThreadWorkspace: nil, newWorktreesStartFromOrigin: nil),
+                settings: ProjectSettings(defaultProvider: "openai-codex", defaultModel: "gpt-5", defaultThinkingLevel: nil, newThreadWorkspace: nil, newWorktreesStartFromOrigin: nil),
                 effective: PagesFixtures.settings
             ),
         ]

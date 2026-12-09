@@ -94,11 +94,11 @@ final class ShellSmoke {
                 smoke.store.inbox.projectSettings[smoke.project] != nil && smoke.store.inbox.projectScripts[smoke.project] != nil
             }),
             Step(name: "project override", act: { smoke in
-                let overrides = ProjectSettings(defaultProvider: nil, defaultModel: nil, defaultThinkingLevel: nil, defaultAccess: .fullAccess, newThreadWorkspace: .local, newWorktreesStartFromOrigin: nil)
+                let overrides = ProjectSettings(defaultProvider: nil, defaultModel: nil, defaultThinkingLevel: "low", newThreadWorkspace: .local, newWorktreesStartFromOrigin: nil)
                 smoke.store.inbox.updateProjectSettings(smoke.project, overrides)
             }, done: { smoke in
                 let entry = smoke.store.inbox.projectSettings[smoke.project]
-                return entry?.settings.defaultAccess == .fullAccess && entry?.effective.defaultAccess == .fullAccess
+                return entry?.settings.defaultThinkingLevel == "low" && entry?.effective.defaultThinkingLevel == "low"
             }),
             Step(name: "project script", act: { smoke in
                 let script = ProjectScript(id: "smoke", name: "Smoke", command: "echo smoke", icon: "play", keybinding: "cmd+shift+y", runOnWorktreeSetup: false, waitForSetup: false)
@@ -109,7 +109,6 @@ final class ShellSmoke {
             }),
             Step(name: "real model", act: { $0.store.conversation.loadModels() }, done: { smoke in
                 guard SmokeModel.select(smoke.store.conversation) else { return false }
-                smoke.store.conversation.newThread.access = .fullAccess
                 print("     real model \(SmokeModel.label)")
                 return true
             }),
@@ -122,7 +121,7 @@ final class ShellSmoke {
                 return smoke.store.inbox.thread(id)?.project == smoke.project
             }),
             Step(name: "turn settles", act: { _ in }, done: { smoke in
-                guard let row = smoke.row, row.status != .working, row.status != .approval,
+                guard let row = smoke.row, row.status != .working,
                       smoke.store.conversation.info?.busy == false else { return false }
                 let items = smoke.store.conversation.items
                 guard let reply = SmokeModel.reply(items, after: Self.prompt), SmokeModel.toolSucceeded(items, output: "smoke-ok") else { return false }
@@ -157,7 +156,7 @@ final class ShellSmoke {
                 return true
             }),
             Step(name: "second turn settles", act: { _ in }, done: { smoke in
-                guard let row = smoke.store.inbox.thread(smoke.second), row.status != .working, row.status != .approval else { return false }
+                guard let row = smoke.store.inbox.thread(smoke.second), row.status != .working else { return false }
                 return smoke.store.focusedThread != smoke.second || SmokeModel.reply(smoke.store.conversation.items, after: Self.second) != nil
             }),
         ] + keyboardSteps() + [

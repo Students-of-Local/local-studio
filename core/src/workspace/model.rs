@@ -1,7 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::model::AccessMode;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum DiffScope {
@@ -252,7 +250,6 @@ pub struct ProjectSettings {
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
     pub default_thinking_level: Option<String>,
-    pub default_access: Option<AccessMode>,
     pub new_thread_workspace: Option<NewThreadWorkspace>,
     pub new_worktrees_start_from_origin: Option<bool>,
 }
@@ -557,7 +554,6 @@ pub struct Settings {
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
     pub default_thinking_level: Option<String>,
-    pub default_access: AccessMode,
     pub new_thread_workspace: NewThreadWorkspace,
     pub new_worktrees_start_from_origin: bool,
     pub working_section: bool,
@@ -637,7 +633,6 @@ impl Default for Settings {
             default_provider: None,
             default_model: None,
             default_thinking_level: None,
-            default_access: AccessMode::default(),
             new_thread_workspace: NewThreadWorkspace::Local,
             new_worktrees_start_from_origin: true,
             working_section: false,

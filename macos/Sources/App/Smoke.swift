@@ -113,7 +113,6 @@ final class Smoke {
             shownWithoutDefault = expected
             print("ok   with no default set the composer shows the daemon's default \(Self.describe(expected)) (real model \(SmokeModel.label))")
             phase = .opening
-            conversation.newThread.access = .fullAccess
             conversation.send(Self.prompt, project: store.inbox.currentProject, steer: false)
             return
         }

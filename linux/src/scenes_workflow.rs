@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use local_studio_core::{
-    Goal, ModelKey, ProjectScript, ProjectSettings, Settings, SkillEntry, SkillSource, Subagent, Update,
+    ModelKey, ProjectScript, ProjectSettings, Settings, SkillEntry, SkillSource, Subagent, Update,
 };
 
 use crate::app::App;
@@ -19,20 +19,12 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             app.apply(vec![Update::Subagents { thread: FOCUSED.to_string(), agents: subagents() }]);
             app.panel.show("agents");
         }
-        "40-goal-fast-mode" => {
+        "40-fast-mode" => {
             conversation(app, false);
             let info = app.state.borrow().info.clone();
             if let Some(mut info) = info {
                 info.service_tiers = vec!["auto".to_string(), "flex".to_string(), "priority".to_string()];
                 info.service_tier = Some("priority".to_string());
-                info.goal = Some(Goal {
-                    objective: "Ship the Linux client with parity to macOS".to_string(),
-                    status: "in progress".to_string(),
-                    active: true,
-                    tokens_used: 182_400,
-                    token_budget: Some(500_000),
-                    time_used_seconds: 2_460,
-                });
                 app.apply(vec![Update::Thread { thread: FOCUSED.to_string(), info }]);
             }
         }
@@ -242,7 +234,6 @@ fn project_updates() -> Vec<Update> {
         default_provider: Some("openai".to_string()),
         default_model: Some("gpt-5-codex".to_string()),
         default_thinking_level: Some("high".to_string()),
-        default_access: None,
         new_thread_workspace: Some(local_studio_core::NewThreadWorkspace::Worktree),
         new_worktrees_start_from_origin: None,
     };

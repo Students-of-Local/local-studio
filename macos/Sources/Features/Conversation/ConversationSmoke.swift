@@ -9,11 +9,10 @@ final class ConversationSmoke {
         case connecting
         case project
         case opening
-        case approval
+        case running
         case queued
         case cancelled
         case steering
-        case approved
         case settled
         case image
         case editing
@@ -32,7 +31,7 @@ final class ConversationSmoke {
     private var before: Set<String> = []
     private var repository: String?
 
-    private static let prompt = SmokeModel.bash("echo smoke-ok > smoke.txt && cat smoke.txt")
+    private static let prompt = SmokeModel.bash("sleep 8 && echo smoke-ok > smoke.txt && cat smoke.txt")
     private static let followUp = "Reply with only the word queued."
     private static let cancelled = "cancel me"
 
@@ -68,23 +67,21 @@ final class ConversationSmoke {
                 finish(passed: false, failure)
                 return
             }
-            conversation.newThread.access = .supervised
             conversation.composer(project: project).text = Self.prompt
             conversation.composer(project: project).attach(image: Self.png, mimeType: "image/png")
             conversation.submit(project: project, alternate: false, settings: store.pages.settings)
-            move(to: .opening, "composer started a supervised thread in \(project) on the real model \(SmokeModel.label)")
+            move(to: .opening, "composer started a thread in \(project) on the real model \(SmokeModel.label)")
         case .opening:
             guard let thread = conversation.thread else { return }
             self.thread = thread
-            move(to: .approval, "thread \(thread) focused")
-        case .approval:
-            guard let approval = conversation.approvals.first, conversation.busy else { return }
-            print("     approval \(approval.command) \(approval.effects)")
+            move(to: .running, "thread \(thread) focused")
+        case .running:
+            guard conversation.busy else { return }
             for text in [Self.followUp, Self.cancelled] {
                 conversation.composer(project: nil).text = text
                 conversation.submit(project: nil, alternate: false, settings: nil)
             }
-            move(to: .queued, "approval card pending while the turn runs; queued two follow-ups")
+            move(to: .queued, "queued two follow-ups while the turn runs")
         case .queued:
             guard conversation.queued.count == 2, let cancel = conversation.queued.first(where: { $0.text == Self.cancelled }) else { return }
             conversation.cancelQueued(cancel)
@@ -100,12 +97,8 @@ final class ConversationSmoke {
             conversation.composer(project: nil).text = ""
             move(to: .steering, "cancelled message returned to the composer; thread.steerQueuedMessage (\(binding)) steered the other")
         case .steering:
-            guard conversation.queued.allSatisfy({ $0.steering || $0.sending }), let approval = conversation.approvals.first else { return }
-            conversation.answer(approval, .approve)
-            move(to: .approved, "queued message moved to steering; approved the command")
-        case .approved:
-            guard conversation.approvals.isEmpty else { return }
-            move(to: .settled, "approval cleared")
+            guard conversation.queued.first(where: { $0.text == Self.followUp })?.steering == true else { return }
+            move(to: .settled, "queued message moved to steering")
         case .settled:
             let items = conversation.items
             guard let info = conversation.info, !info.busy, conversation.queued.isEmpty,
@@ -127,7 +120,7 @@ final class ConversationSmoke {
             let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
             let written = (try? String(contentsOfFile: (home as NSString).appendingPathComponent("smoke.txt"), encoding: .utf8)) ?? ""
             guard written.trimmingCharacters(in: .whitespacesAndNewlines) == "smoke-ok" else {
-                finish(passed: false, "the approved bash call did not write smoke.txt (found “\(written)”)")
+                finish(passed: false, "the bash call did not write smoke.txt (found “\(written)”)")
                 return
             }
             print("     \(conversation.rows.count) timeline rows for \(items.count) items")

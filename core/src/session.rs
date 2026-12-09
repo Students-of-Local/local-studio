@@ -1,10 +1,9 @@
 use eukhe_types::ai::CatalogModel;
 use eukhe_types::daemon::{SessionActionSnapshot, SessionEvent};
-use eukhe_types::goal::GoalState;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::model::{AccessMode, ContextUsage, Goal, ModelOption, ModelRef, QueuedMessage, ThreadInfo};
+use crate::model::{ContextUsage, ModelOption, ModelRef, QueuedMessage, ThreadInfo};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct LiveState {
@@ -22,7 +21,6 @@ pub(crate) struct LiveState {
     pub(crate) queue: Queue,
     pub(crate) service_tier: Option<String>,
     pub(crate) service_tiers: Vec<String>,
-    pub(crate) goal: Option<Goal>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -119,9 +117,6 @@ impl LiveState {
         if let Some(tiers) = state.get("availableServiceTiers").and_then(Value::as_array) {
             self.service_tiers = tiers.iter().filter_map(Value::as_str).map(str::to_string).collect();
         }
-        if let Some(goal) = state.get("goal") {
-            self.goal = GoalState::deserialize(goal).ok().and_then(|goal| goal_record(&goal));
-        }
     }
 
     pub(crate) fn apply(&mut self, event: &SessionEvent) -> bool {
@@ -142,7 +137,6 @@ impl LiveState {
                 &mut self.service_tier,
                 serde_json::to_value(service_tier).ok().and_then(|tier| tier.as_str().map(str::to_string)),
             ),
-            SessionEvent::GoalUpdate { goal } => replace(&mut self.goal, goal_record(goal)),
             SessionEvent::TurnStart
             | SessionEvent::TurnEnd { .. }
             | SessionEvent::PromptProgress { .. }
@@ -160,6 +154,10 @@ impl LiveState {
             | SessionEvent::RefineComplete { .. }
             | SessionEvent::RefineFailed { .. }
             | SessionEvent::UnknownEffectsUpdate { .. }
+            | SessionEvent::RanEffectsUpdate { .. }
+            | SessionEvent::RunReport { .. }
+            | SessionEvent::PlanUsage { .. }
+            | SessionEvent::CheckUpdate { .. }
             | SessionEvent::LoopUpdate { .. }
             | SessionEvent::BudgetUpdate { .. }
             | SessionEvent::AcceptanceUpdate { .. }
@@ -167,7 +165,7 @@ impl LiveState {
         }
     }
 
-    pub(crate) fn info(&self, thread: &str, title: String, access: AccessMode) -> ThreadInfo {
+    pub(crate) fn info(&self, thread: &str, title: String) -> ThreadInfo {
         ThreadInfo {
             thread: thread.to_string(),
             project: None,
@@ -176,7 +174,6 @@ impl LiveState {
             model: self.model.clone(),
             thinking_level: self.thinking_level.clone(),
             thinking_levels: self.thinking_levels.clone(),
-            access,
             busy: self.busy,
             run_started_at: None,
             compacting: self.compacting,
@@ -187,24 +184,8 @@ impl LiveState {
             worktree: None,
             service_tier: self.service_tier.clone(),
             service_tiers: self.service_tiers.clone(),
-            goal: self.goal.clone(),
         }
     }
-}
-
-fn goal_record(goal: &GoalState) -> Option<Goal> {
-    let objective = goal.objective.clone().filter(|objective| !objective.trim().is_empty())?;
-    Some(Goal {
-        objective,
-        status: serde_json::to_value(goal.status)
-            .ok()
-            .and_then(|status| status.as_str().map(str::to_string))
-            .unwrap_or_default(),
-        active: goal.is_active(),
-        tokens_used: goal.tokens_used,
-        token_budget: goal.token_budget,
-        time_used_seconds: goal.time_used_seconds,
-    })
 }
 
 pub(crate) fn context_usage(value: &Value) -> Option<ContextUsage> {
@@ -236,8 +217,8 @@ pub(crate) fn model_options(data: &Value) -> anyhow::Result<(Vec<ModelOption>, V
             context_window: entry.model.context_window,
             reasoning: entry.model.reasoning,
             provider: entry.model.provider,
-            id: entry.model.id,
-            name: entry.model.name,
+            id: entry.model.id.to_string(),
+            name: entry.model.name.to_string(),
             service_tiers: entry
                 .service_tiers
                 .iter()

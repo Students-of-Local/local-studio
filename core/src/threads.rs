@@ -127,7 +127,6 @@ pub(crate) struct Facts {
     pub(crate) activity_at: i64,
     pub(crate) working: bool,
     pub(crate) run_started_at: Option<i64>,
-    pub(crate) approval_since: Option<i64>,
     pub(crate) failed_at: Option<i64>,
     pub(crate) provider: Option<String>,
     pub(crate) model: Option<String>,
@@ -308,9 +307,7 @@ pub(crate) fn row(
     head: GitHead,
     now: i64,
 ) -> (ThreadRow, i64) {
-    let (status, status_since) = if facts.approval_since.is_some() {
-        (ThreadStatus::Approval, facts.approval_since)
-    } else if facts.working {
+    let (status, status_since) = if facts.working {
         (ThreadStatus::Working, facts.run_started_at)
     } else if facts.monitoring {
         (ThreadStatus::Monitoring, None)
@@ -333,7 +330,7 @@ pub(crate) fn row(
     .filter(|at| *at <= now);
     let merged_at = (prefs.auto_settle_merged
         && !flags.auto_settle_disabled
-        && !matches!(status, ThreadStatus::Working | ThreadStatus::Monitoring | ThreadStatus::Approval)
+        && !matches!(status, ThreadStatus::Working | ThreadStatus::Monitoring)
         && flags.unsettled_at.is_none()
         && facts.pull_request.as_ref().is_some_and(|pull| pull.state.eq_ignore_ascii_case("merged")))
     .then_some(facts.activity_at);

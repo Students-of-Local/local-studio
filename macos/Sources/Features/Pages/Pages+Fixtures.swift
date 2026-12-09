@@ -7,7 +7,7 @@ enum PagesFixtures {
     static var settings: Settings {
         Settings(
             defaultProvider: "anthropic", defaultModel: "claude-sonnet-4-5", defaultThinkingLevel: "medium",
-            defaultAccess: .autoAcceptEdits, newThreadWorkspace: .worktree, newWorktreesStartFromOrigin: true,
+            newThreadWorkspace: .worktree, newWorktreesStartFromOrigin: true,
             workingSection: true, autoSettleMerged: true, autoSettleInactive: true, autoSettleInactiveDays: 3,
             notifications: .notificationsAndSound, inAppNotifications: false, timeFormat: .locale,
             responseStreaming: .paragraph, hideWhitespace: true, diffFilesCollapsed: true, diffLayout: .stacked,
@@ -168,7 +168,7 @@ enum PagesFixtures {
             .keybindings(bindings: keybindings),
             .models(models: models, favorites: favorites, hidden: [ModelKey(provider: "anthropic", model: "claude-opus-4-1")]),
             .providers(providers: providers, engines: engines, errors: []),
-            .daemon(socket: "/Users/gil/.eukhe/daemon.sock", version: "0.10.0", pid: 48211, mismatch: nil),
+            .daemon(socket: "/Users/gil/.eukhe/run/daemon.sock", version: "0.10.0", pid: 48211, mismatch: nil),
         ]
     }
 

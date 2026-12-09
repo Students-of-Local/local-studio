@@ -47,7 +47,6 @@ final class KernelSmoke {
             guard store.inbox.currentProject != nil, !store.inbox.projects.isEmpty, SmokeModel.select(store.conversation) else { return }
             phase = .opening
             print("ok   real model \(SmokeModel.label)")
-            store.conversation.newThread.access = .fullAccess
             store.conversation.send(Self.prompt, project: store.inbox.currentProject, steer: false)
         case .opening:
             guard store.conversation.thread != nil else { return }

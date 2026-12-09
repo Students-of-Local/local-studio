@@ -47,7 +47,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "19-sidebar-multiselect" => {
             conversation(app, false);
             app.sidebar.set_fixture_marks(&["t-done", "t-failed", "t-idle"]);
-            app.sidebar.start_rename("t-approval");
+            app.sidebar.start_rename("t-reconnect");
             app.sidebar.set_hints(true);
             app.render(Dirty { sidebar: true, ..Dirty::default() });
         }

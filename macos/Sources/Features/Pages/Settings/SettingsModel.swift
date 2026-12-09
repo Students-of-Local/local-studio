@@ -170,7 +170,7 @@ enum SettingsGroup: Hashable {
 }
 
 enum SettingKey: CaseIterable {
-    case defaultModel, thinkingLevel, permissions, newThreads, startFromOrigin, addProjectBase
+    case defaultModel, thinkingLevel, newThreads, startFromOrigin, addProjectBase
     case workingSection, autoSettleMerged, autoSettleInactive, inactiveDays
     case notifications, inAppNotifications, timeFormat, responseStreaming, hideWhitespace, diffFileState, diffLayout
     case proactivePanels, skillsInSlash, richText, collapseComposer, sendShortcut, followUp, continueThreads
@@ -197,7 +197,7 @@ enum SettingKey: CaseIterable {
 
     var group: SettingsGroup {
         switch self {
-        case .defaultModel, .thinkingLevel, .permissions, .newThreads, .startFromOrigin, .addProjectBase: .projectDefaults
+        case .defaultModel, .thinkingLevel, .newThreads, .startFromOrigin, .addProjectBase: .projectDefaults
         case .workingSection, .autoSettleMerged, .autoSettleInactive, .inactiveDays: .organization
         case .notifications, .inAppNotifications, .timeFormat, .responseStreaming, .hideWhitespace, .diffFileState, .diffLayout,
              .proactivePanels, .skillsInSlash, .richText, .collapseComposer, .sendShortcut, .followUp, .continueThreads: .behavior
@@ -234,7 +234,6 @@ enum SettingKey: CaseIterable {
         switch self {
         case .defaultModel: "Default model"
         case .thinkingLevel: "Thinking level"
-        case .permissions: "Permissions"
         case .newThreads: "New threads"
         case .startFromOrigin: "Start new worktrees from origin"
         case .addProjectBase: "Add project starts in"
@@ -323,7 +322,6 @@ enum SettingKey: CaseIterable {
         switch self {
         case .defaultModel: "provider llm"
         case .thinkingLevel: "effort reasoning"
-        case .permissions: "access runtime mode supervised auto full"
         case .newThreads: "worktree local checkout"
         case .startFromOrigin: "branch remote"
         case .addProjectBase: "folder directory"

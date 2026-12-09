@@ -6,8 +6,8 @@ use anyhow::{bail, ensure, Context};
 use eukhe_client::daemon_client::DaemonClient;
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    AccessMode, Block, Connection, DaemonLaunch, Item, ItemKind, PromptDraft, Studio, StudioConfig, ThreadRow,
-    ThreadStatus, ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
+    Block, Connection, DaemonLaunch, Item, ItemKind, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadStatus,
+    ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
 use serde_json::Map;
 
@@ -109,7 +109,6 @@ impl Harness {
             Update::ArchivedThreads { .. }
             | Update::ThreadSearch { .. }
             | Update::Thread { .. }
-            | Update::Approvals { .. }
             | Update::Queue { .. }
             | Update::ComposerText { .. }
             | Update::Models { .. }
@@ -200,7 +199,7 @@ fn quit_mid_turn(harness: &mut Harness, work: &Path) -> anyhow::Result<String> {
         "draft-durable".to_string(),
         Some(project),
         PromptDraft { text: PROMPT.to_string(), images: Vec::new(), files: Vec::new() },
-        real_model::thread_settings(AccessMode::FullAccess, WorktreeChoice::Local),
+        real_model::thread_settings(WorktreeChoice::Local),
     );
     harness.pump_until("thread started and working", |view| {
         view.started
@@ -253,9 +252,7 @@ fn drive(config: &StudioConfig, socket: &Path, work: &Path) -> anyhow::Result<()
             reopened.studio.select_thread(Some(thread.clone()));
             reopened.pump_until("the turn kept running while the app was closed and its answer is shown", |view| {
                 answered(&view.items)
-                    && view
-                        .row(&thread)
-                        .is_some_and(|row| !matches!(row.status, ThreadStatus::Working | ThreadStatus::Approval))
+                    && view.row(&thread).is_some_and(|row| !matches!(row.status, ThreadStatus::Working))
             })
         })
         .and_then(|()| {

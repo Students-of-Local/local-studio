@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
-use local_studio_core::{ApprovalAnswer, Block, Connection, ItemKind, KernelState, ModelKey, ToolState};
+use local_studio_core::{Block, Connection, ItemKind, KernelState, ModelKey, ToolState};
 
 use crate::app::App;
 
@@ -158,15 +158,6 @@ fn send_kernel_prompt(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
 }
 
 fn turn_done(app: &Rc<App>) -> Option<Vec<local_studio_core::Item>> {
-    let pending = {
-        let state = app.state.borrow();
-        state.selected.clone().zip(state.approvals.first().map(|approval| approval.request_id.clone()))
-    };
-    if let Some((thread, request)) = pending {
-        println!("ok   approval shown in the composer; approving");
-        app.core.run(|studio| studio.answer_approval(thread, request, ApprovalAnswer::Approve));
-        return None;
-    }
     let busy = app.state.borrow().info.as_ref().is_none_or(|info| info.busy);
     let items = app.timeline.items().clone();
     let answered = items.last().is_some_and(|item| {
@@ -262,15 +253,6 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
             phase.set(Phase::Replying);
         }
         Phase::Replying => {
-            let pending = {
-                let state = app.state.borrow();
-                state.selected.clone().zip(state.approvals.first().map(|approval| approval.request_id.clone()))
-            };
-            if let Some((thread, request)) = pending {
-                println!("ok   approval shown in the composer; approving");
-                app.core.run(|studio| studio.answer_approval(thread, request, ApprovalAnswer::Approve));
-                return;
-            }
             let busy = app.state.borrow().info.as_ref().is_none_or(|info| info.busy);
             let items = app.timeline.items().clone();
             let answered = items.last().is_some_and(|item| {
@@ -367,14 +349,6 @@ fn start_draft(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) 
 fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, project: &str) {
     match phase.get() {
         Phase::FollowUp => {
-            let pending = {
-                let state = app.state.borrow();
-                state.selected.clone().zip(state.approvals.first().map(|approval| approval.request_id.clone()))
-            };
-            if let Some((thread, request)) = pending {
-                app.core.run(|studio| studio.answer_approval(thread, request, ApprovalAnswer::Approve));
-                return;
-            }
             let busy = app.state.borrow().info.as_ref().is_none_or(|info| info.busy);
             if busy || !app.timeline.local_texts().is_empty() || app.timeline.user_count(FOLLOW_UP) != 1 {
                 return;

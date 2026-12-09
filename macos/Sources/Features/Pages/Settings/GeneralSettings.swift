@@ -73,7 +73,7 @@ private struct GeneralSettingsForm: View {
     }
 
     @ViewBuilder private var projectDefaults: some View {
-        SettingsSection(.projectDefaults, footer: "Used for new threads. Each thread can still change its model, thinking level and permissions.") {
+        SettingsSection(.projectDefaults, footer: "Used for new threads. Each thread can still change its model and thinking level.") {
             SettingRow(.defaultModel) {
                 ModelChoicePicker(
                     title: SettingKey.defaultModel.title, models: store.conversation.models,
@@ -94,14 +94,6 @@ private struct GeneralSettingsForm: View {
                     }
                 }
                 .disabled(thinkingLevels.isEmpty)
-            }
-            SettingRow(.permissions) {
-                Picker(SettingKey.permissions.title, selection: bind(\.defaultAccess)) {
-                    Text("Supervised").tag(AccessMode.supervised)
-                    Text("Auto-accept edits").tag(AccessMode.autoAcceptEdits)
-                    Text("Auto").tag(AccessMode.auto)
-                    Text("Full access").tag(AccessMode.fullAccess)
-                }
             }
             SettingRow(.newThreads) {
                 Picker(SettingKey.newThreads.title, selection: bind(\.newThreadWorkspace)) {

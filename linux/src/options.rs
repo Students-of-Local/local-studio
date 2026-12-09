@@ -1,7 +1,7 @@
 use std::rc::Weak;
 
 use adw::prelude::*;
-use local_studio_core::{Goal, ModelKey};
+use local_studio_core::ModelKey;
 
 use crate::app::App;
 use crate::format;
@@ -15,10 +15,7 @@ const TIER: &str = "tier:";
 pub struct Options {
     pub compare: gtk::MenuButton,
     pub tier: Picker,
-    pub goal: gtk::Box,
     compare_list: gtk::Box,
-    goal_label: gtk::Label,
-    goal_meta: gtk::Label,
     app: Weak<App>,
 }
 
@@ -47,20 +44,7 @@ impl Options {
         compare.add_css_class("flat");
         let tier = tier_picker(app);
         tier.button.set_visible(false);
-        let goal = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        goal.add_css_class("ls-goal");
-        goal.set_visible(false);
-        let icon = icons::styled(icons::GOAL, "accent");
-        let goal_label = gtk::Label::new(None);
-        goal_label.set_xalign(0.0);
-        goal_label.set_hexpand(true);
-        goal_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let goal_meta = gtk::Label::new(None);
-        goal_meta.add_css_class("ls-meta");
-        goal.append(&icon);
-        goal.append(&goal_label);
-        goal.append(&goal_meta);
-        Self { compare, tier, goal, compare_list, goal_label, goal_meta, app: app.clone() }
+        Self { compare, tier, compare_list, app: app.clone() }
     }
 
     pub fn render(&self, state: &State) {
@@ -75,28 +59,6 @@ impl Options {
         );
         self.tier.set_rows(rows);
         self.tier.set_label(&current.map_or_else(|| "Standard".to_string(), |tier| tier_label(tier)));
-        match info.and_then(|info| info.goal.as_ref()) {
-            Some(goal) => self.render_goal(goal),
-            None => self.goal.set_visible(false),
-        }
-    }
-
-    fn render_goal(&self, goal: &Goal) {
-        self.goal.set_visible(true);
-        self.goal.set_tooltip_text(Some(&goal.objective));
-        self.goal_label.set_label(&format!("Goal: {}", goal.objective));
-        let mut meta = vec![goal.status.clone()];
-        meta.push(match goal.token_budget {
-            Some(budget) => format!("{} / {} tokens", format::tokens(goal.tokens_used), format::tokens(budget)),
-            None => format!("{} tokens", format::tokens(goal.tokens_used)),
-        });
-        meta.push(format::duration(goal.time_used_seconds.saturating_mul(1000)));
-        self.goal_meta.set_label(&meta.join(" · "));
-        if goal.active {
-            self.goal.add_css_class("active");
-        } else {
-            self.goal.remove_css_class("active");
-        }
     }
 
     fn render_compare(&self, state: &State) {

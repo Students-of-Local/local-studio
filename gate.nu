@@ -337,16 +337,19 @@ def check-guide [ctx: record]: nothing -> record {
     let exists = { |path| $ctx.tree | path join $path | path exists }
     let modes = (open --raw ($ctx.tree | path join "gate.nu") | decode utf-8 | parse --regex 'def "main (?<mode>[\w-]+)"' | get mode)
     let paths = ($text | parse --regex '`(?<path>[\w.-]+/[\w./-]*?)(?::(?<name>[\w-]+))?`' | each { |cite|
-        if not (do $exists $cite.path) {
+        if ".." in ($cite.path | split row "/") {
+            $"  `($cite.path)` leaves the tree"
+        } else if not (do $exists $cite.path) {
             $"  `($cite.path)` does not exist"
         } else if ($cite.name | is-not-empty) and not ((open --raw ($ctx.tree | path join $cite.path) | decode utf-8) =~ ('(?<![\w-])' + $cite.name + '(?![\w-])')) {
             $"  `($cite.path)` has no `($cite.name)`"
         }
     })
-    let gate = ($text | parse --regex '\bnu gate\.nu (?<mode>[a-z]+)' | where mode not-in $modes | each { |cite| $"  `nu gate.nu ($cite.mode)` is no mode of gate.nu" })
+    let gate = ($text | parse --regex '\bnu gate\.nu (?<mode>[a-z][\w-]*)' | where mode not-in $modes | each { |cite| $"  `nu gate.nu ($cite.mode)` is no mode of gate.nu" })
     let examples = ($text | parse --regex '--example (?<name>\w+)' | where { |cite| not (do $exists $"core/examples/($cite.name).rs") } | each { |cite| $"  `--example ($cite.name)`: core/examples/($cite.name).rs does not exist" })
     let scripts = ($text | parse --regex '\bnu (?<script>[\w./-]+\.nu)\b' | where { |cite| not (do $exists $cite.script) } | each { |cite| $"  `nu ($cite.script)` does not exist" })
-    let wrong = ($paths | append $gate | append $examples | append $scripts | compact | uniq)
+    let wide = ($text | lines | enumerate | where { |line| ($line.item | str length -g) > 100 } | each { |line| $"  line ($line.index + 1) is wider than 100 columns" })
+    let wrong = ($paths | append $gate | append $examples | append $scripts | append $wide | compact | uniq)
     if ($wrong | is-empty) {
         return { status: pass, note: "" }
     }
@@ -817,6 +820,8 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: workflow-skips-the-gate, mode: fast, expect: [workflows], says: 'gate\.yml is not the workflow', plant: [(edit $flow "run: nu gate.nu full --runner" "run: \"true\"")] }
         { name: hashes-dropped, mode: fast, expect: [pin], says: 'eukhe\.sha256 is gone', needs: [hashes], plant: [(gone "eukhe.sha256") (edit "eukhe.nu" "export def pins [" "def pins [")] }
         { name: guide-cites-gone, mode: fast, expect: [guide], says: '`core/examples/gone_smoke\.rs` does not exist', plant: [(edit $GUIDE "" "\nRun `core/examples/gone_smoke.rs`.\n")] }
+        { name: guide-too-wide, mode: fast, expect: [guide], says: 'is wider than 100 columns', plant: [(edit $GUIDE "" "\n| Smoke | Proves |\n| --- | --- |\n| `core/examples/smoke.rs` | A real tool call, its file, summary and reply (CNV1); reopened equals live (CNV2) |\n")] }
+        { name: guide-cites-renamed, mode: fast, expect: [guide], says: '`linux/src/app\.rs` has no `apply_one`', plant: [(edit "linux/src/app.rs" "apply_one" "apply_each")] }
         { name: comment-shaped-text, mode: fast, expect: [], plant: $texts }
         { name: never-started-unreported, mode: fast, expect: [anneal], says: 'proposition allW holdsB reach = true is false', needs: [anneal], plant: [
             (edit $lib "            Phase::Idle => is_nothing(report),\n            Phase::Sent => is_never_started(report),\n" "            Phase::Idle | Phase::Sent => is_nothing(report),\n")

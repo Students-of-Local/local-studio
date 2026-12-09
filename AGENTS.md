@@ -15,6 +15,8 @@ Native desktop clients for local LLM work. The agent core is [Eukhe](https://git
 
 ## Rules
 
+- Do not add information about the owner's private models.
+
 - Least maintenance wins: every line here is ours to maintain. Reuse Eukhe, ACP adapters and existing crates before writing code; never copy another project's code in. One change per PR, rebased on main; features outside the app (release channels, hosted services, phone apps) live in their own repos.
 - Logic needed by both GUIs goes in `core/`; platform behavior (windows, menus, toolbars, notifications) stays in the GUI. Never port core logic into Swift or GTK code.
 - Eukhe changes land in the eukhe repo, not as copies or patches here. Both workspaces pin `eukhe-client` and `eukhe-types` to one Eukhe release tag (git dependencies, root `Cargo.toml`); the apps bundle the `eukhe` binary of that same release (`eukhe.nu`: the release archive is checked against the hash committed in `eukhe.sha256` and kept in `<target>/eukhe/`; every build re-hashes it with no network, unpacks it again and fails if `<target>/eukhe/<tag>/` differs from it in any file, name or mode, healing nothing: remove what the error names; `EUKHE_BIN=<eukhe built from the tag>` bundles an unverified binary with a warning, for development only, and a release build refuses it). The check runs when an app is built, not when a smoke is handed a path. Move the pin and `eukhe.sha256` together: it lists, for exactly the pinned tag, the sha256 of each platform's `.tar.gz` and of the `eukhe` inside. Write it only with `nu -c 'use eukhe.nu; eukhe pin .'`, which records an archive only after `gh attestation verify <archive> --repo gildrb/eukhe` passes; nothing detects a hand edit, so review any other change to that file.

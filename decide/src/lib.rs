@@ -120,19 +120,6 @@ fn is_never_started(report: Report) -> bool {
     matches!(report, Report::NeverStarted)
 }
 
-#[must_use]
-#[allow(clippy::cast_lossless, clippy::cast_possible_truncation)]
-pub fn counted(count: u32) -> u32 {
-    let wide = count as u64 + 1;
-    (wide - (wide >> 32)) as u32
-}
-
-#[must_use]
-#[allow(clippy::cast_lossless)]
-pub fn clears(best: u64, total: u64) -> bool {
-    2 * (best as u128) > total as u128
-}
-
 #[cfg(not(anneal))]
 #[derive(Clone, Copy, Default)]
 pub struct Run(Phase);

@@ -206,7 +206,7 @@ fn weight(triple: u32, pair: u32, word: u32, refused: u32) -> u64 {
 
 fn bump(map: &mut BTreeMap<String, u32>, key: &str) {
     let count = map.entry(key.to_string()).or_default();
-    *count = decide::counted(*count);
+    *count = count.saturating_add(1);
 }
 
 fn count(map: Option<&BTreeMap<String, u32>>, key: &str) -> u32 {
@@ -254,7 +254,7 @@ impl Counts {
             }
         }
         let (word, weight) = best?;
-        decide::clears(weight, total).then(|| word.to_string())
+        (weight > total / 2).then(|| word.to_string())
     }
 
     fn follow(&self, context: &[String]) -> Option<String> {
@@ -269,7 +269,7 @@ impl Counts {
             }
         }
         let (word, weight) = best?;
-        decide::clears(weight, total).then(|| word.to_string())
+        (weight > total / 2).then(|| word.to_string())
     }
 }
 

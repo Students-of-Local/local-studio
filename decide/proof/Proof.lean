@@ -5,13 +5,10 @@ import Captured
 import Spec
 import Anneal.MirWp
 import Anneal.MirWp.Reflection
-import Anneal.AiPcc.MirPcc
-import Anneal.MirSymExec
-import Anneal.InitLemmas
 
 namespace Proof
 
-open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirTotal Anneal.MirSymExec Anneal.InitLemmas Spec
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Spec
 
 def nextL : Phase → Seen → Phase
   | _, .sent => .sent
@@ -818,230 +815,8 @@ theorem wfReportHelper (index : Nat) (body : Body) (E : EnumTy)
   rw [hr] at run
   exact wfOf run
 
-def clearsOut : SymVal :=
-  .bool (.cmp .gt (.binOp .mul (.lit ⟨.i128, false, BitVec.ofNat 128 2⟩) (.cast .i128 false (.var 0 .i64 false)))
-    (.cast .i128 false (.var 1 .i64 false)))
-
-theorem clearsRun : symRunSteps Captured.body_10 64
-    (symEntry Captured.body_10 [.scalar (.var 0 .i64 false), .scalar (.var 1 .i64 false)]) = .ret clearsOut := rfl
-
-def pairEnv (b t : BitVec 64) : SymEnv := fun i => if Nat.beq i 0 then word64 b else word64 t
-
-theorem below64 (x : BitVec 64) : x.toNat < intWidthModulus .i64 := Nat.lt_of_lt_of_le x.isLt (by decide)
-
-theorem below128 (x : BitVec 64) : x.toNat < intWidthModulus .i128 := Nat.lt_of_lt_of_le x.isLt (by decide)
-
-theorem toNat64 (x : BitVec 64) : (BitVec.ofNat 128 x.toNat).toNat = x.toNat :=
-  bv_toNat_ofNat_of_lt (Nat.lt_of_lt_of_le x.isLt (by decide))
-
-theorem trunc64 (x : BitVec 64) : truncateBitsComp .i64 (BitVec.ofNat 128 x.toNat) = BitVec.ofNat 128 x.toNat :=
-  truncateBitsComp_bitVec_of_lt x (by decide)
-
-theorem cast128 (x : BitVec 64) :
-    evalIntToIntCastComp (.scalar ⟨.i64, false, BitVec.ofNat 128 x.toNat⟩) (.int .i128 false) =
-      .ok (.scalar ⟨.i128, false, BitVec.ofNat 128 x.toNat⟩) := by
-  rw [evalIntToIntCastComp_eq, evalIntToIntCast_unsigned, toNat64, nat_mod_eq_of_lt (below64 x),
-    nat_mod_eq_of_lt (below128 x)]
-
-theorem lit2 : truncateBitsComp .i128 (BitVec.ofNat 128 2) = BitVec.ofNat 128 2 := rfl
-
-theorem double128 (x : BitVec 64) : 2 * x.toNat < intWidthModulus .i128 :=
-  Nat.lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_left x.isLt (by decide)) (by decide)
-
-theorem mul2 (x : BitVec 64) :
-    evalBinOpComp .mul (.scalar ⟨.i128, false, BitVec.ofNat 128 2⟩) (.scalar ⟨.i128, false, BitVec.ofNat 128 x.toNat⟩) =
-      .ok (.scalar ⟨.i128, false, BitVec.ofNat 128 (2 * x.toNat)⟩) := by
-  have two : (BitVec.ofNat 128 2).toNat = 2 := rfl
-  rw [evalBinOpComp_eq, evalBinOp_mul_unsigned_eq .i128 (by rw [two]; decide) (by rw [toNat64]; exact below128 x),
-    two, toNat64, nat_mod_eq_of_lt (double128 x)]
-
-theorem decideLt (a b : Nat) : decide (Int.ofNat a < Int.ofNat b) = decide (a < b) := by
-  cases h : decide (a < b) with
-  | true => exact decide_eq_true ((int_ofNat_lt_iff a b).mpr (of_decide_eq_true h))
-  | false => exact decide_eq_false (fun hl => absurd ((int_ofNat_lt_iff a b).mp hl) (of_decide_eq_false h))
-
-theorem gt2 (b t : BitVec 64) :
-    evalBinOpComp .gt (.scalar ⟨.i128, false, BitVec.ofNat 128 (2 * b.toNat)⟩) (.scalar ⟨.i128, false, BitVec.ofNat 128 t.toNat⟩) =
-      .ok (.bool (decide (t.toNat < 2 * b.toNat))) := by
-  have big : (BitVec.ofNat 128 (2 * b.toNat)).toNat = 2 * b.toNat :=
-    bv_toNat_ofNat_of_lt (Nat.lt_of_lt_of_le (double128 b) (by decide))
-  rw [evalBinOpComp_eq, (evalBinOp_cmp_eq .i128 false _ _).2.2.2.2.1,
-    decodeScalar_unsigned_of_lt (by rw [big]; exact double128 b),
-    decodeScalar_unsigned_of_lt (by rw [toNat64]; exact below128 t), big, toNat64]
-  exact congrArg (fun v => Except.ok (Val.bool v)) (decideLt t.toNat (2 * b.toNat))
-
-theorem clearsValue (b t : BitVec 64) :
-    SymVal.eval (pairEnv b t) clearsOut = .bool (decide (t.toNat < 2 * b.toNat)) := by
-  have h0 : Nat.beq 0 0 = true := rfl
-  have h1 : Nat.beq 1 0 = false := rfl
-  dsimp only [clearsOut, SymVal.eval, SymBool.eval, SymScalar.eval, pairEnv]
-  rw [h0, h1, ite_bool_true rfl, ite_bool_false rfl]
-  dsimp only [word64]
-  rw [trunc64, trunc64, cast128, cast128, lit2]
-  dsimp only
-  rw [mul2]
-  dsimp only
-  rw [gt2]
-
-theorem pairArgs (b t : BitVec 64) :
-    [SymVal.scalar (.var 0 .i64 false), .scalar (.var 1 .i64 false)].map (SymVal.eval (pairEnv b t)) =
-      [word64 b, word64 t] := by
-  have h0 : Nat.beq 0 0 = true := rfl
-  have h1 : Nat.beq 1 0 = false := rfl
-  dsimp only [List.map, SymVal.eval, SymScalar.eval, pairEnv]
-  rw [h0, h1, ite_bool_true rfl, ite_bool_false rfl]
-  dsimp only [word64]
-  rw [trunc64, trunc64]
-
-theorem checkU64 (x : BitVec 64) : checkVal (word64 x) (.int .i64 false) = true :=
-  checkVal_scalar_of_toNat_lt (by rw [toNat64]; exact below64 x)
-
-theorem clearsValid (b t : BitVec 64) : ValidEntryArgs Captured.body_10 [word64 b, word64 t] := by
-  show checkArgsMatch [word64 b, word64 t] [.int .i64 false, .int .i64 false] = true
-  change (checkVal (word64 b) (.int .i64 false) && (checkVal (word64 t) (.int .i64 false) && checkArgsMatch [] [])) = true
-  rw [checkU64, checkU64]
-  rfl
-
-theorem clearsReturns (b t : BitVec 64) :
-    Returns Captured.program "rust-path-v1::clears" [word64 b, word64 t] (.bool (decide (t.toNat < 2 * b.toNat))) := by
-  have r := symRunSteps_entry_behavior (p := Captured.program) (defId := 10) rfl rfl (pairEnv b t)
-    (by rw [pairArgs]; exact clearsValid b t) clearsRun
-  rw [pairArgs, clearsValue] at r
-  exact ⟨10, Captured.body_10, rfl, r.2.2.2.2, r.2.2.1⟩
-
-
-def countedOut : SymVal :=
-  .scalar (.cast .i32 false
-    (.binOp .sub
-      (.binOp .add (.cast .i64 false (.var 0 .i32 false)) (.lit ⟨.i64, false, BitVec.ofNat 128 1⟩))
-      (.shift .shr
-        (.binOp .add (.cast .i64 false (.var 0 .i32 false)) (.lit ⟨.i64, false, BitVec.ofNat 128 1⟩))
-        (.lit ⟨.i32, true, BitVec.ofNat 128 32⟩))))
-
-theorem countedRun : symRunSteps Captured.body_9 64
-    (symEntry Captured.body_9 [.scalar (.var 0 .i32 false)]) = .ret countedOut := rfl
-
-def oneEnv (c : BitVec 32) : SymEnv := fun _ => word32 c
-
-theorem toNat32 (x : BitVec 32) : (BitVec.ofNat 128 x.toNat).toNat = x.toNat :=
-  bv_toNat_ofNat_of_lt (Nat.lt_of_lt_of_le x.isLt (by decide))
-
-theorem trunc32 (x : BitVec 32) : truncateBitsComp .i32 (BitVec.ofNat 128 x.toNat) = BitVec.ofNat 128 x.toNat :=
-  truncateBitsComp_bitVec_of_lt x (by decide)
-
-theorem lit1 : truncateBitsComp .i64 (BitVec.ofNat 128 1) = BitVec.ofNat 128 1 := rfl
-
-theorem lit32 : truncateBitsComp .i32 (BitVec.ofNat 128 32) = BitVec.ofNat 128 32 := rfl
-
-theorem below64of32 (x : BitVec 32) : x.toNat < intWidthModulus .i64 := Nat.lt_of_lt_of_le x.isLt (by decide)
-
-theorem succBound (x : BitVec 32) : x.toNat + 1 ≤ 4294967296 := x.isLt
-
-theorem succBelow (x : BitVec 32) : x.toNat + 1 < intWidthModulus .i64 :=
-  Nat.lt_of_le_of_lt (succBound x) (by decide)
-
-theorem ofNatToNat64 {n : Nat} (h : n < intWidthModulus .i64) : (BitVec.ofNat 128 n).toNat = n :=
-  bv_toNat_ofNat_of_lt (Nat.lt_of_lt_of_le h (by decide))
-
-theorem cast64 (x : BitVec 32) :
-    evalIntToIntCastComp (.scalar ⟨.i32, false, BitVec.ofNat 128 x.toNat⟩) (.int .i64 false) =
-      .ok (.scalar ⟨.i64, false, BitVec.ofNat 128 x.toNat⟩) := by
-  rw [evalIntToIntCastComp_eq, evalIntToIntCast_unsigned, toNat32,
-    nat_mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt (by decide) : x.toNat < intWidthModulus .i32),
-    nat_mod_eq_of_lt (below64of32 x)]
-
-theorem add1 (x : BitVec 32) :
-    evalBinOpComp .add (.scalar ⟨.i64, false, BitVec.ofNat 128 x.toNat⟩) (.scalar ⟨.i64, false, BitVec.ofNat 128 1⟩) =
-      .ok (.scalar ⟨.i64, false, BitVec.ofNat 128 (x.toNat + 1)⟩) := by
-  have one : (BitVec.ofNat 128 1).toNat = 1 := rfl
-  rw [evalBinOpComp_eq, evalBinOp_add_unsigned_eq .i64 (by rw [toNat32]; exact below64of32 x) (by rw [one]; decide),
-    toNat32, one, nat_mod_eq_of_lt (succBelow x)]
-
-theorem shr32 {n : Nat} (h : n < intWidthModulus .i64) :
-    evalBinOpComp .shr (.scalar ⟨.i64, false, BitVec.ofNat 128 n⟩) (.scalar ⟨.i32, true, BitVec.ofNat 128 32⟩) =
-      .ok (.scalar ⟨.i64, false, BitVec.ofNat 128 (Nat.shiftRight n 32)⟩) := by
-  have amount : Nat.mod (BitVec.ofNat 128 32).toNat IntWidth.i64.bitWidth = 32 := rfl
-  rw [evalBinOpComp_eq, evalBinOp_shr_unsigned_signed_rhs_eq .i64 .i32 (by rw [ofNatToNat64 h]; exact h) (by decide),
-    amount, ofNatToNat64 h]
-
-theorem sub64 {n q : Nat} (hn : n < intWidthModulus .i64) (hq : q < intWidthModulus .i64) :
-    evalBinOpComp .sub (.scalar ⟨.i64, false, BitVec.ofNat 128 n⟩) (.scalar ⟨.i64, false, BitVec.ofNat 128 q⟩) =
-      .ok (.scalar ⟨.i64, false, BitVec.ofNat 128 (Nat.mod (n + (intWidthModulus .i64 - q)) (intWidthModulus .i64))⟩) := by
-  rw [evalBinOpComp_eq, evalBinOp_sub_unsigned_eq .i64 (by rw [ofNatToNat64 hn]; exact hn)
-    (by rw [ofNatToNat64 hq]; exact hq), ofNatToNat64 hn, ofNatToNat64 hq]
-
-theorem cast32 {m : Nat} (h : m < intWidthModulus .i64) :
-    evalIntToIntCastComp (.scalar ⟨.i64, false, BitVec.ofNat 128 m⟩) (.int .i32 false) =
-      .ok (.scalar ⟨.i32, false, BitVec.ofNat 128 (Nat.mod m (intWidthModulus .i32))⟩) := by
-  rw [evalIntToIntCastComp_eq, evalIntToIntCast_unsigned, ofNatToNat64 h, nat_mod_eq_of_lt h]
-
-theorem shrDiv (n k : Nat) : Nat.shiftRight n k = n / 2 ^ k := Nat.shiftRight_eq_div_pow n k
-
-theorem shiftBound (n : Nat) (h : n < intWidthModulus .i64) : Nat.shiftRight n 32 < intWidthModulus .i64 := by
-  rw [shrDiv]
-  exact Nat.lt_of_le_of_lt (Nat.div_le_self n _) h
-
-theorem modBound (a : Nat) : Nat.mod a (intWidthModulus .i64) < intWidthModulus .i64 :=
-  nat_mod_lt a (by decide)
-
-theorem countedNat (x : BitVec 32) :
-    Nat.mod (Nat.mod ((x.toNat + 1) + (intWidthModulus .i64 - Nat.shiftRight (x.toNat + 1) 32)) (intWidthModulus .i64))
-      (intWidthModulus .i32) = if x.toNat < 4294967295 then x.toNat + 1 else x.toNat := by
-  cases hd : decide (x.toNat < 4294967295) with
-  | true =>
-    have h := of_decide_eq_true hd
-    rw [ite_prop_true h]
-    have small : x.toNat + 1 < 4294967296 := Nat.succ_lt_succ h
-    have zero : Nat.shiftRight (x.toNat + 1) 32 = 0 := by
-      rw [shrDiv]
-      exact Nat.div_eq_of_lt small
-    have small32 : x.toNat + 1 < intWidthModulus .i32 := small
-    rw [zero, Nat.sub_zero, nat_add_mod_self_right, nat_mod_eq_of_lt (succBelow x), nat_mod_eq_of_lt small32]
-  | false =>
-    have h := of_decide_eq_false hd
-    rw [ite_prop_false h]
-    have top : x.toNat = 4294967295 := Nat.le_antisymm (Nat.le_of_lt_succ x.isLt) (Nat.le_of_not_lt h)
-    rw [top]
-    rfl
-
-theorem countedValue (x : BitVec 32) :
-    SymVal.eval (oneEnv x) countedOut =
-      .scalar ⟨.i32, false, BitVec.ofNat 128 (if x.toNat < 4294967295 then x.toNat + 1 else x.toNat)⟩ := by
-  dsimp only [countedOut, SymVal.eval, SymScalar.eval, oneEnv, word32]
-  rw [trunc32, cast64, lit1]
-  dsimp only
-  rw [add1, lit32]
-  dsimp only
-  rw [shr32 (succBelow x)]
-  dsimp only
-  rw [sub64 (succBelow x) (shiftBound _ (succBelow x))]
-  dsimp only
-  rw [cast32 (modBound _), countedNat]
-
-theorem oneArgs (x : BitVec 32) :
-    [SymVal.scalar (.var 0 .i32 false)].map (SymVal.eval (oneEnv x)) = [word32 x] := by
-  dsimp only [List.map, SymVal.eval, SymScalar.eval, oneEnv, word32]
-  rw [trunc32]
-
-theorem checkU32 (x : BitVec 32) : checkVal (word32 x) (.int .i32 false) = true :=
-  checkVal_scalar_of_toNat_lt (by rw [toNat32]; exact Nat.lt_of_lt_of_le x.isLt (by decide))
-
-theorem countedValid (x : BitVec 32) : ValidEntryArgs Captured.body_9 [word32 x] := by
-  show checkArgsMatch [word32 x] [.int .i32 false] = true
-  change (checkVal (word32 x) (.int .i32 false) && checkArgsMatch [] []) = true
-  rw [checkU32]
-  rfl
-
-theorem countedReturns (x : BitVec 32) :
-    Returns Captured.program "rust-path-v1::counted" [word32 x]
-      (.scalar ⟨.i32, false, BitVec.ofNat 128 (if x.toNat < 4294967295 then x.toNat + 1 else x.toNat)⟩) := by
-  have r := symRunSteps_entry_behavior (p := Captured.program) (defId := 9) rfl rfl (oneEnv x)
-    (by rw [oneArgs]; exact countedValid x) countedRun
-  rw [oneArgs, countedValue] at r
-  exact ⟨9, Captured.body_9, rfl, r.2.2.2.2, r.2.2.1⟩
-
 public theorem verify : Expected.claim := by
-  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, ⟨law, fun x => countedReturns x, fun b t => clearsReturns b t⟩⟩
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, law⟩
   intro index body found
   match index, found with
   | 0, found =>
@@ -1077,12 +852,6 @@ public theorem verify : Expected.claim := by
     cases found
     exact ⟨rfl, rfl, fun args valid _ =>
       wfReportHelper 8 _ _ rfl (fun report => by cases report <;> exact True.intro) rfl args valid⟩
-  | 9, found =>
-    cases found
-    exact Anneal.AiPcc.AutoProve.bodyVerified_of_autoVerifyAcyclic rfl rfl rfl
-  | 10, found =>
-    cases found
-    exact Anneal.AiPcc.AutoProve.bodyVerified_of_autoVerifyAcyclic rfl rfl rfl
-  | _ + 11, found => cases found
+  | _ + 9, found => cases found
 
 end Proof

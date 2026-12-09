@@ -7,6 +7,7 @@ mod images;
 mod model;
 mod oneshot;
 mod scratch;
+mod search;
 mod session;
 mod skills;
 mod store;

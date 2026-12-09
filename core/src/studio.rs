@@ -28,12 +28,15 @@ use crate::model::{
     TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
 use crate::oneshot::TextGen;
+use crate::search;
 use crate::session::{self, LiveState};
 use crate::skills::Resources;
-use crate::store::{self, Store, StoredProject};
-use crate::threads::{self, ChildRow, Facts, GitHead, InboxPrefs, RosterRow, SavedRow, SearchDoc};
+use crate::store::{self, Store, StoredProject, ThreadFlags};
+use crate::threads::{self, ChildRow, Facts, GitHead, InboxPrefs, RosterRow, SavedRow};
 use crate::transcript::{self, Transcript};
-use crate::workspace::model::{FollowUpBehavior, NewThreadWorkspace, ResponseStreaming, Settings, TerminalFrame};
+use crate::workspace::model::{
+    FollowUpBehavior, NewThreadWorkspace, PullRequest, ResponseStreaming, Settings, TerminalFrame,
+};
 use crate::workspace::{PreparedWorktree, Workspace};
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
@@ -53,6 +56,7 @@ const RELINK_DELAY: Duration = Duration::from_secs(1);
 const RELINK_ATTEMPTS: u32 = 20;
 const PROBE_TIMEOUT_MS: u64 = 5_000;
 const KILL_TIMEOUT_MS: u64 = 15_000;
+const INDEX_INLINE_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -96,6 +100,7 @@ pub trait Waker: Send + Sync {
 pub(crate) struct Mailbox {
     updates: Mutex<Vec<Update>>,
     waker: Arc<dyn Waker>,
+    newest_search: Mutex<Option<String>>,
 }
 
 impl Mailbox {
@@ -162,8 +167,22 @@ impl Mailbox {
         }
     }
 
+    fn ask_search(&self, request: &str) {
+        let mut newest = self.newest_search.lock().unwrap_or_else(PoisonError::into_inner);
+        newest.replace(request.to_owned());
+    }
+
+    pub(crate) fn newest_search(&self, request: &str) -> bool {
+        self.newest_search.lock().unwrap_or_else(PoisonError::into_inner).as_deref() == Some(request)
+    }
+
     fn drain(&self) -> Vec<Update> {
-        std::mem::take(&mut *self.updates.lock().unwrap_or_else(PoisonError::into_inner))
+        let newest = self.newest_search.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut updates = std::mem::take(&mut *self.updates.lock().unwrap_or_else(PoisonError::into_inner));
+        updates.retain(|update| {
+            !matches!(update, Update::ThreadSearch { request, .. } if newest.as_deref() != Some(request.as_str()))
+        });
+        updates
     }
 }
 
@@ -305,10 +324,8 @@ enum Command {
     ListArchived {
         request: String,
     },
-    SearchThreads {
-        request: String,
-        query: String,
-        limit: u32,
+    Indexed {
+        batch: Vec<search::Fresh>,
     },
     ReorderPinned {
         threads: Vec<String>,
@@ -383,6 +400,7 @@ enum Command {
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct Studio {
     commands: mpsc::UnboundedSender<Command>,
+    asks: std::sync::mpsc::Sender<search::Ask>,
     mailbox: Arc<Mailbox>,
     pub(crate) workspace: Workspace,
     _runtime: tokio::runtime::Runtime,
@@ -406,7 +424,7 @@ impl Studio {
             .enable_all()
             .build()
             .map_err(|error| StudioError::Runtime { message: error.to_string() })?;
-        let mailbox = Arc::new(Mailbox { updates: Mutex::new(Vec::new()), waker });
+        let mailbox = Arc::new(Mailbox { updates: Mutex::new(Vec::new()), waker, newest_search: Mutex::new(None) });
         let (client_slot, client_watch) = watch::channel(None);
         let query = DaemonQuery::new(client_watch.clone(), session_dir.clone());
         let home = home.to_string_lossy().into_owned();
@@ -425,6 +443,7 @@ impl Studio {
         let settings = workspace.settings();
         let pull_requests = workspace.pull_requests_changed();
         let (commands, receiver) = mpsc::unbounded_channel();
+        let shared = Arc::new(search::Shared::default());
         let adder = commands.clone();
         workspace.set_project_adder(Arc::new(move |path: String| {
             adder.send(Command::AddProject { path }).ok();
@@ -470,9 +489,19 @@ impl Studio {
             computer_bar: None,
             computer_switch: None,
             notice_due: None,
+            search: Arc::clone(&shared),
+            reindex_all: true,
+            retext: Vec::new(),
+            no_text: Arc::from(""),
         };
         runtime.spawn(actor.run(receiver));
-        Ok(Arc::new(Self { commands, mailbox, workspace, _runtime: runtime }))
+        let (asks, asked) = std::sync::mpsc::channel();
+        let searcher = Arc::clone(&mailbox);
+        std::thread::Builder::new()
+            .name("local-studio-search".to_owned())
+            .spawn(move || search::serve(&shared, &searcher, &asked))
+            .map_err(|error| StudioError::Runtime { message: error.to_string() })?;
+        Ok(Arc::new(Self { commands, asks, mailbox, workspace, _runtime: runtime }))
     }
 
     pub fn tick(&self) -> Vec<Update> {
@@ -617,7 +646,10 @@ impl Studio {
     }
 
     pub fn search_threads(&self, request: String, query: String, limit: u32) {
-        self.send_command(Command::SearchThreads { request, query, limit });
+        self.mailbox.ask_search(&request);
+        if self.asks.send(search::Ask { request, query, limit }).is_err() {
+            self.mailbox.notice(NoticeLevel::Error, "The Local Studio thread search has stopped.");
+        }
     }
 
     pub fn reorder_pinned(&self, threads: Vec<String>) {
@@ -721,6 +753,7 @@ struct Thread {
     resources: Option<Resources>,
     rlm_children: Vec<Subagent>,
     computer_noticed: bool,
+    text: Option<Arc<str>>,
 }
 
 impl Thread {
@@ -775,6 +808,10 @@ struct Actor {
     computer_bar: Option<String>,
     computer_switch: Option<bool>,
     notice_due: Option<Instant>,
+    search: Arc<search::Shared>,
+    reindex_all: bool,
+    retext: Vec<String>,
+    no_text: Arc<str>,
 }
 
 struct Fresh {
@@ -1190,7 +1227,10 @@ impl Actor {
                 let threads = self.rows(true);
                 self.mailbox.push(Update::ArchivedThreads { request, threads });
             }
-            Command::SearchThreads { request, query, limit } => self.search_threads(request, &query, limit),
+            Command::Indexed { batch } => {
+                self.search.finish(batch);
+                self.reindex_all = true;
+            }
             Command::ReorderPinned { threads } => {
                 for (rank, thread) in threads.iter().enumerate() {
                     let rank = i64::try_from(rank).unwrap_or(i64::MAX).saturating_add(1);
@@ -1332,7 +1372,8 @@ impl Actor {
         self.dirty = true;
     }
 
-    fn push_projects(&self) {
+    fn push_projects(&mut self) {
+        self.reindex_all = true;
         let projects = self.store.projects.iter().map(threads::project_record).collect();
         self.mailbox.push(Update::Projects { projects });
         self.workspace.watch_projects(self.store.projects.iter().map(|project| project.path.clone()).collect());
@@ -1354,26 +1395,6 @@ impl Actor {
             models: self.models.clone(),
             favorites: self.store.favorites.clone(),
             hidden: self.store.hidden.clone(),
-        });
-    }
-
-    fn search_threads(&mut self, request: String, query: &str, limit: u32) {
-        let rows = self.rows(false);
-        let docs: Vec<SearchDoc> = rows
-            .into_iter()
-            .map(|row| SearchDoc {
-                text: self.saved.get(&row.id).map_or_else(|| Arc::from(""), |saved| Arc::clone(&saved.text)),
-                thread: row.id,
-                title: row.title,
-                project: row.project,
-            })
-            .collect();
-        let query = query.to_string();
-        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-        let mailbox = Arc::clone(&self.mailbox);
-        tokio::task::spawn_blocking(move || {
-            let hits = threads::search(&docs, &query, limit);
-            mailbox.push(Update::ThreadSearch { request, hits });
         });
     }
 
@@ -1597,6 +1618,17 @@ impl Actor {
             .unwrap_or_else(|| NEW_THREAD_TITLE.to_string())
     }
 
+    fn note_text(&mut self, id: &str) {
+        let Some(thread) = self.threads.get_mut(id) else { return };
+        let Some(live) = thread.live.as_ref() else { return };
+        thread.text = Some(Arc::from(live.transcript.search_text()));
+        if let Some(cwd) = thread.cwd.as_deref() {
+            self.heads.remove(cwd);
+        }
+        self.retext.push(id.to_owned());
+        self.dirty = true;
+    }
+
     fn roster_for(&self, id: &str) -> Option<&RosterRow> {
         self.roster.values().find(|row| row.session_id == id)
     }
@@ -1714,6 +1746,7 @@ impl Actor {
         let failed = transcript::ended_in_error(&attach.snapshot.messages);
         let settled = transcript.take_settled();
         let thread = self.threads.entry(id.to_string()).or_default();
+        thread.title = None;
         if let Some(old) = thread.live.take() {
             transcript.keep_images(&old.transcript);
             self.by_active.remove(&old.active);
@@ -1747,7 +1780,7 @@ impl Actor {
         self.read_computer_access(id).await;
         if self.settle_run(id) {
             self.report_end(id, failed);
-            self.refresh_saved().await;
+            self.note_text(id);
         }
         if self.focused.as_deref() == Some(id) {
             self.emit_focus(id);
@@ -2159,9 +2192,12 @@ impl Actor {
         };
         match self.call(command).await {
             Ok(_) => {
+                if let Some(saved) = self.saved.get_mut(id) {
+                    saved.title = Some(title.clone());
+                }
                 self.threads.entry(id.to_string()).or_default().title = Some(title);
                 self.emit_info(id);
-                self.refresh_saved().await;
+                self.dirty = true;
             }
             Err(error) => self.mailbox.notice(NoticeLevel::Error, error),
         }
@@ -2292,8 +2328,8 @@ impl Actor {
         self.save();
         self.threads.insert(fork_id.clone(), Thread { path, cwd, ..Thread::default() });
         self.attach(&fork_id, &active).await?;
+        self.note_text(&fork_id);
         self.mailbox.push(Update::ThreadStarted { draft: format!("fork:{id}"), thread: fork_id });
-        self.refresh_saved().await;
         Ok(())
     }
 
@@ -2984,6 +3020,13 @@ impl Actor {
         self.emit_subagents(id);
     }
 
+    fn live_agents(&self, id: &str) -> u32 {
+        if self.children.is_empty() && self.threads.get(id).is_none_or(|thread| thread.rlm_children.is_empty()) {
+            return 0;
+        }
+        u32::try_from(self.subagents(id).iter().filter(|agent| agent.running).count()).unwrap_or(u32::MAX)
+    }
+
     fn subagents(&self, id: &str) -> Vec<Subagent> {
         let thread = self.threads.get(id);
         let active = thread.and_then(|thread| thread.live.as_ref()).map(|live| live.active.as_str());
@@ -3141,7 +3184,9 @@ impl Actor {
                 self.heads.clear();
                 for thread in self.threads.values_mut() {
                     thread.title = None;
+                    thread.text = None;
                 }
+                self.reindex_all = true;
                 self.dirty = true;
             }
             Err(error) => self.mailbox.notice(NoticeLevel::Error, format!("Could not list the threads: {error}")),
@@ -3503,37 +3548,46 @@ impl Actor {
         if self.focused.as_deref() == Some(id) {
             self.refresh_subagents(id).await;
         }
-        self.refresh_saved().await;
+        self.note_text(id);
         self.emit_info(id);
         self.release(id).await;
     }
 
     fn rows(&mut self, archived: bool) -> Vec<ThreadRow> {
         let now = now_ms();
-        let settings = self.settings.borrow().clone();
-        let prefs = InboxPrefs {
-            working_section: settings.working_section,
-            auto_settle_inactive: settings.auto_settle_inactive,
-            auto_settle_inactive_days: settings.auto_settle_inactive_days,
-            auto_settle_merged: settings.auto_settle_merged,
+        let prefs = {
+            let settings = self.settings.borrow();
+            InboxPrefs {
+                working_section: settings.working_section,
+                auto_settle_inactive: settings.auto_settle_inactive,
+                auto_settle_inactive_days: settings.auto_settle_inactive_days,
+                auto_settle_merged: settings.auto_settle_merged,
+            }
         };
-        let mut ids: HashSet<String> = self.saved.keys().cloned().collect();
-        ids.extend(self.roster.values().filter(|row| row.session_file.is_some()).map(|row| row.session_id.clone()));
-        ids.extend(self.threads.iter().filter(|(_, thread)| thread.path.is_some()).map(|(id, _)| id.clone()));
+        let mut ids: HashSet<&str> = self.saved.keys().map(String::as_str).collect();
+        ids.extend(self.roster.values().filter(|row| row.session_file.is_some()).map(|row| row.session_id.as_str()));
+        ids.extend(self.threads.iter().filter(|(_, thread)| thread.path.is_some()).map(|(id, _)| id.as_str()));
+        let unfiled = ThreadFlags::default();
+        let mut places: HashMap<String, (GitHead, Option<PullRequest>)> = HashMap::new();
         let mut rows = Vec::with_capacity(ids.len());
         for id in ids {
-            let flags = self.store.flags(&id);
+            let flags = self.store.threads.get(id).unwrap_or(&unfiled);
             if flags.archived != archived {
                 continue;
             }
-            if self.store.activity_at(&id).is_none() {
-                self.first_seen.entry(id.clone()).or_insert(now);
+            if flags.activity_at.is_none() && !self.first_seen.contains_key(id) {
+                self.first_seen.insert(id.to_owned(), now);
             }
-            let mut facts = self.facts(&id, now);
-            let head = self.heads.entry(facts.cwd.clone()).or_insert_with(|| threads::git_head(&facts.cwd)).clone();
-            facts.pull_request =
-                head.branch.as_deref().and_then(|branch| self.workspace.thread_pull_request(&facts.cwd, branch));
-            rows.push(threads::row(facts, &flags, &self.store.projects, prefs, head, now));
+            let mut facts = self.facts(id, now);
+            if !places.contains_key(&facts.cwd) {
+                let head = self.heads.entry(facts.cwd.clone()).or_insert_with(|| threads::git_head(&facts.cwd)).clone();
+                let pull =
+                    head.branch.as_deref().and_then(|branch| self.workspace.thread_pull_request(&facts.cwd, branch));
+                places.insert(facts.cwd.clone(), (head, pull));
+            }
+            let (head, pull) = places.get(&facts.cwd).cloned().unwrap_or_default();
+            facts.pull_request = pull;
+            rows.push(threads::row(facts, flags, &self.store.projects, prefs, head, now));
         }
         threads::arrange(rows)
     }
@@ -3575,8 +3629,7 @@ impl Actor {
                 .or_else(|| saved.and_then(|row| row.model.clone())),
             note: roster.and_then(|row| row.note.clone()),
             monitoring: roster.is_some_and(|row| row.monitoring),
-            live_agents: u32::try_from(self.subagents(id).iter().filter(|agent| agent.running).count())
-                .unwrap_or(u32::MAX),
+            live_agents: self.live_agents(id),
             pull_request: None,
             cwd,
         }
@@ -3609,9 +3662,79 @@ impl Actor {
                 self.protected.clone_from(&protected);
                 self.workspace.protect_worktrees(protected);
             }
-            self.last_rows = Some(rows.clone());
+            let previous = self.last_rows.replace(rows.clone());
+            self.index_rows(Some(previous.as_deref().unwrap_or_default()));
             self.mailbox.push_threads(rows);
+        } else if self.reindex_all || !self.retext.is_empty() {
+            self.index_rows(None);
         }
+    }
+
+    fn index_rows(&mut self, previous: Option<&[ThreadRow]>) {
+        let Some(rows) = self.last_rows.as_deref() else { return };
+        let all = std::mem::take(&mut self.reindex_all);
+        let retext = std::mem::take(&mut self.retext);
+        let changed = previous.is_some();
+        let previous = previous.unwrap_or_default();
+        let before: HashMap<&str, &ThreadRow> = previous.iter().map(|row| (row.id.as_str(), row)).collect();
+        let now: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        let gone: Vec<&str> = previous.iter().map(|row| row.id.as_str()).filter(|id| !now.contains(id)).collect();
+        let entries: Vec<search::Entry<'_>> = rows
+            .iter()
+            .filter(|row| {
+                all || retext.contains(&row.id)
+                    || (changed && before.get(row.id.as_str()).is_none_or(|old| *old != *row))
+            })
+            .map(|row| search::Entry {
+                thread: &row.id,
+                title: &row.title,
+                project: row
+                    .project
+                    .as_deref()
+                    .and_then(|id| self.store.projects.iter().find(|project| project.path == id))
+                    .map(|project| (project.path.as_str(), project.name.as_str())),
+                text: self
+                    .threads
+                    .get(&row.id)
+                    .and_then(|thread| thread.text.as_ref())
+                    .or_else(|| self.saved.get(&row.id).map(|saved| &saved.text))
+                    .unwrap_or(&self.no_text),
+                recency: row.updated_at,
+            })
+            .collect();
+        let mut catalog = self.search.lock();
+        if all {
+            catalog.index.begin();
+        }
+        for id in gone {
+            catalog.index.remove(id);
+        }
+        let mut stale = Vec::new();
+        for entry in &entries {
+            if !catalog.index.sync(entry) {
+                stale.push(entry.stale());
+            }
+        }
+        if all {
+            catalog.index.sweep();
+        }
+        if catalog.building {
+            self.reindex_all = !stale.is_empty();
+            return;
+        }
+        if stale.iter().map(search::Stale::text_len).sum::<usize>() <= INDEX_INLINE_BYTES {
+            for doc in stale {
+                catalog.index.insert(doc.prepare());
+            }
+            return;
+        }
+        catalog.building = true;
+        drop(catalog);
+        let itself = self.itself.clone();
+        tokio::task::spawn_blocking(move || {
+            let batch = stale.into_iter().map(search::Stale::prepare).collect();
+            itself.send(Command::Indexed { batch }).ok();
+        });
     }
 }
 

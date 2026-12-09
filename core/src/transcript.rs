@@ -249,6 +249,38 @@ impl Transcript {
         })
     }
 
+    pub(crate) fn search_text(&self) -> String {
+        let mut text = String::new();
+        let mut push = |part: &str| {
+            if part.trim().is_empty() {
+                return;
+            }
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(part);
+        };
+        for item in &self.items {
+            match &item.kind {
+                ItemKind::User { text, .. } => push(text),
+                ItemKind::Assistant { blocks, .. } => {
+                    for block in blocks {
+                        match block {
+                            Block::Text { text } => push(text),
+                            Block::Thinking { .. } => {}
+                        }
+                    }
+                }
+                ItemKind::Tool { .. }
+                | ItemKind::TurnSummary { .. }
+                | ItemKind::Notice { .. }
+                | ItemKind::Compaction { .. }
+                | ItemKind::RunReport { .. } => {}
+            }
+        }
+        text
+    }
+
     pub(crate) fn last_answer(&self) -> Option<String> {
         self.items.iter().rev().find_map(|item| match &item.kind {
             ItemKind::Assistant { blocks, .. } => blocks.iter().rev().find_map(|block| match block {

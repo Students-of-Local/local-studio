@@ -21,6 +21,8 @@ uniffi = "0.32.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 ignore = "0.4"
 libghostty-vt = { version = "0.2.2", default-features = false }
+memchr = "2"
+neo_frizbee = "=0.13.3"
 notify = "8"
 portable-pty = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -56,6 +58,12 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.regex-syntax]
+opt-level = 3
+
+[profile.dev.package.neo_frizbee]
+opt-level = 3
+
+[profile.dev.package.memchr]
 opt-level = 3
 
 [profile.dev.package.bincode]

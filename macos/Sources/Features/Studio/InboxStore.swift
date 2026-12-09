@@ -170,6 +170,9 @@ final class InboxStore {
             return
         }
         guard needle != searchedQuery || searchRequest == nil else { return }
+        if let replaced = searchRequest {
+            requests.settle(replaced)
+        }
         let request = requests.issue { [weak self] outcome in
             if case .failed = outcome { self?.searchingMessages = false }
         }

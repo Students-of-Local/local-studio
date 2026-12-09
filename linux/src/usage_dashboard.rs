@@ -178,6 +178,7 @@ impl UsageView {
         self.fill_table(report, metric);
     }
 
+    #[expect(clippy::disallowed_methods, reason = "a period heading is shown in lower case inside the chart title")]
     fn fill_hero(&self, report: &UsageReport, metric: Metric) {
         #[expect(clippy::cast_precision_loss, reason = "a bucket count is exact in f64")]
         let buckets = report.series.len().max(1) as f64;

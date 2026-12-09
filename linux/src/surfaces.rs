@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
@@ -468,14 +469,17 @@ impl DevicesSurface {
                 DevicePlatform::AndroidEmulator => "Android Emulator",
                 DevicePlatform::AndroidDevice => "Android device",
             };
-            let mut subtitle = vec![platform.to_string()];
-            subtitle.extend(device.runtime.clone());
+            let subtitle = match &device.runtime {
+                Some(runtime) => Cow::Owned(format!("{platform} · {runtime}")),
+                None => Cow::Borrowed(platform),
+            };
             let row = adw::ActionRow::builder()
                 .title(format::escape(&device.name))
-                .subtitle(format::escape(&subtitle.join(" · ")))
+                .subtitle(format::escape(&subtitle))
                 .build();
             row.add_prefix(&icons::image(icons::DEVICE));
-            let running = matches!(device.state.to_lowercase().as_str(), "booted" | "running" | "device" | "online");
+            let running =
+                ["booted", "running", "device", "online"].iter().any(|known| device.state.eq_ignore_ascii_case(known));
             let pill = gtk::Label::new(Some(&format::capitalize(&device.state)));
             pill.add_css_class("ls-pill");
             if running {

@@ -204,7 +204,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             };
             app.apply(vec![
                 Update::ProjectScripts {
-                    project: project,
+                    project,
                     scripts: vec![
                         script("install", "Install", "npm install", true),
                         script("dev", "Dev server", "npm run dev", false),

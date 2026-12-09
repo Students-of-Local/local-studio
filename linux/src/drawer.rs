@@ -323,7 +323,7 @@ impl Drawer {
         true
     }
 
-    pub fn frame(&self, terminal: &str, frame: &TerminalFrame) {
+    pub fn frame(&self, terminal: &str, frame: TerminalFrame) {
         if let Some(pane) = self.pane_by_id(terminal) {
             pane.has_selection.set(frame.has_selection);
             if let Some(title) = frame.title.as_deref().filter(|title| !title.is_empty()) {
@@ -389,7 +389,7 @@ impl Drawer {
             if let Some(frame) =
                 local_studio_core::terminal_preview(PREVIEW_COLS, PREVIEW_ROWS, text.as_bytes().to_vec())
             {
-                pane.view.apply(&frame);
+                pane.view.apply(frame);
             }
             self.panes.borrow_mut().push(pane);
         }

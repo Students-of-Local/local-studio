@@ -418,16 +418,18 @@ fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, pr
             if busy || !app.timeline.local_texts().is_empty() || app.timeline.user_count(FOLLOW_UP) != 1 {
                 return;
             }
-            let items = app.timeline.items().clone();
-            let asked = items
-                .iter()
-                .rposition(|item| matches!(&item.kind, ItemKind::User { text, .. } if text.trim() == FOLLOW_UP));
-            let replied = asked.is_some_and(|asked| {
-                items[asked..].iter().any(|item| {
-                    matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
-                        if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
+            let replied = {
+                let items = app.timeline.items();
+                let asked = items
+                    .iter()
+                    .rposition(|item| matches!(&item.kind, ItemKind::User { text, .. } if text.trim() == FOLLOW_UP));
+                asked.and_then(|asked| items.get(asked..)).is_some_and(|after| {
+                    after.iter().any(|item| {
+                        matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
+                            if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
+                    })
                 })
-            });
+            };
             if !replied {
                 return;
             }

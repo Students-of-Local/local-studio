@@ -81,7 +81,7 @@ fn palette(colors: &Colors) -> Palette {
 fn indexed(index: u8, palette: &Palette) -> gdk::RGBA {
     let level = |value: u8| if value == 0 { 0.0 } else { (55.0 + 40.0 * f32::from(value)) / 255.0 };
     match index {
-        0..=15 => palette.ansi[usize::from(index)],
+        0..=15 => palette.ansi.get(usize::from(index)).copied().unwrap_or(palette.foreground),
         16..=231 => {
             let value = index - 16;
             gdk::RGBA::new(level(value / 36), level((value / 6) % 6), level(value % 6), 1.0)
@@ -220,7 +220,7 @@ impl TerminalView {
         screen.cell = (f64::from(width.max(1)), f64::from(height.max(1)));
     }
 
-    pub fn apply(&self, frame: &TerminalFrame) {
+    pub fn apply(&self, frame: TerminalFrame) {
         {
             let mut screen = self.screen.borrow_mut();
             if frame.full || frame.cols != screen.cols || frame.rows != screen.rows {
@@ -229,11 +229,12 @@ impl TerminalView {
                 screen.lines = vec![None; usize::from(frame.rows)];
                 screen.cache = (0..frame.rows).map(|_| None).collect();
             }
-            for row in &frame.dirty {
+            let screen = &mut *screen;
+            for row in frame.dirty {
                 let index = usize::from(row.index);
-                if index < screen.lines.len() {
-                    screen.lines[index] = Some(row.clone());
-                    screen.cache[index] = None;
+                if let (Some(line), Some(cache)) = (screen.lines.get_mut(index), screen.cache.get_mut(index)) {
+                    *line = Some(row);
+                    *cache = None;
                 }
             }
             screen.cursor = Some(frame.cursor);
@@ -248,24 +249,25 @@ impl TerminalView {
 
     pub fn text(&self) -> String {
         let screen = self.screen.borrow();
-        let lines: Vec<String> = screen
-            .lines
-            .iter()
-            .map(|line| {
-                let mut text = String::new();
-                let mut column = 0;
-                for run in line.iter().flat_map(|line| line.runs.iter()) {
-                    while column < run.column {
-                        text.push(' ');
-                        column += 1;
-                    }
-                    text.push_str(&run.text);
-                    column = run.column + run.cells;
+        let mut text = String::new();
+        for line in &screen.lines {
+            let start = text.len();
+            let mut column = 0;
+            for run in line.iter().flat_map(|line| line.runs.iter()) {
+                while column < run.column {
+                    text.push(' ');
+                    column += 1;
                 }
-                text.trim_end().to_string()
-            })
-            .collect();
-        lines.join("\n").trim_end().to_string()
+                text.push_str(&run.text);
+                column = run.column + run.cells;
+            }
+            let kept = text.get(start..).map_or(0, |line| line.trim_end().len());
+            text.truncate(start + kept);
+            text.push('\n');
+        }
+        let kept = text.trim_end().len();
+        text.truncate(kept);
+        text
     }
 
     fn install_draw(&self) {
@@ -278,14 +280,16 @@ impl TerminalView {
             cairo.set_source_color(&background);
             cairo.paint().ok();
             for index in 0..screen.lines.len() {
-                if screen.cache[index].is_none() {
+                if screen.cache.get(index).is_some_and(Option::is_none) {
                     let pieces = build(area, &screen, index);
-                    screen.cache[index] = Some(pieces);
+                    if let Some(slot) = screen.cache.get_mut(index) {
+                        *slot = Some(pieces);
+                    }
                 }
                 #[expect(clippy::cast_precision_loss, reason = "a row index is exact in f64")]
                 let y = PAD + index as f64 * height;
-                let selection = screen.lines[index].as_ref().and_then(|line| line.selection);
-                if let Some(pieces) = &screen.cache[index] {
+                let selection = screen.lines.get(index).and_then(Option::as_ref).and_then(|line| line.selection);
+                if let Some(Some(pieces)) = screen.cache.get(index) {
                     for piece in pieces {
                         if let Some(color) = &piece.background {
                             cairo.set_source_color(color);

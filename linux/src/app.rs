@@ -562,7 +562,7 @@ impl App {
             Update::TerminalOpened { request, terminal } => {
                 self.drawer.opened(&request, &terminal);
             }
-            Update::TerminalFrame { terminal, frame } => self.drawer.frame(&terminal, &frame),
+            Update::TerminalFrame { terminal, frame } => self.drawer.frame(&terminal, frame),
             Update::TerminalText { request, terminal: _, text } => {
                 if let Some(target @ (Target::TerminalCopy | Target::TerminalChat)) = self.take_request(&request) {
                     Drawer::text_arrived(self, target, &text);

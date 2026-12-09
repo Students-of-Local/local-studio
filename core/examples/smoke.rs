@@ -1226,6 +1226,8 @@ fn learned_only_typed_prose() -> anyhow::Result<()> {
     let file = learned_file()?;
     let words = file["words"].as_object().context("autocomplete.json holds no words")?;
     ensure!(words.contains_key("word"), "autocomplete.json lost the learned word: {file}");
+    let fan = words.get("fan").and_then(serde_json::Value::as_u64);
+    ensure!(fan == Some(1), "a prompt fanned out to two models was not learned exactly once: fan counted {fan:?}");
     for kept in ["ignore", "these"] {
         ensure!(
             words.contains_key(kept),
@@ -1254,7 +1256,7 @@ fn learned_only_typed_prose() -> anyhow::Result<()> {
     ] {
         ensure!(!words.contains_key(skipped), "autocomplete learned {skipped:?}, which it must skip: {file}");
     }
-    println!("ok   autocomplete learned no code, no slash command and nothing sent while it was off");
+    println!("ok   autocomplete learned a fanned-out prompt once, no code, no slash command and nothing sent while it was off");
     Ok(())
 }
 

@@ -1118,14 +1118,22 @@ impl Actor {
             }
             Command::SelectThread { thread } => self.select(thread).await,
             Command::StartThread { draft, project, prompt, settings } => {
-                self.start_thread(&draft, project, prompt, settings, None).await;
+                let text = prompt.text.clone();
+                if self.start_thread(&draft, project, prompt, settings, None).await {
+                    self.learn(text);
+                }
             }
             Command::StartThreads { draft, project, prompt, settings, models } => {
-                self.start_threads(&draft, project, prompt, settings, models).await;
+                let text = prompt.text.clone();
+                if self.start_threads(&draft, project, prompt, settings, models).await {
+                    self.learn(text);
+                }
             }
             Command::Send { request, thread, prompt, delivery } => {
-                if let Err(message) = self.send_prompt(&thread, prompt, delivery).await {
-                    self.mailbox.push(Update::RequestFailed { request, message });
+                let text = prompt.text.clone();
+                match self.send_prompt(&thread, prompt, delivery).await {
+                    Ok(()) => self.learn(text),
+                    Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
                 }
             }
             Command::Abort { thread } => self.stop_run(&thread).await,
@@ -1854,15 +1862,24 @@ impl Actor {
         prompt: PromptDraft,
         settings: ThreadSettings,
         fan_out: Option<String>,
-    ) {
+    ) -> bool {
         match self.create_thread(draft, project, settings, fan_out, &prompt.text).await {
-            Ok(id) => {
-                if let Err(error) = self.send_prompt(&id, prompt, Delivery::Queue).await {
+            Ok(id) => match self.send_prompt(&id, prompt, Delivery::Queue).await {
+                Ok(()) => true,
+                Err(error) => {
                     self.mailbox.notice(NoticeLevel::Error, error);
+                    false
                 }
+            },
+            Err(message) => {
+                self.mailbox.push(Update::RequestFailed { request: draft.to_string(), message });
+                false
             }
-            Err(message) => self.mailbox.push(Update::RequestFailed { request: draft.to_string(), message }),
         }
+    }
+
+    fn learn(&self, prompt: String) {
+        self.autocomplete.send(Ask::Learn { prompt }).ok();
     }
 
     async fn create_thread(
@@ -1943,16 +1960,16 @@ impl Actor {
         prompt: PromptDraft,
         settings: ThreadSettings,
         models: Vec<ModelKey>,
-    ) {
+    ) -> bool {
         if models.is_empty() {
-            self.start_thread(draft, project, prompt, settings, None).await;
-            return;
+            return self.start_thread(draft, project, prompt, settings, None).await;
         }
         let base = match &settings.worktree {
             WorktreeChoice::NewWorktree { base, .. } => base.clone(),
             WorktreeChoice::Local | WorktreeChoice::Existing { .. } | WorktreeChoice::Default => None,
         };
         let group = format!("fanout-{}", now_ms());
+        let mut sent = false;
         for (index, key) in models.into_iter().enumerate() {
             let member = if index == 0 { draft.to_string() } else { format!("{draft}#{index}") };
             let branch =
@@ -1967,8 +1984,10 @@ impl Actor {
                     WorktreeChoice::Local
                 },
             };
-            self.start_thread(&member, project.clone(), prompt.clone(), member_settings, Some(group.clone())).await;
+            sent |=
+                self.start_thread(&member, project.clone(), prompt.clone(), member_settings, Some(group.clone())).await;
         }
+        sent
     }
 
     async fn send_prompt(&mut self, id: &str, prompt: PromptDraft, delivery: Delivery) -> Result<(), String> {
@@ -2047,7 +2066,6 @@ impl Actor {
             self.emit_info(id);
             return Err(error);
         }
-        self.autocomplete.send(Ask::Learn { prompt: prompt.text }).ok();
         Ok(())
     }
 

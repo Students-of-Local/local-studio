@@ -146,6 +146,6 @@ fn open_in(app: &Rc<App>, id: &str) {
     };
     match app.editors.open(id, &PathBuf::from(dir)) {
         Ok(name) => app.toast(&format!("Opened in {name}")),
-        Err(error) => app.toast(&error),
+        Err(error) => app.toast(&error.to_string()),
     }
 }

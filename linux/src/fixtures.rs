@@ -95,7 +95,7 @@ pub const SCENES: [&str; 64] = [
 pub const FOCUSED: &str = "t-sidebar";
 const MINUTE: i64 = 60_000;
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one arm per fixture scene")]
 pub fn stage(app: &Rc<App>, scene: &str) {
     if crate::usage_scenes::stage(app, scene) {
         return;
@@ -606,7 +606,7 @@ fn tool(id: u64, turn: u64, kind: ToolKind, name: &str, summary: &str, arguments
     )
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one fixture transcript written out")]
 fn transcript(live: bool) -> Vec<Item> {
     let mut items = vec![
         item(1, 1, 30, ItemKind::User {
@@ -785,11 +785,16 @@ pub fn provider(
         configured: !matches!(credential, ProviderCredential::Missing),
         credential,
         model_count: count,
-        env_var: (kind == ProviderKind::BuiltIn).then(|| format!("{}_API_KEY", id.to_uppercase())),
+        env_var: (kind == ProviderKind::BuiltIn).then(|| env_var(id)),
         base_url: None,
         api: None,
         models: Vec::new(),
     }
+}
+
+#[expect(clippy::disallowed_methods, reason = "an environment variable name is upper case")]
+fn env_var(id: &str) -> String {
+    format!("{}_API_KEY", id.to_uppercase())
 }
 
 pub fn providers() -> Vec<ProviderStatus> {
@@ -835,16 +840,16 @@ fn days(count: usize, scale: u64) -> Vec<UsageDay> {
             let date = gtk::glib::DateTime::from_unix_utc(day * 86_400)
                 .ok()
                 .and_then(|date| date.format("%Y-%m-%d").ok())
-                .map(|text| text.to_string())
+                .map(String::from)
                 .unwrap_or_default();
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(clippy::cast_precision_loss, reason = "a fixture token count is exact in f64")]
             let cost = tokens as f64 / 1_000_000.0 * 3.2;
             UsageDay { day: date, tokens, cost_usd: cost }
         })
         .collect()
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one fixture snapshot written out")]
 fn local_snapshot() -> LocalSnapshot {
     let recipes = vec![
         LocalRecipe {
@@ -932,7 +937,7 @@ fn local_snapshot() -> LocalSnapshot {
             job_id: None,
         }],
         jobs: Vec::new(),
-        recipes: recipes.clone(),
+        recipes,
         requests: 18_420,
         tokens: 412_000_000,
         measured_requests: 18_100,

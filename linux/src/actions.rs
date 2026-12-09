@@ -394,10 +394,10 @@ fn rename(app: &Rc<App>, id: String) {
     dialog.set_default_response(Some("rename"));
     dialog.set_close_response("cancel");
     let weak = Rc::downgrade(app);
-    dialog.connect_response(None, move |_, response| {
+    dialog.connect_response(Some("rename"), move |_, _| {
         let Some(app) = weak.upgrade() else { return };
         let title = entry.text().trim().to_string();
-        if response == "rename" && !title.is_empty() {
+        if !title.is_empty() {
             let id = id.clone();
             app.core.run(|studio| studio.rename_thread(id, title));
         }

@@ -69,16 +69,16 @@ impl Drawer {
         title.set_hexpand(true);
         title.set_xalign(0.0);
         bar.append(&title);
-        for (icon, tooltip, action) in [
-            (icons::ADD, "New Terminal (Ctrl+Shift+T)", "win.terminal-new"),
-            (icons::SPLIT, "Split Side by Side (Ctrl+Shift+D)", "win.terminal-split"),
-            (icons::SPLIT, "Split Stacked (Ctrl+Shift+E)", "win.terminal-split-vertical"),
-            (icons::CLOSE, "Close Terminal (Ctrl+Shift+W)", "win.terminal-close"),
-            (icons::EXPANDED, "Hide Terminal (Ctrl+J)", "win.toggle-terminal"),
+        for (icon, tooltip, action, stacked) in [
+            (icons::ADD, "New Terminal (Ctrl+Shift+T)", "win.terminal-new", false),
+            (icons::SPLIT, "Split Side by Side (Ctrl+Shift+D)", "win.terminal-split", false),
+            (icons::SPLIT, "Split Stacked (Ctrl+Shift+E)", "win.terminal-split-vertical", true),
+            (icons::CLOSE, "Close Terminal (Ctrl+Shift+W)", "win.terminal-close", false),
+            (icons::EXPANDED, "Hide Terminal (Ctrl+J)", "win.toggle-terminal", false),
         ] {
             let button = icons::flat(icon, tooltip);
             button.set_action_name(Some(action));
-            if action == "win.terminal-split-vertical" {
+            if stacked {
                 button.add_css_class(icons::STACKED);
             }
             bar.append(&button);

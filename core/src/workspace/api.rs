@@ -6,7 +6,7 @@ use super::terminal::{self, Message};
 use crate::studio::Studio;
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
-#[allow(clippy::needless_pass_by_value)]
+#[expect(clippy::needless_pass_by_value, reason = "UniFFI hands the bytes over owned")]
 #[must_use]
 pub fn terminal_preview(cols: u16, rows: u16, data: Vec<u8>) -> Option<TerminalFrame> {
     terminal::preview(cols, rows, &data)
@@ -90,49 +90,47 @@ impl Studio {
         self.workspace.open_terminal(request, project, cols, rows);
     }
 
-    pub fn write_terminal(&self, terminal: String, data: Vec<u8>) {
+    pub fn write_terminal(&self, terminal: &str, data: Vec<u8>) {
         self.workspace.write_terminal(terminal, data);
     }
 
-    pub fn resize_terminal(&self, terminal: String, size: TerminalSize) {
+    pub fn resize_terminal(&self, terminal: &str, size: TerminalSize) {
         self.workspace.resize_terminal(terminal, size);
     }
 
-    pub fn terminal_key(&self, terminal: String, key: TerminalKey) {
+    pub fn terminal_key(&self, terminal: &str, key: TerminalKey) {
         self.workspace.terminal(terminal, Message::Key(key));
     }
 
-    pub fn terminal_paste(&self, terminal: String, text: String) {
+    pub fn terminal_paste(&self, terminal: &str, text: String) {
         self.workspace.terminal(terminal, Message::Paste(text));
     }
 
-    pub fn terminal_mouse(&self, terminal: String, mouse: TerminalMouse) {
+    pub fn terminal_mouse(&self, terminal: &str, mouse: TerminalMouse) {
         self.workspace.terminal(terminal, Message::Mouse(mouse));
     }
 
-    pub fn terminal_scroll(&self, terminal: String, scroll: TerminalScroll) {
+    pub fn terminal_scroll(&self, terminal: &str, scroll: TerminalScroll) {
         self.workspace.terminal(terminal, Message::Scroll(scroll));
     }
 
-    pub fn terminal_focus(&self, terminal: String, focused: bool) {
+    pub fn terminal_focus(&self, terminal: &str, focused: bool) {
         self.workspace.terminal(terminal, Message::Focus(focused));
     }
 
-    pub fn terminal_select(&self, terminal: String, selection: TerminalSelect) {
+    pub fn terminal_select(&self, terminal: &str, selection: TerminalSelect) {
         self.workspace.terminal(terminal, Message::Select(selection));
     }
 
-    pub fn terminal_selection_text(&self, request: String, terminal: String) {
-        let reply = request.clone();
-        self.workspace.terminal_request(request, terminal, Message::SelectionText(reply));
+    pub fn terminal_selection_text(&self, request: String, terminal: &str) {
+        self.workspace.terminal_request(terminal, Message::SelectionText(request));
     }
 
-    pub fn terminal_recent_output(&self, request: String, terminal: String, lines: u32) {
-        let reply = request.clone();
-        self.workspace.terminal_request(request, terminal, Message::RecentOutput(reply, lines));
+    pub fn terminal_recent_output(&self, request: String, terminal: &str, lines: u32) {
+        self.workspace.terminal_request(terminal, Message::RecentOutput(request, lines));
     }
 
-    pub fn close_terminal(&self, terminal: String) {
+    pub fn close_terminal(&self, terminal: &str) {
         self.workspace.close_terminal(terminal);
     }
 
@@ -196,8 +194,9 @@ impl Studio {
         self.workspace.update_settings(settings);
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "UniFFI cannot lift an Option<&str>")]
     pub fn set_keybinding(&self, command: String, shortcut: Option<String>) {
-        self.workspace.set_keybinding(command, shortcut);
+        self.workspace.set_keybinding(command, shortcut.as_deref());
     }
 
     pub fn load_project_settings(&self, project: String) {

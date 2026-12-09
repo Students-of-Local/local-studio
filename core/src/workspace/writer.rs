@@ -1,12 +1,13 @@
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::Path;
 
 use super::model::{Settings, WritingStyle};
 use super::{git, Workspace};
 
-fn writer_model(settings: &Settings) -> Option<(Option<String>, String)> {
-    let model = settings.source_control_model.clone().or_else(|| settings.text_generation_model.clone())?;
-    let provider = settings.source_control_provider.clone().or_else(|| settings.text_generation_provider.clone());
+fn writer_model(settings: &Settings) -> Option<(Option<&str>, &str)> {
+    let model = settings.source_control_model.as_deref().or(settings.text_generation_model.as_deref())?;
+    let provider = settings.source_control_provider.as_deref().or(settings.text_generation_provider.as_deref());
     Some((provider, model))
 }
 
@@ -34,21 +35,21 @@ fn style_rules(settings: &Settings, recent: &[String]) -> String {
     rules
 }
 
-fn clean_reply(reply: &str) -> String {
+fn clean_reply(reply: &str) -> &str {
     let trimmed = reply.trim();
     let unfenced = trimmed
         .strip_prefix("```")
         .map(|rest| rest.split_once('\n').map_or(rest, |(_, body)| body))
         .and_then(|rest| rest.strip_suffix("```"))
         .unwrap_or(trimmed);
-    unfenced.trim().trim_matches(|character| character == '"' || character == '`').trim().to_string()
+    unfenced.trim().trim_matches(|character| character == '"' || character == '`').trim()
 }
 
 impl Workspace {
     async fn write_text(&self, settings: &Settings, prompt: String) -> Option<String> {
         let (provider, model) = writer_model(settings)?;
-        let reply = self.inner.text.one_shot(prompt, provider.as_deref(), Some(&model)).await.ok()?;
-        Some(clean_reply(&reply)).filter(|text| !text.is_empty())
+        let reply = self.inner.text.one_shot(prompt, provider, Some(model)).await.ok()?;
+        Some(clean_reply(&reply)).filter(|text| !text.is_empty()).map(str::to_string)
     }
 
     pub(crate) async fn generated_commit_message(&self, project: &Path) -> Option<String> {
@@ -67,12 +68,17 @@ impl Workspace {
         self.write_text(&settings, prompt).await
     }
 
-    pub(crate) async fn pull_request_text(&self, project: &Path, title: &str, body: &str) -> (String, String) {
+    pub(crate) async fn pull_request_text<'a>(
+        &self,
+        project: &Path,
+        title: &'a str,
+        body: &'a str,
+    ) -> (Cow<'a, str>, Cow<'a, str>) {
         let settings = self.current_settings();
         let template = settings.follow_pr_templates.then(|| git::pull_request_template(project)).flatten();
         let (summary, last_subject) = git::branch_summary(project).await;
-        let mut title = title.trim().to_string();
-        let mut body = body.trim().to_string();
+        let mut title = Cow::Borrowed(title.trim());
+        let mut body = Cow::Borrowed(body.trim());
         if title.is_empty() || body.is_empty() {
             let mut prompt = format!(
                 "Write a pull request for the branch below.\n{}\nReply with the title on the first line, then a blank line, then the description in Markdown.\n",
@@ -83,21 +89,20 @@ impl Workspace {
             }
             let _ = write!(prompt, "\nCommits and changes:\n{summary}");
             if let Some(reply) = self.write_text(&settings, prompt).await {
-                let (generated_title, generated_body) =
-                    reply.split_once('\n').map_or((reply.as_str(), ""), |(first, rest)| (first, rest));
+                let (generated_title, generated_body) = reply.split_once('\n').unwrap_or((reply.as_str(), ""));
                 if title.is_empty() {
-                    title = generated_title.trim().trim_start_matches('#').trim().to_string();
+                    title = generated_title.trim().trim_start_matches('#').trim().to_string().into();
                 }
                 if body.is_empty() {
-                    body = generated_body.trim().to_string();
+                    body = generated_body.trim().to_string().into();
                 }
             }
         }
         if title.is_empty() {
-            title = last_subject.unwrap_or_else(|| "Update".to_string());
+            title = last_subject.map_or(Cow::Borrowed("Update"), Cow::Owned);
         }
         if body.is_empty() {
-            body = template.unwrap_or(summary);
+            body = template.unwrap_or(summary).into();
         }
         (title, body)
     }

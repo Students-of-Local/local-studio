@@ -570,7 +570,7 @@ fn project_scripts_and_settings(harness: &mut Harness, project: &str) -> anyhow:
     let terminal = harness.view.terminals.last().map(|(_, terminal)| terminal.clone()).context("terminal")?;
     let id = terminal.clone();
     harness.pump_until("script output streamed", move |view| view.terminal_text(&id).contains("script-ran"))?;
-    harness.studio.close_terminal(terminal);
+    harness.studio.close_terminal(&terminal);
 
     let overrides = ProjectSettings {
         default_model: Some(real_model::MODEL.to_string()),
@@ -1035,7 +1035,7 @@ fn click(harness: &Harness, terminal: &str, action: TerminalMouseAction, column:
         y: f64::from(row) * 32.0 + 8.0,
         mods: TerminalMods::default(),
     };
-    harness.studio.terminal_mouse(terminal.to_string(), mouse);
+    harness.studio.terminal_mouse(terminal, mouse);
 }
 
 fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
@@ -1047,14 +1047,12 @@ fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     harness.pump_until("first terminal frame is a full screen", move |view| {
         view.screen(&id).is_some_and(|screen| screen.cols == 100 && screen.rows == 30)
     })?;
-    harness.studio.resize_terminal(terminal.clone(), cell_size(120, 40));
+    harness.studio.resize_terminal(&terminal, cell_size(120, 40));
     let id = terminal.clone();
     harness.pump_until("resize yields a 120x40 frame", move |view| {
         view.screen(&id).is_some_and(|screen| screen.cols == 120 && screen.rows == 40)
     })?;
-    harness
-        .studio
-        .write_terminal(terminal.clone(), b"echo hi-from-$((40+2)); printf '\\033[31mred\\033[0m\\n'".to_vec());
+    harness.studio.write_terminal(&terminal, b"echo hi-from-$((40+2)); printf '\\033[31mred\\033[0m\\n'".to_vec());
     let enter = TerminalKey {
         action: TerminalKeyAction::Press,
         code: ENTER,
@@ -1063,7 +1061,7 @@ fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
         unshifted: 0,
         composing: false,
     };
-    harness.studio.terminal_key(terminal.clone(), enter);
+    harness.studio.terminal_key(&terminal, enter);
     let id = terminal.clone();
     harness.pump_until("echo through the PTY shows in a frame", move |view| {
         view.screen(&id).is_some_and(|screen| screen.row_of("hi-from-42").is_some())
@@ -1076,18 +1074,18 @@ fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     let row = screen.row_of("hi-from-42").context("echo row")?;
     println!("     {} frames, echo on row {row}", screen.frames);
 
-    harness.studio.terminal_select(terminal.clone(), TerminalSelect::Line { at: TerminalPoint { column: 0, row } });
+    harness.studio.terminal_select(&terminal, TerminalSelect::Line { at: TerminalPoint { column: 0, row } });
     let id = terminal.clone();
     harness.pump_until("line selection marks the frame", move |view| {
         view.screen(&id).is_some_and(|screen| screen.has_selection)
     })?;
     let request = harness.request();
-    harness.studio.terminal_selection_text(request.clone(), terminal.clone());
+    harness.studio.terminal_selection_text(request.clone(), &terminal);
     harness.answer("selection text", &request)?;
     let selected = harness.view.text(&request).unwrap_or_default().to_string();
     ensure!(selected == "hi-from-42", "line selection text was {selected:?}");
 
-    harness.studio.terminal_select(terminal.clone(), TerminalSelect::Clear);
+    harness.studio.terminal_select(&terminal, TerminalSelect::Clear);
     for action in [
         TerminalMouseAction::Press,
         TerminalMouseAction::Release,
@@ -1101,19 +1099,19 @@ fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
         view.screen(&id).is_some_and(|screen| screen.has_selection)
     })?;
     let request = harness.request();
-    harness.studio.terminal_selection_text(request.clone(), terminal.clone());
+    harness.studio.terminal_selection_text(request.clone(), &terminal);
     harness.answer("word text", &request)?;
     let word = harness.view.text(&request).unwrap_or_default().to_string();
     ensure!(!word.is_empty() && "hi-from-42".contains(word.as_str()), "double click selected {word:?}");
     println!("     double click selected {word:?}");
 
     let request = harness.request();
-    harness.studio.terminal_recent_output(request.clone(), terminal.clone(), 20);
+    harness.studio.terminal_recent_output(request.clone(), &terminal, 20);
     harness.answer("recent output", &request)?;
     let recent = harness.view.text(&request).unwrap_or_default().to_string();
     ensure!(recent.contains("hi-from-42") && recent.contains("red"), "recent output was {recent:?}");
     reflow_and_scroll(harness, &terminal)?;
-    harness.studio.close_terminal(terminal.clone());
+    harness.studio.close_terminal(&terminal);
     let id = terminal.clone();
     harness
         .pump_until("terminal exited after close", move |view| view.exited.iter().any(|(exited, _)| *exited == id))?;
@@ -1122,31 +1120,31 @@ fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
 
 fn reflow_and_scroll(harness: &mut Harness, terminal: &str) -> anyhow::Result<()> {
     let terminal = terminal.to_string();
-    harness.studio.write_terminal(terminal.clone(), b"printf 'cat-%s\\n' ready; cat\n".to_vec());
+    harness.studio.write_terminal(&terminal, b"printf 'cat-%s\\n' ready; cat\n".to_vec());
     let id = terminal.clone();
     harness.pump_until("cat holds the foreground so the shell cannot redraw", move |view| {
         view.screen(&id).is_some_and(|screen| screen.row_of("cat-ready").is_some())
     })?;
-    harness.studio.resize_terminal(terminal.clone(), cell_size(6, 40));
+    harness.studio.resize_terminal(&terminal, cell_size(6, 40));
     let id = terminal.clone();
     harness.pump_until("narrow resize reflows the echo", move |view| {
         view.screen(&id).is_some_and(|screen| {
             screen.cols == 6 && screen.lines.windows(2).any(|pair| pair[0] == "hi-fro" && pair[1].trim_end() == "m-42")
         })
     })?;
-    harness.studio.resize_terminal(terminal.clone(), cell_size(120, 40));
+    harness.studio.resize_terminal(&terminal, cell_size(120, 40));
     let id = terminal.clone();
     harness.pump_until("widening restores the width", move |view| {
         view.screen(&id).is_some_and(|screen| screen.cols == 120)
     })?;
     let top = TerminalScroll { lines: -10_000, x: 0.0, y: 0.0, mods: TerminalMods::default() };
-    harness.studio.terminal_scroll(terminal.clone(), top);
+    harness.studio.terminal_scroll(&terminal, top);
     let id = terminal.clone();
     harness.pump_until("widening reflows the echo back onto one row", move |view| {
         view.screen(&id).is_some_and(|screen| screen.row_of("hi-from-42").is_some())
     })?;
     let bottom = TerminalScroll { lines: 10_000, x: 0.0, y: 0.0, mods: TerminalMods::default() };
-    harness.studio.terminal_scroll(terminal.clone(), bottom);
+    harness.studio.terminal_scroll(&terminal, bottom);
     let interrupt = TerminalKey {
         action: TerminalKeyAction::Press,
         code: KEY_C,
@@ -1155,19 +1153,19 @@ fn reflow_and_scroll(harness: &mut Harness, terminal: &str) -> anyhow::Result<()
         unshifted: u32::from('c'),
         composing: false,
     };
-    harness.studio.terminal_key(terminal.clone(), interrupt);
+    harness.studio.terminal_key(&terminal, interrupt);
     let id = terminal.clone();
     harness.pump_until("ctrl+c through the key encoder ends cat", move |view| {
         view.screen(&id).is_some_and(|screen| screen.lines.iter().any(|line| line.trim_end() == "^C"))
     })?;
 
-    harness.studio.write_terminal(terminal.clone(), b"seq 1 300\n".to_vec());
+    harness.studio.write_terminal(&terminal, b"seq 1 300\n".to_vec());
     let id = terminal.clone();
     harness.pump_until("long output fills the scrollback", move |view| {
         view.screen(&id).is_some_and(|screen| screen.row_of("300").is_some() && screen.scrollback_len > 200)
     })?;
     let scroll = TerminalScroll { lines: -10, x: 0.0, y: 0.0, mods: TerminalMods::default() };
-    harness.studio.terminal_scroll(terminal.clone(), scroll);
+    harness.studio.terminal_scroll(&terminal, scroll);
     let id = terminal.clone();
     harness.pump_until("scrolling moves the viewport into history", move |view| {
         view.screen(&id).is_some_and(|screen| {

@@ -188,7 +188,7 @@ impl Drawer {
         };
         let id = pane.id.borrow().clone();
         if let Some(id) = id {
-            app.core.run(|studio| studio.close_terminal(id));
+            app.core.run(|studio| studio.close_terminal(&id));
         }
         let remaining = self.panes.borrow().len();
         self.focused.set(index.min(remaining.saturating_sub(1)));
@@ -299,11 +299,9 @@ impl Drawer {
         pane.id.replace(Some(terminal.to_string()));
         if let Some(app) = self.app.upgrade() {
             let size = pane.size.get().unwrap_or_else(|| pane.view.size());
-            let id = terminal.to_string();
-            app.core.run(|studio| studio.resize_terminal(id, size));
+            app.core.run(|studio| studio.resize_terminal(terminal, size));
             if pane.view.area.has_focus() {
-                let id = terminal.to_string();
-                app.core.run(|studio| studio.terminal_focus(id, true));
+                app.core.run(|studio| studio.terminal_focus(terminal, true));
             }
         }
         true
@@ -350,11 +348,11 @@ impl Drawer {
         let id = self.panes.borrow().get(self.focused.get()).and_then(|pane| pane.id.borrow().clone());
         let Some(id) = id else { return };
         for ch in text.chars() {
-            let (id, key) = (id.clone(), crate::terminal::text_key(&ch.to_string()));
-            app.core.run(|studio| studio.terminal_key(id, key));
+            let key = crate::terminal::text_key(&ch.to_string());
+            app.core.run(|studio| studio.terminal_key(&id, key));
         }
         let key = crate::terminal::return_key();
-        app.core.run(|studio| studio.terminal_key(id, key));
+        app.core.run(|studio| studio.terminal_key(&id, key));
     }
 
     pub fn add_focused_to_chat(&self, app: &Rc<App>) {
@@ -392,17 +390,17 @@ fn handle(app: &Rc<App>, id: &Rc<RefCell<Option<String>>>, size: &Rc<Cell<Option
     match input {
         Input::Key(key) => {
             if let Some(terminal) = terminal {
-                app.core.run(|studio| studio.terminal_key(terminal, key));
+                app.core.run(|studio| studio.terminal_key(&terminal, key));
             }
         }
         Input::Mouse(mouse) => {
             if let Some(terminal) = terminal {
-                app.core.run(|studio| studio.terminal_mouse(terminal, mouse));
+                app.core.run(|studio| studio.terminal_mouse(&terminal, mouse));
             }
         }
         Input::Scroll(scroll) => {
             if let Some(terminal) = terminal {
-                app.core.run(|studio| studio.terminal_scroll(terminal, scroll));
+                app.core.run(|studio| studio.terminal_scroll(&terminal, scroll));
             }
         }
         Input::Focus(focused) => {
@@ -413,13 +411,13 @@ fn handle(app: &Rc<App>, id: &Rc<RefCell<Option<String>>>, size: &Rc<Cell<Option
             }
             app.terminal_focus(focused);
             if let Some(terminal) = terminal {
-                app.core.run(|studio| studio.terminal_focus(terminal, focused));
+                app.core.run(|studio| studio.terminal_focus(&terminal, focused));
             }
         }
         Input::Resize(next) => {
             size.set(Some(next));
             if let Some(terminal) = terminal {
-                app.core.run(|studio| studio.resize_terminal(terminal, next));
+                app.core.run(|studio| studio.resize_terminal(&terminal, next));
             }
         }
         Input::Menu(x, y) => {
@@ -461,23 +459,23 @@ fn command(app: &Rc<App>, id: &Rc<RefCell<Option<String>>>, name: &str) {
             app.window.clipboard().read_text_async(None::<&gio::Cancellable>, move |result| {
                 let (Some(app), Ok(Some(text))) = (weak.upgrade(), result) else { return };
                 let text = text.to_string();
-                app.core.run(|studio| studio.terminal_paste(terminal, text));
+                app.core.run(|studio| studio.terminal_paste(&terminal, text));
             });
         }
         "copy" => {
             let request = app.ask(Target::TerminalCopy);
-            app.core.run(|studio| studio.terminal_selection_text(request, terminal));
+            app.core.run(|studio| studio.terminal_selection_text(request, &terminal));
         }
         "copy-recent" => {
             let request = app.ask(Target::TerminalCopy);
-            app.core.run(|studio| studio.terminal_recent_output(request, terminal, RECENT_LINES));
+            app.core.run(|studio| studio.terminal_recent_output(request, &terminal, RECENT_LINES));
         }
         _ => {
             let request = app.ask(Target::TerminalChat);
             if selected {
-                app.core.run(|studio| studio.terminal_selection_text(request, terminal));
+                app.core.run(|studio| studio.terminal_selection_text(request, &terminal));
             } else {
-                app.core.run(|studio| studio.terminal_recent_output(request, terminal, CONTEXT_LINES));
+                app.core.run(|studio| studio.terminal_recent_output(request, &terminal, CONTEXT_LINES));
             }
         }
     }

@@ -6,11 +6,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use reqwest::{StatusCode, Url};
-use serde_json::Value;
 
 use super::{is_loopback, normalize};
 use crate::workspace::model::{LocalController, LocalEndpoint, LocalEngineState, LocalMachineStatus, ProviderApi};
-use crate::workspace::providers::{self, NO_KEY};
+use crate::workspace::providers::{self, Listing, NO_KEY};
 use crate::workspace::time::now_ms;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -50,8 +49,8 @@ pub(super) struct Engines {
     commands: Mutex<HashMap<String, String>>,
 }
 
-fn bare_host(url: &Url) -> String {
-    url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
+fn bare_host(url: &Url) -> &str {
+    url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']')
 }
 
 fn private_host(url: &Url) -> bool {
@@ -62,7 +61,7 @@ fn private_host(url: &Url) -> bool {
             ip.is_loopback() || ip.is_private() || ip.is_link_local() || (first == 100 && (second & 0xc0) == 64)
         }
         Ok(IpAddr::V6(ip)) => {
-            let first = ip.segments()[0];
+            let [first, ..] = ip.segments();
             ip.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
         }
         Err(_) => {
@@ -111,32 +110,25 @@ impl Engines {
     pub(super) fn targets(&self, agent: Option<&Path>, gateways: &[String]) -> Vec<Target> {
         let files = providers::read_files(agent);
         files
-            .providers
-            .iter()
+            .customs()
             .filter_map(|(id, entry)| {
-                if !providers::is_custom(id, entry)
-                    || providers::text(entry, "api").and_then(providers::api_of) == Some(ProviderApi::Anthropic)
-                {
+                if entry.api() == Some(ProviderApi::Anthropic) {
                     return None;
                 }
-                let base = normalize(providers::text(entry, "baseUrl")?);
+                let base = normalize(entry.base_url()?);
                 let url = Url::parse(&base).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
                 if !private_host(&url) || gateways.iter().any(|gateway| base.starts_with(gateway.as_str())) {
                     return None;
                 }
-                let stored = files
-                    .auth
-                    .get(id)
-                    .filter(|stored| providers::text(stored, "type") == Some("api_key"))
-                    .and_then(|stored| providers::text(stored, "key"));
-                let secret = stored
-                    .or_else(|| providers::text(entry, "apiKey"))
+                let secret = files
+                    .own_key(id)
+                    .or_else(|| entry.api_key())
                     .and_then(|raw| self.secret(raw))
                     .filter(|key| !key.is_empty() && key != NO_KEY);
                 Some(Target {
                     key: format!("{id} {base}"),
-                    id: id.clone(),
-                    name: providers::text(entry, "name").unwrap_or(id).to_string(),
+                    id: id.to_string(),
+                    name: entry.name().unwrap_or(id).to_string(),
                     base,
                     secret,
                     url,
@@ -172,9 +164,11 @@ async fn ask(client: &reqwest::Client, target: &Target) -> Result<(Vec<String>, 
     if !status.is_success() {
         return Err(format!("HTTP {} from /models.", status.as_u16()));
     }
-    let value: Value = response.json().await.map_err(|_| "/models did not answer with JSON.".to_string())?;
+    let not_json = || "/models did not answer with JSON.".to_string();
+    let body = response.bytes().await.map_err(|_error| not_json())?;
+    let listing: Listing<'_> = serde_json::from_slice(&body).map_err(|_error| not_json())?;
     let latency = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-    Ok((providers::parse_models(&value).into_iter().map(|model| model.id).collect(), latency))
+    Ok((providers::parse_models(&listing).into_iter().map(|model| model.id).collect(), latency))
 }
 
 fn settle(probe: &mut Probe, result: Result<(Vec<String>, u32), String>, now: i64) {
@@ -274,10 +268,10 @@ impl Engines {
             return controllers.iter().position(|controller| controller.has_controller && controller.local);
         }
         let host = bare_host(&target.url);
-        let ips = self.addresses(&host).await;
+        let ips = self.addresses(host).await;
         for (index, controller) in controllers.iter().enumerate().filter(|(_, controller)| controller.has_controller) {
-            let other = controller.host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
-            if other == host || self.addresses(&other).await.iter().any(|ip| ips.contains(ip)) {
+            let other = controller.host.trim_start_matches('[').trim_end_matches(']');
+            if other.eq_ignore_ascii_case(host) || self.addresses(other).await.iter().any(|ip| ips.contains(ip)) {
                 return Some(index);
             }
         }
@@ -286,27 +280,24 @@ impl Engines {
 
     pub(super) async fn place(&self, targets: &[Target], controllers: &mut Vec<LocalController>) {
         let now = now_ms();
-        let found: Vec<(Target, LocalEndpoint)> = {
+        let found: Vec<(&Target, LocalEndpoint)> = {
             let probes = self.probes.lock().unwrap_or_else(PoisonError::into_inner);
             targets
                 .iter()
                 .filter_map(|target| {
-                    probes
-                        .get(&target.key)
-                        .and_then(|probe| endpoint(target, probe, now))
-                        .map(|ep| (target.clone(), ep))
+                    probes.get(&target.key).and_then(|probe| endpoint(target, probe, now)).map(|ep| (target, ep))
                 })
                 .collect()
         };
         for (target, found) in found {
-            if let Some(index) = self.owner(&target, controllers).await {
-                let controller = &mut controllers[index];
+            if let Some(controller) = self.owner(target, controllers).await.and_then(|index| controllers.get_mut(index))
+            {
                 if let Some(existing) = controller
                     .endpoints
                     .iter_mut()
                     .find(|existing| existing.port == found.port && !existing.controller_id.is_empty())
                 {
-                    existing.provider.get_or_insert(target.name.clone());
+                    existing.provider.get_or_insert_with(|| target.name.clone());
                 } else {
                     controller.endpoints.push(found);
                 }
@@ -320,8 +311,8 @@ impl Engines {
                     target: url.clone(),
                     url,
                     id: None,
-                    name: machine_name(&host),
-                    host,
+                    name: machine_name(host),
+                    host: host.to_string(),
                     local: false,
                     has_controller: false,
                     reachable: false,
@@ -343,7 +334,7 @@ impl Engines {
                 });
                 controllers.len() - 1
             });
-            let machine = &mut controllers[index];
+            let Some(machine) = controllers.get_mut(index) else { continue };
             machine.endpoints.push(found);
             machine.reachable = machine.endpoints.iter().any(|ep| ep.state != LocalEngineState::Unreachable);
             machine.error =

@@ -126,7 +126,7 @@ impl Terminals {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(count) => {
-                        if output.send(Message::Output(buffer[..count].to_vec())).is_err() {
+                        if output.send(Message::Output(buffer.get(..count).unwrap_or_default().to_vec())).is_err() {
                             break;
                         }
                     }
@@ -157,18 +157,18 @@ impl Terminals {
         Ok(id)
     }
 
-    pub(crate) fn send(&self, terminal: String, message: Message) -> Result<(), String> {
+    pub(crate) fn send(&self, terminal: &str, message: Message) -> Result<(), (Message, String)> {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(entry) = open.get(&terminal) else { return Err(unknown(terminal)) };
-        entry.messages.send(message).map_err(|_| "The terminal has closed.".to_string())
+        let Some(entry) = open.get(terminal) else { return Err((message, unknown(terminal))) };
+        entry.messages.send(message).map_err(|refused| (refused.0, "The terminal has closed.".to_string()))
     }
 
-    pub(crate) fn write(&self, terminal: String, data: Vec<u8>) -> Result<(), String> {
-        self.send(terminal, Message::Write(data))
+    pub(crate) fn write(&self, terminal: &str, data: Vec<u8>) -> Result<(), String> {
+        self.send(terminal, Message::Write(data)).map_err(|(_, reason)| reason)
     }
 
-    pub(crate) fn close(&self, terminal: String) -> Result<(), String> {
-        let entry = self.open.lock().unwrap_or_else(PoisonError::into_inner).remove(&terminal);
+    pub(crate) fn close(&self, terminal: &str) -> Result<(), String> {
+        let entry = self.open.lock().unwrap_or_else(PoisonError::into_inner).remove(terminal);
         let Some(mut entry) = entry else { return Err(unknown(terminal)) };
         let _ = entry.killer.kill();
         Ok(())
@@ -322,8 +322,6 @@ enum Outcome {
     Exited(Option<i32>),
 }
 
-fn unknown(mut terminal: String) -> String {
-    terminal.insert_str(0, "Unknown terminal ");
-    terminal.push('.');
-    terminal
+fn unknown(terminal: &str) -> String {
+    format!("Unknown terminal {terminal}.")
 }

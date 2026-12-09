@@ -1,7 +1,8 @@
+use std::borrow::Cow;
 use std::path::Path;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde::Deserialize;
 
 use super::diff;
 use super::git::{GhPull, PR_FIELDS};
@@ -23,20 +24,131 @@ pub(crate) async fn pull_request_detail(project: &Path, number: u64) -> Result<P
     parse_detail(&view, &patch, &review)
 }
 
-fn text(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+#[derive(Deserialize)]
+struct Actor<'a> {
+    #[serde(borrow)]
+    login: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    name: Option<Cow<'a, str>>,
 }
 
-fn login(value: &Value, key: &str) -> Option<String> {
-    value.get(key).and_then(|actor| actor.get("login")).and_then(Value::as_str).map(str::to_string)
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Comment<'a> {
+    #[serde(borrow)]
+    author: Option<Actor<'a>>,
+    #[serde(borrow)]
+    body: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    created_at: Option<Cow<'a, str>>,
 }
 
-fn time(value: &Value, key: &str) -> Option<i64> {
-    value.get(key).and_then(Value::as_str).and_then(parse_rfc3339_ms)
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Commit<'a> {
+    #[serde(borrow, default)]
+    authors: Vec<Actor<'a>>,
+    #[serde(borrow)]
+    committed_date: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    message_headline: Option<Cow<'a, str>>,
 }
 
-fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
-    value.get(key).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Review<'a> {
+    #[serde(borrow)]
+    author: Option<Actor<'a>>,
+    #[serde(borrow)]
+    state: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    body: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    submitted_at: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+enum CheckKind {
+    StatusContext,
+    #[serde(other)]
+    CheckRun,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Check<'a> {
+    #[serde(rename = "__typename")]
+    kind: Option<CheckKind>,
+    #[serde(borrow)]
+    context: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    state: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    target_url: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    name: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    conclusion: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    status: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    details_url: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Detail<'a> {
+    #[serde(borrow)]
+    body: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    author: Option<Actor<'a>>,
+    #[serde(borrow)]
+    created_at: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    comments: Vec<Comment<'a>>,
+    #[serde(borrow, default)]
+    reviews: Vec<Review<'a>>,
+    #[serde(borrow, default)]
+    commits: Vec<Commit<'a>>,
+    #[serde(borrow)]
+    merged_at: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    merged_by: Option<Actor<'a>>,
+    #[serde(borrow)]
+    closed_at: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    status_check_rollup: Vec<Check<'a>>,
+}
+
+#[derive(Deserialize)]
+struct ReviewComment<'a> {
+    #[serde(borrow)]
+    user: Option<Actor<'a>>,
+    #[serde(borrow)]
+    body: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    created_at: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    path: Option<Cow<'a, str>>,
+    line: Option<u64>,
+    original_line: Option<u64>,
+}
+
+fn text(value: Option<&Cow<'_, str>>) -> String {
+    value.map_or_else(String::new, ToString::to_string)
+}
+
+fn login(actor: Option<&Actor<'_>>) -> Option<String> {
+    actor.and_then(|actor| actor.login.as_deref()).map(str::to_string)
+}
+
+fn time(value: Option<&Cow<'_, str>>) -> Option<i64> {
+    value.and_then(|text| parse_rfc3339_ms(text))
+}
+
+#[expect(clippy::disallowed_methods, reason = "a GitHub state word folded for display")]
+fn lower(value: Option<&Cow<'_, str>>) -> String {
+    value.map(|text| text.to_lowercase()).unwrap_or_default()
 }
 
 fn summary(body: &str) -> String {
@@ -49,94 +161,84 @@ fn summary(body: &str) -> String {
     cut
 }
 
-fn check(value: &Value) -> PrCheck {
-    let lower = |key: &str| text(value, key).to_lowercase();
-    let is_context = value.get("__typename").and_then(Value::as_str) == Some("StatusContext");
-    let (name, state, url) = if is_context {
-        (text(value, "context"), lower("state"), value.get("targetUrl"))
-    } else {
-        let conclusion = lower("conclusion");
-        let state = if conclusion.is_empty() { lower("status") } else { conclusion };
-        (text(value, "name"), state, value.get("detailsUrl"))
+fn check(value: &Check<'_>) -> PrCheck {
+    let (name, state, url) = match value.kind {
+        Some(CheckKind::StatusContext) => {
+            (text(value.context.as_ref()), lower(value.state.as_ref()), &value.target_url)
+        }
+        Some(CheckKind::CheckRun) | None => {
+            let conclusion = lower(value.conclusion.as_ref());
+            let state = if conclusion.is_empty() { lower(value.status.as_ref()) } else { conclusion };
+            (text(value.name.as_ref()), state, &value.details_url)
+        }
     };
-    PrCheck { name, state, url: url.and_then(Value::as_str).filter(|url| !url.is_empty()).map(str::to_string) }
+    PrCheck { name, state, url: url.as_deref().filter(|url| !url.is_empty()).map(str::to_string) }
 }
 
 pub(crate) fn parse_detail(view: &str, patch: &str, review_comments: &str) -> Result<PullRequestDetail, String> {
-    let view: Value = serde_json::from_str(view).map_err(|error| format!("unexpected gh output: {error}"))?;
-    let pull = serde_json::from_value::<GhPull>(view.clone())
-        .map_err(|error| format!("unexpected gh output: {error}"))?
-        .into_pull();
-    let author = login(&view, "author");
-    let created_at = time(&view, "createdAt");
-    let mut comments: Vec<PrComment> = array(&view, "comments")
-        .iter()
-        .map(|comment| PrComment {
-            author: login(comment, "author").unwrap_or_default(),
-            body: text(comment, "body"),
-            created_at: time(comment, "createdAt"),
-            path: None,
-            line: None,
-        })
-        .collect();
-    let review: Value = serde_json::from_str(review_comments).unwrap_or(Value::Null);
-    for comment in review.as_array().map_or(&[][..], Vec::as_slice) {
-        let line = comment.get("line").or_else(|| comment.get("original_line")).and_then(Value::as_u64);
-        comments.push(PrComment {
-            author: login(comment, "user").unwrap_or_default(),
-            body: text(comment, "body"),
-            created_at: time(comment, "created_at"),
-            path: comment.get("path").and_then(Value::as_str).map(str::to_string),
-            line: line.and_then(|line| u32::try_from(line).ok()),
-        });
-    }
+    let detail: Detail<'_> = serde_json::from_str(view).map_err(|error| format!("unexpected gh output: {error}"))?;
+    let pull =
+        serde_json::from_str::<GhPull>(view).map_err(|error| format!("unexpected gh output: {error}"))?.into_pull();
+    let author = login(detail.author.as_ref());
+    let created_at = time(detail.created_at.as_ref());
+    let review: Vec<ReviewComment<'_>> = serde_json::from_str(review_comments).unwrap_or_default();
+    let mut comments: Vec<PrComment> = Vec::with_capacity(detail.comments.len() + review.len());
+    comments.extend(detail.comments.iter().map(|comment| PrComment {
+        author: login(comment.author.as_ref()).unwrap_or_default(),
+        body: text(comment.body.as_ref()),
+        created_at: time(comment.created_at.as_ref()),
+        path: None,
+        line: None,
+    }));
+    comments.extend(review.iter().map(|comment| PrComment {
+        author: login(comment.user.as_ref()).unwrap_or_default(),
+        body: text(comment.body.as_ref()),
+        created_at: time(comment.created_at.as_ref()),
+        path: comment.path.as_deref().map(str::to_string),
+        line: comment.line.or(comment.original_line).and_then(|line| u32::try_from(line).ok()),
+    }));
     comments.sort_by_key(|comment| comment.created_at.unwrap_or(i64::MAX));
-    let mut timeline =
-        vec![PrEvent { kind: "opened".to_string(), actor: author.clone(), created_at, text: pull.title.clone() }];
-    for commit in array(&view, "commits") {
-        let actor = array(commit, "authors")
+    let mut timeline = Vec::with_capacity(2 + detail.commits.len() + detail.comments.len() + detail.reviews.len());
+    timeline.push(PrEvent { kind: "opened".to_string(), actor: author.clone(), created_at, text: pull.title.clone() });
+    for commit in &detail.commits {
+        let actor = commit
+            .authors
             .first()
-            .and_then(|person| {
-                person
-                    .get("login")
-                    .and_then(Value::as_str)
-                    .filter(|login| !login.is_empty())
-                    .or_else(|| person.get("name").and_then(Value::as_str))
-            })
+            .and_then(|person| person.login.as_deref().filter(|login| !login.is_empty()).or(person.name.as_deref()))
             .map(str::to_string);
         timeline.push(PrEvent {
             kind: "commit".to_string(),
             actor,
-            created_at: time(commit, "committedDate"),
-            text: text(commit, "messageHeadline"),
+            created_at: time(commit.committed_date.as_ref()),
+            text: text(commit.message_headline.as_ref()),
         });
     }
-    for comment in array(&view, "comments") {
+    for comment in &detail.comments {
         timeline.push(PrEvent {
             kind: "comment".to_string(),
-            actor: login(comment, "author"),
-            created_at: time(comment, "createdAt"),
-            text: summary(&text(comment, "body")),
+            actor: login(comment.author.as_ref()),
+            created_at: time(comment.created_at.as_ref()),
+            text: summary(comment.body.as_deref().unwrap_or_default()),
         });
     }
-    for review in array(&view, "reviews") {
-        let state = text(review, "state").to_lowercase();
-        let body = summary(&text(review, "body"));
+    for review in &detail.reviews {
+        let state = lower(review.state.as_ref());
+        let body = summary(review.body.as_deref().unwrap_or_default());
         timeline.push(PrEvent {
             kind: "review".to_string(),
-            actor: login(review, "author"),
-            created_at: time(review, "submittedAt"),
+            actor: login(review.author.as_ref()),
+            created_at: time(review.submitted_at.as_ref()),
             text: if body.is_empty() { state } else { format!("{state}: {body}") },
         });
     }
-    if let Some(merged_at) = time(&view, "mergedAt") {
+    if let Some(merged_at) = time(detail.merged_at.as_ref()) {
         timeline.push(PrEvent {
             kind: "merged".to_string(),
-            actor: login(&view, "mergedBy"),
+            actor: login(detail.merged_by.as_ref()),
             created_at: Some(merged_at),
             text: format!("into {}", pull.base),
         });
-    } else if let Some(closed_at) = time(&view, "closedAt") {
+    } else if let Some(closed_at) = time(detail.closed_at.as_ref()) {
         timeline.push(PrEvent {
             kind: "closed".to_string(),
             actor: None,
@@ -145,9 +247,9 @@ pub(crate) fn parse_detail(view: &str, patch: &str, review_comments: &str) -> Re
         });
     }
     timeline.sort_by_key(|event| event.created_at.unwrap_or(i64::MAX));
-    let checks = array(&view, "statusCheckRollup").iter().map(check).collect();
+    let checks = detail.status_check_rollup.iter().map(check).collect();
     Ok(PullRequestDetail {
-        body: text(&view, "body"),
+        body: text(detail.body.as_ref()),
         author,
         created_at,
         files: diff::parse(patch),

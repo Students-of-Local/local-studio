@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -6,12 +7,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use eukhe_types::daemon::DaemonCommand;
 use serde::Deserialize;
-use serde_json::{Map, Value};
 
 use super::history::{self, DayTokens, HEATMAP_DAYS};
 use super::model::{UsageBucket, UsageByModel, UsageLimit, UsagePeriod, UsageReport};
 use super::time::{days_since_epoch, parse_rfc3339_ms, DAY_MS};
-use crate::daemon::DaemonQuery;
+use crate::daemon::{no_rest, DaemonQuery};
+use crate::session::{Loose, Text};
 
 const HOUR_MS: i64 = 3_600_000;
 const TRANSCRIPT: &str = "main.jsonl";
@@ -27,6 +28,100 @@ fn window(period: UsagePeriod, now: i64) -> (i64, i64, usize) {
     ((days_since_epoch(now) - days + 1) * DAY_MS, DAY_MS, usize::try_from(days).unwrap_or(1))
 }
 
+#[derive(Deserialize, Default)]
+struct SavedList<'a> {
+    #[serde(borrow, default)]
+    sessions: Loose<Vec<Loose<Row<'a>>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Row<'a> {
+    #[serde(borrow, default)]
+    path: Text<'a>,
+    #[serde(borrow, default)]
+    modified: Text<'a>,
+    #[serde(borrow, default)]
+    created: Text<'a>,
+    #[serde(default)]
+    usage: Loose<RowSpend>,
+    #[serde(default)]
+    deleted_descendant_usage: Loose<RowSpend>,
+    #[serde(borrow, default)]
+    model: Loose<RowModel<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RowSpend {
+    #[serde(default)]
+    input_tokens: Loose<u64>,
+    #[serde(default)]
+    output_tokens: Loose<u64>,
+    #[serde(default)]
+    cost: Loose<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RowModel<'a> {
+    #[serde(borrow, default)]
+    provider: Text<'a>,
+    #[serde(borrow, default)]
+    model_id: Text<'a>,
+    #[serde(borrow, default)]
+    id: Text<'a>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(untagged)]
+enum LiveList<'a> {
+    Bare(#[serde(borrow)] Vec<Loose<LiveEntry<'a>>>),
+    Wrapped {
+        #[serde(borrow, default)]
+        sessions: Loose<Vec<Loose<LiveEntry<'a>>>>,
+    },
+    #[default]
+    #[serde(skip)]
+    Absent,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LiveEntry<'a> {
+    Wrapped {
+        #[serde(borrow)]
+        summary: Loose<QuotaState<'a>>,
+    },
+    Plain(#[serde(borrow)] QuotaState<'a>),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuotaState<'a> {
+    #[serde(borrow, default)]
+    quota_park: Loose<Park<'a>>,
+    #[serde(default)]
+    is_quota_parked: Loose<bool>,
+    #[serde(borrow, default)]
+    model: Loose<ParkedModel<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Park<'a> {
+    #[serde(borrow, default)]
+    provider: Text<'a>,
+    #[serde(borrow, default)]
+    resume_at: Text<'a>,
+}
+
+#[derive(Deserialize)]
+struct ParkedModel<'a> {
+    #[serde(borrow, default)]
+    provider: Text<'a>,
+}
+
 pub(crate) async fn load(
     daemon: &DaemonQuery,
     ledger: Arc<Mutex<Ledger>>,
@@ -34,22 +129,20 @@ pub(crate) async fn load(
     now_ms: i64,
 ) -> Result<UsageReport, String> {
     let cwd = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
-    let mut data = daemon
+    let data = daemon
         .call(DaemonCommand::ListSavedSessions {
             id: None,
             active_session_id: None,
             cwd: Some(cwd.display().to_string()),
             session_dir: daemon.session_dir().map(|dir| dir.display().to_string()),
-            scope: Value::Null,
-            rest: Map::default(),
+            scope: serde_json::Value::Null,
+            rest: no_rest(),
         })
         .await?;
-    let rows = match data.get_mut("sessions").map(Value::take) {
-        Some(Value::Array(rows)) => rows,
-        _ => Vec::new(),
-    };
     let mut report = tokio::task::spawn_blocking(move || {
-        ledger.lock().unwrap_or_else(PoisonError::into_inner).report(&rows, period, now_ms)
+        let list = SavedList::deserialize(&data).unwrap_or_default();
+        let rows = list.sessions.get().map_or(&[][..], Vec::as_slice);
+        ledger.lock().unwrap_or_else(PoisonError::into_inner).report(rows, period, now_ms)
     })
     .await
     .map_err(|error| format!("Computing usage failed: {error}"))?;
@@ -60,38 +153,44 @@ pub(crate) async fn load(
             cwd: None,
             session_dir: None,
             include_client_owned: Some(true),
-            rest: Map::default(),
+            rest: no_rest(),
         })
         .await
-        .unwrap_or(Value::Null);
-    let summaries = live.as_array().or_else(|| live.get("sessions").and_then(Value::as_array));
-    report.limits = limits(summaries.map_or(&[], Vec::as_slice));
+        .ok();
+    let live = live.as_ref().and_then(|live| LiveList::deserialize(live).ok()).unwrap_or_default();
+    let summaries = match &live {
+        LiveList::Bare(rows) => rows.as_slice(),
+        LiveList::Wrapped { sessions } => sessions.get().map_or(&[][..], Vec::as_slice),
+        LiveList::Absent => &[],
+    };
+    report.limits = limits(summaries);
     Ok(report)
 }
 
-fn limits(summaries: &[Value]) -> Vec<UsageLimit> {
-    let mut parked: BTreeMap<String, Option<i64>> = BTreeMap::new();
-    for summary in summaries {
-        let summary = summary.get("summary").unwrap_or(summary);
-        let park = summary.get("quotaPark").filter(|park| park.is_object());
-        let is_parked = summary.get("isQuotaParked").and_then(Value::as_bool).unwrap_or(false);
-        if park.is_none() && !is_parked {
+fn limits(summaries: &[Loose<LiveEntry<'_>>]) -> Vec<UsageLimit> {
+    let mut parked: BTreeMap<&str, Option<i64>> = BTreeMap::new();
+    for entry in summaries.iter().filter_map(Loose::get) {
+        let summary = match entry {
+            LiveEntry::Wrapped { summary } => summary.get(),
+            LiveEntry::Plain(summary) => Some(summary),
+        };
+        let Some(summary) = summary else { continue };
+        let park = summary.quota_park.get();
+        if park.is_none() && summary.is_quota_parked.value() != Some(true) {
             continue;
         }
-        let provider = park
-            .and_then(|park| park.get("provider"))
-            .or_else(|| summary.get("model").and_then(|model| model.get("provider")))
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_string();
-        let resets_at = park.and_then(|park| park.get("resumeAt")).and_then(Value::as_str).and_then(parse_rfc3339_ms);
-        let entry = parked.entry(provider).or_insert(None);
+        let provider = match park.map(|park| &park.provider).filter(|provider| provider.present()) {
+            Some(provider) => provider.get(),
+            None => summary.model.get().and_then(|model| model.provider.get()),
+        };
+        let resets_at = park.and_then(|park| park.resume_at.get()).and_then(parse_rfc3339_ms);
+        let entry = parked.entry(provider.unwrap_or("unknown")).or_insert(None);
         *entry = (*entry).max(resets_at);
     }
     parked
         .into_iter()
         .map(|(provider, resets_at)| UsageLimit {
-            provider,
+            provider: provider.to_string(),
             window: "quota park".to_string(),
             used_percent: Some(100.0),
             resets_at,
@@ -115,41 +214,74 @@ impl Spend {
     }
 }
 
-fn row_spend(value: Option<&Value>) -> Option<Spend> {
-    let value = value.filter(|value| value.is_object())?;
-    let number = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
+fn row_spend(value: &Loose<RowSpend>) -> Option<Spend> {
+    let value = value.get()?;
     Some(Spend {
-        read: number("inputTokens"),
+        read: value.input_tokens.value().unwrap_or(0),
         cache_read: 0,
-        written: number("outputTokens"),
-        cost: value.get("cost").and_then(Value::as_f64).unwrap_or(0.0),
+        written: value.output_tokens.value().unwrap_or(0),
+        cost: value.cost.value().unwrap_or(0.0),
         requests: 0,
     })
 }
 
 #[derive(Deserialize)]
-struct Commit {
-    #[serde(default)]
-    writes: Vec<CommitWrite>,
+struct Commit<'a> {
+    #[serde(borrow, default)]
+    writes: Vec<CommitWrite<'a>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum WriteKind {
+    Entry,
+    #[default]
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Deserialize)]
-struct CommitWrite {
+struct CommitWrite<'a> {
     #[serde(rename = "type", default)]
-    kind: String,
+    kind: WriteKind,
+    #[serde(borrow, default)]
+    value: Loose<EntryValue<'a>>,
+}
+
+#[derive(Deserialize)]
+enum EntryKind {
+    #[serde(rename = "pi.assistant")]
+    Assistant,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct EntryValue<'a> {
     #[serde(default)]
-    value: Value,
+    kind: Loose<EntryKind>,
+    #[serde(borrow, default)]
+    model: Loose<Vec<Loose<Assistant<'a>>>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum Role {
+    Assistant,
+    #[default]
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Assistant<'a> {
     #[serde(default)]
-    role: &'a str,
-    #[serde(default)]
-    provider: &'a str,
-    #[serde(default)]
-    model: &'a str,
+    role: Role,
+    #[serde(borrow, default)]
+    provider: Cow<'a, str>,
+    #[serde(borrow, default)]
+    model: Cow<'a, str>,
     #[serde(default)]
     timestamp: i64,
     #[serde(default)]
@@ -204,7 +336,7 @@ impl Transcript {
         let mut bytes = Vec::new();
         handle.take(len - self.offset).read_to_end(&mut bytes)?;
         let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') else { return Ok(()) };
-        for line in bytes[..end].split(|byte| *byte == b'\n') {
+        for line in bytes.get(..end).unwrap_or_default().split(|byte| *byte == b'\n') {
             self.fold(line);
         }
         self.offset = self.offset.saturating_add(u64::try_from(end + 1).unwrap_or(u64::MAX));
@@ -216,16 +348,15 @@ impl Transcript {
         if !text.contains(ASSISTANT_KIND) {
             return;
         }
-        let Ok(commit) = serde_json::from_str::<Commit>(text) else { return };
+        let Ok(commit) = serde_json::from_str::<Commit<'_>>(text) else { return };
         for write in &commit.writes {
-            if write.kind != "entry" || write.value.get("kind").and_then(Value::as_str) != Some(ASSISTANT_KIND) {
+            let WriteKind::Entry = write.kind else { continue };
+            let Some(value) = write.value.get() else { continue };
+            let Some(EntryKind::Assistant) = value.kind.get() else { continue };
+            let Some(assistant) = value.model.get().and_then(|model| model.first()).and_then(Loose::get) else {
                 continue;
-            }
-            let Some(message) = write.value.get("model").and_then(|model| model.get(0)) else { continue };
-            let Ok(assistant) = Assistant::deserialize(message) else { continue };
-            if assistant.role != "assistant" {
-                continue;
-            }
+            };
+            let Role::Assistant = assistant.role else { continue };
             let usage = &assistant.usage;
             let spend = Spend {
                 read: usage.input.saturating_add(usage.cache_read).saturating_add(usage.cache_write),
@@ -234,7 +365,7 @@ impl Transcript {
                 cost: usage.cost.total,
                 requests: 1,
             };
-            let model = self.model_index(assistant.provider, assistant.model);
+            let model = self.model_index(&assistant.provider, &assistant.model);
             self.calls.push(Call { at: assistant.timestamp, model, spend });
         }
     }
@@ -254,18 +385,18 @@ pub(crate) struct Ledger {
 }
 
 impl Ledger {
-    fn refresh(&mut self, rows: &[Value]) -> Vec<Option<PathBuf>> {
-        let storages: Vec<Option<PathBuf>> = rows
+    fn refresh<'r>(&mut self, rows: &'r [Loose<Row<'_>>]) -> Vec<Option<&'r Path>> {
+        let storages: Vec<Option<&Path>> = rows
             .iter()
             .map(|row| {
-                let dir = PathBuf::from(row.get("path").and_then(Value::as_str)?);
+                let dir = Path::new(row.get()?.path.get()?);
                 dir.join(TRANSCRIPT).is_file().then_some(dir)
             })
             .collect();
-        let live: HashSet<&PathBuf> = storages.iter().flatten().collect();
-        self.transcripts.retain(|dir, _| live.contains(dir));
-        for dir in storages.iter().flatten() {
-            let transcript = self.transcripts.entry(dir.clone()).or_default();
+        let live: HashSet<&Path> = storages.iter().copied().flatten().collect();
+        self.transcripts.retain(|dir, _| live.contains(dir.as_path()));
+        for dir in storages.iter().copied().flatten() {
+            let transcript = self.transcripts.entry(dir.to_path_buf()).or_default();
             if transcript.refresh(&dir.join(TRANSCRIPT)).is_err() {
                 *transcript = Transcript::default();
             }
@@ -273,32 +404,31 @@ impl Ledger {
         storages
     }
 
-    pub(crate) fn report(&mut self, rows: &[Value], period: UsagePeriod, now: i64) -> UsageReport {
+    fn report(&mut self, rows: &[Loose<Row<'_>>], period: UsagePeriod, now: i64) -> UsageReport {
         let storages = self.refresh(rows);
         let mut tally = Tally::new(period, now);
         for (row, storage) in rows.iter().zip(&storages) {
-            let modified = row.get("modified").and_then(Value::as_str).and_then(parse_rfc3339_ms);
-            let created = row.get("created").and_then(Value::as_str).and_then(parse_rfc3339_ms);
+            let Some(row) = row.get() else { continue };
+            let modified = row.modified.get().and_then(parse_rfc3339_ms);
+            let created = row.created.get().and_then(parse_rfc3339_ms);
             if let Some(first) = created.or(modified) {
                 tally.first_day =
                     Some(tally.first_day.map_or(days_since_epoch(first), |day| day.min(days_since_epoch(first))));
             }
             let fallback = modified.unwrap_or(now);
-            let transcript = storage
-                .as_ref()
-                .and_then(|dir| self.transcripts.get(dir))
-                .filter(|transcript| !transcript.calls.is_empty());
+            let transcript =
+                storage.and_then(|dir| self.transcripts.get(dir)).filter(|transcript| !transcript.calls.is_empty());
             tally.touched = false;
             if let Some(transcript) = transcript {
                 for call in &transcript.calls {
-                    let (provider, model) = &transcript.models[call.model];
+                    let Some((provider, model)) = transcript.models.get(call.model) else { continue };
                     tally.add(if call.at > 0 { call.at } else { fallback }, provider, model, call.spend);
                 }
-            } else if let Some(spend) = row_spend(row.get("usage")) {
+            } else if let Some(spend) = row_spend(&row.usage) {
                 let (provider, model) = row_model(row);
                 tally.add(fallback, provider, model, spend);
             }
-            if let Some(spend) = row_spend(row.get("deletedDescendantUsage")) {
+            if let Some(spend) = row_spend(&row.deleted_descendant_usage) {
                 let (provider, model) = row_model(row);
                 tally.add(fallback, provider, model, spend);
             }
@@ -310,12 +440,11 @@ impl Ledger {
     }
 }
 
-fn row_model(row: &Value) -> (&str, &str) {
-    let model = row.get("model");
-    let provider = model.and_then(|model| model.get("provider")).and_then(Value::as_str).unwrap_or("unknown");
+fn row_model<'r>(row: &'r Row<'_>) -> (&'r str, &'r str) {
+    let model = row.model.get();
+    let provider = model.and_then(|model| model.provider.get()).unwrap_or("unknown");
     let id = model
-        .and_then(|model| model.get("modelId").or_else(|| model.get("id")))
-        .and_then(Value::as_str)
+        .and_then(|model| if model.model_id.present() { model.model_id.get() } else { model.id.get() })
         .unwrap_or("unknown");
     (provider, id)
 }
@@ -359,9 +488,10 @@ impl<'a> Tally<'a> {
             return;
         }
         let index = usize::try_from((at - self.start) / self.step).unwrap_or(0).min(self.buckets.len() - 1);
-        let bucket = &mut self.buckets[index];
-        bucket.0 = bucket.0.saturating_add(spend.tokens());
-        bucket.1 += spend.cost;
+        if let Some(bucket) = self.buckets.get_mut(index) {
+            bucket.0 = bucket.0.saturating_add(spend.tokens());
+            bucket.1 += spend.cost;
+        }
         merge(&mut self.total, spend);
         merge(self.by_model.entry((provider, model)).or_default(), spend);
         self.touched = true;
@@ -373,8 +503,8 @@ impl<'a> Tally<'a> {
         let mut lifetime_cost_usd = 0.0;
         for (day, spend) in &self.days {
             lifetime_cost_usd += spend.cost;
-            if let Some(slot) = history::heatmap_slot(*day, today) {
-                daily_cost_usd[slot] += spend.cost;
+            if let Some(cost) = history::heatmap_slot(*day, today).and_then(|slot| daily_cost_usd.get_mut(slot)) {
+                *cost += spend.cost;
             }
         }
         let days =

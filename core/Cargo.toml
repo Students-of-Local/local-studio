@@ -11,6 +11,7 @@ ffi = ["dep:uniffi"]
 
 [dependencies]
 decide.workspace = true
+local-studio-search.workspace = true
 eukhe-client.workspace = true
 eukhe-types.workspace = true
 anyhow.workspace = true

@@ -8,7 +8,7 @@ const CHECKOUT = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
 const SKIPPABLE = [linux-clippy linux-build macos smokes anneal]
 const BUILDS = [clippy linux-clippy linux-build macos smokes]
 const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
-const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke]
+const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke search_smoke]
 const COMPUTER = "computer_smoke"
 const HASHES = "eukhe.sha256"
 const ANNEAL_LOCK = "decide/anneal.lock"
@@ -826,6 +826,8 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: linux-fails-only-when-built, mode: push, expect: [linux-build], needs: [linux], plant: [(edit $rust $entry $"($entry)    gate_plant::<u8>\(\);\n") (edit $rust "" "\nfn gate_plant<T>() {\n    const { assert!(std::mem::size_of::<T>() == 0) }\n}\n")] }
         { name: core-breaks-gtk, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit "core/src/workspace/api.rs" $preview "data: &[u8]) -> Option<TerminalFrame> {\n    terminal::preview(cols, rows, data)")] }
         { name: sidebar-order-flipped, mode: push, expect: [smokes], says: 'timed out waiting for: (both pinned in pin order|pinned reordered)|\norder_smoke\n', needs: [login], plant: [(edit "core/src/threads.rs" ".then_with(|| right_key.cmp(left_key))" ".then_with(|| left_key.cmp(right_key))")] }
+        { name: deleted-while-indexing, mode: push, expect: [smokes], says: '\nsearch_smoke\n(?s:.*)a thread deleted while the index was being built is still found', needs: [login], plant: [(edit "core/src/studio.rs" "self.reindex_all = true;\n                self.index_rows(None, Some(batch));" "self.search.lock().land(batch);\n                self.reindex_all = true;")] }
+        { name: stale-search-answer, mode: push, expect: [smokes], says: '\nsearch_smoke\n(?s:.*)answers delivered for superseded queries', needs: [login], plant: [(edit "core/src/studio.rs" "if queue.asked != asked {" "if queue.asked < asked {")] }
         { name: wrong-screenshot-loaded, mode: push, expect: [smokes], says: '\ncomputer_smoke\n(?s:.*)is not the screenshot that call.s thumbnail was made from', needs: [login linux computer], plant: [(edit "core/src/studio.rs" "AgentMessage::ToolResult(result) if result.tool_call_id == call =>" "AgentMessage::ToolResult(result) if result.tool_call_id != call =>")] }
         { name: version-out-of-sync, mode: fast, expect: [version], says: 'controller/package\.json holds version', plant: [(edit "controller/package.json" $"\"version\": \"($version)\"" $"\"version\": \"($version)9\"")] }
         { name: type-error-swift, mode: push, expect: [macos], needs: [macos], plant: [(edit "macos/Sources/Design/Clock.swift" "" "let gatePlant: Int = \"planted\"\n")] }

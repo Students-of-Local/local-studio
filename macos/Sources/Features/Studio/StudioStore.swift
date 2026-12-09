@@ -155,7 +155,7 @@ final class StudioStore {
             inbox.setThreads(threads)
         case .threadSearch(let request, let hits):
             requests.settle(request)
-            inbox.setThreadSearch(request: request, hits: hits)
+            inbox.setThreadSearch(hits: hits)
         case .archivedThreads(let request, let threads):
             requests.settle(request)
             pages.setArchived(threads)

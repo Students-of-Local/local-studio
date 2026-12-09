@@ -19,6 +19,36 @@ use crate::{computer, images};
 const NO_REPLY: &str = "The turn ended without a reply.";
 const ABORTED: &str = "Operation aborted";
 const SUMMARY_LIMIT: usize = 160;
+const SEARCH_TEXT_CHARS: usize = 64 * 1024;
+
+struct SearchText {
+    text: String,
+    room: usize,
+}
+
+impl SearchText {
+    fn after(text: &str) -> Self {
+        Self { text: text.to_owned(), room: SEARCH_TEXT_CHARS.saturating_sub(text.chars().count()) }
+    }
+
+    fn push(&mut self, part: &str) {
+        if part.is_empty() || self.room == 0 {
+            return;
+        }
+        if !self.text.is_empty() {
+            self.text.push(' ');
+            self.room -= 1;
+        }
+        self.text.extend(part.chars().take(self.room));
+        self.room = self.room.saturating_sub(part.chars().count());
+    }
+}
+
+pub(crate) fn search_text_with(text: &str, sent: &str) -> String {
+    let mut search = SearchText::after(text);
+    search.push(sent);
+    search.text
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SettledTurn {
@@ -247,6 +277,29 @@ impl Transcript {
             | ItemKind::Compaction { .. }
             | ItemKind::RunReport { .. } => None,
         })
+    }
+
+    pub(crate) fn search_text(&self) -> String {
+        let mut text = SearchText::after("");
+        for item in &self.items {
+            match &item.kind {
+                ItemKind::User { text: part, .. } => text.push(part),
+                ItemKind::Assistant { blocks, .. } => {
+                    for block in blocks {
+                        match block {
+                            Block::Text { text: part } => text.push(part),
+                            Block::Thinking { .. } => {}
+                        }
+                    }
+                }
+                ItemKind::Tool { .. }
+                | ItemKind::TurnSummary { .. }
+                | ItemKind::Notice { .. }
+                | ItemKind::Compaction { .. }
+                | ItemKind::RunReport { .. } => {}
+            }
+        }
+        text.text
     }
 
     pub(crate) fn last_answer(&self) -> Option<String> {

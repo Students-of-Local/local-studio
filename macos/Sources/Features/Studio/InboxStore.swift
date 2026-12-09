@@ -66,7 +66,7 @@ final class InboxStore {
     private(set) var sections = InboxSections()
     private(set) var visibleOrder: [String] = []
     private(set) var searchResults: [ThreadRow] = []
-    private(set) var threadSearch: (request: String, hits: [ThreadSearchHit])?
+    private(set) var threadSearch: [ThreadSearchHit] = []
     private(set) var currentProject: String?
     private(set) var undo: InboxUndo?
     private(set) var receivedThreads = false
@@ -80,6 +80,7 @@ final class InboxStore {
             guard query != oldValue else { return }
             searchRequest = nil
             searchedQuery = nil
+            threadSearch = []
             searchingMessages = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             rebuild()
         }
@@ -154,9 +155,8 @@ final class InboxStore {
         projectSettings[project] = (settings, effective)
     }
 
-    func setThreadSearch(request: String, hits: [ThreadSearchHit]) {
-        threadSearch = (request, hits)
-        guard request == searchRequest else { return }
+    func setThreadSearch(hits: [ThreadSearchHit]) {
+        threadSearch = hits
         searchingMessages = false
         rebuildSearch()
         rebuildOrder()
@@ -170,6 +170,9 @@ final class InboxStore {
             return
         }
         guard needle != searchedQuery || searchRequest == nil else { return }
+        if let replaced = searchRequest {
+            requests.settle(replaced)
+        }
         let request = requests.issue { [weak self] outcome in
             if case .failed = outcome { self?.searchingMessages = false }
         }
@@ -496,7 +499,7 @@ final class InboxStore {
     }
 
     private func rebuildSearch() {
-        let hits = threadSearch.flatMap { $0.request == searchRequest ? $0.hits : nil } ?? []
+        let hits = threadSearch
         let snippets = Dictionary(hits.map { ($0.thread, $0.snippet) }, uniquingKeysWith: { first, _ in first })
         var entries = searchResults.map { row in
             InboxSearchEntry(id: row.id, title: row.title, project: row.project, branch: row.branch, snippet: snippets[row.id], updatedAt: row.updatedAt)

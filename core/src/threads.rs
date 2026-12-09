@@ -4,15 +4,10 @@ use std::sync::Arc;
 use eukhe_client::saved_sessions::strip_signal_reply_rules;
 use serde_json::Value;
 
-use crate::model::{Project, Shelf, Subagent, ThreadRow, ThreadSearchHit, ThreadStatus};
+use crate::model::{Project, Shelf, Subagent, ThreadRow, ThreadStatus};
 use crate::session::model_ref;
 use crate::store::{StoredProject, ThreadFlags};
 use crate::workspace::model::PullRequest;
-
-const SEARCH_QUERY_LIMIT: usize = 256;
-const SEARCH_TEXT_CAP: usize = 4 * 1024 * 1024;
-const SNIPPET_BEFORE: usize = 40;
-const SNIPPET_AFTER: usize = 100;
 
 const DAY_MS: i64 = 86_400_000;
 const TITLE_LIMIT: usize = 120;
@@ -27,58 +22,6 @@ pub(crate) struct SavedRow {
     pub(crate) provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) text: Arc<str>,
-}
-
-pub(crate) struct SearchDoc {
-    pub(crate) thread: String,
-    pub(crate) title: String,
-    pub(crate) project: Option<String>,
-    pub(crate) text: Arc<str>,
-}
-
-pub(crate) fn search(docs: &[SearchDoc], query: &str, limit: usize) -> Vec<ThreadSearchHit> {
-    let needle: String = query.trim().chars().take(SEARCH_QUERY_LIMIT).collect::<String>().to_ascii_lowercase();
-    if needle.is_empty() || limit == 0 {
-        return Vec::new();
-    }
-    let mut titled = Vec::new();
-    let mut texted = Vec::new();
-    for doc in docs {
-        let text = &doc.text[..doc.text.floor_char_boundary(SEARCH_TEXT_CAP)];
-        let hit = |snippet: String| ThreadSearchHit {
-            thread: doc.thread.clone(),
-            title: doc.title.clone(),
-            snippet,
-            project: doc.project.clone(),
-        };
-        let in_text = text.to_ascii_lowercase().find(&needle);
-        if doc.title.to_ascii_lowercase().contains(&needle) {
-            titled.push(hit(in_text.map_or_else(|| snippet(text, 0, 0), |at| snippet(text, at, needle.len()))));
-        } else if let Some(at) = in_text {
-            texted.push(hit(snippet(text, at, needle.len())));
-        }
-        if titled.len() >= limit {
-            break;
-        }
-    }
-    titled.extend(texted);
-    titled.truncate(limit);
-    titled
-}
-
-fn snippet(text: &str, at: usize, length: usize) -> String {
-    let start = text.floor_char_boundary(at.saturating_sub(SNIPPET_BEFORE));
-    let end = text.floor_char_boundary(at.saturating_add(length).saturating_add(SNIPPET_AFTER));
-    let body = text.get(start..end).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out = String::new();
-    if start > 0 {
-        out.push('…');
-    }
-    out.push_str(&body);
-    if end < text.len() {
-        out.push('…');
-    }
-    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

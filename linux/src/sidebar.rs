@@ -7,7 +7,7 @@ use gtk::{gdk, gio, glib};
 use local_studio_core::{ComputerUse, Shelf, ThreadRow, ThreadSearchHit, ThreadStatus};
 
 use crate::actions;
-use crate::app::{App, Dirty, Target};
+use crate::app::{App, Dirty};
 use crate::format;
 use crate::icons;
 use crate::state::{initials, Page, State};
@@ -57,7 +57,6 @@ pub struct Sidebar {
     show_all_settled: Cell<bool>,
     footer: Vec<(Page, gtk::Button)>,
     hits: RefCell<Option<(String, Vec<ThreadSearchHit>)>>,
-    pending: RefCell<String>,
     marked: RefCell<Vec<String>>,
     anchor: RefCell<Option<String>>,
     renaming: RefCell<Option<String>>,
@@ -212,8 +211,7 @@ impl Sidebar {
             let query = entry.text().trim().to_string();
             app.state.borrow_mut().search.clone_from(&query);
             if !query.is_empty() && app.core.is_live() {
-                let request = app.ask(Target::ThreadSearch);
-                app.sidebar.pending.replace(request.clone());
+                let request = app.core.request();
                 app.core.run(|studio| studio.search_threads(request, query, 50));
             }
             app.render(Dirty { sidebar: true, ..Dirty::default() });
@@ -250,7 +248,6 @@ impl Sidebar {
             show_all_settled: Cell::new(false),
             footer,
             hits: RefCell::new(None),
-            pending: RefCell::new(String::new()),
             marked: RefCell::new(Vec::new()),
             anchor: RefCell::new(None),
             renaming: RefCell::new(None),
@@ -355,10 +352,8 @@ impl Sidebar {
         }
     }
 
-    pub fn search_loaded(&self, request: &str, hits: Vec<ThreadSearchHit>) {
-        if *self.pending.borrow() == request {
-            self.hits.replace(Some((self.search.text().trim().to_string(), hits)));
-        }
+    pub fn search_loaded(&self, hits: Vec<ThreadSearchHit>) {
+        self.hits.replace(Some((self.search.text().trim().to_string(), hits)));
     }
 
     pub fn search_text(&self, query: &str) {

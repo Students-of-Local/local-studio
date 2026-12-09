@@ -1103,6 +1103,7 @@ dependencies = [
  "ignore",
  "image",
  "libghostty-vt",
+ "local-studio-search",
  "notify",
  "portable-pty",
  "reqwest",
@@ -1120,6 +1121,14 @@ version = "0.1.0"
 dependencies = [
  "local-studio-core",
  "uniffi",
+]
+
+[[package]]
+name = "local-studio-search"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "neo_frizbee",
 ]
 
 [[package]]
@@ -1204,6 +1213,15 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "neo_frizbee"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb0dd0e69b342eaddb657120a21a56f3e887ddc505fac780cf430dbbbb3aed26"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

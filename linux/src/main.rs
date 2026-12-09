@@ -72,7 +72,7 @@ use gtk::{gio, glib};
 use crate::app::App;
 
 const USAGE: &str =
-    "usage: local-studio [--version | --smoke | --smoke-kernel [install|installed] | --smoke-providers | --snapshot <dir> [name-filter]]";
+    "usage: local-studio [--version | guide | --smoke | --smoke-kernel [install|installed] | --smoke-providers | --snapshot <dir> [name-filter]]";
 
 #[derive(Clone)]
 enum Mode {
@@ -83,32 +83,45 @@ enum Mode {
     Snapshot(PathBuf, Option<String>),
 }
 
-fn parse() -> Result<Mode, String> {
+enum Command {
+    Version,
+    Guide,
+    Run(Mode),
+}
+
+fn parse() -> Result<Command, String> {
     let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        None => Ok(Mode::App),
-        Some("--smoke") => Ok(Mode::Smoke),
+    let mode = match args.next().as_deref() {
+        Some("--version") => return Ok(Command::Version),
+        Some("guide") => return Ok(Command::Guide),
+        None => Mode::App,
+        Some("--smoke") => Mode::Smoke,
         Some("--smoke-kernel") => match args.next().as_deref() {
-            None | Some("install") => Ok(Mode::SmokeKernel(true)),
-            Some("installed") => Ok(Mode::SmokeKernel(false)),
-            Some(other) => Err(format!("unknown kernel expectation {other}\n{USAGE}")),
+            None | Some("install") => Mode::SmokeKernel(true),
+            Some("installed") => Mode::SmokeKernel(false),
+            Some(other) => return Err(format!("unknown kernel expectation {other}\n{USAGE}")),
         },
-        Some("--smoke-providers") => Ok(Mode::SmokeProviders),
+        Some("--smoke-providers") => Mode::SmokeProviders,
         Some("--snapshot") => {
             let dir = args.next().ok_or_else(|| USAGE.to_string())?;
-            Ok(Mode::Snapshot(PathBuf::from(dir), args.next()))
+            Mode::Snapshot(PathBuf::from(dir), args.next())
         }
-        Some(other) => Err(format!("unknown argument {other}\n{USAGE}")),
-    }
+        Some(other) => return Err(format!("unknown argument {other}\n{USAGE}")),
+    };
+    Ok(Command::Run(mode))
 }
 
 fn main() -> glib::ExitCode {
-    if std::env::args().nth(1).as_deref() == Some("--version") {
-        println!("local-studio {}", local_studio_core::VERSION);
-        return glib::ExitCode::SUCCESS;
-    }
     let mode = match parse() {
-        Ok(mode) => mode,
+        Ok(Command::Version) => {
+            println!("local-studio {}", local_studio_core::VERSION);
+            return glib::ExitCode::SUCCESS;
+        }
+        Ok(Command::Guide) => {
+            print!("{}", local_studio_core::GUIDE);
+            return glib::ExitCode::SUCCESS;
+        }
+        Ok(Command::Run(mode)) => mode,
         Err(message) => {
             eprintln!("{message}");
             return glib::ExitCode::FAILURE;

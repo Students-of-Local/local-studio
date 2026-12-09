@@ -15,7 +15,6 @@ const ANNEAL_LOCK = "decide/anneal.lock"
 const ANNEAL_REQUEST = "decide/anneal.json"
 const SPEC = "decide/proof/Spec.lean"
 const PINS = { spec: [$SPEC], request: [$ANNEAL_REQUEST "decide/Cargo.toml"] }
-const PINNED_SINCE = "e810c94d8705b0df0c239082dbe8c82ca9552dc1"
 const ANNEAL_ROOTS = [owed becomes reports]
 const GLUE = '(?m)^#\[cfg\(not\(anneal\)\)\](?=\n(?:#\[derive\((?:Clone|Copy|Default)(?:, (?:Clone|Copy|Default))*\)\]\n)?pub struct Run\(|\nimpl Run \{)|^ *#\[cfg_attr\(not\(anneal\), (?:derive\((?:Clone|Copy|Default)(?:, (?:Clone|Copy|Default))*\)|default)\)\]$'
 const STOP_BOUND = 20
@@ -119,17 +118,23 @@ def pin-of [lock: string, key: string]: nothing -> string {
 
 def respecced [ctx: record]: nothing -> list<string> {
     let row = { |rev| held $ctx.repo $rev "spec/README.md" | parse --regex '(?m)^(?<row>\| RUN6 \|.*)$' | get row.0? | default "" }
-    let since = { |rev| (do { ^git --git-dir $ctx.repo merge-base --is-ancestor $rev $PINNED_SINCE } | complete | get exit_code) != 0 }
-    commits $ctx ($PINS | values | flatten | append $ANNEAL_LOCK) | where { |step| do $since $step.new } | each { |step|
+    let since = (pin-of (open --raw ($ctx.tree | path join $ANNEAL_LOCK) | decode utf-8) "since")
+    commits $ctx ($PINS | values | flatten | append $ANNEAL_LOCK) | each { |step|
         let reworded = (do $row $step.old) != (do $row $step.new)
-        $PINS | items { |key, files|
-            let after = (pin-of (held $ctx.repo $step.new $ANNEAL_LOCK) $key)
-            let moved = (pin-of (held $ctx.repo $step.old $ANNEAL_LOCK) $key) != $after or ($files | any { |file| (held $ctx.repo $step.old $file) != (held $ctx.repo $step.new $file) })
+        let before = (held $ctx.repo $step.old $ANNEAL_LOCK)
+        let lock = (held $ctx.repo $step.new $ANNEAL_LOCK)
+        let exempt = (do { ^git --git-dir $ctx.repo merge-base --is-ancestor $step.new $since } | complete | get exit_code) == 0
+        let pins = if $exempt { {} } else { $PINS }
+        $pins | items { |key, files|
+            let after = (pin-of $lock $key)
+            let moved = (pin-of $before $key) != $after or ($files | any { |file| (held $ctx.repo $step.old $file) != (held $ctx.repo $step.new $file) })
             let repinned = $after == ($files | each { |file| held $ctx.repo $step.new $file } | str join | hash sha256)
             if $moved and not ($repinned and $reworded) {
                 $"  ($step.name) changes ($files | str join ' + ') or its `($key)` pin(if not $repinned { $' without pinning their sha256 as `($key)` in ($ANNEAL_LOCK)' })(if not $reworded { ' without editing the RUN6 row of spec/README.md' })"
             }
-        } | compact
+        } | append (if (pin-of $before "since") != (pin-of $lock "since") and not $reworded {
+            $"  ($step.name) moves the `since` line of ($ANNEAL_LOCK) without editing the RUN6 row of spec/README.md"
+        }) | compact
     } | flatten
 }
 
@@ -149,14 +154,14 @@ def check-spec [ctx: record]: nothing -> record {
         return { status: fail, note: $"($SPEC) is the statement README.md RUN6 is proven against, and ($PINS.request | str join ' and ') decide which code it is proven of; each changes only in a commit that re-pins it and edits the RUN6 row:\n($unpinned | str join "\n")" }
     }
     let unseen = (glob ($ctx.tree | path join "decide" "src" "**" "*.rs") | each { |file|
-        open --raw $file | decode utf-8 | str replace --all --regex $GLUE "" | lines | enumerate | where { |row| $row.item =~ '\bcfg' } | each { |row| $"  ($file | path relative-to $ctx.tree):($row.index + 1): ($row.item | str trim)" }
+        open --raw $file | decode utf-8 | str replace --all --regex $GLUE "" | str replace --all --regex '\bmatches!' "" | lines | enumerate | where { |row| $row.item =~ '\bcfg|\w!' } | each { |row| $"  ($file | path relative-to $ctx.tree):($row.index + 1): ($row.item | str trim)" }
     } | flatten)
     if ($unseen | is-not-empty) {
-        return { status: fail, note: $"decide/src builds one program for Anneal and for core: `#[cfg\(not\(anneal))]` only on `Run` and its `impl`, and `cfg_attr\(not\(anneal), ...)` only for derives, else core links code Anneal never proved:\n($unseen | str join "\n")" }
+        return { status: fail, note: $"decide/src builds one program for Anneal and for core: `#[cfg\(not\(anneal))]` only on `Run` and its `impl`, `cfg_attr\(not\(anneal), ...)` only for derives, and no macro but `matches!`, since another can read what only one of the two builds sets, else core links code Anneal never proved:\n($unseen | str join "\n")" }
     }
     let moved = (respecced $ctx)
     if ($moved | is-not-empty) {
-        return { status: fail, note: $"a commit that changes ($SPEC), ($PINS.request | str join ' or ') or their pins re-pins them in ($ANNEAL_LOCK) and edits the RUN6 row of spec/README.md:\n($moved | str join "\n")" }
+        return { status: fail, note: $"a commit after the one the `since` line of ($ANNEAL_LOCK) names that changes ($SPEC), ($PINS.request | str join ' or '), their pins or that line re-pins them in ($ANNEAL_LOCK) and edits the RUN6 row of spec/README.md:\n($moved | str join "\n")" }
     }
     { status: pass, note: "" }
 }
@@ -745,6 +750,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
     let never = ($finished | str replace "is_finished" "is_never_started")
     let reports = ($decide.lib | parse --regex '(?s)(?<body>#\[must_use\]\npub fn reports\(.*?\n\}\n)' | get body.0)
     let capture = ($decide.lock | parse --regex '(?m)^capture (?<sum>\w+)$' | get sum.0)
+    let since = (pin-of $decide.lock "since")
     let elsewhere = ($decide.request | str replace '"path": "Spec.lean"' '"path": "Loose.lean"')
     let request = { |text| $"request ($text | append $decide.manifest | str join | hash sha256)" }
     let wrong_type = "export const gatePlant: number = \"planted\";\n"
@@ -798,6 +804,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: weakened-spec, mode: fast, expect: [pin], says: 'Spec\.lean hashes to', needs: [anneal], plant: $weakened }
         { name: weakened-spec-repinned, mode: fast, expect: [pin], says: 'without editing the RUN6 row', needs: [anneal], plant: ($weakened | append $repinned) }
         { name: spec-unpinned-then-weakened, mode: push, expect: [pin], says: '`spec` pin without editing the RUN6 row', needs: [anneal], plant: [(edit $ANNEAL_LOCK $"spec ($spec | hash sha256)\n" "")], then: ($weakened | append (edit $ANNEAL_LOCK "" $"spec ($loose | hash sha256)\n")) }
+        { name: exemption-moved, mode: push, expect: [pin], says: 'moves the `since` line of decide/anneal\.lock without editing the RUN6 row', needs: [anneal], plant: ($weakened | append $repinned), then: [(edit $ANNEAL_LOCK $"since ($since)" "since HEAD")] }
         { name: spec-elsewhere, mode: fast, expect: [pin], says: 'must name decide/proof/Spec\.lean as its one specification', needs: [anneal], plant: ($weakened | each { |change| $change | update path ($change.path | str replace "Spec.lean" "Loose.lean") } | prepend (edit "decide/proof/Loose.lean" "" $spec) | append [
             (edit $ANNEAL_REQUEST $decide.request $elsewhere)
             (edit $ANNEAL_LOCK (do $request $decide.request) (do $request $elsewhere))
@@ -806,6 +813,10 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: anneal-only-proven, mode: fast, expect: [pin], says: 'core links code Anneal never proved', needs: [anneal], plant: [
             (edit $lib "#[must_use]\npub fn reports(" "#[cfg(anneal)]\n#[must_use]\npub fn reports(")
             (edit $lib "" $"\n#[cfg\(not\(anneal))]\n($reports | str replace $finished $never)")
+        ] }
+        { name: anneal-reads-env, mode: fast, expect: [pin], says: 'core links code Anneal never proved:\n  decide/src/lib\.rs:\d+: const LINKED', needs: [anneal], plant: [
+            (edit $lib "            Phase::Sent | Phase::Open => is_finished(report),\n        },\n        Seen::SnapshotWaiting" "            Phase::Sent | Phase::Open => is_finished(report) != LINKED,\n        },\n        Seen::SnapshotWaiting")
+            (edit $lib "" "\nconst LINKED: bool = option_env!(\"CARGO_PKG_NAME\").is_some();\n")
         ] }
         { name: anneal-proves-a-copy, mode: fast, expect: [pin], says: 'anneal\.json \+ decide/Cargo\.toml hashes to', needs: [anneal], plant: [(edit "decide/src/frozen.rs" "" $decide.lib) (edit $lib $finished $never) (edit $ANNEAL_REQUEST '"src/lib.rs"' '"src/frozen.rs"')] }
         { name: anneal-capture-stale, mode: fast, expect: [anneal], says: 'capture: found', needs: [anneal], plant: [(edit $ANNEAL_LOCK $"capture ($capture)" $"capture ($capture | str reverse)")] }

@@ -736,6 +736,8 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
     ]
     let flipped = ($hashes | lines | each { |line| edit "eukhe.sha256" $line $"(if ($line | str substring 0..<1) == '0' { '1' } else { '0' })($line | str substring 1..)" })
     let unwrap = "\n#[must_use]\npub fn gate_plant(value: Option<u8>) -> u8 {\n    value.unwrap()\n}\n"
+    let cloned = "\n#[must_use]\npub fn gate_plant(value: &str) -> String {\n    let text = value.to_owned();\n    text.clone()\n}\n"
+    let shared = "\npub struct GatePlant {\n    pub text: std::sync::Arc<String>,\n}\n"
     let spec = $decide.spec
     let bound = "  w.finished + w.neverStarted ≤ 1 ∧\n"
     let looser = "  w.finished + w.neverStarted ≤ 2 ∧\n"
@@ -771,6 +773,8 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: misformatted-core, mode: fast, expect: [fmt], plant: [(edit "core/src/lib.rs" "" "pub const GATE_PLANT:   u8=1;\n")] }
         { name: misformatted-linux, mode: fast, expect: [fmt], plant: [(edit $rust "" "pub const GATE_PLANT:   u8=1;\n")] }
         { name: unwrap-in-core, mode: fast, expect: [clippy], plant: [(edit "core/src/lib.rs" "" $unwrap)] }
+        { name: redundant-clone-in-core, mode: fast, expect: [clippy], says: 'index\.html#redundant_clone', plant: [(edit "core/src/lib.rs" "" $cloned)] }
+        { name: arc-string-in-core, mode: fast, expect: [clippy], says: 'index\.html#rc_buffer', plant: [(edit "core/src/lib.rs" "" $shared)] }
         { name: comment-rust, mode: fast, expect: [comments], plant: [(edit $rust $entry $"($entry)    // planted\n")] }
         { name: comment-swift, mode: fast, expect: [comments], plant: [(edit "macos/Sources/Design/Clock.swift" "" "/* planted */\n")] }
         { name: comment-typescript, mode: fast, expect: [comments], plant: [(edit $ts "" "export const gatePlant = 1; // planted\n")] }

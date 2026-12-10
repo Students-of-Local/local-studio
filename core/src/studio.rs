@@ -31,9 +31,9 @@ use crate::computer;
 use crate::daemon::{self, DaemonQuery};
 use crate::images;
 use crate::model::{
-    Block, ComputerAccess, ComputerUse, Connection, DaemonMismatch, Delivery, ItemKind, ModelKey, ModelOption,
-    NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, Suggestion, ThreadInfo, ThreadRow,
-    ThreadSearchHit, ThreadSettings, TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
+    Block, ComputerAccess, ComputerUse, Connection, ContextUsage, DaemonMismatch, Delivery, ItemKind, ModelKey,
+    ModelOption, ModelRef, NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, Suggestion, ThreadInfo,
+    ThreadRow, ThreadSearchHit, ThreadSettings, TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
 use crate::oneshot::TextGen;
 use crate::search;
@@ -789,12 +789,8 @@ struct Hello {
 }
 
 #[derive(Deserialize, Default)]
-#[expect(
-    clippy::disallowed_types,
-    reason = "roster entries go to threads::child_row and threads::roster_row, which read them"
-)]
-struct RosterReply {
-    roster: Vec<Value>,
+struct RosterReply<T> {
+    roster: Vec<T>,
 }
 
 #[derive(Deserialize, Default)]
@@ -868,9 +864,9 @@ struct ForkState {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-#[expect(clippy::disallowed_types, reason = "the model goes to session::model_ref, which reads it")]
 struct FreshState {
-    model: Option<Value>,
+    #[serde(default, deserialize_with = "model_ref")]
+    model: Option<ModelRef>,
     thinking_level: Option<String>,
 }
 
@@ -882,9 +878,19 @@ struct StreamingReply {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-#[expect(clippy::disallowed_types, reason = "the usage goes to session::context_usage, which reads it")]
 struct StatsReply {
-    context_usage: Option<Value>,
+    #[serde(default, deserialize_with = "context_usage")]
+    context_usage: Option<ContextUsage>,
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "serde's deserialize_with signature; an unreadable model reads as none")]
+fn model_ref<'de, D: Deserializer<'de>>(model: D) -> Result<Option<ModelRef>, D::Error> {
+    Ok(session::model_ref(model))
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "serde's deserialize_with signature; an unreadable usage reads as none")]
+fn context_usage<'de, D: Deserializer<'de>>(usage: D) -> Result<Option<ContextUsage>, D::Error> {
+    Ok(session::context_usage(usage))
 }
 
 #[derive(Deserialize, Default)]
@@ -994,7 +1000,7 @@ fn mutate_queued(
         index,
         expected_text: text.to_owned(),
         mutation: wire(mutation)?,
-        rest: Default::default(),
+        rest: daemon::no_rest(),
     })
 }
 
@@ -1227,8 +1233,15 @@ impl Actor {
         self.daemon = Some(DaemonFacts { version, pid, mismatch });
         self.push_daemon();
         if client.supports_server_capability("agent_roster") {
-            match client.request_ok(DaemonCommand::RosterSubscribe { id: None, rest: Default::default() }).await {
-                Ok(data) => self.roster_changed(&read::<RosterReply>(&data).roster, &[], true, false),
+            match client.request_ok(DaemonCommand::RosterSubscribe { id: None, rest: daemon::no_rest() }).await {
+                Ok(data) => {
+                    #[expect(
+                        clippy::disallowed_types,
+                        reason = "roster entries go to threads::child_row and threads::roster_row, which read them"
+                    )]
+                    let roster = read::<RosterReply<Value>>(&data).roster;
+                    self.roster_changed(&roster, &[], true, false);
+                }
                 Err(error) => self.mailbox.notice(NoticeLevel::Warning, format!("{error:#}")),
             }
         }
@@ -1294,7 +1307,7 @@ impl Actor {
                     id: None,
                     active_session_id: Some(live.active.clone()),
                     reason: None,
-                    rest: Default::default(),
+                    rest: daemon::no_rest(),
                 };
                 if let Err(error) = client.request_ok(detach).await {
                     self.mailbox.notice(NoticeLevel::Warning, format!("{error:#}"));
@@ -1453,7 +1466,7 @@ impl Actor {
                         id: None,
                         active_session_id: active,
                         custom_instructions: None,
-                        rest: Default::default(),
+                        rest: daemon::no_rest(),
                     };
                     self.report(self.call(command).await);
                 }
@@ -1563,7 +1576,7 @@ impl Actor {
                             id: None,
                             active_session_id: active.to_owned(),
                             child_id: child,
-                            rest: Default::default(),
+                            rest: daemon::no_rest(),
                         })
                         .await
                     }
@@ -2081,7 +2094,7 @@ impl Actor {
     async fn fetch_entries(&mut self, id: &str, emit: bool) {
         let Some(active) = self.live_active(id).map(str::to_owned) else { return };
         let command =
-            DaemonCommand::GetUserMessagesForForking { id: None, active_session_id: active, rest: Default::default() };
+            DaemonCommand::GetUserMessagesForForking { id: None, active_session_id: active, rest: daemon::no_rest() };
         let reply: ForkMessages = match self.call(command).await {
             Ok(data) => read(&data),
             Err(error) => {
@@ -2123,7 +2136,7 @@ impl Actor {
             id: None,
             active_session_id: Some(active),
             reason: Some(DetachReason::Switch),
-            rest: Default::default(),
+            rest: daemon::no_rest(),
         };
         if let Err(error) = self.call(detach).await {
             self.mailbox.notice(NoticeLevel::Warning, error);
@@ -2333,7 +2346,7 @@ impl Actor {
             active_session_id: active,
             message,
             input: PromptInput { images, ..prompt_input(behavior) },
-            rest: Default::default(),
+            rest: daemon::no_rest(),
         };
         if let Err(error) = self.call(command).await {
             if let Some(thread) = self.threads.get_mut(id) {
@@ -2363,7 +2376,7 @@ impl Actor {
         let command = DaemonCommand::GetResourceSnapshot {
             id: None,
             active_session_id: active.to_owned(),
-            rest: Default::default(),
+            rest: daemon::no_rest(),
         };
         match self.call(command).await {
             Ok(data) => {
@@ -2409,7 +2422,7 @@ impl Actor {
                 self.call(DaemonCommand::AbortAndSendQueued {
                     id: None,
                     active_session_id: active,
-                    rest: Default::default(),
+                    rest: daemon::no_rest(),
                 })
                 .await
                 .map(|data| (data, queued.to_owned()))
@@ -2472,7 +2485,7 @@ impl Actor {
                 active_session_id: active.to_owned(),
                 name: title.clone(),
                 worker_token: None,
-                rest: Default::default(),
+                rest: daemon::no_rest(),
             }
         } else {
             let Some(path) = self.session_path(id) else {
@@ -2484,7 +2497,7 @@ impl Actor {
                 active_session_id: self.roster_for(id).and_then(|row| row.active_session_id.clone()),
                 session_path: path.to_owned(),
                 name: title.clone(),
-                rest: Default::default(),
+                rest: daemon::no_rest(),
             }
         };
         match self.call(command).await {
@@ -2518,7 +2531,7 @@ impl Actor {
             return;
         };
         if let Some(active) = self.daemon_active(id) {
-            let kill = DaemonCommand::Kill { id: None, active_session_id: active.clone(), rest: Default::default() };
+            let kill = DaemonCommand::Kill { id: None, active_session_id: active.clone(), rest: daemon::no_rest() };
             if let Err(error) = self.probe(kill, KILL_TIMEOUT_MS).await {
                 if self.liveness(&active).await != Some(WorkerLiveness::Gone) {
                     self.mailbox.notice(NoticeLevel::Error, format!("Could not stop the thread to delete it: {error}"));
@@ -2531,7 +2544,7 @@ impl Actor {
             id: None,
             active_session_id: None,
             session_path: path,
-            rest: Default::default(),
+            rest: daemon::no_rest(),
         };
         match self.call(command).await.map(|data| read::<DeleteReply>(&data)) {
             Ok(DeleteReply { ok: Some(false), error }) => {
@@ -2570,7 +2583,7 @@ impl Actor {
             custom_instructions: None,
             replace_instructions: None,
             label: None,
-            rest: Default::default(),
+            rest: daemon::no_rest(),
         };
         let reply: NavigateReply = read(&self.call(command).await?);
         self.reload_messages(id).await;
@@ -2587,7 +2600,7 @@ impl Actor {
                 .call(DaemonCommand::GetSessionTree {
                     id: None,
                     active_session_id: active.clone(),
-                    rest: Default::default(),
+                    rest: daemon::no_rest(),
                 })
                 .await?,
         );
@@ -2597,12 +2610,12 @@ impl Actor {
             active_session_id: active.clone(),
             entry_id: leaf,
             position: Some(ForkPosition::At),
-            rest: Default::default(),
+            rest: daemon::no_rest(),
         })
         .await?;
         let state: ForkState = read(
             &self
-                .call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: Default::default() })
+                .call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() })
                 .await?,
         );
         let fork_id = state
@@ -2645,7 +2658,7 @@ impl Actor {
                 active_session_id: active,
                 provider: provider.clone(),
                 model_id: model.clone(),
-                rest: Default::default(),
+                rest: daemon::no_rest(),
             };
             if let Err(error) = self.call(command(active.clone())).await {
                 let listed = self
@@ -2664,7 +2677,7 @@ impl Actor {
                 id: None,
                 active_session_id: active.clone(),
                 level,
-                rest: Default::default(),
+                rest: daemon::no_rest(),
             })
             .await?;
         }
@@ -2674,7 +2687,7 @@ impl Actor {
 
     async fn reload_state(&mut self, id: &str) {
         let Some(active) = self.live_active(id).map(str::to_owned) else { return };
-        match self.call(DaemonCommand::GetState { id: None, active_session_id: active, rest: Default::default() }).await
+        match self.call(DaemonCommand::GetState { id: None, active_session_id: active, rest: daemon::no_rest() }).await
         {
             Ok(state) => {
                 if let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) {
@@ -2691,7 +2704,7 @@ impl Actor {
     async fn reload_messages(&mut self, id: &str) {
         let Some(active) = self.live_active(id).map(str::to_owned) else { return };
         let data = match self
-            .call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: Default::default() })
+            .call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: daemon::no_rest() })
             .await
         {
             Ok(data) => data,
@@ -2728,9 +2741,9 @@ impl Actor {
 
     async fn reload_context(&mut self, id: &str) {
         let Some(active) = self.live_active(id).map(str::to_owned) else { return };
-        let command = DaemonCommand::GetSessionStats { id: None, active_session_id: active, rest: Default::default() };
+        let command = DaemonCommand::GetSessionStats { id: None, active_session_id: active, rest: daemon::no_rest() };
         let Ok(stats) = self.call(command).await else { return };
-        let context = read::<StatsReply>(&stats).context_usage.as_ref().and_then(session::context_usage);
+        let context = read::<StatsReply>(&stats).context_usage;
         let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) else { return };
         if live.state.context != context {
             live.state.context = context;
@@ -2745,7 +2758,7 @@ impl Actor {
             active_session_id: active,
             line: format!("set computer.enabled {enabled}"),
             global: true,
-            rest: Default::default(),
+            rest: daemon::no_rest(),
         })
         .await?;
         let on = self.fresh_session().await?.computer;
@@ -2774,7 +2787,7 @@ impl Actor {
             id: None,
             active_session_id: active,
             name: computer::OBSERVE.to_owned(),
-            rest: Default::default(),
+            rest: daemon::no_rest(),
         };
         let access = match self.call(command).await.map(|data| read::<ToolReply>(&data)) {
             Ok(ToolReply { tool_definition: Some(_) }) => ComputerAccess::Offered,
@@ -2818,7 +2831,7 @@ impl Actor {
                 lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
                 env: None,
                 launch_env: None,
-                rest: Default::default(),
+                rest: daemon::no_rest(),
             })
             .await?;
         let active = read::<CreatedReply>(&created)
@@ -2844,7 +2857,7 @@ impl Actor {
             }
         };
         let catalog =
-            self.call(DaemonCommand::GetModelCatalog { id: None, active_session_id: active, rest: Default::default() });
+            self.call(DaemonCommand::GetModelCatalog { id: None, active_session_id: active, rest: daemon::no_rest() });
         let (catalog, fresh) = tokio::join!(catalog, self.fresh_session());
         match fresh {
             Ok(Fresh { model, thinking_level, computer }) => {
@@ -2883,32 +2896,30 @@ impl Actor {
                 lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
                 env: None,
                 launch_env: None,
-                rest: Default::default(),
+                rest: daemon::no_rest(),
             })
             .await?;
         let active = read::<CreatedReply>(&created)
             .active_session_id
             .ok_or_else(|| "The daemon opened a session without an id.".to_owned())?;
         let state = self
-            .call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: Default::default() })
+            .call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() })
             .await;
         let tool = self
             .call(DaemonCommand::GetToolDefinition {
                 id: None,
                 active_session_id: active.clone(),
                 name: computer::OBSERVE.to_owned(),
-                rest: Default::default(),
+                rest: daemon::no_rest(),
             })
             .await;
         let killed =
-            self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: Default::default() }).await;
+            self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() }).await;
         let state: FreshState = read(&state?);
         let tool: ToolReply = read(&tool?);
         killed?;
         let model = state
             .model
-            .as_ref()
-            .and_then(session::model_ref)
             .filter(|model| !model.provider.is_empty())
             .map(|model| ModelKey { provider: model.provider, model: model.id });
         Ok(Fresh { model, thinking_level: state.thinking_level, computer: tool.tool_definition.is_some() })
@@ -2927,7 +2938,7 @@ impl Actor {
             None => self.utility_session().await?,
         };
         let data = self
-            .call(DaemonCommand::GetResourceSnapshot { id: None, active_session_id: active, rest: Default::default() })
+            .call(DaemonCommand::GetResourceSnapshot { id: None, active_session_id: active, rest: daemon::no_rest() })
             .await?;
         Ok(Resources::parse(&data))
     }
@@ -2947,7 +2958,7 @@ impl Actor {
             id: None,
             active_session_id: active,
             service_tier,
-            rest: Default::default(),
+            rest: daemon::no_rest(),
         })
         .await?;
         self.reload_state(id).await;
@@ -3023,7 +3034,7 @@ impl Actor {
         let command = DaemonCommand::GetWorkerLiveness {
             id: None,
             active_session_id: active.to_string(),
-            rest: Default::default(),
+            rest: daemon::no_rest(),
         };
         read::<LivenessReply>(&self.probe(command, PROBE_TIMEOUT_MS).await.ok()?).liveness
     }
@@ -3164,7 +3175,7 @@ impl Actor {
         }
         if !relink && self.live_active(id) == Some(active.as_str()) {
             let command =
-                DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: Default::default() };
+                DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() };
             match self.probe(command, PROBE_TIMEOUT_MS).await {
                 Ok(state) if read::<StreamingReply>(&state).is_streaming == Some(true) => {
                     if let Some(thread) = self.threads.get_mut(id) {
@@ -3206,7 +3217,7 @@ impl Actor {
             return;
         };
         self.threads.entry(id.to_string()).or_default().stopping = Some(Instant::now());
-        let abort = DaemonCommand::Abort { id: None, active_session_id: active, rest: Default::default() };
+        let abort = DaemonCommand::Abort { id: None, active_session_id: active, rest: daemon::no_rest() };
         match self.probe(abort, PROBE_TIMEOUT_MS).await {
             Ok(_) => self.later(STOP_GRACE, Command::StopCheck { thread: id.to_string() }),
             Err(error) => {
@@ -3231,7 +3242,7 @@ impl Actor {
             self.reopen_focused(id).await;
             return;
         }
-        let command = DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: Default::default() };
+        let command = DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() };
         let streaming = match self.probe(command, PROBE_TIMEOUT_MS).await {
             Ok(state) => read::<StreamingReply>(&state).is_streaming == Some(true),
             Err(_) => true,
@@ -3244,7 +3255,7 @@ impl Actor {
             return;
         }
         let grace = STOP_GRACE.as_secs();
-        let kill = DaemonCommand::Kill { id: None, active_session_id: active, rest: Default::default() };
+        let kill = DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() };
         let reason = match self.probe(kill, KILL_TIMEOUT_MS).await {
             Ok(_) => format!("did not stop within {grace} s, so Local Studio stopped its Eukhe session worker"),
             Err(error) => format!(
@@ -3280,7 +3291,7 @@ impl Actor {
         }
         let if_idle = (!force && client.supports_server_capability(IDLE_SHUTDOWN_CAPABILITY)).then_some(true);
         let command =
-            DaemonCommand::Shutdown { id: None, force: force.then_some(true), if_idle, rest: Default::default() };
+            DaemonCommand::Shutdown { id: None, force: force.then_some(true), if_idle, rest: daemon::no_rest() };
         match client.request(command).await {
             Ok(response) if !response.success => {
                 let reason = response.error.unwrap_or_else(|| "a session holds work".to_string());
@@ -3305,7 +3316,7 @@ impl Actor {
                 thread.step(Seen::Dropped);
                 thread.run_started_at = None;
             }
-            self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: Default::default() }).await?;
+            self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() }).await?;
         }
         let active = self.ensure_open(id).await?;
         self.dirty = true;
@@ -3314,7 +3325,7 @@ impl Actor {
 
     async fn refresh_subagents(&mut self, id: &str) {
         let Some(active) = self.live_active(id).map(str::to_owned) else { return };
-        let command = DaemonCommand::GetRlmChildren { id: None, active_session_id: active, rest: Default::default() };
+        let command = DaemonCommand::GetRlmChildren { id: None, active_session_id: active, rest: daemon::no_rest() };
         if let Ok(data) = self.call(command).await {
             let children = read::<ChildrenReply>(&data).children.into_iter().filter_map(RlmChild::subagent).collect();
             if let Some(thread) = self.threads.get_mut(id) {
@@ -3374,7 +3385,7 @@ impl Actor {
                 .call(DaemonCommand::GetUserMessagesForForking {
                     id: None,
                     active_session_id: active.clone(),
-                    rest: Default::default(),
+                    rest: daemon::no_rest(),
                 })
                 .await?,
         );
@@ -3382,7 +3393,7 @@ impl Actor {
         let position = entries.iter().position(|known| *known == entry).ok_or_else(|| "Unknown message.".to_owned())?;
         let from_end = entries.len() - 1 - position;
         let data = self
-            .call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: Default::default() })
+            .call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: daemon::no_rest() })
             .await?;
         let messages = Messages::deserialize(data).map_err(|error| format!("Unreadable transcript: {error}"))?;
         let content = messages
@@ -3409,7 +3420,7 @@ impl Actor {
     async fn tool_image(&mut self, id: &str, call: &str, index: u32) -> Result<(String, Vec<u8>), String> {
         let active = self.ensure_open(id).await?;
         let data = self
-            .call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: Default::default() })
+            .call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: daemon::no_rest() })
             .await?;
         let messages = Messages::deserialize(data).map_err(|error| format!("Unreadable transcript: {error}"))?;
         let at = usize::try_from(index).unwrap_or(usize::MAX);
@@ -3450,8 +3461,8 @@ impl Actor {
             active_session_id: None,
             cwd: Some(self.home.clone()),
             session_dir: self.session_dir.as_ref().map(|dir| dir.to_string_lossy().into_owned()),
-            scope: Default::default(),
-            rest: Default::default(),
+            scope: Value::Null,
+            rest: daemon::no_rest(),
         };
         match self.call(command).await {
             Ok(data) => {
@@ -3705,7 +3716,7 @@ impl Actor {
             side_question_id: request.clone(),
             question: TITLE_QUESTION.to_owned(),
             previous_turns: None,
-            rest: Default::default(),
+            rest: daemon::no_rest(),
         };
         if let Err(error) = self.call(command).await {
             self.release(id).await;

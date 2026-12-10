@@ -221,9 +221,14 @@ tree, `path:name` must name a word in that file, every gate mode, `--example` an
 cited must exist, and no line is over 100 columns. So cite identifiers as `path:name`; write a
 model name or branch with a `/` without backticks.
 
-On the server, `.github/workflows/gate.yml` runs `nu gate.nu full --runner` on every push (job
-`linux-x64`, then `macos-arm64`, self-hosted, one real-model run at a time). Workflows trigger on
-`push` only, set `permissions: {}`, pin actions by SHA. Never approve a fork's workflow run.
+On the server, `.github/workflows/gate.yml` (`gate.nu:gate-flow`) runs `nu gate.nu full --runner`
+on each pull request into main from a branch of this repo, each push to main and by hand; other
+pushes start nothing, so run `nu gate.nu push` yourself. Job `linux-x64` first runs
+`nu gate.nu settings --check`: the repo settings (`gate.nu:settings-wanted`: rulesets on main and
+`v*` tags, actions limited to `gate.nu:ACTIONS`, read-only token, fork approval) must match, and
+`nu gate.nu settings` sets them. `macos-arm64` runs while `MACOS_RUNNER` is `true`. Only gate.yml
+takes pull requests; other workflows run on push, dispatch or call. Never approve a fork's run.
+`nu gate.nu runner install` registers a runner; `nu gate.nu runner check` checks it.
 
 ## 8. Smokes, GUIs, releases
 
@@ -265,8 +270,9 @@ Versions and the pin. One version in the root `Cargo.toml`; `controller/package.
 by `eukhe.nu` against `eukhe.sha256` into `<target>/eukhe/<tag>/` (it heals nothing: remove what
 the error names). `EUKHE_BIN` bundles an unverified binary, for development only. Write the
 hashes only with `nu -c 'use eukhe.nu; eukhe pin .'`, in the commit that moves the pin.
-`nu release.nu` builds the asset `assets.json` names into dist/ (`--untagged` for a look);
-`.github/workflows/release.yml` builds a tag `v<version>` and drafts the release for a person.
+`nu release.nu` builds the asset `assets.json` names into dist/ (`--untagged` for a look). A
+green gate run on main whose version has no tag calls `.github/workflows/release.yml`, which
+tags `v<version>` on that commit and drafts the release for a person; bump the version to release.
 
 ## 9. Pitfalls
 

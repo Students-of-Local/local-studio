@@ -55,7 +55,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "20-files-panel" => {
             conversation(app, false);
             app.panel.show(Surface::Files);
-            app.panel.files.loaded(&files());
+            app.panel.files.loaded(files());
         }
         "21-file-preview" => {
             conversation(app, false);

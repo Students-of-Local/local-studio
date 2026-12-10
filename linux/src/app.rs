@@ -483,7 +483,7 @@ impl App {
             },
             Update::Files { request, entries } => {
                 if self.take_request(&request) == Some(Target::Files) {
-                    self.panel.files.loaded(&entries);
+                    self.panel.files.loaded(entries);
                 }
             }
             Update::FileContent { request, path, content } => {

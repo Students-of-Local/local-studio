@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -88,8 +89,14 @@ impl FilesSurface {
         let weak = Weak::clone(app);
         up.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
-            let dir = app.panel.files.dir.borrow().clone().unwrap_or_default();
-            let parent = dir.rsplit_once('/').map_or(String::new(), |(parent, _)| parent.to_string());
+            let parent = app
+                .panel
+                .files
+                .dir
+                .borrow()
+                .as_deref()
+                .and_then(|dir| dir.rsplit_once('/'))
+                .map_or(String::new(), |(parent, _)| parent.to_owned());
             app.panel.files.navigate(&app, &parent);
         });
         let stack = root.clone();
@@ -97,13 +104,12 @@ impl FilesSurface {
         let weak = Weak::clone(app);
         list.connect_row_activated(move |_, row| {
             let Some(app) = weak.upgrade() else { return };
-            let entry = usize::try_from(row.index())
-                .ok()
-                .and_then(|index| app.panel.files.entries.borrow().get(index).cloned());
-            match entry {
-                Some(entry) if entry.directory => app.panel.files.navigate(&app, &entry.relative),
-                Some(entry) => app.panel.files.open_file(&app, &entry.relative),
-                None => {}
+            let entries = app.panel.files.entries.borrow();
+            let Some(entry) = usize::try_from(row.index()).ok().and_then(|index| entries.get(index)) else { return };
+            if entry.directory {
+                app.panel.files.navigate(&app, &entry.relative);
+            } else {
+                app.panel.files.open_file(&app, &entry.relative);
             }
         });
         Self {
@@ -125,8 +131,8 @@ impl FilesSurface {
         self.dir.borrow().clone()
     }
 
-    pub fn names(&self) -> Vec<String> {
-        self.entries.borrow().iter().map(|entry| entry.name.clone()).collect()
+    pub fn has_entry(&self, name: &str) -> bool {
+        self.entries.borrow().iter().any(|entry| entry.name == name)
     }
 
     pub fn open(&self, app: &Rc<App>, force: bool) {
@@ -151,11 +157,11 @@ impl FilesSurface {
         app.core.run(|studio| studio.list_directory(request, root, relative));
     }
 
-    pub fn loaded(&self, entries: &[FileEntry]) {
+    pub fn loaded(&self, entries: Vec<FileEntry>) {
         self.list.remove_all();
         self.status.set_visible(entries.is_empty());
         self.status.set_label("This folder is empty.");
-        for entry in entries {
+        for entry in &entries {
             let row = adw::ActionRow::builder().title(format::escape(&entry.name)).activatable(true).build();
             row.add_prefix(&icons::image(if entry.directory { icons::FOLDER } else { icons::FILE }));
             if !entry.directory {
@@ -165,7 +171,7 @@ impl FilesSurface {
             }
             self.list.append(&row);
         }
-        self.entries.replace(entries.to_vec());
+        self.entries.replace(entries);
     }
 
     pub fn open_file(&self, app: &Rc<App>, relative: &str) {
@@ -355,14 +361,11 @@ impl AgentsSurface {
 
     pub fn render(&self, app: &std::rc::Rc<App>) {
         self.list.remove_all();
-        let (thread, agents) = {
-            let state = app.state.borrow();
-            let thread = state.selected.clone();
-            let agents = thread.as_ref().and_then(|thread| state.subagents.get(thread)).cloned().unwrap_or_default();
-            (thread, agents)
-        };
+        let state = app.state.borrow();
+        let thread = state.selected.as_ref();
+        let agents = thread.and_then(|thread| state.subagents.get(thread)).map_or(&[][..], Vec::as_slice);
         let now = format::now_ms();
-        for agent in &agents {
+        for agent in agents {
             let (label, class) = if agent.running {
                 ("Working", "status-working")
             } else {
@@ -376,17 +379,28 @@ impl AgentsSurface {
                 .duration_ms
                 .or_else(|| agent.started_at.map(|start| u64::try_from(now - start).unwrap_or(0)))
                 .map(format::duration);
-            let mut subtitle: Vec<String> = Vec::new();
-            subtitle.extend(agent.model.clone());
-            subtitle.extend(elapsed);
-            if agent.tokens > 0 {
-                subtitle.push(format!("{} tokens", format::tokens(agent.tokens)));
+            let mut subtitle = String::new();
+            let mut part = |text: &dyn std::fmt::Display| {
+                if !subtitle.is_empty() {
+                    subtitle.push_str(" · ");
+                }
+                write!(subtitle, "{text}").ok();
+            };
+            if let Some(model) = &agent.model {
+                part(model);
             }
-            subtitle
-                .extend(agent.current_tool.as_ref().filter(|_| agent.running).map(|tool| format!("running {tool}")));
+            if let Some(elapsed) = &elapsed {
+                part(elapsed);
+            }
+            if agent.tokens > 0 {
+                part(&format_args!("{} tokens", format::tokens(agent.tokens)));
+            }
+            if let Some(tool) = agent.current_tool.as_ref().filter(|_| agent.running) {
+                part(&format_args!("running {tool}"));
+            }
             let row = adw::ExpanderRow::builder()
                 .title(format::escape(if agent.title.is_empty() { &agent.id } else { &agent.title }))
-                .subtitle(format::escape(&subtitle.join(" · ")))
+                .subtitle(format::escape(&subtitle))
                 .build();
             row.add_prefix(&icons::image(icons::AGENT));
             let pill = gtk::Label::new(Some(label));
@@ -397,7 +411,7 @@ impl AgentsSurface {
             if agent.running {
                 let cancel = icons::flat(icons::STOP, "Cancel Subagent");
                 cancel.set_valign(gtk::Align::Center);
-                let (weak, thread, child) = (std::rc::Rc::downgrade(app), thread.clone(), agent.id.clone());
+                let (weak, thread, child) = (std::rc::Rc::downgrade(app), thread.cloned(), agent.id.clone());
                 cancel.connect_clicked(move |_| {
                     let (Some(app), Some(thread)) = (weak.upgrade(), thread.clone()) else { return };
                     let child = child.clone();
@@ -405,8 +419,7 @@ impl AgentsSurface {
                 });
                 row.add_suffix(&cancel);
             }
-            let body =
-                agent.answer.clone().or_else(|| agent.note.clone()).unwrap_or_else(|| "No output yet.".to_string());
+            let body = agent.answer.as_deref().or(agent.note.as_deref()).unwrap_or("No output yet.");
             let text = gtk::Label::new(Some(body.trim()));
             text.add_css_class("ls-mono");
             text.set_wrap(true);
@@ -549,11 +562,12 @@ impl BrowserSurface {
         reload.connect_clicked(move |_| web.reload());
         let web = view.clone();
         address.connect_activate(move |entry| {
-            let text = entry.text().trim().to_string();
+            let text = entry.text();
+            let text = text.trim();
             if text.is_empty() {
                 return;
             }
-            let url = if text.contains("://") { text } else { format!("http://{text}") };
+            let url = if text.contains("://") { Cow::Borrowed(text) } else { Cow::Owned(format!("http://{text}")) };
             web.load_uri(&url);
         });
         let field = address.clone();

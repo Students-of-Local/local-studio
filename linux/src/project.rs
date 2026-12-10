@@ -114,8 +114,9 @@ fn identity_page(app: &Rc<App>, info: &Project, dialog: &adw::PreferencesDialog)
     let id = info.id.clone();
     name.connect_apply(move |row| {
         let Some(app) = weak.upgrade() else { return };
-        let (id, name) = (id.clone(), row.text().trim().to_string());
+        let name = row.text().trim().to_string();
         if !name.is_empty() {
+            let id = id.clone();
             app.core.run(|studio| studio.rename_project(id, name));
         }
     });

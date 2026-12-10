@@ -296,7 +296,7 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
         }
         Phase::Workspace => {
             let mention = app.composer.extras.has_suggestion("@notes.md");
-            let file = app.panel.files.names().iter().any(|name| name == "notes.md");
+            let file = app.panel.files.has_entry("notes.md");
             let hits = app.sidebar.hit_count() > 0;
             if mention && file && hits {
                 println!("ok   @ mention, Files surface and thread search answered through the core");

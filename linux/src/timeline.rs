@@ -150,32 +150,31 @@ impl Timeline {
         }
     }
 
-    pub fn set_local(&self, items: &[Item]) {
-        let shown: Vec<Item> = (0..self.local.n_items())
-            .filter_map(|position| self.local.item(position).and_downcast::<glib::BoxedAnyObject>())
-            .map(|object| object.borrow::<Item>().clone())
-            .collect();
-        if shown == items {
+    pub fn set_local(&self, items: Vec<Item>) {
+        let count = self.local.n_items();
+        let same = usize::try_from(count).is_ok_and(|count| count == items.len())
+            && (0..count).zip(&items).all(|(position, item)| {
+                self.local
+                    .item(position)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|object| *object.borrow::<Item>() == *item)
+            });
+        if same {
             return;
         }
-        let grew = items.len() > shown.len();
-        let objects: Vec<glib::BoxedAnyObject> =
-            items.iter().map(|item| glib::BoxedAnyObject::new(item.clone())).collect();
-        self.local.splice(0, self.local.n_items(), &objects);
+        let grew = usize::try_from(count).is_ok_and(|count| items.len() > count);
+        let objects: Vec<glib::BoxedAnyObject> = items.into_iter().map(glib::BoxedAnyObject::new).collect();
+        self.local.splice(0, count, &objects);
         if grew {
             self.follow.set(true);
             self.scroll_to_end();
         }
     }
 
-    pub fn local_texts(&self) -> Vec<String> {
+    pub fn has_local(&self, wanted: impl Fn(&str) -> bool) -> bool {
         (0..self.local.n_items())
             .filter_map(|position| self.local.item(position).and_downcast::<glib::BoxedAnyObject>())
-            .filter_map(|object| match &object.borrow::<Item>().kind {
-                ItemKind::User { text, .. } => Some(text.clone()),
-                _ => None,
-            })
-            .collect()
+            .any(|object| matches!(&object.borrow::<Item>().kind, ItemKind::User { text, .. } if wanted(text)))
     }
 
     pub fn user_count(&self, text: &str) -> usize {
@@ -746,10 +745,10 @@ fn assistant_widget(
                 let key = id | THINKING_KEY;
                 let open = expanded.contains(&key);
                 let preview = if streaming && !has_text {
-                    "Thinking".to_string()
+                    Cow::Borrowed("Thinking")
                 } else {
                     let first = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim();
-                    format!("Thought · {first}")
+                    Cow::Owned(format!("Thought · {first}"))
                 };
                 let (button, _, _) = toggle_row(app, key, "", &preview, open, "ls-summary");
                 button.set_halign(gtk::Align::Fill);
@@ -1010,14 +1009,17 @@ fn copy_text(kind: &ItemKind) -> String {
     match kind {
         ItemKind::User { text, .. } | ItemKind::Notice { text, .. } | ItemKind::RunReport { text, .. } => text.clone(),
         ItemKind::Assistant { blocks, error, .. } => {
-            let mut text = blocks
-                .iter()
-                .filter_map(|block| match block {
-                    Block::Text { text } => Some(text.as_str()),
-                    Block::Thinking { .. } => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n");
+            let mut text = String::new();
+            let parts = blocks.iter().filter_map(|block| match block {
+                Block::Text { text } => Some(text.as_str()),
+                Block::Thinking { .. } => None,
+            });
+            for (index, part) in parts.enumerate() {
+                if index > 0 {
+                    text.push_str("\n\n");
+                }
+                text.push_str(part);
+            }
             if let Some(error) = error {
                 text.push_str("\n\n");
                 text.push_str(error);

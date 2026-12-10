@@ -349,7 +349,7 @@ fn undo(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, project
             println!("ok   Undo on the turn that only wrote inside the project asked first, then took smoke.txt off disk and said so");
             app.composer.set_text(FOLLOW_UP);
             app.composer.submit(app);
-            if !app.timeline.local_texts().iter().any(|text| text == FOLLOW_UP) {
+            if !app.timeline.has_local(|text| text == FOLLOW_UP) {
                 finish(app, phase, failed, false, "the follow-up was not drawn when it was sent");
                 return;
             }
@@ -411,7 +411,7 @@ fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, pr
     match phase.get() {
         Phase::FollowUp => {
             let busy = app.state.borrow().info.as_ref().is_none_or(|info| info.busy);
-            if busy || !app.timeline.local_texts().is_empty() || app.timeline.user_count(FOLLOW_UP) != 1 {
+            if busy || app.timeline.has_local(|_| true) || app.timeline.user_count(FOLLOW_UP) != 1 {
                 return;
             }
             let replied = {
@@ -435,7 +435,7 @@ fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, pr
             app.state.borrow_mut().selected = Some(MISSING.to_string());
             app.composer.set_text(REJECTED);
             app.composer.submit(app);
-            if !app.timeline.local_texts().iter().any(|text| text == REJECTED) {
+            if !app.timeline.has_local(|text| text == REJECTED) {
                 finish(app, phase, failed, false, "the rejected send was not drawn when it was sent");
                 return;
             }
@@ -445,7 +445,7 @@ fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, pr
             if !app.state.borrow().pending.is_empty() {
                 return;
             }
-            let restored = app.composer.text() == REJECTED && app.timeline.local_texts().is_empty();
+            let restored = app.composer.text() == REJECTED && !app.timeline.has_local(|_| true);
             if !restored {
                 finish(app, phase, failed, false, "a rejected send did not remove its bubble and restore the composer");
                 return;

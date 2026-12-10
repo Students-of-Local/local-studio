@@ -924,7 +924,7 @@ impl App {
                 })
                 .collect()
         };
-        self.timeline.set_local(&bubbles);
+        self.timeline.set_local(bubbles);
         removed
     }
 

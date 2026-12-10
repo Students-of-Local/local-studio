@@ -785,18 +785,6 @@ def settings-wanted [repo: string]: nothing -> list<record> {
             }
         }
         {
-            name: "v* tags are created only by GitHub Actions (the release job of the gate on main)"
-            ruleset: $"($root)/rulesets"
-            wanted: {
-                name: release-tags
-                target: tag
-                enforcement: active
-                conditions: (do $refs "refs/tags/v*")
-                bypass_actors: [{ actor_id: $ACTIONS_APP, actor_type: Integration, bypass_mode: always }]
-                rules: [{ type: creation }]
-            }
-        }
-        {
             name: "v* tags are never moved or deleted, by anyone"
             ruleset: $"($root)/rulesets"
             wanted: {

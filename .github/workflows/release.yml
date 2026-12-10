@@ -72,7 +72,7 @@ jobs:
           fi
           go=true
           if [[ -z "${on}" ]]; then
-            echo "::error::${tag} could not be created on ${commit}: the release-tags ruleset lets only GitHub Actions create it (nu gate.nu settings --check)"
+            echo "::error::${tag} could not be created on ${commit}: the GITHUB_TOKEN of this job could not create the tag"
             exit 1
           elif [[ "${on}" != "${commit}" ]]; then
             echo "::notice::${tag} is on ${on}, so ${commit} is not released: a release takes a new version in Cargo.toml and controller/package.json"

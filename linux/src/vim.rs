@@ -743,7 +743,7 @@ impl Vim {
             let buffer = view.buffer();
             buffer.begin_user_action();
             buffer.delete_selection(true, view.is_editable());
-            buffer.insert_interactive_at_cursor(&input.to_string(), view.is_editable());
+            buffer.insert_interactive_at_cursor(input.encode_utf8(&mut [0; 4]), view.is_editable());
             buffer.end_user_action();
         }
     }

@@ -66,10 +66,17 @@ pub fn present(app: &Rc<App>) {
     clone.add_css_class("pill");
     clone.set_halign(gtk::Align::Center);
     projects.append(&clone);
-    let names = gtk::Label::new(Some(&if state.projects.is_empty() {
-        "No projects yet. You can also start without one.".to_string()
+    let mut joined = String::new();
+    for project in &state.projects {
+        if !joined.is_empty() {
+            joined.push_str(" · ");
+        }
+        joined.push_str(&project.name);
+    }
+    let names = gtk::Label::new(Some(if state.projects.is_empty() {
+        "No projects yet. You can also start without one."
     } else {
-        state.projects.iter().map(|project| project.name.clone()).collect::<Vec<_>>().join(" · ")
+        joined.as_str()
     }));
     names.add_css_class("dim-label");
     names.set_wrap(true);

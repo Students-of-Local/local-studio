@@ -59,13 +59,13 @@ impl SetupCard {
     }
 
     pub fn render(&self, state: &State) {
-        let key = state.selected.clone().or_else(|| state.draft.clone());
-        let setup = key.as_ref().and_then(|thread| state.setup.get(thread));
+        let key = state.selected.as_ref().or(state.draft.as_ref());
+        let setup = key.and_then(|thread| state.setup.get(thread));
         let Some(setup) = setup.filter(|setup| !setup.done || setup.error.is_some()) else {
             self.root.set_visible(false);
             return;
         };
-        self.thread.replace(key);
+        self.thread.replace(key.cloned());
         self.root.set_visible(true);
         self.actions.set_visible(!setup.done);
         self.title.set_label(match (&setup.error, setup.done) {

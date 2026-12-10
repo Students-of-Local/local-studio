@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -10,7 +11,7 @@ use crate::picker::{Picker, Row, Spec};
 use crate::prefs;
 use crate::state::State;
 
-const SEPARATOR: char = '\u{1e}';
+const SEPARATOR: &str = "\u{1e}";
 const PROMPT: &str = "prompt:";
 const STASH_CURRENT: &str = "stash-current";
 const CLEAR_STASH: &str = "clear-stash";
@@ -100,7 +101,7 @@ impl Tools {
 
         let stash = stash_picker(app);
         let entries: Vec<String> = prefs::get("stash")
-            .map(|value| value.split(SEPARATOR).map(str::to_string).filter(|entry| !entry.is_empty()).collect())
+            .map(|value| value.split(SEPARATOR).filter(|entry| !entry.is_empty()).map(str::to_owned).collect())
             .unwrap_or_default();
         let tools = Self {
             meter,
@@ -166,7 +167,7 @@ impl Tools {
     }
 
     fn save(&self) {
-        let joined: String = self.entries.borrow().join(&SEPARATOR.to_string());
+        let joined: String = self.entries.borrow().join(SEPARATOR);
         prefs::set("stash", &joined);
         self.render_stash();
     }
@@ -198,7 +199,7 @@ impl Tools {
                 let lines = entry.lines().count();
                 Row::new(format!("{PROMPT}{index}"), entry.lines().next().unwrap_or_default())
                     .icon(icons::FILE)
-                    .subtitle(if lines == 1 { "1 line".to_string() } else { format!("{lines} lines") })
+                    .subtitle(if lines == 1 { Cow::Borrowed("1 line") } else { Cow::Owned(format!("{lines} lines")) })
                     .section("Stashed Prompts")
                     .removable()
             })

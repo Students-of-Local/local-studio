@@ -344,7 +344,7 @@ impl TerminalView {
                         .and_then(|run| run.text.chars().nth(usize::from(cursor.column - run.column)))
                 });
                 if let Some(glyph) = glyph.filter(|glyph| !glyph.is_whitespace()) {
-                    let layout = area.create_pango_layout(Some(&glyph.to_string()));
+                    let layout = area.create_pango_layout(Some(glyph.encode_utf8(&mut [0; 4])));
                     layout.set_font_description(Some(&screen.font));
                     cairo.set_source_color(&background);
                     cairo.move_to(x, y);

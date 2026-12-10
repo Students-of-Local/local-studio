@@ -1488,7 +1488,7 @@ impl Actor {
                 Err(error) => self.mailbox.notice(NoticeLevel::Error, error),
             },
             Command::SetModel { thread, provider, model } => {
-                if let Err(error) = self.apply_model(&thread, Some(provider), Some(model), None).await {
+                if let Err(error) = self.apply_model(&thread, Some(&provider), Some(&model), None).await {
                     self.mailbox.notice(NoticeLevel::Error, error);
                 }
             }
@@ -2246,7 +2246,7 @@ impl Actor {
         let model = settings.model.or(effective.default_model);
         let thinking = settings.thinking_level.or(effective.default_thinking_level);
         if (provider.is_some() && model.is_some()) || thinking.is_some() {
-            if let Err(error) = self.apply_model(&id, provider, model, thinking).await {
+            if let Err(error) = self.apply_model(&id, provider.as_deref(), model.as_deref(), thinking).await {
                 self.mailbox.notice(NoticeLevel::Warning, error);
             }
         }
@@ -2654,8 +2654,8 @@ impl Actor {
     async fn apply_model(
         &mut self,
         id: &str,
-        provider: Option<String>,
-        model: Option<String>,
+        provider: Option<&str>,
+        model: Option<&str>,
         level: Option<String>,
     ) -> Result<(), String> {
         let mut active = self.ensure_open(id).await?;
@@ -2663,8 +2663,8 @@ impl Actor {
             let command = |active: String| DaemonCommand::SetModel {
                 id: None,
                 active_session_id: active,
-                provider: provider.clone(),
-                model_id: model.clone(),
+                provider: provider.to_owned(),
+                model_id: model.to_owned(),
                 rest: daemon::no_rest(),
             };
             if let Err(error) = self.call(command(active.clone())).await {
@@ -2682,7 +2682,7 @@ impl Actor {
         if let Some(level) = level {
             self.call(DaemonCommand::SetThinkingLevel {
                 id: None,
-                active_session_id: active.clone(),
+                active_session_id: active,
                 level,
                 rest: daemon::no_rest(),
             })
@@ -3763,8 +3763,13 @@ impl Actor {
             }
             live.seen = sequence;
         }
-        let ops: Vec<TranscriptOp> = if focused {
-            live.transcript.apply(event).into_iter().filter_map(|op| coalesce(mode, &mut live.shown, op)).collect()
+        let mut batch: Vec<Update> = if focused {
+            live.transcript
+                .apply(event)
+                .into_iter()
+                .filter_map(|op| coalesce(mode, &mut live.shown, op))
+                .map(|op| Update::Transcript { thread: id.clone(), op })
+                .collect()
         } else {
             live.transcript.apply(event);
             Vec::new()
@@ -3795,7 +3800,6 @@ impl Actor {
             _ => {}
         }
         self.note_user_at(&id, user_at);
-        let mut batch: Vec<Update> = ops.into_iter().map(|op| Update::Transcript { thread: id.clone(), op }).collect();
         batch.extend(self.computer_use(&id));
         self.mailbox.push_all(batch);
         if changed {
@@ -3967,8 +3971,8 @@ impl Actor {
             protected.sort();
             protected.dedup();
             if protected != self.protected {
-                self.protected.clone_from(&protected);
-                self.workspace.protect_worktrees(protected);
+                self.workspace.protect_worktrees(&protected);
+                self.protected = protected;
             }
             let previous = self.last_rows.replace(rows.clone());
             self.index_rows(Some(previous.as_deref().unwrap_or_default()), None);

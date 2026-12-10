@@ -16,8 +16,8 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 impl Workspace {
-    pub(crate) fn protect_worktrees(&self, paths: Vec<String>) {
-        let canonical: Vec<PathBuf> = paths.into_iter().map(|path| canonical(Path::new(&path))).collect();
+    pub(crate) fn protect_worktrees(&self, paths: &[String]) {
+        let canonical: Vec<PathBuf> = paths.iter().map(|path| canonical(Path::new(path))).collect();
         *self.inner.protected.lock().unwrap_or_else(PoisonError::into_inner) = canonical;
     }
 

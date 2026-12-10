@@ -136,14 +136,16 @@ impl PullDetail {
         if !detail.comments.is_empty() {
             let group = adw::PreferencesGroup::builder().title("Comments").build();
             for comment in &detail.comments {
-                let mut heading = comment.author.clone();
-                if let Some(path) = &comment.path {
-                    heading.push_str(" on ");
-                    heading.push_str(path);
-                    if let Some(line) = comment.line {
-                        write!(heading, ":{line}").ok();
+                let heading = match &comment.path {
+                    Some(path) => {
+                        let mut heading = format!("{} on {path}", comment.author);
+                        if let Some(line) = comment.line {
+                            write!(heading, ":{line}").ok();
+                        }
+                        Cow::Owned(heading)
                     }
-                }
+                    None => Cow::Borrowed(comment.author.as_str()),
+                };
                 let row = adw::ActionRow::builder()
                     .title(format::escape(&heading))
                     .subtitle(format::escape(comment.body.trim()))
@@ -207,6 +209,19 @@ impl PullState {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Filter {
+    Only(PullState),
+    All,
+}
+
+const FILTERS: [(&str, &str, Filter); 4] = [
+    ("open", "Open", Filter::Only(PullState::Open)),
+    ("merged", "Merged", Filter::Only(PullState::Merged)),
+    ("closed", "Closed", Filter::Only(PullState::Closed)),
+    ("all", "All", Filter::All),
+];
+
 #[expect(clippy::disallowed_methods, reason = "a pull request state is shown in sentence case")]
 pub fn state_label(state: &str) -> String {
     format::capitalize(&state.to_lowercase())
@@ -245,7 +260,7 @@ pub struct PullsPage {
 impl PullsPage {
     pub fn new(app: Weak<App>) -> Self {
         let filter = adw::ToggleGroup::new();
-        for (name, label) in [("open", "Open"), ("merged", "Merged"), ("closed", "Closed"), ("all", "All")] {
+        for (name, label, _) in FILTERS {
             filter.add(adw::Toggle::builder().name(name).label(label).build());
         }
         filter.set_active_name(Some("open"));
@@ -331,14 +346,16 @@ impl PullsPage {
     }
 
     fn render(&self) {
-        let filter = self.filter.active_name();
-        let filter = filter.as_deref().unwrap_or_default();
+        let active = self.filter.active_name();
+        let filter = FILTERS.iter().find(|(name, ..)| active.as_deref() == Some(*name)).map(|(.., filter)| *filter);
         self.list.remove_all();
         let pulls = self.pulls.borrow();
         let mut shown = Vec::new();
-        for pull in
-            pulls.iter().filter(|pull| filter.eq_ignore_ascii_case("all") || pull.state.eq_ignore_ascii_case(filter))
-        {
+        for pull in pulls.iter().filter(|pull| match filter {
+            Some(Filter::All) => true,
+            Some(Filter::Only(state)) => PullState::of(&pull.state) == state,
+            None => false,
+        }) {
             self.list.append(&pull_row(pull));
             shown.push(pull.number);
         }

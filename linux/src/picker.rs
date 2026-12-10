@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::{Rc, Weak};
@@ -604,17 +605,14 @@ pub fn projects(app: &Weak<App>) -> Picker {
 pub fn render_projects(picker: &Picker, state: &State) {
     let current = state.draft_project.as_deref();
     let home = glib::home_dir();
-    let mut rows: Vec<Row> = state
-        .projects
-        .iter()
-        .map(|project| {
-            Row::new(&project.id, &project.name)
-                .icon(icons::FOLDER)
-                .subtitle(tilde(&home, &project.path))
-                .checked(current == Some(project.id.as_str()))
-                .section("Projects")
-        })
-        .collect();
+    let mut rows = Vec::with_capacity(state.projects.len() + 2);
+    rows.extend(state.projects.iter().map(|project| {
+        Row::new(&project.id, &project.name)
+            .icon(icons::FOLDER)
+            .subtitle(tilde(&home, &project.path))
+            .checked(current == Some(project.id.as_str()))
+            .section("Projects")
+    }));
     rows.push(Row::new(NO_PROJECT, "No project").icon(icons::NONE).checked(current.is_none()).section("Projects"));
     rows.push(Row::new(ADD_PROJECT, "Add Project…").icon(icons::FOLDER_NEW));
     picker.set_rows(rows);
@@ -622,6 +620,6 @@ pub fn render_projects(picker: &Picker, state: &State) {
     picker.set_label(name.as_deref().unwrap_or("No project"));
 }
 
-fn tilde(home: &Path, path: &str) -> String {
-    Path::new(path).strip_prefix(home).map_or_else(|_| path.to_string(), |rest| format!("~/{}", rest.display()))
+fn tilde<'a>(home: &Path, path: &'a str) -> Cow<'a, str> {
+    Path::new(path).strip_prefix(home).map_or(Cow::Borrowed(path), |rest| Cow::Owned(format!("~/{}", rest.display())))
 }

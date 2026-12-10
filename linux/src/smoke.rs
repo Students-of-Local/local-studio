@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, Ref};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -164,9 +164,9 @@ fn send_kernel_prompt(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
     app.composer.submit(app);
 }
 
-fn turn_done(app: &Rc<App>) -> Option<Vec<local_studio_core::Item>> {
+fn turn_done(app: &Rc<App>) -> Option<Ref<'_, Vec<local_studio_core::Item>>> {
     let busy = app.state.borrow().info.as_ref().is_none_or(|info| info.busy);
-    let items = app.timeline.items().clone();
+    let items = app.timeline.items();
     let answered = items.last().is_some_and(|item| {
         matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
             if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
@@ -174,32 +174,36 @@ fn turn_done(app: &Rc<App>) -> Option<Vec<local_studio_core::Item>> {
     if busy || !answered {
         return None;
     }
-    for item in &items {
+    for item in items.iter() {
         println!("     item {:?}", item.kind);
     }
     Some(items)
 }
 
 fn kernel_reply(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
-    let Some(items) = turn_done(app) else { return };
-    if items.iter().any(|item| format!("{:?}", item.kind).contains("kernel is not installed")) {
-        finish(app, phase, failed, false, "the transcript reports the Python kernel as not installed");
-        return;
+    let outcome = {
+        let Some(items) = turn_done(app) else { return };
+        let python = items.iter().any(
+            |item| matches!(&item.kind, ItemKind::Tool { name, state: ToolState::Succeeded, .. } if name == "python"),
+        );
+        if items.iter().any(|item| format!("{:?}", item.kind).contains("kernel is not installed")) {
+            Err("the transcript reports the Python kernel as not installed")
+        } else if python {
+            Ok(items.len())
+        } else {
+            Err("the turn finished without a succeeded python call")
+        }
+    };
+    match outcome {
+        Ok(count) => finish(
+            app,
+            phase,
+            failed,
+            true,
+            &format!("kernel: a real python call succeeded ({count} transcript items)"),
+        ),
+        Err(problem) => finish(app, phase, failed, false, problem),
     }
-    let python = items
-        .iter()
-        .any(|item| matches!(&item.kind, ItemKind::Tool { name, state: ToolState::Succeeded, .. } if name == "python"));
-    if !python {
-        finish(app, phase, failed, false, "the turn finished without a succeeded python call");
-        return;
-    }
-    finish(
-        app,
-        phase,
-        failed,
-        true,
-        &format!("kernel: a real python call succeeded ({} transcript items)", items.len()),
-    );
 }
 
 fn drive(
@@ -268,27 +272,19 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
             phase.set(Phase::Replying);
         }
         Phase::Replying => {
-            let busy = app.state.borrow().info.as_ref().is_none_or(|info| info.busy);
-            let items = app.timeline.items().clone();
-            let answered = items.last().is_some_and(|item| {
-                matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
-                    if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
-            });
-            if busy || !answered {
-                return;
+            let checked = {
+                let Some(items) = turn_done(app) else { return };
+                verify_turn(app, &items, project).map(|()| items.len())
+            };
+            match checked {
+                Ok(count) => {
+                    println!(
+                        "ok   real bash call wrote smoke.txt and the streamed reply rendered ({count} transcript items)"
+                    );
+                    phase.set(Phase::Undoing);
+                }
+                Err(problem) => finish(app, phase, failed, false, &problem),
             }
-            for item in &items {
-                println!("     item {:?}", item.kind);
-            }
-            if let Err(problem) = verify_turn(app, &items, project) {
-                finish(app, phase, failed, false, &problem);
-                return;
-            }
-            println!(
-                "ok   real bash call wrote smoke.txt and the streamed reply rendered ({} transcript items)",
-                items.len()
-            );
-            phase.set(Phase::Undoing);
         }
         Phase::Undoing | Phase::Undone => undo(app, phase, failed, project),
         Phase::FollowUp | Phase::Rejected | Phase::Ghost | Phase::Accepting => {
@@ -509,11 +505,11 @@ fn verify_turn(app: &Rc<App>, items: &[local_studio_core::Item], project: &str) 
     if !tool || written.trim() != MARK {
         return Err("the turn finished without a real bash call writing smoke.txt".to_string());
     }
-    let model = state.info.as_ref().and_then(|info| info.model.clone());
+    let model = state.info.as_ref().and_then(|info| info.model.as_ref());
     if !model.as_ref().is_some_and(|model| model.provider == PROVIDER && model.id == MODEL) {
         return Err(format!("the thread ran on {model:?}, not {PROVIDER}/{MODEL} as the composer showed"));
     }
-    let thinking = state.info.as_ref().map(|info| info.thinking_level.clone()).unwrap_or_default();
+    let thinking = state.info.as_ref().map(|info| info.thinking_level.as_str()).unwrap_or_default();
     if thinking != THINKING {
         return Err(format!("the thread runs at thinking {thinking:?}, not {THINKING} as the composer showed"));
     }

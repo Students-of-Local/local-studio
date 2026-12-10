@@ -73,7 +73,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "providers-endpoint-dialog" => {
             conversation(app, false);
             app.apply(updates());
-            crate::providers::fixture_dialog(app, None, &models(), "http://office-gpu.lan:8000/v1");
+            crate::providers::fixture_dialog(app, None, models(), "http://office-gpu.lan:8000/v1");
         }
         "providers-endpoint-edit" => {
             conversation(app, false);

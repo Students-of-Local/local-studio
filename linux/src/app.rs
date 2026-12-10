@@ -493,7 +493,7 @@ impl App {
             }
             Update::SearchResults { request, results } => match self.take_request(&request) {
                 Some(Target::Mentions) => self.composer.extras.mentions_loaded(&request, &results),
-                Some(Target::ProjectSearch) => self.search.loaded(&request, &results),
+                Some(Target::ProjectSearch) => self.search.loaded(&request, results),
                 Some(Target::GotoFile) => self.goto.loaded(&request, results),
                 _ => {}
             },
@@ -652,7 +652,7 @@ impl App {
             }
             Update::ProviderModels { request, base_url, models } => {
                 if self.take_request(&request) == Some(Target::Provider) {
-                    crate::providers::discovered(&request, &base_url, &models);
+                    crate::providers::discovered(&request, &base_url, models);
                 }
             }
             Update::RequestDone { request, message } => match self.take_request(&request) {

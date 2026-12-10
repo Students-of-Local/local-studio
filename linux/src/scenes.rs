@@ -185,7 +185,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "27-project-search" => {
             conversation(app, false);
             app.search.present(app);
-            app.search.set_fixture("Shelf::", &project_hits());
+            app.search.set_fixture("Shelf::", project_hits());
         }
         "38-worktree-setup-scripts" => {
             conversation(app, false);

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Weak;
 
@@ -61,12 +62,11 @@ impl ProjectSearch {
         let weak = app;
         list.connect_row_activated(move |_, row| {
             let Some(app) = weak.upgrade() else { return };
-            let hit = usize::try_from(row.index()).ok().and_then(|index| app.search.hits.borrow().get(index).cloned());
-            if let Some(hit) = hit {
-                app.search.dialog.close();
-                app.panel.show(Surface::Files);
-                app.panel.files.open_file(&app, &hit.relative);
-            }
+            let hits = app.search.hits.borrow();
+            let Some(hit) = usize::try_from(row.index()).ok().and_then(|index| hits.get(index)) else { return };
+            app.search.dialog.close();
+            app.panel.show(Surface::Files);
+            app.panel.files.open_file(&app, &hit.relative);
         });
         Self { dialog, entry, list, status, pending: RefCell::new(String::new()), hits: RefCell::new(Vec::new()) }
     }
@@ -76,15 +76,17 @@ impl ProjectSearch {
         self.entry.grab_focus();
     }
 
-    pub fn loaded(&self, request: &str, hits: &[SearchHit]) {
+    pub fn loaded(&self, request: &str, hits: Vec<SearchHit>) {
         if *self.pending.borrow() != request {
             return;
         }
         self.list.remove_all();
         self.status.set_visible(hits.is_empty());
         self.status.set_label("No matches in this project.");
-        for hit in hits {
-            let location = hit.line.map_or_else(|| hit.relative.clone(), |line| format!("{}:{line}", hit.relative));
+        for hit in &hits {
+            let location = hit
+                .line
+                .map_or(Cow::Borrowed(hit.relative.as_str()), |line| Cow::Owned(format!("{}:{line}", hit.relative)));
             let row = adw::ActionRow::builder()
                 .title(format::escape(&hit.preview))
                 .subtitle(format::escape(&location))
@@ -94,12 +96,12 @@ impl ProjectSearch {
             row.add_css_class("ls-search-hit");
             self.list.append(&row);
         }
-        self.hits.replace(hits.to_vec());
+        self.hits.replace(hits);
     }
 
-    pub fn set_fixture(&self, query: &str, hits: &[SearchHit]) {
+    pub fn set_fixture(&self, query: &str, hits: Vec<SearchHit>) {
         self.entry.set_text(query);
-        self.pending.replace("fixture".to_string());
+        self.pending.replace(String::from("fixture"));
         self.loaded("fixture", hits);
     }
 }

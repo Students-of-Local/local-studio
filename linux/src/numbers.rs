@@ -276,7 +276,7 @@ pub fn day(days: i64, year: bool) -> String {
     }
 }
 
-pub fn loaded(milliseconds: i64) -> String {
+pub fn loaded(milliseconds: i64) -> Cow<'static, str> {
     let seconds = (crate::format::now_ms() - milliseconds).max(0) / 1000;
     let (amount, unit) = match seconds {
         0..=59 => (0, ""),
@@ -285,10 +285,10 @@ pub fn loaded(milliseconds: i64) -> String {
         _ => (seconds / 86_400, "day"),
     };
     if amount == 0 {
-        return "Loaded just now".to_string();
+        return Cow::Borrowed("Loaded just now");
     }
     let plural = if amount == 1 { "" } else { "s" };
-    format!("Loaded {} {unit}{plural} ago", count(amount.unsigned_abs()))
+    Cow::Owned(format!("Loaded {} {unit}{plural} ago", count(amount.unsigned_abs())))
 }
 
 pub fn ago(milliseconds: i64) -> String {

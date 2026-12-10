@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::path::Path;
 
 use eukhe_types::slash_commands::parse_slash_command;
@@ -7,6 +7,34 @@ use serde::{Deserialize, Deserializer};
 
 use crate::model::{CommandKind, SkillEntry, SkillSource, SlashCommand};
 use crate::session::{Loose, Text};
+
+#[derive(Clone, Copy)]
+enum AppCommand {
+    Model,
+    Guide,
+}
+
+impl AppCommand {
+    const ALL: [Self; 2] = [Self::Model, Self::Guide];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Guide => "guide",
+        }
+    }
+
+    const fn description(self) -> &'static str {
+        match self {
+            Self::Model => "Switch the response model for this thread",
+            Self::Guide => "Give this thread the Local Studio guide, then your text",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|command| command.name() == name)
+    }
+}
 
 const SESSION_COMMANDS: [(&str, &str); 6] = [
     ("compact", "Compact the conversation context"),
@@ -125,13 +153,15 @@ impl Resources {
     }
 
     pub(crate) fn commands(&self) -> Vec<SlashCommand> {
-        let mut commands = Vec::with_capacity(1 + SESSION_COMMANDS.len() + self.templates.len() + self.skills.len());
-        commands.push(SlashCommand {
-            name: "model".to_owned(),
-            description: "Switch the response model for this thread".to_owned(),
+        let mut commands = Vec::with_capacity(
+            AppCommand::ALL.len() + SESSION_COMMANDS.len() + self.templates.len() + self.skills.len(),
+        );
+        commands.extend(AppCommand::ALL.into_iter().map(|command| SlashCommand {
+            name: command.name().to_owned(),
+            description: command.description().to_owned(),
             source: "app".to_owned(),
             kind: CommandKind::Command,
-        });
+        }));
         commands.extend(SESSION_COMMANDS.iter().map(|(name, description)| SlashCommand {
             name: (*name).to_owned(),
             description: (*description).to_owned(),
@@ -155,19 +185,19 @@ impl Resources {
 
     pub(crate) fn expand(&self, text: &str) -> String {
         if let Some((name, args)) = parse_slash_command(text) {
+            let mut out = String::new();
+            match AppCommand::parse(&name) {
+                Some(AppCommand::Guide) if write_guide(&mut out) => return with_args(out, &args),
+                Some(AppCommand::Guide | AppCommand::Model) | None => {}
+            }
             if let Some(skill_name) = name.strip_prefix("skill:") {
-                let mut out = String::new();
                 if self
                     .skills
                     .iter()
                     .find(|skill| skill.name == skill_name)
                     .is_some_and(|skill| write_skill(&mut out, skill))
                 {
-                    if !args.trim().is_empty() {
-                        out.push_str("\n\n");
-                        out.push_str(&args);
-                    }
-                    return out;
+                    return with_args(out, &args);
                 }
                 return text.to_owned();
             }
@@ -198,18 +228,37 @@ impl Resources {
     }
 }
 
+fn with_args(mut block: String, args: &str) -> String {
+    if !args.trim().is_empty() {
+        block.push_str("\n\n");
+        block.push_str(args);
+    }
+    block
+}
+
+fn write_block(out: &mut String, name: &str, location: &str, base: &dyn fmt::Display, body: &str) -> bool {
+    write!(
+        out,
+        "<skill name=\"{name}\" location=\"{location}\">\nReferences are relative to {base}.\n\n{}\n</skill>",
+        body.trim()
+    )
+    .is_ok()
+}
+
+fn write_guide(out: &mut String) -> bool {
+    write_block(
+        out,
+        AppCommand::Guide.name(),
+        "docs/guide.md",
+        &"the root of the Local Studio repository",
+        crate::GUIDE,
+    )
+}
+
 fn write_skill(out: &mut String, skill: &Resource) -> bool {
     let Ok(content) = std::fs::read_to_string(&skill.file_path) else { return false };
     let base = Path::new(&skill.file_path).parent().unwrap_or_else(|| Path::new(""));
-    write!(
-        out,
-        "<skill name=\"{}\" location=\"{}\">\nReferences are relative to {}.\n\n{}\n</skill>",
-        skill.name,
-        skill.file_path,
-        base.display(),
-        strip_frontmatter(&content).trim()
-    )
-    .is_ok()
+    write_block(out, &skill.name, &skill.file_path, &base.display(), &strip_frontmatter(&content))
 }
 
 fn source_label(source: SkillSource) -> &'static str {

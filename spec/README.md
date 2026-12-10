@@ -168,7 +168,7 @@ Checked today, but serving no law. The owner decides: name the law they serve, o
 | A terminal is a real PTY: echo, resize and reflow, colour, selection text, Ctrl+C, scrollback, exit on close. | `workspace_smoke.rs:terminal`, `reflow_and_scroll` |
 | Project scripts import from `local-studio.json`, run in a terminal, and project overrides change settings for that project only; the setup script runs before the thread starts. | `workspace_smoke.rs:project_scripts_and_settings`, `worktree_setup` |
 | Commit messages and pull request text come from the text model and follow the writing instructions and template. | `workspace_smoke.rs:text_generation_and_cleanup` |
-| Pin order, archive, skills and commands lists, image attachments, fan-out threads, and a search for one marker word (thread search itself is SRCH1 to SRCH3). | `smoke.rs:round_two`, `curate`, `round_four_resources`, `round_four_sessions` |
+| Pin order, archive, skills and commands lists, image attachments, fan-out threads, and a search for one marker word (thread search itself is SRCH1 to SRCH3). The app command `/guide` is listed, and `/guide <text>` reaches the model as the whole of `docs/guide.md` in a skill block followed by the text. | `smoke.rs:round_two`, `curate`, `round_four_resources` (`/guide`: the sent user item must start with the block, contain `local_studio_core::GUIDE` and end with the text, and get a reply), `round_four_sessions`; `linux/src/smoke.rs:advance` (`Phase::Commands`: typing `/gui` must list `/guide` in the GTK slash menu) |
 | Syntax highlighting kinds and line state. | `smoke.rs:check_highlight` |
 | The Python kernel is fetched on a launch without one and not fetched again. | `linux/src/smoke.rs:kernel`, `macos/Sources/App/KernelSmoke.swift:checkKernel` |
 | A git action that cannot be done safely is refused with its reason, not attempted: push with no remote, a second publish, a diverged pull. | `workspace_smoke.rs:terminal_and_commit`, `forge` |
@@ -218,6 +218,7 @@ Behavior a law needs and no check enforces. Listed so it is visible; none of it 
 - L1: refusals past the first: the weight halves per refusal up to eight. `smoke.rs:refusal_halves` checks one.
 - L5: AC3's switch is the one in force when the prompt is sent: `Studio::send`, `start_thread` and `start_threads` read it and hand the text to learn with the command only if it was on, so turning it on before the daemon takes the prompt does not learn it. `smoke.rs:round_four_resources` turns it on again only after that turn, so a build that reads the switch later is not failed. Read, not checked.
 - L2: a count stops at `u32::MAX` (`saturating_add` in `core/src/autocomplete.rs`), and a ghost shows only when its weight is more than half of the weight of every word under the typed letters (`weight > total / 2`). `smoke.rs:refusal_halves` checks the gate on one side each (16 of 25 shows, 8 of 17 does not); the saturation is read, not checked.
+- No law: `local-studio guide` (Linux) printing `docs/guide.md`. It prints `local_studio_core::GUIDE`, the same `include_str!` the `/guide` command sends (checked under Outside the laws); it was run by hand and no smoke runs it. What the guide cites is held to the tree by the gate's `guide` check (`gate.md` G11), not what it says.
 
 ## Open owner decisions
 

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -8,29 +9,38 @@ use crate::app::App;
 use crate::format;
 use crate::state::State;
 
-#[derive(Clone)]
+type Text = Cow<'static, str>;
+
 struct Entry {
     group: &'static str,
-    title: String,
-    subtitle: String,
-    action: String,
+    title: Text,
+    subtitle: Text,
+    action: Text,
     target: Option<String>,
 }
 
 impl Entry {
-    fn new(group: &'static str, title: &str, subtitle: &str, action: &str, target: Option<String>) -> Self {
-        Self { group, title: title.to_string(), subtitle: subtitle.to_string(), action: action.to_string(), target }
+    fn new(
+        group: &'static str,
+        title: impl Into<Text>,
+        subtitle: impl Into<Text>,
+        action: impl Into<Text>,
+        target: Option<String>,
+    ) -> Self {
+        Self { group, title: title.into(), subtitle: subtitle.into(), action: action.into(), target }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "folds case for a search match")]
     fn matches(&self, query: &str) -> bool {
         query.is_empty() || self.title.to_lowercase().contains(query) || self.subtitle.to_lowercase().contains(query)
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one palette layout built in place")]
 pub fn open(app: &Rc<App>) {
     let mut entries = entries(&app.state.borrow());
     entries.retain(|entry| enabled(app, &entry.action));
+    let entries: Rc<[Entry]> = entries.into();
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search actions, threads and projects")
         .search_delay(0)
@@ -61,15 +71,20 @@ pub fn open(app: &Rc<App>) {
         glib::idle_add_local_once(move || popover.unparent());
     });
 
-    let visible: Rc<RefCell<Vec<Entry>>> = Rc::default();
+    let visible: Rc<RefCell<Vec<usize>>> = Rc::default();
     let headers = Rc::clone(&visible);
+    let header_entries = Rc::clone(&entries);
     list.set_header_func(move |row, before| {
         let visible = headers.borrow();
-        let group = usize::try_from(row.index()).ok().and_then(|index| visible.get(index)).map(|entry| entry.group);
-        let previous = before
-            .and_then(|before| usize::try_from(before.index()).ok())
-            .and_then(|index| visible.get(index))
-            .map(|entry| entry.group);
+        let group_at = |index: i32| {
+            usize::try_from(index)
+                .ok()
+                .and_then(|index| visible.get(index))
+                .and_then(|entry| header_entries.get(*entry))
+                .map(|entry| entry.group)
+        };
+        let group = group_at(row.index());
+        let previous = before.and_then(|before| group_at(before.index()));
         match group.filter(|group| Some(*group) != previous) {
             Some(group) => {
                 let label = gtk::Label::new(Some(group));
@@ -84,14 +99,15 @@ pub fn open(app: &Rc<App>) {
     let refill_list = list.clone();
     let refill_scroller = scroller.clone();
     let refill_visible = Rc::clone(&visible);
+    let refill_entries = Rc::clone(&entries);
     search.connect_search_changed(move |search| {
-        fill(&refill_list, &refill_scroller, &entries, &search.text().to_lowercase(), &refill_visible);
+        fill(&refill_list, &refill_scroller, &refill_entries, &folded(&search.text()), &refill_visible);
     });
 
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let key_list = list.clone();
-    let key_scroller = scroller.clone();
+    let key_scroller = scroller;
     let key_popover = popover.clone();
     let key_visible = Rc::clone(&visible);
     keys.connect_key_pressed(move |_, key, _, modifiers| {
@@ -134,10 +150,10 @@ pub fn open(app: &Rc<App>) {
         if previous.is_none_or(|point| point == (x, y)) {
             return;
         }
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(clippy::cast_possible_truncation, reason = "a pointer position fits f32")]
         let point = graphene::Point::new(x as f32, y as f32);
         let Some(point) = hover_column.compute_point(&hover_list, &point) else { return };
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(clippy::cast_possible_truncation, reason = "a pointer position fits a row coordinate")]
         let row = hover_list.row_at_y(point.y() as i32);
         if let Some(row) = row.filter(|row| !row.is_selected()) {
             hover_list.select_row(Some(&row));
@@ -150,28 +166,33 @@ pub fn open(app: &Rc<App>) {
         popover.popdown();
         if let Some(app) = weak.upgrade() {
             let detailed = format!("win.{}", entry.action);
-            let (name, parsed) = gio::Action::parse_detailed_name(&detailed)
-                .map_or_else(|_| (detailed.clone(), None), |(name, target)| (name.to_string(), target));
-            let target = entry.target.as_ref().map(ToVariant::to_variant).or(parsed);
-            WidgetExt::activate_action(&app.window, &name, target.as_ref()).ok();
+            let parsed = gio::Action::parse_detailed_name(&detailed).ok();
+            let name = parsed.as_ref().map_or(detailed.as_str(), |(name, _)| name.as_str());
+            let target = entry
+                .target
+                .as_ref()
+                .map(ToVariant::to_variant)
+                .or_else(|| parsed.as_ref().and_then(|(_, target)| target.clone()));
+            WidgetExt::activate_action(&app.window, name, target.as_ref()).ok();
         }
     });
     let activate_list = list.clone();
     let activate_visible = Rc::clone(&visible);
     let activate_popover = popover.clone();
     let activate_run = Rc::clone(&run);
+    let activate_entries = Rc::clone(&entries);
     search.connect_activate(move |_| {
         let index = activate_list.selected_row().map_or(0, |row| row.index());
-        let entry = usize::try_from(index).ok().and_then(|index| activate_visible.borrow().get(index).cloned());
-        if let Some(entry) = entry {
-            activate_run(&activate_popover, &entry);
+        let entry = usize::try_from(index).ok().and_then(|index| activate_visible.borrow().get(index).copied());
+        if let Some(entry) = entry.and_then(|entry| activate_entries.get(entry)) {
+            activate_run(&activate_popover, entry);
         }
     });
     let row_popover = popover.clone();
     list.connect_row_activated(move |_, row| {
-        let entry = usize::try_from(row.index()).ok().and_then(|index| visible.borrow().get(index).cloned());
-        if let Some(entry) = entry {
-            run(&row_popover, &entry);
+        let entry = usize::try_from(row.index()).ok().and_then(|index| visible.borrow().get(index).copied());
+        if let Some(entry) = entry.and_then(|entry| entries.get(entry)) {
+            run(&row_popover, entry);
         }
     });
     popover.popup();
@@ -185,7 +206,7 @@ fn enabled(app: &App, action: &str) -> bool {
 
 fn page_rows(list: &gtk::ListBox, scroller: &gtk::ScrolledWindow) -> i32 {
     let height = list.row_at_index(0).map_or(1, |row| row.height().max(1));
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(clippy::cast_possible_truncation, reason = "a visible row count fits i32")]
     let rows = (scroller.vadjustment().page_size() / f64::from(height)).floor() as i32;
     rows.max(1)
 }
@@ -211,12 +232,17 @@ fn fill(
     scroller: &gtk::ScrolledWindow,
     entries: &[Entry],
     query: &str,
-    visible: &Rc<RefCell<Vec<Entry>>>,
+    visible: &RefCell<Vec<usize>>,
 ) {
     list.remove_all();
-    let matched: Vec<Entry> = entries.iter().filter(|entry| entry.matches(query)).take(80).cloned().collect();
-    visible.borrow_mut().clone_from(&matched);
-    for entry in &matched {
+    {
+        let mut shown = visible.borrow_mut();
+        shown.clear();
+        shown.extend(
+            entries.iter().enumerate().filter(|(_, entry)| entry.matches(query)).take(80).map(|(index, _)| index),
+        );
+    }
+    for entry in visible.borrow().iter().filter_map(|index| entries.get(*index)) {
         let row = adw::ActionRow::builder().title(format::escape(&entry.title)).activatable(true).build();
         row.set_focusable(false);
         if !entry.subtitle.is_empty() {
@@ -271,8 +297,10 @@ fn entries(state: &State) -> Vec<Entry> {
     let thread_entry = |group: &'static str, row: &local_studio_core::ThreadRow| {
         Entry::new(
             group,
-            if row.title.is_empty() { "New thread" } else { &row.title },
-            &state.project_name(row.project.as_deref()).unwrap_or_else(|| "No project".to_string()),
+            if row.title.is_empty() { Cow::Borrowed("New thread") } else { Cow::Owned(row.title.clone()) },
+            state
+                .project_name(row.project.as_deref())
+                .map_or(Cow::Borrowed("No project"), |name| Cow::Owned(name.into_owned())),
             "thread-open",
             Some(row.id.clone()),
         )
@@ -281,14 +309,14 @@ fn entries(state: &State) -> Vec<Entry> {
     for project in &state.projects {
         entries.push(Entry::new(
             "Projects",
-            &format!("New thread in {}", project.name),
-            &project.path,
+            format!("New thread in {}", project.name),
+            project.path.clone(),
             "project-new-thread",
             Some(project.id.clone()),
         ));
         entries.push(Entry::new(
             "Projects",
-            &format!("{} settings…", project.name),
+            format!("{} settings…", project.name),
             "Name, icon, defaults and scripts",
             "project-settings",
             Some(project.id.clone()),
@@ -322,9 +350,18 @@ fn commands(state: &State, entries: &mut Vec<Entry>) {
         None,
     ));
     for binding in &state.keybindings {
-        let Some(action) = crate::bindings::action_for(&binding.command) else { continue };
-        let Some(action) = action.strip_prefix("win.") else { continue };
+        let action = match crate::bindings::action_for(&binding.command) {
+            Some(Cow::Borrowed(action)) => action.strip_prefix("win.").map(Cow::Borrowed),
+            Some(Cow::Owned(action)) => action.strip_prefix("win.").map(|action| Cow::Owned(action.to_owned())),
+            None => None,
+        };
+        let Some(action) = action else { continue };
         let shortcut = binding.shortcut.as_deref().map(format::shortcut_label).unwrap_or_default();
-        entries.push(Entry::new(COMMANDS, &binding.title, &shortcut, action, None));
+        entries.push(Entry::new(COMMANDS, binding.title.clone(), shortcut, action, None));
     }
+}
+
+#[expect(clippy::disallowed_methods, reason = "folds case for a search key")]
+fn folded(text: &str) -> String {
+    text.to_lowercase()
 }

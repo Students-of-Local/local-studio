@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -64,7 +65,7 @@ impl ElsewhereLink {
         button.add_css_class("flat");
         button.set_visible(false);
         let target = Rc::new(RefCell::new(String::new()));
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         let url = Rc::clone(&target);
         button.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
@@ -79,7 +80,7 @@ impl ElsewhereLink {
         self.button.set_visible(elsewhere.is_some());
         if let Some(elsewhere) = elsewhere {
             self.button.set_label(&format!("Show {}", elsewhere.name));
-            self.target.replace(elsewhere.url.clone());
+            self.target.borrow_mut().clone_from(&elsewhere.url);
         }
     }
 }
@@ -90,8 +91,11 @@ fn row(endpoint: &LocalEndpoint) -> gtk::Box {
         LocalEngineState::Empty => LocalMachineStatus::NoModel,
         LocalEngineState::Unreachable => LocalMachineStatus::EngineUnreachable,
     };
-    let models = if endpoint.models.is_empty() { "No models listed".to_string() } else { endpoint.models.join(", ") };
-    let name = label(&models, &["ls-dash-name"]);
+    let name = if endpoint.models.is_empty() {
+        label("No models listed", &["ls-dash-name"])
+    } else {
+        label(&endpoint.models.join(", "), &["ls-dash-name"])
+    };
     name.set_selectable(true);
     name.set_ellipsize(pango::EllipsizeMode::Middle);
     let state = match endpoint.state {
@@ -106,16 +110,23 @@ fn row(endpoint: &LocalEndpoint) -> gtk::Box {
     line.append(&dot(status));
     line.append(&name);
     line.append(&state);
-    let mut facts: Vec<String> = endpoint.provider.iter().cloned().collect();
-    facts.push(endpoint.address.clone());
+    let mut facts = String::new();
+    if let Some(provider) = &endpoint.provider {
+        facts.push_str(provider);
+        facts.push_str(" · ");
+    }
+    facts.push_str(&endpoint.address);
     if let Some(latency) = endpoint.latency_ms.filter(|_| calm) {
-        facts.push(format!("answered in {latency} ms"));
+        write!(facts, " · answered in {latency} ms").ok();
     }
     if let Some(confirmed) = endpoint.confirmed_at_ms {
-        facts.push(format!("confirmed {}", numbers::ago(confirmed)));
+        write!(facts, " · confirmed {}", numbers::ago(confirmed)).ok();
     }
-    facts.extend(endpoint.error.iter().cloned());
-    let facts = label(&facts.join(" · "), &["dim-label", "ls-dash-small"]);
+    if let Some(error) = &endpoint.error {
+        facts.push_str(" · ");
+        facts.push_str(error);
+    }
+    let facts = label(&facts, &["dim-label", "ls-dash-small"]);
     facts.set_wrap(true);
     facts.set_selectable(true);
     let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -154,7 +165,7 @@ impl EngineView {
         note.set_wrap(true);
         let add = parts::button(&gtk::Label::new(Some("Add a controller…")), true);
         add.set_halign(gtk::Align::Start);
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         add.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.open_settings(Some("local"));

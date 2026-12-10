@@ -2,15 +2,17 @@ pub(crate) mod dashboard;
 mod engines;
 mod status;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use reqwest::{Method, StatusCode, Url};
-use serde_json::{json, Value};
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use super::model::{
@@ -20,6 +22,8 @@ use super::model::{
 };
 use super::process;
 use super::time::{day_key, monday_of, now_ms, parse_rfc3339_ms, DAY_MS};
+use super::wire::{Entries, Field, Lax};
+use crate::session::Loose;
 
 const DEFAULT_URL: &str = "http://127.0.0.1:18091";
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -30,6 +34,413 @@ const FORGET_MS: i64 = 10 * 60_000;
 const ACTION_TIMEOUT: Duration = Duration::from_secs(180);
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_GRACE: Duration = Duration::from_secs(3);
+
+fn texts(list: &Lax<Vec<Loose<String>>>) -> Vec<String> {
+    list.0.iter().filter_map(Loose::get).cloned().collect()
+}
+
+fn small(value: &Lax<u64>) -> u32 {
+    u32::try_from(value.0).unwrap_or(u32::MAX)
+}
+
+fn port_of(value: &Lax<u64>) -> u16 {
+    u16::try_from(value.0).unwrap_or(0)
+}
+
+fn whole(value: &Loose<u64>) -> Option<u32> {
+    value.value().and_then(|value| u32::try_from(value).ok())
+}
+
+fn time_of(value: &Loose<String>) -> Option<i64> {
+    value.get().and_then(|text| parse_rfc3339_ms(text))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
+    #[serde(default)]
+    controllers: Lax<Vec<Lax<Link>>>,
+    #[serde(default)]
+    usage: Lax<Vec<Lax<UsageRow>>>,
+    #[serde(default)]
+    generated_at: Loose<String>,
+    #[serde(default)]
+    auto: Loose<String>,
+    #[serde(default)]
+    hardware: Field<WireHardware>,
+    #[serde(default)]
+    endpoints: Lax<Vec<Lax<WireEndpoint>>>,
+    #[serde(default)]
+    jobs: Lax<Vec<Lax<WireJob>>>,
+    #[serde(default)]
+    controller: Loose<ControllerInfo>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Link {
+    #[serde(default)]
+    url: Lax<String>,
+    #[serde(default)]
+    id: Loose<String>,
+    #[serde(default, rename = "self")]
+    local: Lax<bool>,
+    #[serde(default)]
+    name: Loose<String>,
+    #[serde(default)]
+    reachable: Lax<bool>,
+    #[serde(default)]
+    error: Loose<String>,
+    #[serde(default)]
+    usage: Lax<Vec<Lax<UsageRow>>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct UsageRow {
+    #[serde(default)]
+    model: Lax<String>,
+    #[serde(default)]
+    requests: Lax<u64>,
+    #[serde(default)]
+    measured_requests: Lax<u64>,
+    #[serde(default)]
+    tokens: Lax<BTreeMap<String, Lax<u64>>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct WireHardware {
+    #[serde(default)]
+    gpus: Lax<Vec<Lax<WireGpu>>>,
+    #[serde(default)]
+    cpus: Lax<u64>,
+    #[serde(default)]
+    mem_total_bytes: Lax<u64>,
+    #[serde(default)]
+    mem_free_bytes: Lax<u64>,
+}
+
+#[derive(Deserialize, Default)]
+struct WireGpu {
+    #[serde(default)]
+    index: Lax<u64>,
+    #[serde(default)]
+    name: Lax<String>,
+    #[serde(default)]
+    card: Loose<String>,
+    #[serde(default, rename = "memoryUsedMiB")]
+    memory_used_mib: Lax<u64>,
+    #[serde(default, rename = "memoryTotalMiB")]
+    memory_total_mib: Lax<u64>,
+    #[serde(default)]
+    busy: Lax<bool>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum WireState {
+    Loaded,
+    Empty,
+    Unreachable,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct WireEndpoint {
+    #[serde(default)]
+    id: Lax<String>,
+    #[serde(default)]
+    controller_id: Lax<String>,
+    #[serde(default)]
+    port: Lax<u64>,
+    #[serde(default)]
+    pid: Loose<u64>,
+    #[serde(default)]
+    models: Lax<Vec<Loose<String>>>,
+    #[serde(default)]
+    state: Loose<WireState>,
+    #[serde(default)]
+    live: Lax<bool>,
+    #[serde(default)]
+    failures: Lax<u64>,
+    #[serde(default)]
+    error: Loose<String>,
+    #[serde(default)]
+    last_seen_at: Loose<String>,
+    #[serde(default)]
+    latency_ms: Loose<u64>,
+    #[serde(default)]
+    job_id: Loose<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct WireJob {
+    #[serde(default)]
+    id: Lax<String>,
+    #[serde(default)]
+    recipe_id: Lax<String>,
+    #[serde(default)]
+    port: Lax<u64>,
+    #[serde(default)]
+    phase: Lax<String>,
+    #[serde(default)]
+    progress: Loose<f64>,
+    #[serde(default)]
+    message: Loose<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct ControllerInfo {
+    #[serde(default)]
+    version: Loose<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct Recipes {
+    #[serde(default)]
+    recipes: Lax<Vec<Lax<WireRecipe>>>,
+}
+
+#[derive(Deserialize, Default)]
+struct WireRecipe {
+    #[serde(default)]
+    id: Lax<String>,
+    #[serde(default)]
+    model: Lax<String>,
+    #[serde(default)]
+    card: Lax<String>,
+    #[serde(default)]
+    cards: Lax<u64>,
+    #[serde(default)]
+    engine: Lax<String>,
+    #[serde(default)]
+    ctx: Lax<u64>,
+    #[serde(default)]
+    tps: Loose<f64>,
+    #[serde(default)]
+    fits: Lax<bool>,
+    #[serde(default)]
+    blocked: Loose<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct Registry {
+    #[serde(default)]
+    commit: Loose<String>,
+    #[serde(default)]
+    error: Loose<String>,
+    #[serde(default)]
+    matches: Lax<Vec<Lax<RegistryHit>>>,
+    #[serde(default)]
+    total: Lax<u64>,
+    #[serde(default)]
+    models: Lax<Vec<Lax<WireRegistryModel>>>,
+    #[serde(default)]
+    downloads: Lax<Entries<Lax<String>>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RegistryHit {
+    #[serde(default)]
+    name: Lax<String>,
+    #[serde(default)]
+    memory_gb: Loose<f64>,
+    #[serde(default)]
+    count: Lax<u64>,
+    #[serde(default)]
+    hardware_id: Loose<String>,
+    #[serde(default)]
+    hardware_name: Loose<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct WireRegistryModel {
+    #[serde(default)]
+    repo: Lax<String>,
+    #[serde(default)]
+    variants: Lax<Vec<Lax<WireVariant>>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct WireVariant {
+    #[serde(default)]
+    id: Lax<String>,
+    #[serde(default)]
+    status: Lax<String>,
+    #[serde(default)]
+    engine: Lax<String>,
+    #[serde(default)]
+    hardware_id: Lax<String>,
+    #[serde(default)]
+    hardware_count: Lax<u64>,
+    #[serde(default)]
+    format: Loose<String>,
+    #[serde(default)]
+    precision: Loose<String>,
+    #[serde(default)]
+    size_gb: Loose<f64>,
+    #[serde(default)]
+    launch_kind: Lax<String>,
+    #[serde(default)]
+    evidence: Lax<bool>,
+    #[serde(default)]
+    recommended: Lax<bool>,
+    #[serde(default)]
+    fits: Lax<bool>,
+}
+
+#[derive(Deserialize, Default)]
+struct Tailnet {
+    #[serde(default)]
+    available: Lax<bool>,
+    #[serde(default)]
+    devices: Lax<Vec<Lax<WireDevice>>>,
+}
+
+#[derive(Deserialize, Default)]
+struct WireDevice {
+    #[serde(default)]
+    name: Lax<String>,
+    #[serde(default)]
+    ip: Lax<String>,
+    #[serde(default)]
+    os: Lax<String>,
+    #[serde(default)]
+    controller: Loose<DeviceController>,
+    #[serde(default)]
+    linked: Lax<bool>,
+}
+
+#[derive(Deserialize)]
+struct DeviceController {
+    #[serde(default)]
+    url: Loose<String>,
+    #[serde(default)]
+    name: Loose<String>,
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "a record's recipe, model and hardware are shown as the JSON the controller sent"
+)]
+type Shown = serde_json::Value;
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    #[serde(default)]
+    command: Loose<String>,
+    #[serde(default)]
+    weights: Loose<Weights>,
+    #[serde(default)]
+    recipe: Loose<Shown>,
+    #[serde(default)]
+    model_instance: Loose<Shown>,
+    #[serde(default)]
+    model: Loose<Shown>,
+    #[serde(default)]
+    hardware: Loose<Shown>,
+}
+
+#[derive(Deserialize)]
+struct Weights {
+    #[serde(default)]
+    repo: Loose<String>,
+    #[serde(default)]
+    revision: Loose<String>,
+    #[serde(default)]
+    include: Loose<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct Share {
+    #[serde(default)]
+    target: Lax<String>,
+    #[serde(default)]
+    branch: Lax<String>,
+    #[serde(default)]
+    title: Lax<String>,
+    #[serde(default)]
+    body: Lax<String>,
+    #[serde(default)]
+    files: Lax<Vec<Lax<SharedFile>>>,
+    #[serde(default)]
+    reused: Lax<Vec<Loose<String>>>,
+    #[serde(default)]
+    redactions: Lax<Vec<Loose<String>>>,
+    #[serde(default)]
+    issues: Lax<Vec<Loose<String>>>,
+    #[serde(default)]
+    blockers: Lax<Vec<Loose<String>>>,
+}
+
+#[derive(Deserialize, Default)]
+struct SharedFile {
+    #[serde(default)]
+    path: Lax<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct Shared {
+    #[serde(default)]
+    url: Loose<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ControllerConfig {
+    #[serde(default)]
+    fleet_key: Loose<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct Failure {
+    #[serde(default)]
+    error: Loose<FailureDetail>,
+}
+
+#[derive(Deserialize)]
+struct FailureDetail {
+    #[serde(default)]
+    message: Loose<String>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Body<'a> {
+    Deploy {
+        ip: &'a str,
+        name: &'a str,
+    },
+    Connect {
+        url: &'a str,
+    },
+    Disconnect {
+        url: &'a str,
+        remove: bool,
+    },
+    Rename {
+        name: &'a str,
+    },
+    Run {
+        replace: bool,
+    },
+    Empty {},
+    Download {
+        #[serde(rename = "recipeId")]
+        recipe_id: &'a str,
+    },
+    Share {
+        port: u16,
+        confirm: bool,
+    },
+}
 
 #[derive(Default)]
 struct Cached {
@@ -46,9 +457,11 @@ pub(crate) struct Local {
     cached: tokio::sync::Mutex<Cached>,
     spawned: Mutex<Option<Child>>,
     controller_main: Option<PathBuf>,
-    remembered: Mutex<HashMap<String, (i64, Value)>>,
+    remembered: Mutex<HashMap<String, (i64, Arc<Snapshot>)>>,
     engines: engines::Engines,
 }
+
+type Fetched = (Result<Arc<Snapshot>, String>, Option<Recipes>);
 
 enum Memory {
     Fresh,
@@ -56,21 +469,10 @@ enum Memory {
     Gone,
 }
 
+#[derive(Clone)]
 struct Endpoint {
     base: Url,
-    key: Option<String>,
-}
-
-fn text(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
-}
-
-fn optional_text(value: &Value, key: &str) -> Option<String> {
-    value.get(key).and_then(Value::as_str).map(str::to_string)
-}
-
-fn unsigned(value: &Value, key: &str) -> u64 {
-    value.get(key).and_then(Value::as_u64).unwrap_or(0)
+    key: Option<Arc<str>>,
 }
 
 fn ratio(part: u64, whole: u64) -> f64 {
@@ -81,74 +483,51 @@ fn ratio(part: u64, whole: u64) -> f64 {
     f64::from(u32::try_from(scaled).unwrap_or(u32::MAX)) / 100.0
 }
 
-fn small(value: &Value, key: &str) -> u32 {
-    u32::try_from(unsigned(value, key)).unwrap_or(u32::MAX)
-}
-
-fn port(value: &Value, key: &str) -> u16 {
-    u16::try_from(unsigned(value, key)).unwrap_or(0)
-}
-
-fn float(value: &Value, key: &str) -> Option<f64> {
-    value.get(key).and_then(Value::as_f64)
-}
-
-fn flag(value: &Value, key: &str) -> bool {
-    value.get(key).and_then(Value::as_bool).unwrap_or(false)
-}
-
-fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
-    value.get(key).and_then(Value::as_array).map_or(&[], Vec::as_slice)
-}
-
-fn strings(value: &Value, key: &str) -> Vec<String> {
-    array(value, key).iter().filter_map(Value::as_str).map(str::to_string).collect()
-}
-
-fn pretty(value: Option<&Value>) -> String {
-    value.and_then(|value| serde_json::to_string_pretty(value).ok()).unwrap_or_default()
+fn pretty(value: &Loose<Shown>) -> String {
+    value.get().and_then(|value| serde_json::to_string_pretty(value).ok()).unwrap_or_default()
 }
 
 fn host_of(url: &str) -> String {
     Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_string)).unwrap_or_else(|| url.to_string())
 }
 
-fn normalize(url: &str) -> String {
-    url.trim().trim_end_matches('/').to_string()
+fn normalize(url: &str) -> &str {
+    url.trim().trim_end_matches('/')
 }
 
-fn tokens_of(usage: &[Value], since: &str, until: &str) -> u64 {
+fn tokens_of(usage: &[Lax<UsageRow>], since: &str, until: &str) -> u64 {
     usage
         .iter()
-        .filter_map(|row| row.get("tokens").and_then(Value::as_object))
-        .flat_map(|days| days.iter())
+        .flat_map(|row| row.0.tokens.0.iter())
         .filter(|(day, _)| day.as_str() >= since && day.as_str() <= until)
-        .map(|(_, count)| count.as_u64().unwrap_or(0))
+        .map(|(_, count)| count.0)
         .sum()
 }
 
-fn hardware(value: &Value) -> LocalHardware {
-    let gpus: Vec<LocalGpu> = array(value, "gpus")
+fn hardware(value: &WireHardware) -> LocalHardware {
+    let gpus: Vec<LocalGpu> = value
+        .gpus
+        .0
         .iter()
         .map(|gpu| LocalGpu {
-            index: small(gpu, "index"),
-            name: text(gpu, "name"),
-            card: optional_text(gpu, "card"),
-            memory_used_mib: unsigned(gpu, "memoryUsedMiB"),
-            memory_total_mib: unsigned(gpu, "memoryTotalMiB"),
-            busy: flag(gpu, "busy"),
+            index: small(&gpu.0.index),
+            name: gpu.0.name.0.clone(),
+            card: gpu.0.card.get().cloned(),
+            memory_used_mib: gpu.0.memory_used_mib.0,
+            memory_total_mib: gpu.0.memory_total_mib.0,
+            busy: gpu.0.busy.0,
         })
         .collect();
-    let cpus = small(value, "cpus");
-    let memory_total_bytes = unsigned(value, "memTotalBytes");
-    let memory_free_bytes = unsigned(value, "memFreeBytes");
+    let cpus = small(&value.cpus);
+    let memory_total_bytes = value.mem_total_bytes.0;
+    let memory_free_bytes = value.mem_free_bytes.0;
     let vram: u64 = gpus.iter().map(|gpu| gpu.memory_total_mib).sum::<u64>() * 1024 * 1024;
     let (memory_used_bytes, memory_capacity_bytes, memory_label) = if vram > 0 {
         (gpus.iter().map(|gpu| gpu.memory_used_mib).sum::<u64>() * 1024 * 1024, vram, "VRAM")
     } else {
         (memory_total_bytes.saturating_sub(memory_free_bytes), memory_total_bytes, "Memory")
     };
-    let mut names: Vec<String> = Vec::new();
+    let mut names: Vec<String> = Vec::with_capacity(gpus.len());
     for gpu in &gpus {
         let name = gpu.name.strip_prefix("NVIDIA ").unwrap_or(&gpu.name);
         let name = name.strip_prefix("GeForce ").unwrap_or(name);
@@ -157,8 +536,18 @@ fn hardware(value: &Value) -> LocalHardware {
             names.push(name);
         }
     }
-    let gpu_summary =
-        if names.is_empty() { format!("{cpus} CPUs") } else { format!("{}× {}", gpus.len(), names.join(" / ")) };
+    let mut gpu_summary = String::new();
+    if names.is_empty() {
+        let _ = write!(gpu_summary, "{cpus} CPUs");
+    } else {
+        let _ = write!(gpu_summary, "{}× ", gpus.len());
+        for (index, name) in names.iter().enumerate() {
+            if index > 0 {
+                gpu_summary.push_str(" / ");
+            }
+            gpu_summary.push_str(name);
+        }
+    }
     LocalHardware {
         cpus,
         memory_total_bytes,
@@ -171,16 +560,15 @@ fn hardware(value: &Value) -> LocalHardware {
     }
 }
 
-fn endpoint(value: &Value, host: &str, memory: &Memory, now: i64) -> LocalEndpoint {
-    let port = port(value, "port");
-    let mut state = match value.get("state").and_then(Value::as_str) {
-        Some("loaded") => LocalEngineState::Loaded,
-        Some("empty") => LocalEngineState::Empty,
-        Some("unreachable") => LocalEngineState::Unreachable,
-        _ if flag(value, "live") => LocalEngineState::Loaded,
-        _ => LocalEngineState::Unreachable,
+fn endpoint(value: &WireEndpoint, host: &str, memory: &Memory, now: i64) -> LocalEndpoint {
+    let port = port_of(&value.port);
+    let mut state = match value.state.value() {
+        Some(WireState::Loaded) => LocalEngineState::Loaded,
+        Some(WireState::Empty) => LocalEngineState::Empty,
+        Some(WireState::Other) | None if value.live.0 => LocalEngineState::Loaded,
+        Some(WireState::Unreachable | WireState::Other) | None => LocalEngineState::Unreachable,
     };
-    let mut error = optional_text(value, "error");
+    let mut error = value.error.get().cloned();
     match memory {
         Memory::Fresh => {}
         Memory::Silent { at, error: why } => {
@@ -192,78 +580,101 @@ fn endpoint(value: &Value, host: &str, memory: &Memory, now: i64) -> LocalEndpoi
         Memory::Gone => state = LocalEngineState::Unreachable,
     }
     let outdated =
-        state == LocalEngineState::Loaded && (small(value, "failures") > 0 || !matches!(memory, Memory::Fresh));
+        state == LocalEngineState::Loaded && (small(&value.failures) > 0 || !matches!(memory, Memory::Fresh));
     LocalEndpoint {
-        id: text(value, "id"),
-        controller_id: text(value, "controllerId"),
+        id: value.id.0.clone(),
+        controller_id: value.controller_id.0.clone(),
         port,
-        pid: value.get("pid").and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok()),
-        models: strings(value, "models"),
+        pid: value.pid.value().and_then(|pid| u32::try_from(pid).ok()),
+        models: texts(&value.models),
         state,
         stale: outdated,
         error,
-        confirmed_at_ms: value.get("lastSeenAt").and_then(Value::as_str).and_then(parse_rfc3339_ms),
-        latency_ms: value.get("latencyMs").and_then(Value::as_u64).and_then(|ms| u32::try_from(ms).ok()),
+        confirmed_at_ms: time_of(&value.last_seen_at),
+        latency_ms: whole(&value.latency_ms),
         address: format!("{host}:{port}"),
         provider: None,
-        job_id: optional_text(value, "jobId"),
+        job_id: value.job_id.get().cloned(),
     }
 }
 
-fn job(value: &Value) -> LocalJob {
-    let phase = text(value, "phase");
-    let progress = float(value, "progress");
-    let message = optional_text(value, "message").filter(|message| !message.is_empty());
-    let mut detail = phase.clone();
+enum JobPhase {
+    Ready,
+    Stopped,
+    Failed,
+    Other,
+}
+
+impl JobPhase {
+    fn of(phase: &str) -> Self {
+        match phase {
+            "ready" => Self::Ready,
+            "stopped" => Self::Stopped,
+            "failed" => Self::Failed,
+            _ => Self::Other,
+        }
+    }
+}
+
+fn job(value: &WireJob) -> Option<LocalJob> {
+    let phase = &value.phase.0;
+    let kind = JobPhase::of(phase);
+    if matches!(kind, JobPhase::Ready | JobPhase::Stopped) {
+        return None;
+    }
+    let progress = value.progress.value();
+    let message = value.message.get().filter(|message| !message.is_empty()).cloned();
+    let mut detail = String::with_capacity(phase.len());
+    detail.push_str(phase);
     if let Some(progress) = progress {
         let _ = write!(detail, " {}%", (progress * 100.0).round());
     }
     if let Some(message) = &message {
         let _ = write!(detail, " · {message}");
     }
-    LocalJob {
-        id: text(value, "id"),
-        recipe_id: text(value, "recipeId"),
-        port: port(value, "port"),
-        failed: phase == "failed",
-        phase,
+    Some(LocalJob {
+        id: value.id.0.clone(),
+        recipe_id: value.recipe_id.0.clone(),
+        port: port_of(&value.port),
+        failed: matches!(kind, JobPhase::Failed),
+        phase: phase.clone(),
         progress,
         message,
         detail,
-    }
+    })
 }
 
-fn recipe(value: &Value, rig: usize) -> LocalRecipe {
-    let cards = small(value, "cards");
-    let engine = text(value, "engine");
-    let context = unsigned(value, "ctx");
-    let tokens_per_second = float(value, "tps");
-    let fits = flag(value, "fits");
-    let blocked = optional_text(value, "blocked");
-    let gpus = format!(
+fn recipe(value: &WireRecipe, rig: usize) -> LocalRecipe {
+    let cards = small(&value.cards);
+    let engine = &value.engine.0;
+    let context = value.ctx.0;
+    let tokens_per_second = value.tps.value();
+    let fits = value.fits.0;
+    let blocked = value.blocked.get().cloned();
+    let mut detail = String::new();
+    let _ = write!(
+        detail,
         "{cards} of {rig} GPU{}{}",
         if rig == 1 { "" } else { "s" },
         if cards as usize == rig && rig > 1 { " · full rig" } else { "" }
     );
-    let detail = if fits {
-        let mut parts = vec![gpus, engine.clone()];
+    if fits {
+        let _ = write!(detail, " · {engine}");
         if context > 0 {
-            parts.push(format!("{}k context", (context + 500) / 1000));
+            let _ = write!(detail, " · {}k context", (context + 500) / 1000);
         }
         if let Some(tps) = tokens_per_second {
-            parts.push(format!("{tps:.0} tok/s"));
+            let _ = write!(detail, " · {tps:.0} tok/s");
         }
-        parts.join(" · ")
     } else {
-        let reason =
-            blocked.as_deref().unwrap_or_default().split([':', ';']).next().unwrap_or_default().trim().to_string();
-        format!("{gpus} · {engine} · {reason}")
-    };
+        let reason = blocked.as_deref().unwrap_or_default().split([':', ';']).next().unwrap_or_default().trim();
+        let _ = write!(detail, " · {engine} · {reason}");
+    }
     LocalRecipe {
-        id: text(value, "id"),
-        model: text(value, "model"),
-        card: text(value, "card"),
-        engine,
+        id: value.id.0.clone(),
+        model: value.model.0.clone(),
+        card: value.card.0.clone(),
+        engine: engine.clone(),
         cards,
         context,
         tokens_per_second,
@@ -273,59 +684,59 @@ fn recipe(value: &Value, rig: usize) -> LocalRecipe {
     }
 }
 
-fn registry(controller: &str, all: bool, value: &Value) -> LocalRegistry {
+fn registry(controller: &str, all: bool, value: Registry) -> LocalRegistry {
     LocalRegistry {
         controller: controller.to_string(),
         all,
-        commit: optional_text(value, "commit"),
-        error: optional_text(value, "error"),
-        matches: array(value, "matches")
-            .iter()
-            .map(|entry| LocalRegistryMatch {
-                name: text(entry, "name"),
-                memory_gb: float(entry, "memoryGb"),
-                count: small(entry, "count"),
-                hardware_id: optional_text(entry, "hardwareId"),
-                hardware_name: optional_text(entry, "hardwareName"),
+        commit: value.commit.into_value(),
+        error: value.error.into_value(),
+        matches: value
+            .matches
+            .0
+            .into_iter()
+            .map(|Lax(entry)| LocalRegistryMatch {
+                name: entry.name.0,
+                memory_gb: entry.memory_gb.value(),
+                count: small(&entry.count),
+                hardware_id: entry.hardware_id.into_value(),
+                hardware_name: entry.hardware_name.into_value(),
             })
             .collect(),
-        total: small(value, "total"),
-        models: array(value, "models")
-            .iter()
-            .map(|model| RegistryModel {
-                repo: text(model, "repo"),
-                variants: array(model, "variants")
-                    .iter()
-                    .map(|variant| RegistryVariant {
-                        id: text(variant, "id"),
-                        status: text(variant, "status"),
-                        engine: text(variant, "engine"),
-                        hardware_id: text(variant, "hardwareId"),
-                        hardware_count: small(variant, "hardwareCount"),
-                        format: optional_text(variant, "format"),
-                        precision: optional_text(variant, "precision"),
-                        size_gb: float(variant, "sizeGb"),
-                        launch_kind: text(variant, "launchKind"),
-                        evidence: flag(variant, "evidence"),
-                        recommended: flag(variant, "recommended"),
-                        fits: flag(variant, "fits"),
+        total: small(&value.total),
+        models: value
+            .models
+            .0
+            .into_iter()
+            .map(|Lax(model)| RegistryModel {
+                repo: model.repo.0,
+                variants: model
+                    .variants
+                    .0
+                    .into_iter()
+                    .map(|Lax(variant)| RegistryVariant {
+                        id: variant.id.0,
+                        status: variant.status.0,
+                        engine: variant.engine.0,
+                        hardware_id: variant.hardware_id.0,
+                        hardware_count: small(&variant.hardware_count),
+                        format: variant.format.into_value(),
+                        precision: variant.precision.into_value(),
+                        size_gb: variant.size_gb.value(),
+                        launch_kind: variant.launch_kind.0,
+                        evidence: variant.evidence.0,
+                        recommended: variant.recommended.0,
+                        fits: variant.fits.0,
                     })
                     .collect(),
             })
             .collect(),
         downloads: value
-            .get("downloads")
-            .and_then(Value::as_object)
-            .map(|downloads| {
-                downloads
-                    .iter()
-                    .map(|(recipe, state)| LocalDownload {
-                        recipe: recipe.clone(),
-                        state: state.as_str().unwrap_or_default().to_string(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+            .downloads
+            .0
+             .0
+            .into_iter()
+            .map(|(recipe, Lax(state))| LocalDownload { recipe, state })
+            .collect(),
     }
 }
 
@@ -342,13 +753,13 @@ fn registry_error(controller: &str, all: bool, error: String) -> LocalRegistry {
     }
 }
 
-fn usage(root: &Value) -> LocalUsage {
-    let rows = array(root, "usage");
-    let now = optional_text(root, "generatedAt").as_deref().and_then(parse_rfc3339_ms).unwrap_or_else(now_ms);
+fn usage(root: &Snapshot) -> LocalUsage {
+    let rows = root.usage.0.as_slice();
+    let now = time_of(&root.generated_at).unwrap_or_else(now_ms);
     let today = day_key(now);
     let monday = day_key(monday_of(now));
-    let measured_requests: u64 = rows.iter().map(|row| unsigned(row, "measuredRequests")).sum();
-    let requests: u64 = rows.iter().map(|row| unsigned(row, "requests")).sum();
+    let measured_requests: u64 = rows.iter().map(|row| row.0.measured_requests.0).sum();
+    let requests: u64 = rows.iter().map(|row| row.0.requests.0).sum();
     let daily = (0..30)
         .rev()
         .map(|offset| {
@@ -359,13 +770,13 @@ fn usage(root: &Value) -> LocalUsage {
     let mut models: Vec<LocalModelUsage> = rows
         .iter()
         .map(|row| {
-            let row_requests = unsigned(row, "requests");
+            let row_requests = row.0.requests.0;
             LocalModelUsage {
-                model: text(row, "model"),
+                model: row.0.model.0.clone(),
                 requests: row_requests,
                 share_percent: ratio(row_requests, requests),
                 tokens: tokens_of(std::slice::from_ref(row), "", "9999"),
-                measured: unsigned(row, "measuredRequests") > 0,
+                measured: row.0.measured_requests.0 > 0,
             }
         })
         .collect();
@@ -382,25 +793,27 @@ fn usage(root: &Value) -> LocalUsage {
 }
 
 fn controller(
-    link: &Value,
-    snapshot: Option<&Value>,
-    recipes: Option<&Value>,
+    link: &Link,
+    snapshot: Option<&Snapshot>,
+    recipes: Option<&Recipes>,
     memory: &Memory,
     now: i64,
 ) -> LocalController {
-    let url = text(link, "url");
-    let id = optional_text(link, "id");
-    let local = flag(link, "self");
+    let url = link.url.0.clone();
+    let id = link.id.get().cloned();
+    let local = link.local.0;
     let host = host_of(&url);
-    let usage_rows = array(link, "usage");
+    let usage_rows = link.usage.0.as_slice();
     let gone = matches!(memory, Memory::Gone);
-    let hardware = snapshot.filter(|_| !gone).and_then(|snapshot| snapshot.get("hardware")).map(hardware);
+    let hardware = snapshot.filter(|_| !gone).and_then(|snapshot| snapshot.hardware.get()).map(hardware);
     let rig = hardware.as_ref().map_or(0, |hardware| hardware.gpus.len());
     let endpoints = snapshot
         .map(|snapshot| {
-            array(snapshot, "endpoints")
+            snapshot
+                .endpoints
+                .0
                 .iter()
-                .map(|value| endpoint(value, &host, memory, now))
+                .map(|value| endpoint(&value.0, &host, memory, now))
                 .filter(|endpoint| {
                     id.as_deref().is_none_or(|id| endpoint.controller_id == id) && !(gone && endpoint.models.is_empty())
                 })
@@ -409,20 +822,14 @@ fn controller(
         .unwrap_or_default();
     let jobs = snapshot
         .filter(|_| !gone)
-        .map(|snapshot| {
-            array(snapshot, "jobs")
-                .iter()
-                .map(job)
-                .filter(|job| job.phase != "ready" && job.phase != "stopped")
-                .collect()
-        })
+        .map(|snapshot| snapshot.jobs.0.iter().filter_map(|value| job(&value.0)).collect())
         .unwrap_or_default();
     let error = match memory {
         Memory::Silent { error, .. } => Some(format!("No fresh state from this machine: {error}")),
-        Memory::Fresh | Memory::Gone => optional_text(link, "error"),
+        Memory::Fresh | Memory::Gone => link.error.get().cloned(),
     };
     let mut recipes: Vec<LocalRecipe> = recipes
-        .map(|recipes| array(recipes, "recipes").iter().map(|entry| recipe(entry, rig)).collect())
+        .map(|recipes| recipes.recipes.0.iter().map(|entry| recipe(&entry.0, rig)).collect())
         .unwrap_or_default();
     recipes.sort_by(|left, right| {
         right
@@ -433,13 +840,13 @@ fn controller(
     });
     LocalController {
         target: if local { String::new() } else { url.clone() },
-        name: optional_text(link, "name").unwrap_or_else(|| host.clone()),
+        name: link.name.get().cloned().unwrap_or_else(|| host.clone()),
         host,
         url,
         id,
         local,
         has_controller: true,
-        reachable: flag(link, "reachable"),
+        reachable: link.reachable.0,
         status: LocalMachineStatus::Offline,
         headline: String::new(),
         detail: String::new(),
@@ -449,73 +856,81 @@ fn controller(
         error,
         version: snapshot
             .filter(|_| !gone)
-            .and_then(|snapshot| snapshot.get("controller"))
-            .and_then(|info| optional_text(info, "version")),
+            .and_then(|snapshot| snapshot.controller.get())
+            .and_then(|info| info.version.get().cloned()),
         hardware,
         endpoints,
         jobs,
         recipes,
-        requests: usage_rows.iter().map(|row| unsigned(row, "requests")).sum(),
+        requests: usage_rows.iter().map(|row| row.0.requests.0).sum(),
         tokens: tokens_of(usage_rows, "", "9999"),
-        measured_requests: usage_rows.iter().map(|row| unsigned(row, "measuredRequests")).sum(),
+        measured_requests: usage_rows.iter().map(|row| row.0.measured_requests.0).sum(),
     }
 }
 
-fn tailnet(value: &Value) -> LocalTailnet {
+fn tailnet(value: Tailnet) -> LocalTailnet {
     LocalTailnet {
-        available: flag(value, "available"),
-        devices: array(value, "devices")
-            .iter()
-            .map(|device| {
-                let controller = device.get("controller").filter(|controller| controller.is_object());
+        available: value.available.0,
+        devices: value
+            .devices
+            .0
+            .into_iter()
+            .map(|Lax(device)| {
+                let controller = device.controller.into_value();
+                let (controller_url, controller_name) = controller
+                    .map_or((None, None), |controller| (controller.url.into_value(), controller.name.into_value()));
                 TailnetDevice {
-                    name: text(device, "name"),
-                    ip: text(device, "ip"),
-                    os: text(device, "os"),
-                    controller_url: controller.and_then(|controller| optional_text(controller, "url")),
-                    controller_name: controller.and_then(|controller| optional_text(controller, "name")),
-                    linked: flag(device, "linked"),
+                    name: device.name.0,
+                    ip: device.ip.0,
+                    os: device.os.0,
+                    controller_url,
+                    controller_name,
+                    linked: device.linked.0,
                 }
             })
             .collect(),
     }
 }
 
-fn record(controller: &str, id: &str, value: &Value) -> LocalRecord {
-    let weights = value.get("weights").filter(|weights| weights.is_object());
+fn record(controller: &str, id: &str, value: Record) -> LocalRecord {
+    let weights = value.weights.into_value();
+    let (weights_repo, weights_revision, weights_include) = weights.map_or((None, None, None), |weights| {
+        (weights.repo.into_value(), weights.revision.into_value(), weights.include.into_value())
+    });
     LocalRecord {
         controller: controller.to_string(),
         id: id.to_string(),
-        command: optional_text(value, "command"),
-        weights_repo: weights.and_then(|weights| optional_text(weights, "repo")),
-        weights_revision: weights.and_then(|weights| optional_text(weights, "revision")),
-        weights_include: weights.and_then(|weights| optional_text(weights, "include")),
-        recipe_json: pretty(value.get("recipe")),
-        model_instance_json: pretty(value.get("modelInstance")),
-        model_json: pretty(value.get("model")),
-        hardware_json: pretty(value.get("hardware")),
+        command: value.command.into_value(),
+        weights_repo,
+        weights_revision,
+        weights_include,
+        recipe_json: pretty(&value.recipe),
+        model_instance_json: pretty(&value.model_instance),
+        model_json: pretty(&value.model),
+        hardware_json: pretty(&value.hardware),
     }
 }
 
-fn share(controller: &str, port: u16, value: &Value) -> LocalShare {
+fn share(controller: &str, port: u16, value: Share) -> LocalShare {
+    let strings = |list: Lax<Vec<Loose<String>>>| list.0.into_iter().filter_map(Loose::into_value).collect();
     LocalShare {
         controller: controller.to_string(),
         port,
-        target: text(value, "target"),
-        branch: text(value, "branch"),
-        title: text(value, "title"),
-        body: text(value, "body"),
-        files: array(value, "files").iter().map(|file| text(file, "path")).collect(),
-        reused: strings(value, "reused"),
-        redactions: strings(value, "redactions"),
-        issues: strings(value, "issues"),
-        blockers: strings(value, "blockers"),
+        target: value.target.0,
+        branch: value.branch.0,
+        title: value.title.0,
+        body: value.body.0,
+        files: value.files.0.into_iter().map(|Lax(file)| file.path.0).collect(),
+        reused: strings(value.reused),
+        redactions: strings(value.redactions),
+        issues: strings(value.issues),
+        blockers: strings(value.blockers),
         pull_request_url: None,
     }
 }
 
 fn encode_segment(segment: &str) -> String {
-    let mut encoded = String::new();
+    let mut encoded = String::with_capacity(segment.len());
     for byte in segment.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
             encoded.push(char::from(byte));
@@ -553,13 +968,17 @@ fn is_loopback(url: &Url) -> bool {
     }
 }
 
+fn parsed<T: DeserializeOwned + Default>(body: &[u8]) -> T {
+    serde_json::from_slice(body).unwrap_or_default()
+}
+
 impl Local {
     pub(crate) fn new(data_dir: &Path, agent_dir: Option<PathBuf>, controller_main: Option<PathBuf>) -> Self {
         Self {
             client: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(5))
                 .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
+                .unwrap_or_else(|_error| reqwest::Client::new()),
             data_root: data_dir.join("controller"),
             agent_dir,
             cached: tokio::sync::Mutex::new(Cached::default()),
@@ -571,37 +990,38 @@ impl Local {
     }
 
     fn base_url(settings: &Settings) -> Result<Url, String> {
-        let raw = std::env::var("LOCAL_STUDIO_CONTROLLER_URL")
-            .ok()
-            .filter(|url| !url.trim().is_empty())
-            .or_else(|| Some(settings.local_controller_url.clone()).filter(|url| !url.trim().is_empty()))
-            .unwrap_or_else(|| DEFAULT_URL.to_string());
+        let configured = std::env::var("LOCAL_STUDIO_CONTROLLER_URL").ok().filter(|url| !url.trim().is_empty());
+        let raw = configured
+            .as_deref()
+            .or_else(|| Some(settings.local_controller_url.as_str()).filter(|url| !url.trim().is_empty()))
+            .unwrap_or(DEFAULT_URL);
         Url::parse(raw.trim()).map_err(|error| format!("Invalid Local controller URL: {error}"))
     }
 
-    fn fleet_key(&self, settings: &Settings) -> Option<String> {
+    fn fleet_key(&self, settings: &Settings) -> Option<Arc<str>> {
         if !settings.fleet_key.is_empty() {
-            return Some(settings.fleet_key.clone());
+            return Some(Arc::from(settings.fleet_key.as_str()));
         }
-        let config: Value = serde_json::from_slice(&std::fs::read(self.data_root.join("config.json")).ok()?).ok()?;
-        optional_text(&config, "fleetKey").filter(|key| !key.is_empty())
+        let config: ControllerConfig =
+            serde_json::from_slice(&std::fs::read(self.data_root.join("config.json")).ok()?).ok()?;
+        config.fleet_key.get().filter(|key| !key.is_empty()).map(|key| Arc::from(key.as_str()))
     }
 
-    async fn request(
+    async fn request<T: DeserializeOwned + Default>(
         &self,
         endpoint: &Endpoint,
         method: Method,
         path: &str,
-        body: Option<Value>,
+        body: Option<&Body<'_>>,
         timeout: Duration,
-    ) -> Result<Value, String> {
+    ) -> Result<T, String> {
         let url = endpoint.base.join(path).map_err(|error| error.to_string())?;
         let mut request = self.client.request(method, url).timeout(timeout);
         if let Some(key) = &endpoint.key {
             request = request.bearer_auth(key);
         }
         if let Some(body) = body {
-            request = request.json(&body);
+            request = request.json(body);
         }
         let response = request.send().await.map_err(|error| {
             if error.is_timeout() {
@@ -611,19 +1031,20 @@ impl Local {
             }
         })?;
         let status = response.status();
-        let value: Value = response.json().await.unwrap_or(Value::Null);
+        let body = response.bytes().await.unwrap_or_default();
         if status == StatusCode::UNAUTHORIZED {
             return Err("The Local controller needs the fleet key. Set it in Settings → Local.".to_string());
         }
         if !status.is_success() {
-            let message = value
-                .get("error")
-                .and_then(|error| error.get("message"))
-                .and_then(Value::as_str)
-                .map_or_else(|| format!("Local controller error {status}"), str::to_string);
+            let failure: Failure = parsed(&body);
+            let message = failure
+                .error
+                .into_value()
+                .and_then(|error| error.message.into_value())
+                .unwrap_or_else(|| format!("Local controller error {status}"));
             return Err(message);
         }
-        Ok(value)
+        Ok(parsed(&body))
     }
 
     async fn healthy(&self, base: &Url) -> bool {
@@ -699,30 +1120,35 @@ impl Local {
         Ok(Endpoint { base, key: self.fleet_key(settings) })
     }
 
-    async fn target(&self, root: &Endpoint, controller: &str) -> Result<Endpoint, String> {
+    async fn target<'r>(&self, root: &'r Endpoint, controller: &str) -> Result<Cow<'r, Endpoint>, String> {
         let controller = normalize(controller);
         if controller.is_empty() || controller == normalize(root.base.as_str()) {
-            return Ok(Endpoint { base: root.base.clone(), key: root.key.clone() });
+            return Ok(Cow::Borrowed(root));
         }
-        let graph = self.request(root, Method::GET, "/api/snapshot", None, READ_TIMEOUT).await?;
-        let reachable = array(&graph, "controllers")
-            .iter()
-            .any(|link| flag(link, "reachable") && normalize(&text(link, "url")) == controller);
+        let graph: Snapshot = self.request(root, Method::GET, "/api/snapshot", None, READ_TIMEOUT).await?;
+        let reachable =
+            graph.controllers.0.iter().any(|link| link.0.reachable.0 && normalize(&link.0.url.0) == controller);
         if !reachable {
             return Err("That controller is not reachable from this machine's fleet.".to_string());
         }
-        let base = Url::parse(&controller).map_err(|error| error.to_string())?;
-        Ok(Endpoint { base, key: root.key.clone() })
+        let base = Url::parse(controller).map_err(|error| error.to_string())?;
+        Ok(Cow::Owned(Endpoint { base, key: root.key.as_ref().map(Arc::clone) }))
     }
 
     pub(crate) async fn snapshot(&self, settings: &Settings) -> Result<LocalSnapshot, String> {
         match self.ensure(settings).await {
             Ok(root) => self.assemble(&root).await,
             Err(error) => {
-                let mut gateways: Vec<String> =
-                    self.remembered.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
-                gateways.extend(Self::base_url(settings).map(|base| normalize(base.as_str())));
-                let targets = self.engines.targets(self.agent_dir.as_deref(), &gateways);
+                let base = Self::base_url(settings).ok();
+                let targets = {
+                    let remembered = self.remembered.lock().unwrap_or_else(PoisonError::into_inner);
+                    let gateways: Vec<&str> = remembered
+                        .keys()
+                        .map(String::as_str)
+                        .chain(base.as_ref().map(|base| normalize(base.as_str())))
+                        .collect();
+                    self.engines.targets(self.agent_dir.as_deref(), &gateways)
+                };
                 self.engines.refresh(&self.client, &targets).await;
                 let mut controllers = Vec::new();
                 self.engines.place(&targets, &mut controllers).await;
@@ -744,35 +1170,37 @@ impl Local {
         let Ok(graph) = self.request(&root, Method::GET, "/api/snapshot", None, READ_TIMEOUT).await else {
             return Vec::new();
         };
-        self.controllers(&root, &graph, false).await
+        self.controllers(&root, Arc::new(graph), false).await
     }
 
-    pub(crate) fn key(&self, settings: &Settings) -> Option<String> {
+    pub(crate) fn key(&self, settings: &Settings) -> Option<Arc<str>> {
         self.fleet_key(settings)
     }
 
-    async fn controllers(&self, root: &Endpoint, graph: &Value, with_recipes: bool) -> Vec<LocalController> {
+    async fn controllers(&self, root: &Endpoint, graph: Arc<Snapshot>, with_recipes: bool) -> Vec<LocalController> {
         let mut tasks = JoinSet::new();
-        for (index, link) in array(graph, "controllers").iter().enumerate() {
-            if !flag(link, "reachable") {
+        for (index, link) in graph.controllers.0.iter().enumerate() {
+            let link = &link.0;
+            if !link.reachable.0 {
                 continue;
             }
-            let local = flag(link, "self");
-            let endpoint = if local {
-                Endpoint { base: root.base.clone(), key: root.key.clone() }
+            let local = link.local.0;
+            let base = if local {
+                root.base.clone()
             } else {
-                match Url::parse(&text(link, "url")) {
-                    Ok(base) => Endpoint { base, key: root.key.clone() },
+                match Url::parse(&link.url.0) {
+                    Ok(base) => base,
                     Err(_) => continue,
                 }
             };
+            let endpoint = Endpoint { base, key: root.key.as_ref().map(Arc::clone) };
             let client = self.client.clone();
-            let own = local.then(|| graph.clone());
+            let own = local.then(|| Arc::clone(&graph));
             tasks.spawn(async move {
                 let fetch = |path: &'static str, timeout: Duration| {
                     let client = client.clone();
                     let url = endpoint.base.join(path);
-                    let key = endpoint.key.clone();
+                    let key = endpoint.key.as_ref().map(Arc::clone);
                     async move {
                         let url = url.map_err(|error| error.to_string())?;
                         let mut request = client.get(url).timeout(timeout);
@@ -790,18 +1218,28 @@ impl Local {
                         if !status.is_success() {
                             return Err(format!("HTTP {}", status.as_u16()));
                         }
-                        response.json::<Value>().await.map_err(|_| "not JSON".to_string())
+                        let body = response.bytes().await.map_err(|_error| "not JSON".to_string())?;
+                        Ok(body)
                     }
                 };
                 let snapshot = match own {
                     Some(own) => Ok(own),
-                    None => fetch("/api/snapshot", PEER_TIMEOUT).await,
+                    None => fetch("/api/snapshot", PEER_TIMEOUT).await.and_then(|body| {
+                        serde_json::from_slice::<Snapshot>(&body).map(Arc::new).map_err(|_error| "not JSON".to_string())
+                    }),
                 };
-                let recipes = if with_recipes { fetch("/api/recipes", READ_TIMEOUT).await.ok() } else { None };
+                let recipes = if with_recipes {
+                    fetch("/api/recipes", READ_TIMEOUT)
+                        .await
+                        .ok()
+                        .and_then(|body| serde_json::from_slice::<Recipes>(&body).ok())
+                } else {
+                    None
+                };
                 (index, snapshot, recipes)
             });
         }
-        let mut fetched: BTreeMap<usize, (Result<Value, String>, Option<Value>)> = BTreeMap::new();
+        let mut fetched: BTreeMap<usize, Fetched> = BTreeMap::new();
         while let Some(result) = tasks.join_next().await {
             if let Ok((index, snapshot, recipes)) = result {
                 fetched.insert(index, (snapshot, recipes));
@@ -810,23 +1248,27 @@ impl Local {
         let now = now_ms();
         let mut remembered = self.remembered.lock().unwrap_or_else(PoisonError::into_inner);
         remembered.retain(|_, (at, _)| now - *at < FORGET_MS);
-        array(graph, "controllers")
+        graph
+            .controllers
+            .0
             .iter()
             .enumerate()
             .map(|(index, link)| {
-                let url = normalize(&text(link, "url"));
+                let link = &link.0;
+                let url = normalize(&link.url.0);
                 match fetched.remove(&index) {
                     Some((Ok(snapshot), recipes)) => {
                         let built = controller(link, Some(&snapshot), recipes.as_ref(), &Memory::Fresh, now);
-                        remembered.insert(url, (now, snapshot));
+                        remembered.insert(url.to_string(), (now, snapshot));
                         built
                     }
                     Some((Err(error), recipes)) => {
-                        let (at, last) = remembered.get(&url).map_or((now, None), |(at, last)| (*at, Some(last)));
+                        let (at, last) =
+                            remembered.get(url).map_or((now, None), |(at, last)| (*at, Some(last.as_ref())));
                         controller(link, last, recipes.as_ref(), &Memory::Silent { at, error }, now)
                     }
                     None => {
-                        let last = remembered.get(&url).map(|(_, last)| last);
+                        let last = remembered.get(url).map(|(_, last)| last.as_ref());
                         controller(link, last, None, &Memory::Gone, now)
                     }
                 }
@@ -835,24 +1277,32 @@ impl Local {
     }
 
     async fn assemble(&self, root: &Endpoint) -> Result<LocalSnapshot, String> {
-        let graph = self.request(root, Method::GET, "/api/snapshot", None, READ_TIMEOUT).await?;
-        let mut gateways: Vec<String> =
-            array(&graph, "controllers").iter().map(|link| normalize(&text(link, "url"))).collect();
-        gateways.push(normalize(root.base.as_str()));
-        let targets = self.engines.targets(self.agent_dir.as_deref(), &gateways);
-        let (mut controllers, ()) =
-            tokio::join!(self.controllers(root, &graph, true), self.engines.refresh(&self.client, &targets));
+        let graph: Arc<Snapshot> =
+            Arc::new(self.request(root, Method::GET, "/api/snapshot", None, READ_TIMEOUT).await?);
+        let targets = {
+            let gateways: Vec<&str> = graph
+                .controllers
+                .0
+                .iter()
+                .map(|link| normalize(&link.0.url.0))
+                .chain(std::iter::once(normalize(root.base.as_str())))
+                .collect();
+            self.engines.targets(self.agent_dir.as_deref(), &gateways)
+        };
+        let (mut controllers, ()) = tokio::join!(
+            self.controllers(root, Arc::clone(&graph), true),
+            self.engines.refresh(&self.client, &targets)
+        );
         self.engines.place(&targets, &mut controllers).await;
         status::describe(&mut controllers, now_ms());
         let mut cached = self.cached.lock().await;
         let refresh =
             cached.registry.as_ref().is_none_or(|registry| registry.error.is_some() && registry.models.is_empty());
         if refresh {
-            let (controller, all) = cached
-                .registry
-                .as_ref()
-                .map_or((String::new(), false), |registry| (registry.controller.clone(), registry.all));
-            cached.registry = Some(self.load_registry(root, &controller, all).await);
+            let previous = cached.registry.take();
+            let (controller, all) =
+                previous.as_ref().map_or(("", false), |registry| (registry.controller.as_str(), registry.all));
+            cached.registry = Some(self.load_registry(root, controller, all).await);
         }
         Ok(LocalSnapshot {
             controllers,
@@ -861,8 +1311,8 @@ impl Local {
             tailnet: cached.tailnet.clone(),
             record: cached.record.clone(),
             share: cached.share.clone(),
-            auto_model: optional_text(&graph, "auto"),
-            generated_at: optional_text(&graph, "generatedAt"),
+            auto_model: graph.auto.get().cloned(),
+            generated_at: graph.generated_at.get().cloned(),
             error: None,
         })
     }
@@ -874,7 +1324,7 @@ impl Local {
         };
         let path = if all { "/api/registry?all=1" } else { "/api/registry" };
         match self.request(&endpoint, Method::GET, path, None, READ_TIMEOUT).await {
-            Ok(value) => registry(controller, all, &value),
+            Ok(value) => registry(controller, all, value),
             Err(error) => registry_error(controller, all, error),
         }
     }
@@ -899,57 +1349,45 @@ impl Local {
         self.assemble(&root).await
     }
 
+    async fn post(&self, endpoint: &Endpoint, path: &str, body: &Body<'_>) -> Result<(), String> {
+        self.request::<IgnoredAny>(endpoint, Method::POST, path, Some(body), ACTION_TIMEOUT).await.map(drop)
+    }
+
     async fn fleet_action(&self, root: &Endpoint, action: LocalAction) -> Result<(), String> {
         match action {
             LocalAction::ScanTailnet => {
                 let value = self.request(root, Method::GET, "/api/tailnet", None, ACTION_TIMEOUT).await?;
-                self.cached.lock().await.tailnet = Some(tailnet(&value));
+                self.cached.lock().await.tailnet = Some(tailnet(value));
             }
             LocalAction::Deploy { ip, name } => {
-                self.request(
-                    root,
-                    Method::POST,
-                    "/api/tailnet/deploy",
-                    Some(json!({ "ip": ip, "name": name })),
-                    ACTION_TIMEOUT,
-                )
-                .await?;
+                self.post(root, "/api/tailnet/deploy", &Body::Deploy { ip: &ip, name: &name }).await?;
                 self.cached.lock().await.tailnet = None;
             }
             LocalAction::Connect { url } => {
-                self.request(root, Method::POST, "/api/peers", Some(json!({ "url": url })), ACTION_TIMEOUT).await?;
+                self.post(root, "/api/peers", &Body::Connect { url: &url }).await?;
                 self.cached.lock().await.tailnet = None;
             }
             LocalAction::Disconnect { url } => {
-                self.request(
-                    root,
-                    Method::POST,
-                    "/api/peers",
-                    Some(json!({ "url": url, "remove": true })),
-                    ACTION_TIMEOUT,
-                )
-                .await?;
+                self.post(root, "/api/peers", &Body::Disconnect { url: &url, remove: true }).await?;
             }
             LocalAction::Rename { controller, name } => {
                 let endpoint = self.target(root, &controller).await?;
-                self.request(&endpoint, Method::POST, "/api/name", Some(json!({ "name": name })), ACTION_TIMEOUT)
-                    .await?;
+                self.post(&endpoint, "/api/name", &Body::Rename { name: &name }).await?;
             }
             LocalAction::RunRecipe { controller, recipe, replace } => {
                 let endpoint = self.target(root, &controller).await?;
                 let path = format!("/api/recipes/{}/run", encode_segment(&recipe));
-                self.request(&endpoint, Method::POST, &path, Some(json!({ "replace": replace })), ACTION_TIMEOUT)
-                    .await?;
+                self.post(&endpoint, &path, &Body::Run { replace }).await?;
             }
             LocalAction::StopRun { controller, run } => {
                 let endpoint = self.target(root, &controller).await?;
                 let path = format!("/api/runs/{}/stop", encode_segment(&run));
-                self.request(&endpoint, Method::POST, &path, Some(json!({})), ACTION_TIMEOUT).await?;
+                self.post(&endpoint, &path, &Body::Empty {}).await?;
             }
             LocalAction::StopPort { controller, port } => {
                 let endpoint = self.target(root, &controller).await?;
                 let path = format!("/api/ports/{port}/stop");
-                self.request(&endpoint, Method::POST, &path, Some(json!({})), ACTION_TIMEOUT).await?;
+                self.post(&endpoint, &path, &Body::Empty {}).await?;
             }
             LocalAction::Registry { .. }
             | LocalAction::Inspect { .. }
@@ -970,53 +1408,46 @@ impl Local {
                 let endpoint = self.target(root, &controller).await?;
                 let path = format!("/api/registry/records/{}", encode_segment(&id));
                 let value = self.request(&endpoint, Method::GET, &path, None, READ_TIMEOUT).await?;
-                self.cached.lock().await.record = Some(record(&controller, &id, &value));
+                self.cached.lock().await.record = Some(record(&controller, &id, value));
             }
             LocalAction::Download { controller, record: id } => {
                 let endpoint = self.target(root, &controller).await?;
-                self.request(
-                    &endpoint,
-                    Method::POST,
-                    "/api/registry/download",
-                    Some(json!({ "recipeId": id })),
-                    ACTION_TIMEOUT,
-                )
-                .await?;
+                self.post(&endpoint, "/api/registry/download", &Body::Download { recipe_id: &id }).await?;
                 let (registry_controller, all) = {
                     let cached = self.cached.lock().await;
                     cached
                         .registry
                         .as_ref()
-                        .map_or((controller.clone(), false), |registry| (registry.controller.clone(), registry.all))
+                        .map_or((None, false), |registry| (Some(registry.controller.clone()), registry.all))
                 };
-                let loaded = self.load_registry(root, &registry_controller, all).await;
+                let loaded = self.load_registry(root, registry_controller.as_deref().unwrap_or(&controller), all).await;
                 self.cached.lock().await.registry = Some(loaded);
             }
             LocalAction::PreviewShare { controller, port } => {
                 let endpoint = self.target(root, &controller).await?;
                 let path = format!("/api/registry/share?port={port}");
                 let value = self.request(&endpoint, Method::GET, &path, None, ACTION_TIMEOUT).await?;
-                self.cached.lock().await.share = Some(share(&controller, port, &value));
+                self.cached.lock().await.share = Some(share(&controller, port, value));
             }
             LocalAction::Share { controller, port } => {
                 let endpoint = self.target(root, &controller).await?;
-                let value = self
+                let shared: Shared = self
                     .request(
                         &endpoint,
                         Method::POST,
                         "/api/registry/share",
-                        Some(json!({ "port": port, "confirm": true })),
+                        Some(&Body::Share { port, confirm: true }),
                         ACTION_TIMEOUT,
                     )
                     .await?;
-                let url = optional_text(&value, "url");
+                let url = shared.url.into_value();
                 let mut cached = self.cached.lock().await;
                 if let Some(existing) =
                     cached.share.as_mut().filter(|existing| existing.port == port && existing.controller == controller)
                 {
                     existing.pull_request_url = url;
                 } else {
-                    let mut created = share(&controller, port, &Value::Null);
+                    let mut created = share(&controller, port, Share::default());
                     created.pull_request_url = url;
                     cached.share = Some(created);
                 }

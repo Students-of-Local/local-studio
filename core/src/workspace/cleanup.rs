@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::PoisonError;
@@ -15,8 +16,8 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 impl Workspace {
-    pub(crate) fn protect_worktrees(&self, paths: Vec<String>) {
-        let canonical: Vec<PathBuf> = paths.into_iter().map(|path| canonical(Path::new(&path))).collect();
+    pub(crate) fn protect_worktrees(&self, paths: &[String]) {
+        let canonical: Vec<PathBuf> = paths.iter().map(|path| canonical(Path::new(path))).collect();
         *self.inner.protected.lock().unwrap_or_else(PoisonError::into_inner) = canonical;
     }
 
@@ -36,7 +37,7 @@ impl Workspace {
 
     pub(crate) fn thread_deleted(&self, worktree: Option<String>) {
         let Some(worktree) = worktree.and_then(|path| self.owned_worktree(Path::new(&path))) else { return };
-        if !self.current_settings().worktree_cleanup_on_delete || self.is_protected(&worktree) {
+        if !self.setting(|settings| settings.worktree_cleanup_on_delete) || self.is_protected(&worktree) {
             return;
         }
         let workspace = self.clone();
@@ -61,17 +62,22 @@ impl Workspace {
     }
 
     async fn should_remove(&self, worktree: &Path) -> bool {
-        let settings = self.current_settings();
+        let (unchanged, on_merge, after_days) = self.setting(|settings| {
+            (
+                settings.worktree_cleanup_unchanged,
+                settings.worktree_cleanup_on_merge,
+                settings.worktree_cleanup_after_days,
+            )
+        });
         if !git::is_clean(worktree).await {
             return false;
         }
-        if settings.worktree_cleanup_unchanged && git::head_is_merged_into_default(worktree).await {
+        if unchanged && git::head_is_merged_into_default(worktree).await {
             return true;
         }
-        if settings.worktree_cleanup_on_merge {
+        if on_merge {
             if let Some(branch) = git::current_branch(worktree).await {
-                let dir = worktree.to_string_lossy().into_owned();
-                let merged = match self.inner.links.merged(&dir, &branch) {
+                let merged = match self.inner.links.merged(&worktree.to_string_lossy(), &branch) {
                     Some(merged) => merged,
                     None => git::branch_pull_request_list(worktree, &branch)
                         .await
@@ -84,7 +90,7 @@ impl Workspace {
                 }
             }
         }
-        if let Some(days) = settings.worktree_cleanup_after_days {
+        if let Some(days) = after_days {
             let age_limit = i64::from(days) * DAY_MS;
             if git::last_activity_ms(worktree).await.is_some_and(|last| now_ms() - last > age_limit) {
                 return true;
@@ -116,10 +122,11 @@ impl Workspace {
     }
 
     fn cleanup_enabled(&self) -> bool {
-        let settings = self.current_settings();
-        settings.worktree_cleanup_unchanged
-            || settings.worktree_cleanup_on_merge
-            || settings.worktree_cleanup_after_days.is_some()
+        self.setting(|settings| {
+            settings.worktree_cleanup_unchanged
+                || settings.worktree_cleanup_on_merge
+                || settings.worktree_cleanup_after_days.is_some()
+        })
     }
 
     pub(crate) async fn cleanup_loop(&self) {
@@ -143,20 +150,26 @@ impl Workspace {
 
     pub(crate) fn cleanup_worktrees(&self, request: String) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            if !workspace.cleanup_enabled() {
-                return Err("Turn on a worktree cleanup rule in Settings → Storage first.".to_string());
-            }
-            let removed = workspace.sweep().await;
-            let message = match removed.len() {
-                0 => "No worktrees matched the cleanup rules.".to_string(),
-                count => format!(
-                    "Removed {count} worktree(s): {}",
-                    removed.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
-                ),
-            };
-            Ok(vec![Update::RequestDone { request: reply, message }])
-        });
+        self.answer(
+            request,
+            async move {
+                if !workspace.cleanup_enabled() {
+                    return Err("Turn on a worktree cleanup rule in Settings → Storage first.".to_string());
+                }
+                let removed = workspace.sweep().await;
+                if removed.is_empty() {
+                    return Ok("No worktrees matched the cleanup rules.".to_string());
+                }
+                let mut message = format!("Removed {} worktree(s): ", removed.len());
+                for (index, path) in removed.iter().enumerate() {
+                    if index > 0 {
+                        message.push_str(", ");
+                    }
+                    let _ = write!(message, "{}", path.display());
+                }
+                Ok(message)
+            },
+            |request, message| vec![Update::RequestDone { request, message }],
+        );
     }
 }

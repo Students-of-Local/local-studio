@@ -27,7 +27,14 @@ impl Output {
                 self.code.map_or_else(|| "unknown".to_string(), |code| code.to_string())
             );
         }
-        text.lines().filter(|line| !line.trim().is_empty()).take(6).collect::<Vec<_>>().join("\n")
+        let mut failure = String::with_capacity(text.len());
+        for line in text.lines().filter(|line| !line.trim().is_empty()).take(6) {
+            if !failure.is_empty() {
+                failure.push('\n');
+            }
+            failure.push_str(line);
+        }
+        failure
     }
 }
 

@@ -1,116 +1,201 @@
+use std::borrow::Cow;
+use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
 
 use anyhow::Context;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 
 const MODELS: [&str; 2] = ["stub-1", "stub-2"];
+const CHUNK_ID: &str = "chatcmpl-stub";
+const CHUNK_OBJECT: &str = "chat.completion.chunk";
 
 struct Request {
-    method: String,
-    path: String,
+    line: String,
     authorization: Option<String>,
     body: Vec<u8>,
+}
+
+impl Request {
+    fn target(&self) -> (&str, &str) {
+        let mut parts = self.line.split_whitespace();
+        (parts.next().unwrap_or_default(), parts.next().unwrap_or_default())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Auth {
+    Missing,
+    Accepted,
+    Other,
+}
+
+impl fmt::Display for Auth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "no key",
+            Self::Accepted => "key ok",
+            Self::Other => "other key",
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct ModelEntry {
+    id: &'static str,
+    object: &'static str,
+    owned_by: &'static str,
+    context_length: u32,
+}
+
+#[derive(Serialize)]
+struct ModelList {
+    object: &'static str,
+    data: [ModelEntry; 2],
+}
+
+#[derive(Deserialize)]
+struct ChatRequest<'a> {
+    #[serde(borrow)]
+    model: Cow<'a, str>,
+}
+
+#[derive(Serialize)]
+struct Delta<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct Choice<'a> {
+    index: u32,
+    delta: Delta<'a>,
+    finish_reason: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[expect(clippy::struct_field_names, reason = "the OpenAI usage object names its fields so")]
+struct Usage {
+    prompt_tokens: u32,
+    completion_tokens: u32,
+    total_tokens: u32,
+}
+
+#[derive(Serialize)]
+struct Chunk<'a> {
+    id: &'static str,
+    object: &'static str,
+    model: &'a str,
+    choices: [Choice<'a>; 1],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage: Option<Usage>,
 }
 
 fn read_request(stream: &TcpStream) -> anyhow::Result<Request> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line)?;
-    let mut parts = line.split_whitespace();
-    let method = parts.next().unwrap_or_default().to_string();
-    let path = parts.next().unwrap_or_default().to_string();
     let mut length = 0_usize;
     let mut authorization = None;
+    let mut header = String::new();
     loop {
-        let mut header = String::new();
+        header.clear();
         if reader.read_line(&mut header)? == 0 || header.trim().is_empty() {
             break;
         }
         let Some((name, value)) = header.split_once(':') else { continue };
-        let value = value.trim().to_string();
-        match name.trim().to_ascii_lowercase().as_str() {
-            "content-length" => length = value.parse().unwrap_or(0),
-            "authorization" => authorization = Some(value),
-            _ => {}
+        let (name, value) = (name.trim(), value.trim());
+        if name.eq_ignore_ascii_case("content-length") {
+            length = value.parse().with_context(|| format!("content-length {value}"))?;
+        } else if name.eq_ignore_ascii_case("authorization") {
+            authorization = Some(value.to_owned());
         }
     }
     let mut body = vec![0_u8; length];
     reader.read_exact(&mut body)?;
-    Ok(Request { method, path, authorization, body })
+    Ok(Request { line, authorization, body })
 }
 
-fn respond(mut stream: &TcpStream, status: &str, content_type: &str, body: &str) -> anyhow::Result<()> {
+fn respond(mut stream: &TcpStream, status: &str, content_type: &str, body: &[u8]) -> anyhow::Result<()> {
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
+    stream.write_all(body)?;
     stream.flush()?;
     Ok(())
 }
 
-fn chunk(value: &Value) -> String {
-    format!("data: {value}\n\n")
+fn push_event(buffer: &mut Vec<u8>, chunk: &Chunk<'_>) -> anyhow::Result<()> {
+    buffer.extend_from_slice(b"data: ");
+    serde_json::to_writer(&mut *buffer, chunk)?;
+    buffer.extend_from_slice(b"\n\n");
+    Ok(())
 }
 
 fn serve(stream: &TcpStream, key: &str) -> anyhow::Result<()> {
     let request = read_request(stream)?;
-    let expected = format!("Bearer {key}");
     let auth = match request.authorization.as_deref() {
-        None => "no key",
-        Some(value) if value == expected => "key ok",
-        Some(_) => "other key",
+        None => Auth::Missing,
+        Some(value) if value.strip_prefix("Bearer ") == Some(key) => Auth::Accepted,
+        Some(_) => Auth::Other,
     };
-    eprintln!("provider_stub: {} {} ({auth})", request.method, request.path);
-    match (request.method.as_str(), request.path.as_str()) {
+    let (method, path) = request.target();
+    eprintln!("provider_stub: {method} {path} ({auth})");
+    match (method, path) {
         ("GET", "/v1/models") => {
-            if auth == "other key" {
-                return respond(stream, "401 Unauthorized", "application/json", r#"{"error":{"message":"bad key"}}"#);
+            if auth == Auth::Other {
+                return respond(stream, "401 Unauthorized", "application/json", br#"{"error":{"message":"bad key"}}"#);
             }
-            let data: Vec<Value> = MODELS
-                .iter()
-                .map(|id| json!({ "id": id, "object": "model", "owned_by": "stub", "context_length": 32768 }))
-                .collect();
-            respond(stream, "200 OK", "application/json", &json!({ "object": "list", "data": data }).to_string())
+            let list = ModelList {
+                object: "list",
+                data: MODELS.map(|id| ModelEntry { id, object: "model", owned_by: "stub", context_length: 32768 }),
+            };
+            respond(stream, "200 OK", "application/json", &serde_json::to_vec(&list)?)
         }
         ("POST", "/v1/chat/completions") => {
-            let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-            let model = body.get("model").and_then(Value::as_str).unwrap_or("unknown").to_string();
+            let model = serde_json::from_slice::<ChatRequest<'_>>(&request.body)
+                .map_or(Cow::Borrowed("unknown"), |chat| chat.model);
             let text = format!("Stub reply from {model} ({auth}).");
-            let mut stream_body = String::new();
+            let mut stream_body = Vec::new();
             for (index, piece) in text.split_inclusive(' ').enumerate() {
-                let delta = if index == 0 {
-                    json!({ "role": "assistant", "content": piece })
-                } else {
-                    json!({ "content": piece })
-                };
-                stream_body.push_str(&chunk(
-                    &json!({ "id": "chatcmpl-stub", "object": "chat.completion.chunk", "model": model, "choices": [{ "index": 0, "delta": delta, "finish_reason": null }] }),
-                ));
+                let role = (index == 0).then_some("assistant");
+                let choice = Choice { index: 0, delta: Delta { role, content: Some(piece) }, finish_reason: None };
+                push_event(
+                    &mut stream_body,
+                    &Chunk { id: CHUNK_ID, object: CHUNK_OBJECT, model: &model, choices: [choice], usage: None },
+                )?;
             }
-            stream_body.push_str(&chunk(&json!({
-                "id": "chatcmpl-stub",
-                "object": "chat.completion.chunk",
-                "model": model,
-                "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
-                "usage": { "prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18 }
-            })));
-            stream_body.push_str("data: [DONE]\n\n");
+            let last = Choice { index: 0, delta: Delta { role: None, content: None }, finish_reason: Some("stop") };
+            push_event(
+                &mut stream_body,
+                &Chunk {
+                    id: CHUNK_ID,
+                    object: CHUNK_OBJECT,
+                    model: &model,
+                    choices: [last],
+                    usage: Some(Usage { prompt_tokens: 12, completion_tokens: 6, total_tokens: 18 }),
+                },
+            )?;
+            stream_body.extend_from_slice(b"data: [DONE]\n\n");
             respond(stream, "200 OK", "text/event-stream", &stream_body)
         }
-        _ => respond(stream, "404 Not Found", "application/json", r#"{"error":{"message":"not found"}}"#),
+        _ => respond(stream, "404 Not Found", "application/json", br#"{"error":{"message":"not found"}}"#),
     }
 }
 
 fn main() -> anyhow::Result<()> {
-    let key = std::env::args().nth(1).context("usage: provider_stub <expected key>")?;
+    let key: Arc<str> = std::env::args().nth(1).context("usage: provider_stub <expected key>")?.into();
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     println!("{}", listener.local_addr()?.port());
     std::io::stdout().flush()?;
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        let key = key.clone();
+        let key = Arc::clone(&key);
         std::thread::spawn(move || {
             if let Err(error) = serve(&stream, &key) {
                 eprintln!("provider_stub: {error:#}");

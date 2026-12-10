@@ -65,7 +65,8 @@ pub(crate) fn parse_rfc3339_ms(text: &str) -> Option<i64> {
     } else if let Some(index) = time.rfind(['+', '-']) {
         let (clock, offset) = time.split_at(index);
         let sign = if offset.starts_with('-') { -1 } else { 1 };
-        let (hours, minutes) = offset[1..].split_once(':').unwrap_or((&offset[1..], "0"));
+        let offset = offset.get(1..).unwrap_or_default();
+        let (hours, minutes) = offset.split_once(':').unwrap_or((offset, "0"));
         (clock, sign * (number(hours)? * 3_600_000 + number(minutes)? * 60_000))
     } else {
         (time, 0)
@@ -76,12 +77,12 @@ pub(crate) fn parse_rfc3339_ms(text: &str) -> Option<i64> {
     let seconds_text = clock_parts.next().unwrap_or("0");
     let (seconds, fraction) = seconds_text.split_once('.').unwrap_or((seconds_text, ""));
     let seconds = number(seconds)?;
-    let millis = if fraction.is_empty() {
-        0
-    } else {
-        let digits: String = fraction.chars().take(3).collect();
-        number(&format!("{digits:0<3}"))?
-    };
+    let mut millis = 0;
+    let mut scale = 100;
+    for digit in fraction.chars().take(3) {
+        millis += i64::from(digit.to_digit(10)?) * scale;
+        scale /= 10;
+    }
     let days = days_from_civil(year, month, day);
     Some(days * DAY_MS + hours * 3_600_000 + minutes * 60_000 + seconds * 1000 + millis - offset_ms)
 }

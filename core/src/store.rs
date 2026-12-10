@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -47,18 +48,18 @@ pub(crate) struct ThreadFlags {
     pub(crate) fan_out: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StateFile {
+struct StateFile<'a> {
     version: u32,
     #[serde(default)]
-    projects: Vec<StoredProject>,
+    projects: Cow<'a, [StoredProject]>,
     #[serde(default)]
-    threads: BTreeMap<String, ThreadFlags>,
+    threads: Cow<'a, BTreeMap<String, ThreadFlags>>,
     #[serde(default)]
-    favorites: Vec<ModelKey>,
+    favorites: Cow<'a, [ModelKey]>,
     #[serde(default)]
-    hidden: Vec<ModelKey>,
+    hidden: Cow<'a, [ModelKey]>,
 }
 
 #[derive(Debug)]
@@ -74,14 +75,14 @@ impl Store {
     pub(crate) fn open(data_dir: &Path) -> anyhow::Result<Self> {
         let path = data_dir.join(FILE);
         let file = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<StateFile>(&bytes)
+            Ok(bytes) => serde_json::from_slice::<StateFile<'_>>(&bytes)
                 .with_context(|| format!("read the Local Studio state {}", path.display()))?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => StateFile {
                 version: VERSION,
-                projects: Vec::new(),
-                threads: BTreeMap::new(),
-                favorites: Vec::new(),
-                hidden: Vec::new(),
+                projects: Cow::Borrowed(&[]),
+                threads: Cow::Owned(BTreeMap::new()),
+                favorites: Cow::Borrowed(&[]),
+                hidden: Cow::Borrowed(&[]),
             },
             Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
         };
@@ -94,10 +95,10 @@ impl Store {
         }
         Ok(Self {
             path,
-            projects: file.projects,
-            threads: file.threads,
-            favorites: file.favorites,
-            hidden: file.hidden,
+            projects: file.projects.into_owned(),
+            threads: file.threads.into_owned(),
+            favorites: file.favorites.into_owned(),
+            hidden: file.hidden.into_owned(),
         })
     }
 
@@ -110,8 +111,8 @@ impl Store {
         self.projects.iter().find(|known| known.path == canonical).map(|known| known.path.clone())
     }
 
-    pub(crate) fn flags(&self, thread: &str) -> ThreadFlags {
-        self.threads.get(thread).cloned().unwrap_or_default()
+    pub(crate) fn flags(&self, thread: &str) -> Option<&ThreadFlags> {
+        self.threads.get(thread)
     }
 
     pub(crate) fn activity_at(&self, thread: &str) -> Option<i64> {
@@ -119,7 +120,7 @@ impl Store {
     }
 
     pub(crate) fn update(&mut self, thread: &str, change: impl FnOnce(&mut ThreadFlags)) {
-        let flags = self.threads.entry(thread.to_string()).or_default();
+        let flags = self.threads.entry(thread.to_owned()).or_default();
         change(flags);
         if *flags == ThreadFlags::default() {
             self.threads.remove(thread);
@@ -129,10 +130,10 @@ impl Store {
     pub(crate) fn save(&self) -> anyhow::Result<()> {
         let file = StateFile {
             version: VERSION,
-            projects: self.projects.clone(),
-            threads: self.threads.clone(),
-            favorites: self.favorites.clone(),
-            hidden: self.hidden.clone(),
+            projects: Cow::Borrowed(&self.projects),
+            threads: Cow::Borrowed(&self.threads),
+            favorites: Cow::Borrowed(&self.favorites),
+            hidden: Cow::Borrowed(&self.hidden),
         };
         let bytes = serde_json::to_vec_pretty(&file)?;
         let directory = self.path.parent().context("the state file has no directory")?;

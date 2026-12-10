@@ -36,11 +36,11 @@ def catalog []: nothing -> table {
         [workflows sound [fast push full] '^\.github/|^gate\.nu$']
         [guide sound [fast push full] ""]
         [fmt sound [fast push full] '\.rs$|(^|/)(rustfmt|Cargo)\.toml$|^rust-toolchain\.toml$']
-        [clippy sound [fast push full] '^(core|kit|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$']
+        [clippy sound [fast push full] '^(core|kit|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^clippy\.toml$']
         [anneal sound [fast push full] '^decide/']
         [controller-typecheck sound [fast push full] '^controller/']
         [controller-test sound [push full] '^controller/']
-        [linux-clippy sound [push full] $LINUX_PATHS]
+        [linux-clippy sound [push full] $'($LINUX_PATHS)|^clippy\.toml$']
         [linux-build sound [push full] $LINUX_PATHS]
         [macos sound [push full] $"^\(macos|kit)/|($CORE_PATHS)"]
         [smokes sound [push full] $"^controller/|($CORE_PATHS)"]
@@ -763,6 +763,8 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
     ]
     let flipped = ($hashes | lines | each { |line| edit "eukhe.sha256" $line $"(if ($line | str substring 0..<1) == '0' { '1' } else { '0' })($line | str substring 1..)" })
     let unwrap = "\n#[must_use]\npub fn gate_plant(value: Option<u8>) -> u8 {\n    value.unwrap()\n}\n"
+    let cloned = "\n#[must_use]\npub fn gate_plant(value: &str) -> String {\n    let text = value.to_owned();\n    text.clone()\n}\n"
+    let shared = "\npub struct GatePlant {\n    pub text: std::sync::Arc<String>,\n}\n"
     let spec = $decide.spec
     let bound = "  w.finished + w.neverStarted ≤ 1 ∧\n"
     let looser = "  w.finished + w.neverStarted ≤ 2 ∧\n"
@@ -786,7 +788,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
     let entry = "fn main() -> glib::ExitCode {\n"
     let ts = "controller/src/main.ts"
     let helper = "\nexport def gate-plant []: nothing -> string {\n    \"# planted\"\n}\n"
-    let preview = "data: Vec<u8>) -> Option<TerminalFrame> {\n    terminal::preview(cols, rows, &data)"
+    let preview = "#[expect(clippy::needless_pass_by_value, reason = \"UniFFI hands the bytes over owned\")]\n#[must_use]\npub fn terminal_preview(cols: u16, rows: u16, data: Vec<u8>) -> Option<TerminalFrame> {\n    terminal::preview(cols, rows, &data)"
     let texts = [
         (edit "core/src/lib.rs" "" "\npub const GATE_PLANT: &str = r#\"a \"quoted line\n// planted text\n/* planted text */\"#;\n")
         (edit $ts "" "export const gatePlant = `planted\n// text ${'//' + `/*`}\n`;\nexport const gateSlashes = /\\/\\//.test('it\\'s // text');\n")
@@ -798,6 +800,8 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: misformatted-core, mode: fast, expect: [fmt], plant: [(edit "core/src/lib.rs" "" "pub const GATE_PLANT:   u8=1;\n")] }
         { name: misformatted-linux, mode: fast, expect: [fmt], plant: [(edit $rust "" "pub const GATE_PLANT:   u8=1;\n")] }
         { name: unwrap-in-core, mode: fast, expect: [clippy], plant: [(edit "core/src/lib.rs" "" $unwrap)] }
+        { name: redundant-clone-in-core, mode: fast, expect: [clippy], says: 'index\.html#redundant_clone', plant: [(edit "core/src/lib.rs" "" $cloned)] }
+        { name: arc-string-in-core, mode: fast, expect: [clippy], says: 'index\.html#rc_buffer', plant: [(edit "core/src/lib.rs" "" $shared)] }
         { name: comment-rust, mode: fast, expect: [comments], plant: [(edit $rust $entry $"($entry)    // planted\n")] }
         { name: comment-swift, mode: fast, expect: [comments], plant: [(edit "macos/Sources/Design/Clock.swift" "" "/* planted */\n")] }
         { name: comment-typescript, mode: fast, expect: [comments], plant: [(edit $ts "" "export const gatePlant = 1; // planted\n")] }
@@ -854,7 +858,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: controller-wrong-status, mode: push, expect: [controller-test], plant: [(edit $ts "httpError(400, \"SELF_PEER\"" "httpError(409, \"SELF_PEER\"")] }
         { name: gtk-missing-method, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit $rust "" "\npub fn gate_plant(window: &gtk::Window) {\n    window.gate_plant_missing();\n}\n")] }
         { name: linux-fails-only-when-built, mode: push, expect: [linux-build], needs: [linux], plant: [(edit $rust $entry $"($entry)    gate_plant::<u8>\(\);\n") (edit $rust "" "\nfn gate_plant<T>() {\n    const { assert!(std::mem::size_of::<T>() == 0) }\n}\n")] }
-        { name: core-breaks-gtk, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit "core/src/workspace/api.rs" $preview "data: &[u8]) -> Option<TerminalFrame> {\n    terminal::preview(cols, rows, data)")] }
+        { name: core-breaks-gtk, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit "core/src/workspace/api.rs" $preview "#[must_use]\npub fn terminal_preview(cols: u16, rows: u16, data: &[u8]) -> Option<TerminalFrame> {\n    terminal::preview(cols, rows, data)")] }
         { name: sidebar-order-flipped, mode: push, expect: [smokes], says: 'timed out waiting for: (both pinned in pin order|pinned reordered)|\norder_smoke\n', needs: [login], plant: [(edit "core/src/threads.rs" ".then_with(|| right_key.cmp(left_key))" ".then_with(|| left_key.cmp(right_key))")] }
         { name: deleted-while-indexing, mode: push, expect: [smokes], says: '\nsearch_smoke\n(?s:.*)a thread deleted while the index was being built is still found', needs: [login], plant: [(edit "core/src/studio.rs" "self.reindex_all = true;\n                self.index_rows(None, Some(batch));" "self.search.lock().land(batch);\n                self.reindex_all = true;")] }
         { name: stale-search-answer, mode: push, expect: [smokes], says: '\nsearch_smoke\n(?s:.*)answers delivered for superseded queries', needs: [login], plant: [(edit "core/src/studio.rs" "if queue.asked != asked {" "if queue.asked < asked {")] }

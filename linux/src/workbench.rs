@@ -6,12 +6,12 @@ use gtk::{gio, glib};
 
 use crate::app::App;
 use crate::drawer::Layout;
-use crate::panels::SURFACES;
+use crate::panels::Surface;
 
 type AppAction = fn(&Rc<App>);
 type StringAction = fn(&Rc<App>, String);
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one workbench layout built in place")]
 pub fn install(app: &Rc<App>) {
     let plain: [(&str, AppAction); 12] = [
         ("terminal-new", |app| app.drawer.add(app, Layout::SideBySide)),
@@ -64,15 +64,15 @@ pub fn install(app: &Rc<App>) {
                 let state = app.state.borrow();
                 let current = state.current_project();
                 current
-                    .clone()
-                    .filter(|project| state.scripts.get(project).is_some_and(|list| list.iter().any(|s| s.id == id)))
+                    .filter(|project| state.scripts.get(*project).is_some_and(|list| list.iter().any(|s| s.id == id)))
                     .or_else(|| {
                         state
                             .scripts
                             .iter()
                             .find(|(_, list)| list.iter().any(|script| script.id == id))
-                            .map(|(project, _)| project.clone())
+                            .map(|(project, _)| project.as_str())
                     })
+                    .map(str::to_owned)
             };
             match project {
                 Some(project) => app.drawer.run_script(app, &project, &id),
@@ -80,11 +80,22 @@ pub fn install(app: &Rc<App>) {
             }
         }),
         ("project-settings", |app, project| crate::project::present(app, &project)),
-        ("panel-open", |app, kind| app.open_surface(&kind)),
-        ("panel-close", |app, kind| app.panel.close_tab(&kind)),
-        ("panel-close-others", |app, kind| app.panel.close_where(|_, open| open == kind)),
+        ("panel-open", |app, kind| {
+            if let Some(kind) = Surface::parse(&kind) {
+                app.open_surface(kind);
+            }
+        }),
+        ("panel-close", |app, kind| {
+            if let Some(kind) = Surface::parse(&kind) {
+                app.panel.close_tab(kind);
+            }
+        }),
+        ("panel-close-others", |app, kind| {
+            let kind = Surface::parse(&kind);
+            app.panel.close_where(|_, open| Some(open) == kind);
+        }),
         ("panel-close-right", |app, kind| {
-            let index = app.panel.index_of(&kind).unwrap_or(usize::MAX);
+            let index = Surface::parse(&kind).and_then(|kind| app.panel.index_of(kind)).unwrap_or(usize::MAX);
             app.panel.close_where(|position, _| position <= index);
         }),
         ("open-in", |app, id| open_in(app, &id)),
@@ -129,7 +140,7 @@ pub fn install(app: &Rc<App>) {
             return glib::Propagation::Proceed;
         };
         if app.panel.launcher_visible() {
-            if let Some((kind, ..)) = SURFACES.iter().find(|surface| surface.3 == letter) {
+            if let Some(kind) = Surface::from_letter(letter) {
                 app.open_surface(kind);
                 return glib::Propagation::Stop;
             }
@@ -140,12 +151,12 @@ pub fn install(app: &Rc<App>) {
 }
 
 fn open_in(app: &Rc<App>, id: &str) {
-    let Some(dir) = app.state.borrow().workspace_dir() else {
+    let Some(dir) = app.state.borrow().workspace_dir().map(str::to_owned) else {
         app.toast("Open a project thread first.");
         return;
     };
     match app.editors.open(id, &PathBuf::from(dir)) {
         Ok(name) => app.toast(&format!("Opened in {name}")),
-        Err(error) => app.toast(&error),
+        Err(error) => app.toast(&error.to_string()),
     }
 }

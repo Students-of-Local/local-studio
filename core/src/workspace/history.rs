@@ -40,8 +40,8 @@ pub(crate) fn token_history(
                 busiest = Some((day, tokens));
             }
         }
-        if let Some(slot) = heatmap_slot(day, today) {
-            daily[slot] = daily[slot].saturating_add(tokens);
+        if let Some(slot) = heatmap_slot(day, today).and_then(|slot| daily.get_mut(slot)) {
+            *slot = slot.saturating_add(tokens);
         }
     }
     history.total = history.read.saturating_add(history.written);

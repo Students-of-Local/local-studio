@@ -3,20 +3,21 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use local_studio_core::{
-    Branch, Device, DevicePlatform, FileContent, FileEntry, ImageAttachment, ItemKind, PrCheck, PrComment, PrEvent,
-    PullRequest, PullRequestDetail, SearchHit, SlashCommand, ThreadSearchHit, ToolKind, ToolState, TranscriptOp,
-    Update,
+    Branch, CommandKind, Device, DevicePlatform, FileContent, FileEntry, ImageAttachment, ItemKind, PrCheck, PrComment,
+    PrEvent, PullRequest, PullRequestDetail, SearchHit, SlashCommand, ThreadSearchHit, ToolKind, ToolState,
+    TranscriptOp, Update,
 };
 
 use crate::app::{App, Dirty};
 use crate::fixtures::{base, conversation, item, project_id, FOCUSED};
 use crate::format;
+use crate::panels::Surface;
 use crate::state::Page;
 
 const MINUTE: i64 = 60_000;
 const MARKDOWN: &str = "## Selection across blocks\n\nEach reply is **one** selectable surface, so a drag crosses *paragraphs*, lists, quotes and code. See [the TextView docs](https://docs.gtk.org/gtk4/class.TextView.html).\n\n1. Parse the reply into blocks\n2. Build one `TextBuffer` with tags\n3. Copy the visible text of the selection\n\nThe copy keeps list markers as shown and blank lines between blocks.\n\n- Nested items keep their markers\n  - like this one\n\n> Quotes keep a left margin and the muted color.\n\n```rust\nfn copy(view: &gtk::TextView) {\n    view.emit_copy_clipboard();\n}\n```\n\n| Block | Copied as |\n|-------|-----------|\n| List item | `• item` |\n| Code block | the code, no fences |\n\n---\n\nThat is all.";
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one arm per fixture scene")]
 pub fn stage(app: &Rc<App>, scene: &str) {
     match scene {
         "16-composer-commands" => {
@@ -53,12 +54,12 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         }
         "20-files-panel" => {
             conversation(app, false);
-            app.panel.show("files");
-            app.panel.files.loaded(&files());
+            app.panel.show(Surface::Files);
+            app.panel.files.loaded(files());
         }
         "21-file-preview" => {
             conversation(app, false);
-            app.panel.show("files");
+            app.panel.show(Surface::Files);
             app.panel.files.preview(
                 "linux/src/branches.rs",
                 &FileContent::Text { text: PREVIEW.to_string(), language: Some("rust".to_string()) },
@@ -66,7 +67,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         }
         "22-pulls-panel" => {
             conversation(app, false);
-            app.panel.show("pulls");
+            app.panel.show(Surface::Pulls);
             app.panel.pulls.loaded(&pulls());
             app.panel.pulls.detail(&pull_detail());
         }
@@ -82,7 +83,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
                 })
                 .collect();
             app.apply(updates);
-            app.panel.show("agents");
+            app.panel.show(Surface::Agents);
         }
         "58-markdown" => {
             conversation(app, false);
@@ -105,18 +106,18 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         }
         "24-devices-panel" => {
             conversation(app, false);
-            app.panel.show("devices");
+            app.panel.show(Surface::Devices);
             app.panel.devices.loaded(&devices());
         }
         "25-browser-panel" => {
             conversation(app, false);
-            app.panel.show("browser");
+            app.panel.show(Surface::Browser);
             app.panel.browser.load_html(BROWSER);
         }
         "26-pull-requests-page" => {
             app.apply(base());
             app.open_page(Page::PullRequests);
-            app.pulls.set_fixture(&pulls(), &pull_detail());
+            app.pulls.set_fixture(pulls(), &pull_detail());
         }
         "28-panel-launcher" => {
             conversation(app, false);
@@ -124,15 +125,15 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         }
         "29-diff-split" => {
             conversation(app, false);
-            app.panel.show("files");
-            app.panel.show("diff");
-            app.panel.diff.set_fixture(&crate::fixtures::diff_files_public(), true);
+            app.panel.show(Surface::Files);
+            app.panel.show(Surface::Diff);
+            app.panel.diff.set_fixture(crate::fixtures::diff_files_public(), true);
             app.set_panel_maximized(true);
         }
         "30-go-to-file" => {
             conversation(app, false);
             app.goto.present(app);
-            app.goto.set_fixture("side", &mentions());
+            app.goto.set_fixture("side", mentions());
         }
         "31-composer-meter-stash" => {
             conversation(app, false);
@@ -152,7 +153,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "32-pull-request-trigger" => {
             conversation(app, false);
             app.composer.type_text(app, "Follow up on #4");
-            app.composer.extras.pulls_loaded(&pulls());
+            app.composer.extras.pulls_loaded(pulls());
         }
         "33-onboarding" => {
             app.apply(vec![
@@ -184,7 +185,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "27-project-search" => {
             conversation(app, false);
             app.search.present(app);
-            app.search.set_fixture("Shelf::", &project_hits());
+            app.search.set_fixture("Shelf::", project_hits());
         }
         "38-worktree-setup-scripts" => {
             conversation(app, false);
@@ -203,7 +204,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             };
             app.apply(vec![
                 Update::ProjectScripts {
-                    project: project.clone(),
+                    project,
                     scripts: vec![
                         script("install", "Install", "npm install", true),
                         script("dev", "Dev server", "npm run dev", false),
@@ -254,21 +255,17 @@ pub fn swatch() -> Vec<u8> {
 
 fn commands() -> Vec<SlashCommand> {
     [
-        ("compact", "Summarize the conversation to free context", "Eukhe"),
-        ("commit", "Commit the working tree with a generated message", "Project"),
-        ("code-review", "Review the latest changes for bugs", "Skill"),
-        ("context", "Show what is in the context window", "Eukhe"),
+        ("compact", "Summarize the conversation to free context", "Eukhe", CommandKind::Command),
+        ("commit", "Commit the working tree with a generated message", "Project", CommandKind::Command),
+        ("code-review", "Review the latest changes for bugs", "Skill", CommandKind::Skill),
+        ("context", "Show what is in the context window", "Eukhe", CommandKind::Command),
     ]
     .into_iter()
-    .map(|(name, description, source)| SlashCommand {
+    .map(|(name, description, source, kind)| SlashCommand {
         name: name.to_string(),
         description: description.to_string(),
         source: source.to_string(),
-        kind: if source == "Skill" {
-            local_studio_core::CommandKind::Skill
-        } else {
-            local_studio_core::CommandKind::Command
-        },
+        kind,
     })
     .collect()
 }

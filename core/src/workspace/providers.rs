@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write as _};
@@ -7,14 +8,22 @@ use std::sync::PoisonError;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::{StatusCode, Url};
-use serde_json::{json, Map, Value};
+use serde::de::IgnoredAny;
+use serde::Deserialize;
+use serde_json::json;
+#[expect(
+    clippy::disallowed_types,
+    reason = "models.json and auth.json are Eukhe's files: read whole, so an edit keeps every field Local Studio does not know"
+)]
+use serde_json::{Map, Value};
 
 use super::model::{
     CustomProvider, EndpointPreset, LocalController, LocalEngine, LocalEngineState, ProviderApi, ProviderCredential,
     ProviderKey, ProviderKind, ProviderModel, ProviderStatus,
 };
-use super::{ModelsReloader, Workspace};
+use super::{trimmed, ModelsReloader, Workspace};
 use crate::model::{ModelOption, Update};
+use crate::session::{Loose, Text};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -77,11 +86,130 @@ pub(super) struct ProviderState {
     fleet: Vec<LocalController>,
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "models.json and auth.json are Eukhe's files: read whole, so an edit keeps every field Local Studio does not know"
+)]
+type Object = Map<String, Value>;
+
 #[derive(Default)]
 pub(super) struct Files {
-    pub(super) providers: Map<String, Value>,
-    pub(super) auth: Map<String, Value>,
+    providers: Object,
+    auth: Object,
     errors: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ProviderView<'a> {
+    #[serde(borrow, default)]
+    name: Loose<&'a str>,
+    #[serde(borrow, default)]
+    base_url: Loose<&'a str>,
+    #[serde(borrow, default)]
+    api: Loose<&'a str>,
+    #[serde(borrow, default)]
+    api_key: Loose<&'a str>,
+    #[serde(borrow, default)]
+    models: Loose<Vec<Loose<ModelView<'a>>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelView<'a> {
+    #[serde(borrow, default)]
+    id: Loose<&'a str>,
+    #[serde(borrow, default)]
+    name: Loose<&'a str>,
+    #[serde(default)]
+    context_window: Loose<u64>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum AccountKind {
+    ApiKey,
+    Oauth,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct Account<'a> {
+    #[serde(rename = "type", default)]
+    kind: Loose<AccountKind>,
+    #[serde(borrow, default)]
+    key: Loose<&'a str>,
+}
+
+impl<'a> Account<'a> {
+    #[expect(clippy::disallowed_types, reason = "views an auth.json account that is kept whole")]
+    fn of(account: &'a Value) -> Option<Self> {
+        Self::deserialize(account).ok()
+    }
+
+    fn is_key(&self) -> bool {
+        self.kind.value() == Some(AccountKind::ApiKey)
+    }
+}
+
+impl<'a> ProviderView<'a> {
+    #[expect(clippy::disallowed_types, reason = "views a models.json entry that is kept whole")]
+    fn of(entry: &'a Value) -> Self {
+        Self::deserialize(entry).unwrap_or_default()
+    }
+
+    pub(super) fn name(&self) -> Option<&'a str> {
+        self.name.value()
+    }
+
+    pub(super) fn base_url(&self) -> Option<&'a str> {
+        self.base_url.value()
+    }
+
+    pub(super) fn api(&self) -> Option<ProviderApi> {
+        self.api.value().and_then(api_of)
+    }
+
+    pub(super) fn api_key(&self) -> Option<&'a str> {
+        self.api_key.value()
+    }
+
+    fn model_entries(&self) -> &[Loose<ModelView<'a>>] {
+        self.models.get().map_or(&[], Vec::as_slice)
+    }
+
+    fn is_custom(&self, id: &str) -> bool {
+        !is_built_in(id) && self.base_url.value().is_some() && !self.model_entries().is_empty()
+    }
+
+    fn models(&self) -> Vec<ProviderModel> {
+        self.model_entries()
+            .iter()
+            .filter_map(|model| {
+                let model = model.get()?;
+                let id = model.id.value()?;
+                Some(ProviderModel {
+                    id: id.to_string(),
+                    name: model.name.value().unwrap_or(id).to_string(),
+                    context_window: model.context_window.value().unwrap_or(0),
+                })
+            })
+            .collect()
+    }
+}
+
+impl Files {
+    pub(super) fn customs(&self) -> impl Iterator<Item = (&str, ProviderView<'_>)> + '_ {
+        self.providers
+            .iter()
+            .map(|(id, entry)| (id.as_str(), ProviderView::of(entry)))
+            .filter(|(id, view)| view.is_custom(id))
+    }
+
+    pub(super) fn own_key(&self, id: &str) -> Option<&str> {
+        Account::of(self.auth.get(id)?).filter(Account::is_key)?.key.value()
+    }
 }
 
 fn display_name(id: &str) -> String {
@@ -104,64 +232,58 @@ fn display_name(id: &str) -> String {
     if let Some(name) = known {
         return name.to_string();
     }
-    id.split(['-', '_'])
-        .filter(|word| !word.is_empty())
-        .map(|word| {
-            let mut chars = word.chars();
-            chars.next().map(|first| first.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut name = String::with_capacity(id.len());
+    for word in id.split(['-', '_']).filter(|word| !word.is_empty()) {
+        if !name.is_empty() {
+            name.push(' ');
+        }
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            name.extend(first.to_uppercase());
+            name.push_str(chars.as_str());
+        }
+    }
+    name
 }
+
+const API_NAMES: [(ProviderApi, &str); 3] = [
+    (ProviderApi::OpenAiCompatible, "openai-completions"),
+    (ProviderApi::OpenAiResponses, "openai-responses"),
+    (ProviderApi::Anthropic, "anthropic-messages"),
+];
 
 fn api_name(api: ProviderApi) -> &'static str {
-    match api {
-        ProviderApi::OpenAiCompatible => "openai-completions",
-        ProviderApi::OpenAiResponses => "openai-responses",
-        ProviderApi::Anthropic => "anthropic-messages",
-    }
+    API_NAMES.iter().find(|(known, _)| *known == api).map_or("", |(_, name)| name)
 }
 
-pub(super) fn api_of(name: &str) -> Option<ProviderApi> {
-    match name {
-        "openai-completions" => Some(ProviderApi::OpenAiCompatible),
-        "openai-responses" => Some(ProviderApi::OpenAiResponses),
-        "anthropic-messages" => Some(ProviderApi::Anthropic),
-        _ => None,
-    }
-}
-
-pub(super) fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
+fn api_of(name: &str) -> Option<ProviderApi> {
+    API_NAMES.iter().find(|(_, known)| *known == name).map(|(api, _)| *api)
 }
 
 fn is_built_in(id: &str) -> bool {
     BUILT_INS.iter().any(|built_in| built_in.id == id)
 }
 
-pub(super) fn is_custom(id: &str, entry: &Value) -> bool {
-    !is_built_in(id)
-        && text(entry, "baseUrl").is_some()
-        && entry.get("models").and_then(Value::as_array).is_some_and(|models| !models.is_empty())
-}
-
-fn accounts(entry: &Value) -> Vec<&Value> {
-    match entry.get("accounts") {
+#[expect(clippy::disallowed_types, reason = "an auth.json entry keeps accounts Local Studio does not read")]
+fn raw_accounts(entry: &Value) -> Vec<&Value> {
+    let Value::Object(object) = entry else { return vec![entry] };
+    match object.get("accounts") {
         Some(Value::Array(accounts)) => accounts.iter().collect(),
         Some(_) => Vec::new(),
         None => vec![entry],
     }
 }
 
-fn is_key(account: &Value) -> bool {
-    text(account, "type") == Some("api_key")
+#[expect(clippy::disallowed_types, reason = "views the accounts of an auth.json entry that is kept whole")]
+fn accounts(entry: &Value) -> impl Iterator<Item = Account<'_>> {
+    raw_accounts(entry).into_iter().filter_map(Account::of)
 }
 
-fn stored(auth: &Map<String, Value>, id: &str) -> Option<ProviderCredential> {
-    accounts(auth.get(id)?).into_iter().find_map(|account| match text(account, "type")? {
-        "api_key" => Some(ProviderCredential::StoredKey),
-        "oauth" => Some(ProviderCredential::SignedIn),
-        _ => None,
+fn stored(auth: &Object, id: &str) -> Option<ProviderCredential> {
+    accounts(auth.get(id)?).find_map(|account| match account.kind.value()? {
+        AccountKind::ApiKey => Some(ProviderCredential::StoredKey),
+        AccountKind::Oauth => Some(ProviderCredential::SignedIn),
+        AccountKind::Other => None,
     })
 }
 
@@ -175,29 +297,8 @@ pub(super) fn resolve_reference(key: &str) -> Option<String> {
     }
 }
 
-pub(super) fn stored_key(auth: &Map<String, Value>, id: &str) -> Option<String> {
-    let account = accounts(auth.get(id)?).into_iter().find(|account| is_key(account))?;
-    text(account, "key").and_then(resolve_reference)
-}
-
-fn models_of(entry: &Value) -> Vec<ProviderModel> {
-    entry
-        .get("models")
-        .and_then(Value::as_array)
-        .map(|models| {
-            models
-                .iter()
-                .filter_map(|model| {
-                    let id = text(model, "id")?.to_string();
-                    Some(ProviderModel {
-                        name: text(model, "name").unwrap_or(&id).to_string(),
-                        context_window: model.get("contextWindow").and_then(Value::as_u64).unwrap_or(0),
-                        id,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+fn stored_key(auth: &Object, id: &str) -> Option<String> {
+    accounts(auth.get(id)?).find(Account::is_key)?.key.value().and_then(resolve_reference)
 }
 
 fn statuses(state: &ProviderState, files: &Files) -> Vec<ProviderStatus> {
@@ -231,30 +332,29 @@ fn statuses(state: &ProviderState, files: &Files) -> Vec<ProviderStatus> {
         })
         .collect();
     let mut customs: Vec<ProviderStatus> = files
-        .providers
-        .iter()
-        .filter(|(id, entry)| is_custom(id, entry))
+        .customs()
         .map(|(id, entry)| {
-            let (model_count, configured) = counts.get(id.as_str()).copied().unwrap_or((0, false));
-            let credential = stored(&files.auth, id).unwrap_or(if text(entry, "apiKey") == Some(NO_KEY) {
+            let (model_count, configured) = counts.get(id).copied().unwrap_or((0, false));
+            let credential = stored(&files.auth, id).unwrap_or(if entry.api_key() == Some(NO_KEY) {
                 ProviderCredential::NotRequired
             } else {
                 ProviderCredential::ModelsJson
             });
             ProviderStatus {
-                id: id.clone(),
-                name: text(entry, "name").filter(|name| !name.is_empty()).unwrap_or(id).to_string(),
+                id: id.to_string(),
+                name: entry.name().filter(|name| !name.is_empty()).unwrap_or(id).to_string(),
                 kind: ProviderKind::Custom,
                 configured,
                 credential,
                 model_count,
                 env_var: None,
-                base_url: text(entry, "baseUrl").map(str::to_string),
-                api: text(entry, "api").and_then(api_of),
-                models: models_of(entry),
+                base_url: entry.base_url().map(str::to_string),
+                api: entry.api(),
+                models: entry.models(),
             }
         })
         .collect();
+    #[expect(clippy::disallowed_methods, reason = "a sort key that ignores case")]
     customs.sort_by_key(|custom| custom.name.to_lowercase());
     let mut others: Vec<ProviderStatus> = counts
         .iter()
@@ -281,7 +381,7 @@ fn statuses(state: &ProviderState, files: &Files) -> Vec<ProviderStatus> {
 }
 
 fn slug(name: &str) -> String {
-    let mut slug = String::new();
+    let mut slug = String::with_capacity(name.len());
     for character in name.chars() {
         if character.is_ascii_alphanumeric() {
             slug.push(character.to_ascii_lowercase());
@@ -289,7 +389,7 @@ fn slug(name: &str) -> String {
             slug.push('-');
         }
     }
-    let slug = slug.trim_end_matches('-').to_string();
+    slug.truncate(slug.trim_end_matches('-').len());
     if slug.is_empty() {
         "endpoint".to_string()
     } else {
@@ -297,16 +397,20 @@ fn slug(name: &str) -> String {
     }
 }
 
-fn unique_id(name: &str, providers: &Map<String, Value>, taken: &BTreeSet<String>) -> String {
+fn unique_id(name: &str, providers: &Object, taken: &BTreeSet<String>) -> String {
     let base = slug(name);
     let free = |id: &str| !providers.contains_key(id) && !taken.contains(id) && !is_built_in(id);
-    let mut candidate = base.clone();
-    let mut index = 1_u32;
-    while !free(&candidate) {
-        index = index.saturating_add(1);
-        candidate = format!("{base}-{index}");
+    if free(&base) {
+        return base;
     }
-    candidate
+    let mut index = 2_u32;
+    loop {
+        let candidate = format!("{base}-{index}");
+        if free(&candidate) {
+            return candidate;
+        }
+        index = index.saturating_add(1);
+    }
 }
 
 fn gateway(controller: &LocalController) -> String {
@@ -317,7 +421,7 @@ fn engine_provider(controller: &LocalController, port: u16) -> String {
     format!("local-{}-{port}", slug(&controller.name))
 }
 
-fn engines(fleet: &[LocalController], providers: &Map<String, Value>) -> Vec<LocalEngine> {
+fn engines(fleet: &[LocalController], providers: &Object) -> Vec<LocalEngine> {
     fleet
         .iter()
         .filter(|controller| controller.reachable && controller.has_controller)
@@ -346,8 +450,9 @@ fn engines(fleet: &[LocalController], providers: &Map<String, Value>) -> Vec<Loc
         .collect()
 }
 
-fn read_object(path: &Path) -> Result<Map<String, Value>, String> {
-    let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+#[expect(clippy::disallowed_types, reason = "reads Eukhe's JSON file whole, to keep what Local Studio does not know")]
+fn read_object(path: &Path) -> Result<Object, String> {
+    let name = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
     match fs::read(path) {
         Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Ok(Map::new()),
         Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
@@ -363,6 +468,7 @@ fn read_object(path: &Path) -> Result<Map<String, Value>, String> {
     }
 }
 
+#[expect(clippy::disallowed_types, reason = "takes the providers object of models.json whole, unknown fields included")]
 pub(super) fn read_files(agent: Option<&Path>) -> Files {
     let Some(agent) = agent else { return Files::default() };
     let mut errors = Vec::new();
@@ -405,12 +511,12 @@ fn replace_file(temporary: &Path, target: &Path, bytes: &[u8]) -> std::io::Resul
     Ok(())
 }
 
-fn write_private(path: &Path, value: &Value) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+fn write_private(path: &Path, object: &Object) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(object).map_err(|error| error.to_string())?;
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let parent = target.parent().map(Path::to_path_buf).unwrap_or_default();
-    create_private_dir(&parent)?;
-    let name = target.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let parent = target.parent().unwrap_or(Path::new(""));
+    create_private_dir(parent)?;
+    let name = target.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos());
     let temporary = parent.join(format!(".{name}.{}.{nanos}.tmp", std::process::id()));
     replace_file(&temporary, &target, &bytes).map_err(|error| {
@@ -460,27 +566,30 @@ impl Drop for AuthLock {
     }
 }
 
-fn edit_models<T>(agent: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> Result<T, String>) -> Result<T, String> {
+#[expect(clippy::disallowed_types, reason = "edits the providers object of models.json in place, unknown fields kept")]
+fn edit_models<T>(agent: &Path, edit: impl FnOnce(&mut Object) -> Result<T, String>) -> Result<T, String> {
     let path = agent.join("models.json");
     let mut root = read_object(&path)?;
     let Value::Object(providers) = root.entry("providers").or_insert_with(|| Value::Object(Map::new())) else {
         return Err("models.json has a \"providers\" value that is not an object.".to_string());
     };
     let result = edit(providers)?;
-    write_private(&path, &Value::Object(root))?;
+    write_private(&path, &root)?;
     Ok(result)
 }
 
-fn edit_auth(agent: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<(), String> {
+fn edit_auth(agent: &Path, edit: impl FnOnce(&mut Object) -> bool) -> Result<(), String> {
     let path = agent.join("auth.json");
     let _lock = AuthLock::acquire(&path)?;
     let mut auth = read_object(&path)?;
     if edit(&mut auth) {
-        write_private(&path, &Value::Object(auth))?;
+        write_private(&path, &auth)?;
     }
     Ok(())
 }
 
+#[expect(clippy::disallowed_types, reason = "auth.json accounts other than API keys pass through unread")]
+#[expect(clippy::disallowed_macros, reason = "writes an auth.json account in Eukhe's format")]
 fn store_key(agent: &Path, id: &str, key: Option<&str>) -> Result<(), String> {
     edit_auth(agent, |auth| {
         if let Some(key) = key {
@@ -488,7 +597,9 @@ fn store_key(agent: &Path, id: &str, key: Option<&str>) -> Result<(), String> {
             return true;
         }
         let Some(entry) = auth.get(id) else { return false };
-        let (keys, rest): (Vec<&Value>, Vec<&Value>) = accounts(entry).into_iter().partition(|account| is_key(account));
+        let (keys, rest): (Vec<&Value>, Vec<&Value>) = raw_accounts(entry)
+            .into_iter()
+            .partition(|account| Account::of(account).is_some_and(|account| account.is_key()));
         if keys.is_empty() {
             return false;
         }
@@ -502,28 +613,33 @@ fn store_key(agent: &Path, id: &str, key: Option<&str>) -> Result<(), String> {
     })
 }
 
-fn provider_entry(
-    existing: Option<&Value>,
-    name: &str,
-    base_url: &str,
-    api: ProviderApi,
-    models: &[ProviderModel],
-) -> Value {
-    let mut entry = existing.and_then(Value::as_object).cloned().unwrap_or_default();
-    let mut previous: BTreeMap<String, Map<String, Value>> = entry
-        .get("models")
-        .and_then(Value::as_array)
-        .map(|models| {
-            models
-                .iter()
-                .filter_map(|model| Some((text(model, "id")?.to_string(), model.as_object()?.clone())))
-                .collect()
-        })
-        .unwrap_or_default();
+#[expect(
+    clippy::disallowed_types,
+    reason = "an endpoint entry of models.json keeps the fields Local Studio does not write"
+)]
+fn take_entry(providers: &mut Object, id: &str) -> Object {
+    match providers.get_mut(id).map(std::mem::take) {
+        Some(Value::Object(entry)) => entry,
+        _ => Map::new(),
+    }
+}
+
+#[expect(clippy::disallowed_macros, reason = "writes an endpoint entry in Eukhe's models.json format")]
+fn fill_entry(entry: &mut Object, name: &str, base_url: &str, api: ProviderApi, models: &[ProviderModel]) {
+    let mut previous: BTreeMap<String, Object> = BTreeMap::new();
+    if let Some(Value::Array(known)) = entry.get_mut("models").map(std::mem::take) {
+        for model in known {
+            if let Value::Object(object) = model {
+                if let Some(Value::String(id)) = object.get("id") {
+                    previous.insert(id.clone(), object);
+                }
+            }
+        }
+    }
     entry.insert("name".to_string(), json!(name));
     entry.insert("baseUrl".to_string(), json!(base_url));
     entry.insert("api".to_string(), json!(api_name(api)));
-    if entry.get("apiKey").and_then(Value::as_str).is_none_or(str::is_empty) {
+    if !matches!(entry.get("apiKey"), Some(Value::String(key)) if !key.is_empty()) {
         entry.insert("apiKey".to_string(), json!(NO_KEY));
     }
     let models = models
@@ -539,12 +655,31 @@ fn provider_entry(
         })
         .collect();
     entry.insert("models".to_string(), Value::Array(models));
-    Value::Object(entry)
+}
+
+fn put_entry(providers: &mut Object, id: String, entry: Object) {
+    providers.insert(id, Value::Object(entry));
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "an endpoint entry of models.json keeps the fields Local Studio does not write"
+)]
+#[expect(clippy::disallowed_macros, reason = "writes an endpoint entry in Eukhe's models.json format")]
+fn set_endpoint_header(entry: &mut Object, engine: &str) {
+    if let Value::Object(headers) = entry.entry("headers").or_insert_with(|| json!({})) {
+        headers.insert(ENDPOINT_HEADER.to_string(), json!(engine));
+    }
+}
+
+#[expect(clippy::disallowed_macros, reason = "writes an endpoint entry in Eukhe's models.json format")]
+fn clear_api_key(entry: &mut Object) {
+    entry.insert("apiKey".to_string(), json!(NO_KEY));
 }
 
 fn normalize_base(base_url: &str, api: ProviderApi) -> Result<String, String> {
     let trimmed = base_url.trim().trim_end_matches('/');
-    let url = Url::parse(trimmed).map_err(|_| format!("“{trimmed}” is not a URL."))?;
+    let url = Url::parse(trimmed).map_err(|_error| format!("“{trimmed}” is not a URL."))?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err("Enter an http:// or https:// base URL.".to_string());
     }
@@ -554,30 +689,81 @@ fn normalize_base(base_url: &str, api: ProviderApi) -> Result<String, String> {
     })
 }
 
-pub(super) fn parse_models(value: &Value) -> Vec<ProviderModel> {
-    let entries = value
-        .get("data")
-        .and_then(Value::as_array)
-        .or_else(|| value.get("models").and_then(Value::as_array))
-        .or_else(|| value.as_array());
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum Listing<'a> {
+    Bare(#[serde(borrow)] Vec<Listed<'a>>),
+    Wrapped {
+        #[serde(borrow, default)]
+        data: Loose<Vec<Listed<'a>>>,
+        #[serde(borrow, default)]
+        models: Loose<Vec<Listed<'a>>>,
+    },
+    Other(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum Listed<'a> {
+    Id(#[serde(borrow)] Cow<'a, str>),
+    Model(#[serde(borrow)] ListedModel<'a>),
+    Other(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+pub(super) struct ListedModel<'a> {
+    #[serde(borrow, default)]
+    id: Text<'a>,
+    #[serde(borrow, default)]
+    name: Text<'a>,
+    #[serde(borrow, default)]
+    display_name: Text<'a>,
+    #[serde(default)]
+    context_length: Loose<u64>,
+    #[serde(default)]
+    max_context_length: Loose<u64>,
+    #[serde(default)]
+    context_window: Loose<u64>,
+    #[serde(default)]
+    max_model_len: Loose<u64>,
+}
+
+pub(super) fn parse_models(listing: &Listing<'_>) -> Vec<ProviderModel> {
+    let entries = match listing {
+        Listing::Bare(entries) => Some(entries),
+        Listing::Wrapped { data, models } => data.get().or_else(|| models.get()),
+        Listing::Other(_) => None,
+    };
     let mut seen = BTreeSet::new();
     entries
         .map(|entries| {
             entries
                 .iter()
                 .filter_map(|entry| {
-                    let id = entry.as_str().or_else(|| text(entry, "id")).or_else(|| text(entry, "name"))?.trim();
-                    if id.is_empty() || !seen.insert(id.to_string()) {
+                    let (id, model) = match entry {
+                        Listed::Id(id) => (id.as_ref(), None),
+                        Listed::Model(model) => (model.id.get().or_else(|| model.name.get())?, Some(model)),
+                        Listed::Other(_) => return None,
+                    };
+                    let id = id.trim();
+                    if id.is_empty() || !seen.insert(id) {
                         return None;
                     }
-                    let name = ["display_name", "name"]
-                        .iter()
-                        .find_map(|key| text(entry, key))
+                    let name = model
+                        .and_then(|model| model.display_name.get().or_else(|| model.name.get()))
                         .filter(|name| !name.trim().is_empty())
                         .unwrap_or(id);
-                    let context_window = ["context_length", "max_context_length", "context_window", "max_model_len"]
-                        .iter()
-                        .find_map(|key| entry.get(key).and_then(Value::as_u64))
+                    let context_window = model
+                        .and_then(|model| {
+                            [
+                                &model.context_length,
+                                &model.max_context_length,
+                                &model.context_window,
+                                &model.max_model_len,
+                            ]
+                            .into_iter()
+                            .find_map(Loose::value)
+                        })
                         .unwrap_or(0);
                     Some(ProviderModel { id: id.to_string(), name: name.to_string(), context_window })
                 })
@@ -587,14 +773,21 @@ pub(super) fn parse_models(value: &Value) -> Vec<ProviderModel> {
 }
 
 fn excerpt(body: &str, key: Option<&str>) -> String {
-    let mut body = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::with_capacity(body.len());
+    for word in body.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
     if let Some(key) = key.filter(|key| !key.is_empty()) {
-        body = body.replace(key, "•••");
+        out = out.replace(key, "•••");
     }
-    if body.chars().count() > EXCERPT {
-        body = body.chars().take(EXCERPT).collect::<String>() + "…";
+    if let Some((cut, _)) = out.char_indices().nth(EXCERPT) {
+        out.truncate(cut);
+        out.push('…');
     }
-    body
+    out
 }
 
 async fn discover(base_url: &str, api: ProviderApi, key: Option<&str>) -> Result<(String, Vec<ProviderModel>), String> {
@@ -604,16 +797,14 @@ async fn discover(base_url: &str, api: ProviderApi, key: Option<&str>) -> Result
         .build()
         .map_err(|error| format!("Could not prepare the request: {error}"))?;
     let key = key.map(str::trim).filter(|key| !key.is_empty() && *key != NO_KEY);
-    let mut candidates = vec![base.clone()];
-    if api != ProviderApi::Anthropic && !base.ends_with("/v1") {
-        candidates.push(format!("{base}/v1"));
-    }
+    let versioned = (api != ProviderApi::Anthropic && !base.ends_with("/v1")).then(|| format!("{base}/v1"));
     let mut missing = String::new();
-    for candidate in candidates {
-        let url = match api {
-            ProviderApi::Anthropic => format!("{candidate}/v1/models"),
-            ProviderApi::OpenAiCompatible | ProviderApi::OpenAiResponses => format!("{candidate}/models"),
-        };
+    let suffix = match api {
+        ProviderApi::Anthropic => "/v1/models",
+        ProviderApi::OpenAiCompatible | ProviderApi::OpenAiResponses => "/models",
+    };
+    for candidate in std::iter::once(base).chain(versioned) {
+        let url = format!("{candidate}{suffix}");
         let mut request = client.get(&url).timeout(DISCOVERY_TIMEOUT);
         if let Some(key) = key {
             request = match api {
@@ -648,9 +839,10 @@ async fn discover(base_url: &str, api: ProviderApi, key: Option<&str>) -> Result
             let body = response.text().await.unwrap_or_default();
             return Err(format!("{url} answered HTTP {}: {}", status.as_u16(), excerpt(&body, key)));
         }
-        let value: Value =
-            response.json().await.map_err(|_| format!("{url} did not answer with a JSON list of models."))?;
-        let models = parse_models(&value);
+        let not_a_list = || format!("{url} did not answer with a JSON list of models.");
+        let body = response.bytes().await.map_err(|_error| not_a_list())?;
+        let listing: Listing<'_> = serde_json::from_slice(&body).map_err(|_error| not_a_list())?;
+        let models = parse_models(&listing);
         if models.is_empty() {
             return Err(format!("{url} lists no models."));
         }
@@ -663,9 +855,9 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
     tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())?
 }
 
-fn chosen_key(key: &ProviderKey) -> Option<String> {
+fn chosen_key(key: &ProviderKey) -> Option<&str> {
     match key {
-        ProviderKey::Set { key } => Some(key.trim().to_string()).filter(|key| !key.is_empty()),
+        ProviderKey::Set { key } => Some(key.trim()).filter(|key| !key.is_empty()),
         ProviderKey::Keep | ProviderKey::Clear => None,
     }
 }
@@ -690,6 +882,17 @@ impl Workspace {
             .ok_or_else(|| "Eukhe's agent folder is unknown because HOME is not set.".to_string())
     }
 
+    fn answer_reload<W>(&self, request: String, work: W)
+    where
+        W: std::future::Future<Output = Result<String, String>> + Send + 'static,
+    {
+        let workspace = self.clone();
+        self.answer(request, work, move |request, message| {
+            workspace.reload_models(request, message);
+            Vec::new()
+        });
+    }
+
     pub(crate) fn models_loaded(&self, models: &[ModelOption], errors: Vec<String>) {
         {
             let mut state = self.inner.providers.lock().unwrap_or_else(PoisonError::into_inner);
@@ -705,13 +908,13 @@ impl Workspace {
     }
 
     fn publish_providers(&self) {
-        let files = read_files(self.inner.agent_dir.as_deref());
+        let mut files = read_files(self.inner.agent_dir.as_deref());
         let update = {
             let state = self.inner.providers.lock().unwrap_or_else(PoisonError::into_inner);
             let mut errors = state.errors.clone();
-            for error in &files.errors {
-                if !errors.contains(error) {
-                    errors.push(error.clone());
+            for error in std::mem::take(&mut files.errors) {
+                if !errors.contains(&error) {
+                    errors.push(error);
                 }
             }
             Update::Providers {
@@ -746,124 +949,120 @@ impl Workspace {
         provider: Option<String>,
     ) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let key = match (key.filter(|key| !key.trim().is_empty()), provider) {
-                (Some(key), _) => Some(key),
-                (None, Some(provider)) => {
-                    let agent = workspace.agent()?;
-                    blocking(move || Ok(stored_key(&read_object(&agent.join("auth.json"))?, &provider))).await?
-                }
-                (None, None) => None,
-            };
-            let (base_url, models) = discover(&base_url, api, key.as_deref()).await?;
-            Ok(vec![Update::ProviderModels { request: reply, base_url, models }])
-        });
+        self.answer(
+            request,
+            async move {
+                let key = match (key.filter(|key| !key.trim().is_empty()), provider) {
+                    (Some(key), _) => Some(key),
+                    (None, Some(provider)) => {
+                        let agent = workspace.agent()?;
+                        blocking(move || Ok(stored_key(&read_object(&agent.join("auth.json"))?, &provider))).await?
+                    }
+                    (None, None) => None,
+                };
+                discover(&base_url, api, key.as_deref()).await
+            },
+            |request, (base_url, models)| vec![Update::ProviderModels { request, base_url, models }],
+        );
     }
 
     pub(crate) fn add_custom_provider(&self, request: String, provider: CustomProvider) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
+        self.answer_reload(request, async move {
             let agent = workspace.agent()?;
-            let name = provider.name.trim().to_string();
+            let name = trimmed(provider.name);
             if name.is_empty() {
                 return Err("Enter a name for the endpoint.".to_string());
             }
-            let key = chosen_key(&provider.key);
+            let key = chosen_key(&provider.key).map(str::to_string);
             let (base_url, models) = match provider.models.filter(|models| !models.is_empty()) {
                 Some(models) => (normalize_base(&provider.base_url, provider.api)?, models),
                 None => discover(&provider.base_url, provider.api, key.as_deref()).await?,
             };
             let _guard = workspace.inner.providers_lock.lock().await;
             let taken = workspace.taken_ids();
-            let label = name.clone();
-            blocking(move || {
+            let name = blocking(move || {
                 let id = edit_models(&agent, |providers| {
                     let id = unique_id(&name, providers, &taken);
-                    providers.insert(id.clone(), provider_entry(None, &name, &base_url, provider.api, &models));
+                    let mut entry = take_entry(providers, &id);
+                    fill_entry(&mut entry, &name, &base_url, provider.api, &models);
+                    put_entry(providers, id.clone(), entry);
                     Ok(id)
                 })?;
                 if let Some(key) = key {
                     store_key(&agent, &id, Some(&key))?;
                 }
-                Ok(())
+                Ok(name)
             })
             .await?;
-            workspace.reload_models(reply, format!("Added {label}."));
-            Ok(Vec::new())
+            Ok(format!("Added {name}."))
         });
     }
 
     pub(crate) fn update_custom_provider(&self, request: String, id: String, provider: CustomProvider) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
+        self.answer_reload(request, async move {
             let agent = workspace.agent()?;
-            let name = provider.name.trim().to_string();
+            let name = trimmed(provider.name);
             if name.is_empty() {
                 return Err("Enter a name for the endpoint.".to_string());
             }
             let base_url = normalize_base(&provider.base_url, provider.api)?;
             let _guard = workspace.inner.providers_lock.lock().await;
-            let label = name.clone();
             blocking(move || {
                 edit_models(&agent, |providers| {
                     let existing = providers
                         .get(&id)
-                        .filter(|entry| is_custom(&id, entry))
+                        .map(ProviderView::of)
+                        .filter(|entry| entry.is_custom(&id))
                         .ok_or_else(|| format!("{id} is not a custom endpoint in models.json."))?;
-                    let models = provider
-                        .models
-                        .clone()
-                        .filter(|models| !models.is_empty())
-                        .unwrap_or_else(|| models_of(existing));
-                    let mut entry = provider_entry(Some(existing), &name, &base_url, provider.api, &models);
+                    let models = match provider.models.filter(|models| !models.is_empty()) {
+                        Some(models) => models,
+                        None => existing.models(),
+                    };
+                    let mut entry = take_entry(providers, &id);
+                    fill_entry(&mut entry, &name, &base_url, provider.api, &models);
                     if provider.key == ProviderKey::Clear {
-                        entry["apiKey"] = json!(NO_KEY);
+                        clear_api_key(&mut entry);
                     }
-                    providers.insert(id.clone(), entry);
+                    put_entry(providers, id.clone(), entry);
                     Ok(())
                 })?;
                 match &provider.key {
-                    ProviderKey::Keep => Ok(()),
-                    ProviderKey::Set { .. } => store_key(&agent, &id, chosen_key(&provider.key).as_deref()),
-                    ProviderKey::Clear => store_key(&agent, &id, None),
+                    ProviderKey::Keep => {}
+                    ProviderKey::Set { .. } => store_key(&agent, &id, chosen_key(&provider.key))?,
+                    ProviderKey::Clear => store_key(&agent, &id, None)?,
                 }
+                Ok(format!("Saved {name}."))
             })
-            .await?;
-            workspace.reload_models(reply, format!("Saved {label}."));
-            Ok(Vec::new())
+            .await
         });
     }
 
     pub(crate) fn remove_custom_provider(&self, request: String, id: String) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
+        self.answer_reload(request, async move {
             let agent = workspace.agent()?;
             let _guard = workspace.inner.providers_lock.lock().await;
-            let name = blocking(move || {
+            blocking(move || {
                 let name = edit_models(&agent, |providers| {
-                    let entry = providers
-                        .remove(&id)
-                        .filter(|entry| is_custom(&id, entry))
+                    let entry = providers.get(&id).map(ProviderView::of).filter(|entry| entry.is_custom(&id));
+                    let name = entry
+                        .map(|entry| entry.name().unwrap_or(&id).to_string())
                         .ok_or_else(|| format!("{id} is not a custom endpoint in models.json."))?;
-                    Ok(text(&entry, "name").unwrap_or(&id).to_string())
+                    providers.remove(&id);
+                    Ok(name)
                 })?;
                 store_key(&agent, &id, None)?;
-                Ok(name)
+                Ok(format!("Removed {name}."))
             })
-            .await?;
-            workspace.reload_models(reply, format!("Removed {name}."));
-            Ok(Vec::new())
+            .await
         });
     }
 
     pub(crate) fn refresh_provider_models(&self, request: String, id: String) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
+        self.answer_reload(request, async move {
             let agent = workspace.agent()?;
             let files = {
                 let agent = agent.clone();
@@ -872,36 +1071,37 @@ impl Workspace {
             let entry = files
                 .providers
                 .get(&id)
-                .filter(|entry| is_custom(&id, entry))
+                .map(ProviderView::of)
+                .filter(|entry| entry.is_custom(&id))
                 .ok_or_else(|| format!("{id} is not a custom endpoint in models.json."))?;
-            let api = text(entry, "api")
-                .and_then(api_of)
-                .ok_or_else(|| format!("{id} uses an API Local Studio cannot query."))?;
-            let key = stored_key(&files.auth, &id).or_else(|| text(entry, "apiKey").and_then(resolve_reference));
-            let (base_url, models) = discover(text(entry, "baseUrl").unwrap_or_default(), api, key.as_deref()).await?;
-            let name = text(entry, "name").unwrap_or(&id).to_string();
+            let api = entry.api().ok_or_else(|| format!("{id} uses an API Local Studio cannot query."))?;
+            let key = stored_key(&files.auth, &id).or_else(|| entry.api_key().and_then(resolve_reference));
+            let base = entry.base_url().unwrap_or_default().to_string();
+            let name = entry.name().unwrap_or(&id).to_string();
+            let (base_url, models) = discover(&base, api, key.as_deref()).await?;
             let count = models.len();
             let _guard = workspace.inner.providers_lock.lock().await;
             blocking(move || {
                 edit_models(&agent, |providers| {
-                    let existing = providers.get(&id).ok_or_else(|| format!("{id} was removed meanwhile."))?;
-                    let entry = provider_entry(Some(existing), &name, &base_url, api, &models);
-                    providers.insert(id.clone(), entry);
+                    if !providers.contains_key(&id) {
+                        return Err(format!("{id} was removed meanwhile."));
+                    }
+                    let mut entry = take_entry(providers, &id);
+                    fill_entry(&mut entry, &name, &base_url, api, &models);
+                    put_entry(providers, id, entry);
                     Ok(())
                 })
             })
             .await?;
-            workspace.reload_models(reply, format!("Found {count} model{}.", if count == 1 { "" } else { "s" }));
-            Ok(Vec::new())
+            Ok(format!("Found {count} model{}.", if count == 1 { "" } else { "s" }))
         });
     }
 
     pub(crate) fn set_provider_key(&self, request: String, provider: String, key: Option<String>) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
+        self.answer_reload(request, async move {
             let agent = workspace.agent()?;
-            let key = key.map(|key| key.trim().to_string()).filter(|key| !key.is_empty());
+            let key = key.map(trimmed).filter(|key| !key.is_empty());
             let message = if key.is_some() {
                 format!("Saved the {} key.", display_name(&provider))
             } else {
@@ -909,15 +1109,13 @@ impl Workspace {
             };
             let _guard = workspace.inner.providers_lock.lock().await;
             blocking(move || store_key(&agent, &provider, key.as_deref())).await?;
-            workspace.reload_models(reply, message);
-            Ok(Vec::new())
+            Ok(message)
         });
     }
 
     pub(crate) fn use_local_engine(&self, request: String, engine: String) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
+        self.answer_reload(request, async move {
             let agent = workspace.agent()?;
             let found = {
                 let state = workspace.inner.providers.lock().unwrap_or_else(PoisonError::into_inner);
@@ -938,25 +1136,18 @@ impl Workspace {
                 .collect();
             let key = workspace.inner.local.key(&workspace.current_settings());
             let _guard = workspace.inner.providers_lock.lock().await;
-            let label = name.clone();
             blocking(move || {
                 edit_models(&agent, |providers| {
-                    let mut entry =
-                        provider_entry(providers.get(&id), &name, &base_url, ProviderApi::OpenAiCompatible, &models);
-                    if let Some(object) = entry.as_object_mut() {
-                        let headers = object.entry("headers").or_insert_with(|| json!({}));
-                        if let Some(headers) = headers.as_object_mut() {
-                            headers.insert(ENDPOINT_HEADER.to_string(), json!(engine));
-                        }
-                    }
-                    providers.insert(id.clone(), entry);
+                    let mut entry = take_entry(providers, &id);
+                    fill_entry(&mut entry, &name, &base_url, ProviderApi::OpenAiCompatible, &models);
+                    set_endpoint_header(&mut entry, &engine);
+                    put_entry(providers, id.clone(), entry);
                     Ok(())
                 })?;
-                store_key(&agent, &id, key.as_deref())
+                store_key(&agent, &id, key.as_deref())?;
+                Ok(format!("Added {name}."))
             })
-            .await?;
-            workspace.reload_models(reply, format!("Added {label}."));
-            Ok(Vec::new())
+            .await
         });
     }
 }

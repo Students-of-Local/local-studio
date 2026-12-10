@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -10,7 +11,7 @@ use crate::picker::{Picker, Row, Spec};
 use crate::prefs;
 use crate::state::State;
 
-const SEPARATOR: char = '\u{1e}';
+const SEPARATOR: &str = "\u{1e}";
 const PROMPT: &str = "prompt:";
 const STASH_CURRENT: &str = "stash-current";
 const CLEAR_STASH: &str = "clear-stash";
@@ -28,7 +29,6 @@ pub struct Tools {
 }
 
 impl Tools {
-    #[allow(clippy::too_many_lines)]
     pub fn new(app: &Weak<App>) -> Self {
         let fraction: Rc<Cell<f64>> = Rc::new(Cell::new(0.0));
         let ring = gtk::DrawingArea::new();
@@ -90,7 +90,7 @@ impl Tools {
         let meter = gtk::MenuButton::builder().child(&face).popover(&popover).tooltip_text("Context Window").build();
         meter.add_css_class("flat");
         meter.set_visible(false);
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         compact.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let thread = app.state.borrow().selected.clone();
@@ -101,7 +101,7 @@ impl Tools {
 
         let stash = stash_picker(app);
         let entries: Vec<String> = prefs::get("stash")
-            .map(|value| value.split(SEPARATOR).map(str::to_string).filter(|entry| !entry.is_empty()).collect())
+            .map(|value| value.split(SEPARATOR).filter(|entry| !entry.is_empty()).map(str::to_owned).collect())
             .unwrap_or_default();
         let tools = Self {
             meter,
@@ -112,7 +112,7 @@ impl Tools {
             bar,
             fraction,
             entries: RefCell::new(entries),
-            app: app.clone(),
+            app: Weak::clone(app),
         };
         tools.render_stash();
         tools
@@ -123,7 +123,7 @@ impl Tools {
         let context = info.and_then(|info| info.context).filter(|context| context.window > 0);
         self.meter.set_visible(state.settings.context_window_meter && context.is_some());
         if let Some(context) = context {
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(clippy::cast_precision_loss, reason = "a token count shown as a fraction")]
             let fraction = context.tokens as f64 / context.window as f64;
             self.fraction.set(fraction);
             self.percent.set_label(&format!("{:.0}%", fraction * 100.0));
@@ -167,7 +167,7 @@ impl Tools {
     }
 
     fn save(&self) {
-        let joined: String = self.entries.borrow().join(&SEPARATOR.to_string());
+        let joined: String = self.entries.borrow().join(SEPARATOR);
         prefs::set("stash", &joined);
         self.render_stash();
     }
@@ -199,7 +199,7 @@ impl Tools {
                 let lines = entry.lines().count();
                 Row::new(format!("{PROMPT}{index}"), entry.lines().next().unwrap_or_default())
                     .icon(icons::FILE)
-                    .subtitle(if lines == 1 { "1 line".to_string() } else { format!("{lines} lines") })
+                    .subtitle(if lines == 1 { Cow::Borrowed("1 line") } else { Cow::Owned(format!("{lines} lines")) })
                     .section("Stashed Prompts")
                     .removable()
             })
@@ -216,7 +216,7 @@ impl Tools {
 }
 
 fn stash_picker(app: &Weak<App>) -> Picker {
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     let spec = Spec { tooltip: "Stashed Prompts (Ctrl+S stashes the draft)", width: 320, ..Spec::default() };
     let picker = Picker::new(&spec, move |id| {
         let Some(app) = weak.upgrade() else { return };
@@ -233,13 +233,13 @@ fn stash_picker(app: &Weak<App>) -> Picker {
     });
     picker.set_icon(Some(icons::SAVE));
     icons::describe(&picker.button, spec.tooltip);
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     picker.connect_remove(move |id| {
         if let (Some(app), Some(index)) = (weak.upgrade(), prompt_index(id)) {
             app.composer.tools.discard(index);
         }
     });
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     picker.popover.connect_show(move |_| {
         if let Some(app) = weak.upgrade() {
             app.composer.tools.render_stash();

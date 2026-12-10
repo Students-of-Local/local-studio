@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context};
 use local_studio_core::{ThreadSettings, UsageReport, WorktreeChoice};
 
-pub const PROVIDER: &str = "anthropic";
-pub const MODEL: &str = "claude-haiku-5-5";
-pub const THINKING: &str = "low";
-pub const SOURCE_ENV: &str = "LOCAL_STUDIO_SMOKE_AGENT";
+pub(crate) const PROVIDER: &str = "anthropic";
+pub(crate) const MODEL: &str = "claude-haiku-5-5";
+pub(crate) const THINKING: &str = "low";
+pub(crate) const SOURCE_ENV: &str = "LOCAL_STUDIO_SMOKE_AGENT";
 
-pub struct Credentials {
+pub(crate) struct Credentials {
     auth: PathBuf,
 }
 
@@ -23,7 +23,7 @@ impl Drop for Credentials {
     }
 }
 
-pub fn install(agent_dir: &Path) -> anyhow::Result<Credentials> {
+pub(crate) fn install(agent_dir: &Path) -> anyhow::Result<Credentials> {
     let source = std::env::var_os(SOURCE_ENV).map(PathBuf::from).with_context(|| {
         format!("{SOURCE_ENV} must name an agent dir holding auth.json, models.json and settings.json for {PROVIDER}/{MODEL}")
     })?;
@@ -50,7 +50,7 @@ pub fn install(agent_dir: &Path) -> anyhow::Result<Credentials> {
     Ok(credentials)
 }
 
-pub fn thread_settings(worktree: WorktreeChoice) -> ThreadSettings {
+pub(crate) fn thread_settings(worktree: WorktreeChoice) -> ThreadSettings {
     ThreadSettings {
         provider: Some(PROVIDER.to_string()),
         model: Some(MODEL.to_string()),
@@ -59,7 +59,7 @@ pub fn thread_settings(worktree: WorktreeChoice) -> ThreadSettings {
     }
 }
 
-pub fn check_usage(report: &UsageReport) -> anyhow::Result<()> {
+pub(crate) fn check_usage(report: &UsageReport) -> anyhow::Result<()> {
     let haiku = report.by_model.iter().find(|model| model.provider == PROVIDER && model.model == MODEL);
     println!(
         "     usage: {} sessions, {} tokens (in {} out {}), ${:.4}; {PROVIDER}/{MODEL} {} tokens ${:.4}",

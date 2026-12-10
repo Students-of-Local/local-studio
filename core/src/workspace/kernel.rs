@@ -176,12 +176,13 @@ fn ready(line: &str) -> Option<&str> {
 
 fn failure(lines: &[String], code: Option<i32>) -> String {
     let start = lines.iter().position(|line| line.starts_with("Error: ")).unwrap_or(lines.len().saturating_sub(6));
-    let text = lines[start..]
-        .iter()
-        .take(8)
-        .map(|line| line.strip_prefix("Error: ").unwrap_or(line))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut text = String::new();
+    for line in lines.get(start..).unwrap_or_default().iter().take(8) {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(line.strip_prefix("Error: ").unwrap_or(line));
+    }
     if text.is_empty() {
         format!("eukhe exited with status {}", code.map_or_else(|| "unknown".to_string(), |code| code.to_string()))
     } else {

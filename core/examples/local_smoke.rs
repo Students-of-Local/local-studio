@@ -1,52 +1,98 @@
+use std::collections::BTreeMap;
+use std::fmt;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
-use eukhe_client::daemon_client::DaemonClient;
-use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
     DaemonLaunch, LocalController, LocalEndpoint, LocalEngineState, LocalMachineStatus, LocalSnapshot, Studio,
     StudioConfig, Update, Waker,
 };
-use serde_json::{json, Map};
+use serde::Serialize;
+
+#[path = "support/daemon.rs"]
+mod daemon;
+
+use daemon::{stop_daemon, Signal};
 
 const CONTROLLER_PORT: u16 = 18091;
-const OK: u8 = 0;
-const SLOW: u8 = 1;
-const HANG: u8 = 2;
 const SLOW_FOR: Duration = Duration::from_secs(4);
 const HANG_FOR: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_secs(3);
 
-#[derive(Default)]
-struct Signal {
-    pending: Mutex<bool>,
-    ready: Condvar,
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Mode {
+    Answer,
+    Slow,
+    Hang,
 }
 
-impl Waker for Signal {
-    fn wake(&self) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ready.notify_one();
+impl Mode {
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Slow,
+            2 => Self::Hang,
+            _ => Self::Answer,
+        }
     }
 }
 
-impl Signal {
-    fn wait(&self, timeout: Duration) {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut pending, _) = self
-            .ready
-            .wait_timeout_while(pending, timeout, |pending| !*pending)
-            .unwrap_or_else(PoisonError::into_inner);
-        *pending = false;
-    }
+#[derive(Serialize)]
+struct ModelEntry<'a> {
+    id: &'a str,
+    object: &'static str,
+}
+
+#[derive(Serialize)]
+struct ModelList<'a> {
+    object: &'static str,
+    data: [ModelEntry<'a>; 1],
+}
+
+#[derive(Serialize)]
+struct ModelId<'a> {
+    id: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Provider<'a> {
+    name: &'a str,
+    base_url: &'a str,
+    api: &'static str,
+    api_key: &'a str,
+    models: [ModelId<'a>; 1],
+}
+
+#[derive(Serialize)]
+struct ModelsFile<'a> {
+    providers: BTreeMap<&'a str, Provider<'a>>,
+}
+
+#[derive(Serialize)]
+struct Registry<'a> {
+    url: &'static str,
+    dir: &'a Path,
+    #[serde(rename = "ref")]
+    reference: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ControllerConfig<'a> {
+    name: &'static str,
+    fleet_key: &'a str,
+    exclude_ports: &'a [u16],
+    registry: Registry<'a>,
+    models_dir: &'a Path,
 }
 
 struct Stub {
@@ -56,32 +102,35 @@ struct Stub {
     worker: Option<thread::JoinHandle<()>>,
 }
 
-fn serve(mut stream: TcpStream, model: &str, mode: u8) {
+fn serve(mut stream: TcpStream, model: &str, mode: Mode) -> anyhow::Result<()> {
     let mut request = Vec::new();
     let mut buffer = [0_u8; 1024];
     while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-        match stream.read(&mut buffer) {
-            Ok(0) | Err(_) => return,
-            Ok(read) => request.extend_from_slice(&buffer[..read]),
-        }
+        let read = stream.read(&mut buffer)?;
+        let Some(chunk) = buffer.get(..read).filter(|chunk| !chunk.is_empty()) else { return Ok(()) };
+        request.extend_from_slice(chunk);
     }
-    let line = String::from_utf8_lossy(&request);
-    let path = line.split_whitespace().nth(1).unwrap_or_default().to_string();
+    let models = request.split(|&byte| byte == b' ').nth(1).is_some_and(|path| path.ends_with(b"/models"));
     match mode {
-        SLOW => thread::sleep(SLOW_FOR),
-        HANG => thread::sleep(HANG_FOR),
-        _ => {}
+        Mode::Slow => thread::sleep(SLOW_FOR),
+        Mode::Hang => thread::sleep(HANG_FOR),
+        Mode::Answer => {}
     }
-    let (status, body) = if path.ends_with("/models") {
-        ("200 OK", json!({ "object": "list", "data": [{ "id": model, "object": "model" }] }).to_string())
+    let (status, body) = if models {
+        (
+            "200 OK",
+            serde_json::to_vec(&ModelList { object: "list", data: [ModelEntry { id: model, object: "model" }] })?,
+        )
     } else {
-        ("404 Not Found", json!({ "error": "not found" }).to_string())
+        ("404 Not Found", br#"{"error":"not found"}"#.to_vec())
     };
-    let _ = write!(
+    write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
-    );
+    )?;
+    stream.write_all(&body)?;
+    Ok(())
 }
 
 impl Stub {
@@ -89,16 +138,19 @@ impl Stub {
         let listener = TcpListener::bind((host, 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
-        let mode = Arc::new(AtomicU8::new(OK));
+        let mode = Arc::new(AtomicU8::new(Mode::Answer as u8));
         let alive = Arc::new(AtomicBool::new(true));
-        let (worker_mode, worker_alive, model) = (Arc::clone(&mode), Arc::clone(&alive), model.to_string());
+        let (worker_mode, worker_alive) = (Arc::clone(&mode), Arc::clone(&alive));
+        let model: Arc<str> = Arc::from(model);
         let worker = thread::spawn(move || {
             while worker_alive.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(false);
-                        let (model, mode) = (model.clone(), worker_mode.load(Ordering::SeqCst));
-                        thread::spawn(move || serve(stream, &model, mode));
+                        let (model, mode) = (Arc::clone(&model), Mode::from_u8(worker_mode.load(Ordering::SeqCst)));
+                        thread::spawn(move || {
+                            let _ = serve(stream, &model, mode);
+                        });
                     }
                     Err(_) => thread::sleep(Duration::from_millis(25)),
                 }
@@ -107,8 +159,8 @@ impl Stub {
         Ok(Self { port, mode, alive, worker: Some(worker) })
     }
 
-    fn set(&self, mode: u8) {
-        self.mode.store(mode, Ordering::SeqCst);
+    fn set(&self, mode: Mode) {
+        self.mode.store(mode as u8, Ordering::SeqCst);
     }
 
     fn stop(&mut self) {
@@ -167,18 +219,26 @@ impl Harness {
     }
 }
 
-fn describe(endpoint: &LocalEndpoint) -> String {
-    let age =
-        endpoint.confirmed_at_ms.map_or_else(|| "never".to_string(), |at| format!("{} ms ago", (now_ms() - at).max(0)));
-    format!(
-        "{} [{:?}{}] models={:?} latency={:?} confirmed={age} error={:?}",
-        endpoint.address,
-        endpoint.state,
-        if endpoint.stale { ", stale" } else { "" },
-        endpoint.models,
-        endpoint.latency_ms,
-        endpoint.error
-    )
+struct Described<'a>(&'a LocalEndpoint);
+
+impl fmt::Display for Described<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let endpoint = self.0;
+        write!(
+            f,
+            "{} [{:?}{}] models={:?} latency={:?} confirmed=",
+            endpoint.address,
+            endpoint.state,
+            if endpoint.stale { ", stale" } else { "" },
+            endpoint.models,
+            endpoint.latency_ms,
+        )?;
+        match endpoint.confirmed_at_ms {
+            Some(at) => write!(f, "{} ms ago", (now_ms() - at).max(0))?,
+            None => f.write_str("never")?,
+        }
+        write!(f, " error={:?}", endpoint.error)
+    }
 }
 
 fn now_ms() -> i64 {
@@ -192,17 +252,20 @@ fn now_ms() -> i64 {
 fn print(started: Instant, snapshot: &LocalSnapshot) {
     println!("---- t+{}s", started.elapsed().as_secs());
     for controller in &snapshot.controllers {
-        println!(
-            "     {} ({}) {:?}: {} | {}{}",
+        print!(
+            "     {} ({}) {:?}: {} | {}",
             controller.name,
             if controller.has_controller { "controller" } else { "no controller" },
             controller.status,
             controller.headline,
             controller.detail,
-            controller.elsewhere.as_ref().map(|elsewhere| format!(" | link → {}", elsewhere.name)).unwrap_or_default()
         );
+        if let Some(elsewhere) = &controller.elsewhere {
+            print!(" | link → {}", elsewhere.name);
+        }
+        println!();
         for endpoint in &controller.endpoints {
-            println!("       {}", describe(endpoint));
+            println!("       {}", Described(endpoint));
         }
     }
 }
@@ -225,20 +288,9 @@ fn listening() -> Vec<u16> {
         .collect()
 }
 
-fn write_private(path: &Path, content: &str) -> anyhow::Result<()> {
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?.write_all(content.as_bytes())?;
+fn write_private(path: &Path, content: &[u8]) -> anyhow::Result<()> {
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?.write_all(content)?;
     Ok(())
-}
-
-fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
-        client
-            .request_ok(DaemonCommand::Shutdown { id: None, force: Some(true), if_idle: None, rest: Map::default() })
-            .await?;
-        anyhow::Ok(())
-    })
 }
 
 fn main() -> anyhow::Result<()> {
@@ -260,35 +312,47 @@ fn main() -> anyhow::Result<()> {
     let data = root.join("data");
     std::fs::create_dir_all(&agent)?;
     std::fs::create_dir_all(data.join("controller"))?;
-    let mut providers = json!({
-        "stub-remote": {
-            "name": "stub-remote",
-            "baseUrl": format!("http://{remote_name}:{}/v1", remote.port),
-            "api": "openai-completions",
-            "apiKey": "none",
-            "models": [{ "id": "stub-remote-model" }]
-        }
-    });
-    if let (Ok(base), Ok(model), Ok(key)) =
-        (std::env::var("LOCAL_SMOKE_BASE"), std::env::var("LOCAL_SMOKE_MODEL"), std::env::var("LOCAL_SMOKE_API_KEY"))
-    {
-        providers["real-endpoint"] = json!({ "name": "real-endpoint", "baseUrl": base, "api": "openai-completions", "apiKey": key, "models": [{ "id": model }] });
+    let stub_base = format!("http://{remote_name}:{}/v1", remote.port);
+    let mut providers = BTreeMap::new();
+    providers.insert(
+        "stub-remote",
+        Provider {
+            name: "stub-remote",
+            base_url: &stub_base,
+            api: "openai-completions",
+            api_key: "none",
+            models: [ModelId { id: "stub-remote-model" }],
+        },
+    );
+    let real =
+        (std::env::var("LOCAL_SMOKE_BASE"), std::env::var("LOCAL_SMOKE_MODEL"), std::env::var("LOCAL_SMOKE_API_KEY"));
+    if let (Ok(base), Ok(model), Ok(key)) = &real {
+        providers.insert(
+            "real-endpoint",
+            Provider {
+                name: "real-endpoint",
+                base_url: base,
+                api: "openai-completions",
+                api_key: key,
+                models: [ModelId { id: model }],
+            },
+        );
     }
-    write_private(&agent.join("models.json"), &json!({ "providers": providers }).to_string())?;
-    write_private(&agent.join("auth.json"), "{}")?;
-    let mut exclude: Vec<u16> = busy;
+    write_private(&agent.join("models.json"), &serde_json::to_vec(&ModelsFile { providers })?)?;
+    write_private(&agent.join("auth.json"), b"{}")?;
+    let mut exclude = busy;
     exclude.push(remote.port);
-    write_private(
-        &data.join("controller/config.json"),
-        &json!({
-            "name": "smoke-box",
-            "fleetKey": format!("local-smoke-{}", std::process::id()),
-            "excludePorts": exclude,
-            "registry": { "url": "", "dir": root.join("registry"), "ref": "none" },
-            "modelsDir": root.join("models"),
-        })
-        .to_string(),
-    )?;
+    let fleet_key = format!("local-smoke-{}", std::process::id());
+    let registry_dir = root.join("registry");
+    let models_dir = root.join("models");
+    let controller = ControllerConfig {
+        name: "smoke-box",
+        fleet_key: &fleet_key,
+        exclude_ports: &exclude,
+        registry: Registry { url: "", dir: &registry_dir, reference: "none" },
+        models_dir: &models_dir,
+    };
+    write_private(&data.join("controller/config.json"), &serde_json::to_vec(&controller)?)?;
     std::env::set_var("LOCAL_STUDIO_DATA_DIR", &data);
     std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent);
     std::env::set_var("LOCAL_STUDIO_CONTROLLER_URL", format!("http://127.0.0.1:{CONTROLLER_PORT}"));
@@ -298,7 +362,7 @@ fn main() -> anyhow::Result<()> {
         session_dir: Some(agent.join("sessions").to_string_lossy().into_owned()),
         data_dir: None,
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
-        controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_string()),
+        controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_owned()),
     };
     let signal = Arc::new(Signal::default());
     let studio = Studio::new(config, Arc::clone(&signal) as Arc<dyn Waker>)?;
@@ -334,11 +398,11 @@ fn drive(harness: &mut Harness, local: &mut Stub, remote: &mut Stub) -> anyhow::
             .flat_map(|controller| controller.endpoints.iter().map(move |endpoint| (controller, endpoint)))
             .find(|(_, endpoint)| endpoint.provider.as_deref() == Some("real-endpoint"))
             .context("the real custom endpoint")?;
-        println!("ok   real endpoint on {}: {}", machine.name, describe(real));
+        println!("ok   real endpoint on {}: {}", machine.name, Described(real));
         ensure!(real.state == LocalEngineState::Loaded, "the real endpoint is loaded");
     }
-    local.set(SLOW);
-    remote.set(SLOW);
+    local.set(Mode::Slow);
+    remote.set(Mode::Slow);
     let started = Instant::now();
     harness.until("a slow engine (4 s per /v1/models) stays loaded for 45 s", Duration::from_secs(60), |snapshot| {
         for port in [lp, rp] {
@@ -348,31 +412,25 @@ fn drive(harness: &mut Harness, local: &mut Stub, remote: &mut Stub) -> anyhow::
         let remote_latency = find(snapshot, rp).and_then(|(_, endpoint)| endpoint.latency_ms).unwrap_or(0);
         Ok(started.elapsed() > Duration::from_secs(45) && remote_latency >= 3500)
     })?;
-    local.set(HANG);
-    remote.set(HANG);
-    let mut stale = (false, false);
+    local.set(Mode::Hang);
+    remote.set(Mode::Hang);
+    let mut stale = [false; 2];
     harness.until(
         "an engine that stops answering turns stale, then unreachable",
         Duration::from_secs(180),
         |snapshot| {
-            for (index, port) in [lp, rp].into_iter().enumerate() {
+            for (port, seen) in [lp, rp].into_iter().zip(stale.iter_mut()) {
                 let current = state(snapshot, port);
                 ensure!(current.is_some(), "port {port} vanished instead of turning unreachable");
-                if current == Some((LocalEngineState::Loaded, true)) {
-                    if index == 0 {
-                        stale.0 = true;
-                    } else {
-                        stale.1 = true;
-                    }
-                }
+                *seen |= current == Some((LocalEngineState::Loaded, true));
             }
             Ok(state(snapshot, lp).map(|(state, _)| state) == Some(LocalEngineState::Unreachable)
                 && state(snapshot, rp).map(|(state, _)| state) == Some(LocalEngineState::Unreachable))
         },
     )?;
-    ensure!(stale.0 && stale.1, "both engines showed 'loaded, stale' before 'unreachable'");
-    local.set(OK);
-    remote.set(OK);
+    ensure!(stale == [true; 2], "both engines showed 'loaded, stale' before 'unreachable'");
+    local.set(Mode::Answer);
+    remote.set(Mode::Answer);
     harness.until("both engines recover", Duration::from_secs(90), |snapshot| {
         Ok(loaded(snapshot, lp) && loaded(snapshot, rp))
     })?;

@@ -7,7 +7,7 @@ use crate::app::App;
 use crate::format;
 use crate::icons;
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one wizard built in place")]
 pub fn present(app: &Rc<App>) {
     let dialog = adw::Dialog::builder().title("Welcome").content_width(560).content_height(520).can_close(true).build();
     let carousel = adw::Carousel::builder().allow_scroll_wheel(false).allow_mouse_drag(false).vexpand(true).build();
@@ -66,10 +66,17 @@ pub fn present(app: &Rc<App>) {
     clone.add_css_class("pill");
     clone.set_halign(gtk::Align::Center);
     projects.append(&clone);
-    let names = gtk::Label::new(Some(&if state.projects.is_empty() {
-        "No projects yet. You can also start without one.".to_string()
+    let mut joined = String::new();
+    for project in &state.projects {
+        if !joined.is_empty() {
+            joined.push_str(" · ");
+        }
+        joined.push_str(&project.name);
+    }
+    let names = gtk::Label::new(Some(if state.projects.is_empty() {
+        "No projects yet. You can also start without one."
     } else {
-        state.projects.iter().map(|project| project.name.clone()).collect::<Vec<_>>().join(" · ")
+        joined.as_str()
     }));
     names.add_css_class("dim-label");
     names.set_wrap(true);
@@ -117,26 +124,33 @@ pub fn present(app: &Rc<App>) {
         move || {
             let position = carousel.position().round();
             back.set_sensitive(position > 0.0);
-            #[allow(clippy::cast_precision_loss)]
             let last = f64::from(carousel.n_pages().saturating_sub(1));
             next.set_label(if position >= last { "Get started" } else { "Next" });
         }
     };
     update();
-    let refresh = update.clone();
+    let refresh = update;
     carousel.connect_position_notify(move |_| refresh());
     let moving = carousel.clone();
     back.connect_clicked(move |_| {
         let index = moving.position().round();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a page index is small and positive"
+        )]
         if let Some(page) = (index as u32).checked_sub(1).map(|index| moving.nth_page(index)) {
             moving.scroll_to(&page, false);
         }
     });
     let weak = Rc::downgrade(app);
-    let (moving, closing) = (carousel.clone(), dialog.clone());
+    let (moving, closing) = (carousel, dialog.clone());
     next.connect_clicked(move |_| {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a page position is small and positive"
+        )]
         let index = moving.position().round() as u32;
         if index + 1 < moving.n_pages() {
             moving.scroll_to(&moving.nth_page(index + 1), false);

@@ -2,11 +2,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use local_studio_core::{NewThreadWorkspace, Project, ProjectScript, ProjectSettings};
+use local_studio_core::{ModelOption, NewThreadWorkspace, Project, ProjectScript, ProjectSettings};
 
 use crate::app::App;
 use crate::format;
 use crate::icons;
+use crate::state::State;
 
 const ICONS: [&str; 12] = ["🧪", "🚀", "🛠", "📦", "🧠", "🌿", "🔥", "🎛", "🧩", "📊", "🖥", "🌙"];
 
@@ -47,7 +48,7 @@ pub fn present(app: &Rc<App>, project: &str) {
     dialog.connect_closed(|_| {
         OPEN.with(|slot| slot.replace(None));
     });
-    let id = info.id.clone();
+    let id = info.id;
     app.core.run(|studio| studio.load_project_settings(id));
     rebuild(app, &open);
     dialog.present(Some(&app.window));
@@ -64,18 +65,28 @@ pub fn show_page(name: &str) {
 pub fn refresh(app: &Rc<App>) {
     let open = OPEN.with(|slot| slot.borrow().clone());
     let Some(open) = open else { return };
-    let current = current(app, &open.project);
-    if open.shown.borrow().as_ref() != Some(&current) {
+    let unchanged = {
+        let state = app.state.borrow();
+        open.shown.borrow().as_ref().is_some_and(|(settings, scripts)| {
+            state
+                .project_settings
+                .get(&open.project)
+                .map_or_else(|| *settings == ProjectSettings::default(), |known| known == settings)
+                && state.scripts.get(&open.project).map_or(scripts.is_empty(), |known| known == scripts)
+        })
+    };
+    if !unchanged {
         rebuild(app, &open);
     }
 }
 
 fn current(app: &App, project: &str) -> (ProjectSettings, Vec<ProjectScript>) {
     let state = app.state.borrow();
-    (
-        state.project_settings.get(project).cloned().unwrap_or_default(),
-        state.scripts.get(project).cloned().unwrap_or_default(),
-    )
+    (state.project_settings.get(project).cloned().unwrap_or_default(), scripts_of(&state, project))
+}
+
+fn scripts_of(state: &State, project: &str) -> Vec<ProjectScript> {
+    state.scripts.get(project).cloned().unwrap_or_default()
 }
 
 fn rebuild(app: &Rc<App>, open: &Rc<Open>) {
@@ -94,7 +105,7 @@ fn rebuild(app: &Rc<App>, open: &Rc<Open>) {
     open.shown.replace(Some((settings, scripts)));
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one identity page built in place")]
 fn identity_page(app: &Rc<App>, info: &Project, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder().title("Project").icon_name(icons::FOLDER).build();
     let identity = adw::PreferencesGroup::builder().title("Project").build();
@@ -103,8 +114,9 @@ fn identity_page(app: &Rc<App>, info: &Project, dialog: &adw::PreferencesDialog)
     let id = info.id.clone();
     name.connect_apply(move |row| {
         let Some(app) = weak.upgrade() else { return };
-        let (id, name) = (id.clone(), row.text().trim().to_string());
+        let name = row.text().trim().to_string();
         if !name.is_empty() {
+            let id = id.clone();
             app.core.run(|studio| studio.rename_project(id, name));
         }
     });
@@ -209,7 +221,7 @@ fn identity_page(app: &Rc<App>, info: &Project, dialog: &adw::PreferencesDialog)
 
 type Apply = Rc<dyn Fn(&mut ProjectSettings, u32)>;
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one defaults group built in place")]
 fn defaults_group(app: &Rc<App>, open: &Rc<Open>, settings: &ProjectSettings) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Defaults for this project")
@@ -217,53 +229,59 @@ fn defaults_group(app: &Rc<App>, open: &Rc<Open>, settings: &ProjectSettings) ->
             "Threads started in this project use these instead of Settings → General. Inherit keeps the global value.",
         )
         .build();
-    let (global, models, daemon_model) = {
+    let (inherit_model, model_names, model_index, model_keys, global) = {
         let state = app.state.borrow();
-        (
-            state.settings.clone(),
-            state.models.iter().filter(|model| model.configured).cloned().collect::<Vec<_>>(),
-            state.daemon_model.clone(),
-        )
+        let models: Vec<&ModelOption> = state.models.iter().filter(|model| model.configured).collect();
+        let global_model = state
+            .settings
+            .default_model
+            .as_ref()
+            .and_then(|id| models.iter().find(|model| &model.id == id))
+            .or_else(|| {
+                state
+                    .daemon_model
+                    .as_ref()
+                    .and_then(|key| models.iter().find(|model| model.provider == key.provider && model.id == key.model))
+            })
+            .map_or("automatic", |model| model.name.as_str());
+        let inherit = format!("Inherit ({global_model})");
+        let names: Vec<String> = models.iter().map(|model| model.name.clone()).collect();
+        let index = settings
+            .default_model
+            .as_ref()
+            .and_then(|id| {
+                models.iter().position(|model| {
+                    &model.id == id
+                        && settings.default_provider.as_ref().is_none_or(|provider| provider == &model.provider)
+                })
+            })
+            .map_or(0, |index| index + 1);
+        let keys: Vec<(String, String)> =
+            models.iter().map(|model| (model.provider.clone(), model.id.clone())).collect();
+        let global = (
+            state.settings.default_thinking_level.clone(),
+            state.settings.new_thread_workspace,
+            state.settings.new_worktrees_start_from_origin,
+        );
+        (inherit, names, index, keys, global)
     };
-    let global_model = global
-        .default_model
-        .as_ref()
-        .and_then(|id| models.iter().find(|model| &model.id == id).map(|model| model.name.clone()))
-        .or_else(|| {
-            daemon_model.and_then(|key| {
-                models
-                    .iter()
-                    .find(|model| model.provider == key.provider && model.id == key.model)
-                    .map(|model| model.name.clone())
-            })
-        })
-        .unwrap_or_else(|| "automatic".to_string());
-    let mut model_names = vec![format!("Inherit ({global_model})")];
-    model_names.extend(models.iter().map(|model| model.name.clone()));
-    let model_index = settings
-        .default_model
-        .as_ref()
-        .and_then(|id| {
-            models.iter().position(|model| {
-                &model.id == id && settings.default_provider.as_ref().is_none_or(|provider| provider == &model.provider)
-            })
-        })
-        .map_or(0, |index| index + 1);
-    let model_keys: Vec<(String, String)> =
-        models.iter().map(|model| (model.provider.clone(), model.id.clone())).collect();
+    let (global_thinking, global_workspace, global_origin) = global;
+    let mut model_choices = Vec::with_capacity(model_names.len() + 1);
+    model_choices.push(inherit_model.as_str());
+    model_choices.extend(model_names.iter().map(String::as_str));
     let apply_model: Apply = Rc::new(move |settings, index| {
         let key =
             usize::try_from(index).ok().and_then(|index| index.checked_sub(1)).and_then(|index| model_keys.get(index));
         settings.default_provider = key.map(|(provider, _)| provider.clone());
         settings.default_model = key.map(|(_, model)| model.clone());
     });
-    combo(app, open, &group, "Model", &model_names, model_index, &apply_model);
+    combo(app, open, &group, "Model", &model_choices, model_index, &apply_model);
     let levels = ["off", "minimal", "low", "medium", "high", "xhigh"];
-    let mut level_names = vec![format!(
-        "Inherit ({})",
-        global.default_thinking_level.clone().unwrap_or_else(|| "model default".to_string())
-    )];
-    level_names.extend(levels.iter().map(|level| format::capitalize(level)));
+    let inherit_level = format!("Inherit ({})", global_thinking.as_deref().unwrap_or("model default"));
+    let level_labels: Vec<String> = levels.iter().map(|level| format::capitalize(level)).collect();
+    let mut level_names = Vec::with_capacity(levels.len() + 1);
+    level_names.push(inherit_level.as_str());
+    level_names.extend(level_labels.iter().map(String::as_str));
     let level_index = settings
         .default_thinking_level
         .as_ref()
@@ -274,17 +292,18 @@ fn defaults_group(app: &Rc<App>, open: &Rc<Open>, settings: &ProjectSettings) ->
             .ok()
             .and_then(|index| index.checked_sub(1))
             .and_then(|index| levels.get(index))
-            .map(|level| (*level).to_string());
+            .map(|level| (*level).to_owned());
     });
     combo(app, open, &group, "Thinking", &level_names, level_index, &apply_level);
     let workspace_label = |workspace: NewThreadWorkspace| match workspace {
         NewThreadWorkspace::Local => "Local checkout",
         NewThreadWorkspace::Worktree => "New worktree",
     };
-    let workspace_names = vec![
-        format!("Inherit ({})", workspace_label(global.new_thread_workspace)),
-        workspace_label(NewThreadWorkspace::Local).to_string(),
-        workspace_label(NewThreadWorkspace::Worktree).to_string(),
+    let inherit_workspace = format!("Inherit ({})", workspace_label(global_workspace));
+    let workspace_names = [
+        inherit_workspace.as_str(),
+        workspace_label(NewThreadWorkspace::Local),
+        workspace_label(NewThreadWorkspace::Worktree),
     ];
     let workspace_index = match settings.new_thread_workspace {
         None => 0,
@@ -299,11 +318,8 @@ fn defaults_group(app: &Rc<App>, open: &Rc<Open>, settings: &ProjectSettings) ->
         };
     });
     combo(app, open, &group, "New threads start in", &workspace_names, workspace_index, &apply_workspace);
-    let origin_names = vec![
-        format!("Inherit ({})", if global.new_worktrees_start_from_origin { "Yes" } else { "No" }),
-        "Yes".to_string(),
-        "No".to_string(),
-    ];
+    let inherit_origin = format!("Inherit ({})", if global_origin { "Yes" } else { "No" });
+    let origin_names = [inherit_origin.as_str(), "Yes", "No"];
     let origin_index = match settings.new_worktrees_start_from_origin {
         None => 0,
         Some(true) => 1,
@@ -325,14 +341,13 @@ fn combo(
     open: &Rc<Open>,
     group: &adw::PreferencesGroup,
     title: &str,
-    names: &[String],
+    names: &[&str],
     selected: usize,
     apply: &Apply,
 ) {
-    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let row = adw::ComboRow::builder()
         .title(title)
-        .model(&gtk::StringList::new(&refs))
+        .model(&gtk::StringList::new(names))
         .selected(u32::try_from(selected).unwrap_or(0))
         .build();
     let (weak, open, apply) = (Rc::downgrade(app), Rc::downgrade(open), Rc::clone(apply));
@@ -348,7 +363,7 @@ fn combo(
     group.add(&row);
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one scripts group built in place")]
 fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Scripts")
@@ -373,7 +388,7 @@ fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> a
     let (weak, open_weak) = (Rc::downgrade(app), Rc::downgrade(open));
     add.connect_clicked(move |_| {
         let (Some(app), Some(open)) = (weak.upgrade(), open_weak.upgrade()) else { return };
-        let mut scripts = current(&app, &open.project).1;
+        let mut scripts = scripts_of(&app.state.borrow(), &open.project);
         let number = scripts.len() + 1;
         scripts.push(ProjectScript {
             name: format!("Script {number}"),
@@ -424,7 +439,7 @@ fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> a
             let (weak, open) = (Rc::downgrade(app), Rc::downgrade(open));
             entry.connect_apply(move |entry| {
                 let (Some(app), Some(open)) = (weak.upgrade(), open.upgrade()) else { return };
-                let mut scripts = current(&app, &open.project).1;
+                let mut scripts = scripts_of(&app.state.borrow(), &open.project);
                 if let Some(script) = scripts.get_mut(index) {
                     set(script, entry.text().trim().to_string());
                 }
@@ -447,7 +462,7 @@ fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> a
             let (weak, open) = (Rc::downgrade(app), Rc::downgrade(open));
             switch.connect_active_notify(move |switch| {
                 let (Some(app), Some(open)) = (weak.upgrade(), open.upgrade()) else { return };
-                let mut scripts = current(&app, &open.project).1;
+                let mut scripts = scripts_of(&app.state.borrow(), &open.project);
                 if let Some(script) = scripts.get_mut(index) {
                     set(script, switch.is_active());
                 }
@@ -467,7 +482,7 @@ fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> a
         let (weak, open_weak) = (Rc::downgrade(app), Rc::downgrade(open));
         delete.connect_activated(move |_| {
             let (Some(app), Some(open)) = (weak.upgrade(), open_weak.upgrade()) else { return };
-            let mut scripts = current(&app, &open.project).1;
+            let mut scripts = scripts_of(&app.state.borrow(), &open.project);
             if index < scripts.len() {
                 scripts.remove(index);
             }

@@ -1,4 +1,6 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -41,7 +43,7 @@ impl PullDetail {
         self.content.set_child(Some(&label));
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one pull request detail built in place")]
     pub fn show(&self, detail: &PullRequestDetail) {
         let pull = &detail.pull;
         let column = gtk::Box::new(gtk::Orientation::Vertical, 18);
@@ -52,14 +54,14 @@ impl PullDetail {
         column.append(&title);
         let meta = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         meta.append(&state_pill(&pull.state));
-        let mut facts = vec![format!("{} → {}", pull.head, pull.base)];
+        let mut facts = format!("{} → {}", pull.head, pull.base);
         if let Some(author) = &detail.author {
-            facts.push(author.clone());
+            write!(facts, " · {author}").ok();
         }
         if let Some(created) = detail.created_at {
-            facts.push(format!("opened {} ago", format::relative(created, format::now_ms())));
+            write!(facts, " · opened {} ago", format::relative(created, format::now_ms())).ok();
         }
-        let facts = gtk::Label::new(Some(&facts.join(" · ")));
+        let facts = gtk::Label::new(Some(&facts));
         facts.add_css_class("ls-meta");
         facts.set_hexpand(true);
         facts.set_xalign(0.0);
@@ -79,7 +81,7 @@ impl PullDetail {
         checkout.set_action_name(Some("win.pr-checkout"));
         checkout.set_action_target_value(Some(&number.to_variant()));
         meta.append(&checkout);
-        if pull.state.eq_ignore_ascii_case("open") {
+        if PullState::of(&pull.state) == PullState::Open {
             let merge = gtk::Button::with_label("Merge…");
             merge.add_css_class("suggested-action");
             merge.set_action_name(Some("win.pr-merge"));
@@ -91,10 +93,13 @@ impl PullDetail {
             let group = adw::PreferencesGroup::builder().title("Checks").build();
             for check in &detail.checks {
                 let row = adw::ActionRow::builder().title(format::escape(&check.name)).build();
-                let (icon, class) = match check.state.to_lowercase().as_str() {
-                    "success" | "passing" | "pass" | "completed" => (icons::DONE, "status-done"),
-                    "failure" | "failing" | "fail" | "error" => (icons::ERROR, "status-failed"),
-                    _ => (icons::WORKING, "status-working"),
+                let known = |names: &[&str]| names.iter().any(|name| check.state.eq_ignore_ascii_case(name));
+                let (icon, class) = if known(&["success", "passing", "pass", "completed"]) {
+                    (icons::DONE, "status-done")
+                } else if known(&["failure", "failing", "fail", "error"]) {
+                    (icons::ERROR, "status-failed")
+                } else {
+                    (icons::WORKING, "status-working")
                 };
                 row.add_prefix(&icons::styled(icon, class));
                 row.add_suffix(&meta_label(&check.state));
@@ -131,14 +136,16 @@ impl PullDetail {
         if !detail.comments.is_empty() {
             let group = adw::PreferencesGroup::builder().title("Comments").build();
             for comment in &detail.comments {
-                let mut heading = comment.author.clone();
-                if let Some(path) = &comment.path {
-                    heading.push_str(" on ");
-                    heading.push_str(path);
-                    if let Some(line) = comment.line {
-                        heading = format!("{heading}:{line}");
+                let heading = match &comment.path {
+                    Some(path) => {
+                        let mut heading = format!("{} on {path}", comment.author);
+                        if let Some(line) = comment.line {
+                            write!(heading, ":{line}").ok();
+                        }
+                        Cow::Owned(heading)
                     }
-                }
+                    None => Cow::Borrowed(comment.author.as_str()),
+                };
                 let row = adw::ActionRow::builder()
                     .title(format::escape(&heading))
                     .subtitle(format::escape(comment.body.trim()))
@@ -154,8 +161,8 @@ impl PullDetail {
             let group = adw::PreferencesGroup::builder().title("Timeline").build();
             for event in &detail.timeline {
                 let title = match &event.actor {
-                    Some(actor) => format!("{actor} · {}", event.kind),
-                    None => event.kind.clone(),
+                    Some(actor) => Cow::Owned(format!("{actor} · {}", event.kind)),
+                    None => Cow::Borrowed(event.kind.as_str()),
                 };
                 let row = adw::ActionRow::builder()
                     .title(format::escape(&title))
@@ -184,13 +191,49 @@ pub fn pull_row(pull: &PullRequest) -> adw::ActionRow {
     row
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PullState {
+    Open,
+    Merged,
+    Closed,
+    Draft,
+    Other,
+}
+
+impl PullState {
+    pub fn of(state: &str) -> Self {
+        [("open", Self::Open), ("merged", Self::Merged), ("closed", Self::Closed), ("draft", Self::Draft)]
+            .into_iter()
+            .find(|(name, _)| state.eq_ignore_ascii_case(name))
+            .map_or(Self::Other, |(_, known)| known)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Filter {
+    Only(PullState),
+    All,
+}
+
+const FILTERS: [(&str, &str, Filter); 4] = [
+    ("open", "Open", Filter::Only(PullState::Open)),
+    ("merged", "Merged", Filter::Only(PullState::Merged)),
+    ("closed", "Closed", Filter::Only(PullState::Closed)),
+    ("all", "All", Filter::All),
+];
+
+#[expect(clippy::disallowed_methods, reason = "a pull request state is shown in sentence case")]
+pub fn state_label(state: &str) -> String {
+    format::capitalize(&state.to_lowercase())
+}
+
 fn state_pill(state: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(&format::capitalize(&state.to_lowercase())));
+    let label = gtk::Label::new(Some(&state_label(state)));
     label.add_css_class("ls-pill");
-    label.add_css_class(match state.to_uppercase().as_str() {
-        "OPEN" => "status-done",
-        "MERGED" => "status-woke",
-        _ => "status-failed",
+    label.add_css_class(match PullState::of(state) {
+        PullState::Open => "status-done",
+        PullState::Merged => "status-woke",
+        PullState::Closed | PullState::Draft | PullState::Other => "status-failed",
     });
     label.set_valign(gtk::Align::Center);
     label
@@ -210,14 +253,14 @@ pub struct PullsPage {
     status: gtk::Label,
     detail: PullDetail,
     pulls: RefCell<Vec<PullRequest>>,
-    shown: RefCell<Vec<PullRequest>>,
+    shown: RefCell<Vec<u64>>,
     project: RefCell<Option<String>>,
 }
 
 impl PullsPage {
     pub fn new(app: Weak<App>) -> Self {
         let filter = adw::ToggleGroup::new();
-        for (name, label) in [("open", "Open"), ("merged", "Merged"), ("closed", "Closed"), ("all", "All")] {
+        for (name, label, _) in FILTERS {
             filter.add(adw::Toggle::builder().name(name).label(label).build());
         }
         filter.set_active_name(Some("open"));
@@ -244,7 +287,7 @@ impl PullsPage {
         root.set_position(400);
         root.set_shrink_start_child(false);
         root.set_shrink_end_child(false);
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         filter.connect_active_name_notify(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.pulls.render();
@@ -253,12 +296,13 @@ impl PullsPage {
         let weak = app;
         list.connect_row_activated(move |_, row| {
             let Some(app) = weak.upgrade() else { return };
-            let pull = usize::try_from(row.index()).ok().and_then(|index| app.pulls.shown.borrow().get(index).cloned());
+            let number =
+                usize::try_from(row.index()).ok().and_then(|index| app.pulls.shown.borrow().get(index).copied());
             let project = app.pulls.project.borrow().clone();
-            if let (Some(pull), Some(project)) = (pull, project) {
-                app.pulls.detail.message(&format!("Loading #{}…", pull.number));
+            if let (Some(number), Some(project)) = (number, project) {
+                app.pulls.detail.message(&format!("Loading #{number}…"));
                 let request = app.ask(Target::PagePull);
-                app.core.run(|studio| studio.load_pull_request(request, project, pull.number));
+                app.core.run(|studio| studio.load_pull_request(request, project, number));
             }
         });
         Self {
@@ -274,7 +318,7 @@ impl PullsPage {
     }
 
     pub fn refresh(&self, app: &Rc<App>) {
-        let project = app.state.borrow().current_project();
+        let project = app.state.borrow().current_project().map(str::to_owned);
         self.project.replace(project.clone());
         let Some(project) = project else {
             self.status.set_label("Add a project to see its pull requests.");
@@ -286,8 +330,8 @@ impl PullsPage {
         app.core.run(|studio| studio.list_pull_requests(request, project));
     }
 
-    pub fn loaded(&self, pulls: &[PullRequest]) {
-        self.pulls.replace(pulls.to_vec());
+    pub fn loaded(&self, pulls: Vec<PullRequest>) {
+        self.pulls.replace(pulls);
         self.render();
     }
 
@@ -302,24 +346,26 @@ impl PullsPage {
     }
 
     fn render(&self) {
-        let filter = self.filter.active_name().map(|name| name.to_uppercase()).unwrap_or_default();
-        let shown: Vec<PullRequest> = self
-            .pulls
-            .borrow()
-            .iter()
-            .filter(|pull| filter == "ALL" || pull.state.to_uppercase() == filter)
-            .cloned()
-            .collect();
+        let active = self.filter.active_name();
+        let filter = FILTERS.iter().find(|(name, ..)| active.as_deref() == Some(*name)).map(|(.., filter)| *filter);
         self.list.remove_all();
-        for pull in &shown {
+        let pulls = self.pulls.borrow();
+        let mut shown = Vec::new();
+        for pull in pulls.iter().filter(|pull| match filter {
+            Some(Filter::All) => true,
+            Some(Filter::Only(state)) => PullState::of(&pull.state) == state,
+            None => false,
+        }) {
             self.list.append(&pull_row(pull));
+            shown.push(pull.number);
         }
+        drop(pulls);
         self.status.set_visible(shown.is_empty());
         self.status.set_label("No pull requests in this view.");
         self.shown.replace(shown);
     }
 
-    pub fn set_fixture(&self, pulls: &[PullRequest], detail: &PullRequestDetail) {
+    pub fn set_fixture(&self, pulls: Vec<PullRequest>, detail: &PullRequestDetail) {
         self.project.replace(Some("fixture".to_string()));
         self.loaded(pulls);
         self.detail.show(detail);

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -7,16 +8,23 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use decide::{Phase, Report, Run, Seen};
 use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent, RequestRejected};
 use eukhe_client::saved_sessions;
-use eukhe_types::ai::{ServiceTier, UserContent, UserContentBlock};
+use eukhe_types::ai::{ImageContent, ServiceTier, UserContent, UserContentBlock};
 use eukhe_types::daemon::{
-    DaemonClientKind, DaemonCommand, DaemonErrorInfo, DaemonSessionLifecycle, DaemonSessionSnapshot, DetachReason,
-    ForkPosition, PromptInput, SessionEvent, StreamingBehavior, WorkerLiveness, IDLE_SHUTDOWN_CAPABILITY,
+    DaemonClientKind, DaemonCommand, DaemonErrorInfo, DaemonServerCapability, DaemonSessionClosedReason,
+    DaemonSessionLifecycle, DaemonSessionSnapshot, DetachReason, ForkPosition, PromptInput, SessionEvent,
+    StreamingBehavior, WorkerLiveness, IDLE_SHUTDOWN_CAPABILITY,
 };
 use eukhe_types::session::AgentMessage;
 use eukhe_types::undo::{undo_text, DiffScope};
 use local_studio_search::{Entry, Stale};
-use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde::de::value::StrDeserializer;
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer, Serialize};
+#[expect(
+    clippy::disallowed_types,
+    reason = "eukhe-client answers every daemon command and roster entry as untyped JSON"
+)]
+use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
@@ -25,13 +33,13 @@ use crate::computer;
 use crate::daemon::{self, DaemonQuery};
 use crate::images;
 use crate::model::{
-    Block, ComputerAccess, ComputerUse, Connection, DaemonMismatch, Delivery, ItemKind, ModelKey, ModelOption,
-    NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, Suggestion, ThreadInfo, ThreadRow,
-    ThreadSearchHit, ThreadSettings, TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
+    Block, ComputerAccess, ComputerUse, Connection, ContextUsage, DaemonMismatch, Delivery, ItemKind, ModelKey,
+    ModelOption, ModelRef, NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, Suggestion, ThreadInfo,
+    ThreadRow, ThreadSearchHit, ThreadSettings, TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
 use crate::oneshot::TextGen;
 use crate::search;
-use crate::session::{self, LiveState};
+use crate::session::{self, Lane, LiveState};
 use crate::skills::Resources;
 use crate::store::{self, Store, StoredProject, ThreadFlags};
 use crate::threads::{self, ChildRow, Facts, GitHead, InboxPrefs, RosterRow, SavedRow};
@@ -272,7 +280,7 @@ enum Command {
         project: Option<String>,
         prompt: PromptDraft,
         settings: ThreadSettings,
-        learn: Option<String>,
+        learn: bool,
     },
     StartThreads {
         draft: String,
@@ -280,14 +288,14 @@ enum Command {
         prompt: PromptDraft,
         settings: ThreadSettings,
         models: Vec<ModelKey>,
-        learn: Option<String>,
+        learn: bool,
     },
     Send {
         request: String,
         thread: String,
         prompt: PromptDraft,
         delivery: Delivery,
-        learn: Option<String>,
+        learn: bool,
     },
     Abort {
         thread: String,
@@ -587,7 +595,7 @@ impl Studio {
     }
 
     pub fn start_thread(&self, draft: String, project: Option<String>, prompt: PromptDraft, settings: ThreadSettings) {
-        let learn = self.learned(&prompt);
+        let learn = self.workspace.autocomplete_on();
         self.send_command(Command::StartThread { draft, project, prompt, settings, learn });
     }
 
@@ -599,17 +607,13 @@ impl Studio {
         settings: ThreadSettings,
         models: Vec<ModelKey>,
     ) {
-        let learn = self.learned(&prompt);
+        let learn = self.workspace.autocomplete_on();
         self.send_command(Command::StartThreads { draft, project, prompt, settings, models, learn });
     }
 
     pub fn send(&self, request: String, thread: String, prompt: PromptDraft, delivery: Delivery) {
-        let learn = self.learned(&prompt);
+        let learn = self.workspace.autocomplete_on();
         self.send_command(Command::Send { request, thread, prompt, delivery, learn });
-    }
-
-    fn learned(&self, prompt: &PromptDraft) -> Option<String> {
-        self.workspace.autocomplete_on().then(|| prompt.text.clone())
     }
 
     pub fn suggest(&self, composer: String, before: String, after: String) {
@@ -778,6 +782,241 @@ struct AttachData {
 #[derive(Deserialize)]
 struct Messages {
     messages: Vec<AgentMessage>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Hello {
+    supervisor_pid: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+struct RosterReply<T> {
+    roster: Vec<T>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct AgentRef {
+    agent_id: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct KernelNotice {
+    kernel_unavailable: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct ForkMessages {
+    messages: Vec<ForkMessage>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForkMessage {
+    entry_id: Option<String>,
+    text: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct QueueReply {
+    status: Option<MutationStatus>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum MutationStatus {
+    Applied,
+    Rejected,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum QueueMutation<'a> {
+    Replace { text: &'a str, lane: Lane },
+    Delete,
+}
+
+#[derive(Deserialize, Default)]
+struct DeleteReply {
+    ok: Option<bool>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct NavigateReply {
+    editor_text: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct TreeReply {
+    leaf_id: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ForkState {
+    session_id: Option<String>,
+    cwd: Option<String>,
+    session_file: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct FreshState {
+    #[serde(default, deserialize_with = "model_ref")]
+    model: Option<ModelRef>,
+    thinking_level: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct StreamingReply {
+    is_streaming: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct StatsReply {
+    #[serde(default, deserialize_with = "context_usage")]
+    context_usage: Option<ContextUsage>,
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "serde's deserialize_with signature; an unreadable model reads as none")]
+fn model_ref<'de, D: Deserializer<'de>>(model: D) -> Result<Option<ModelRef>, D::Error> {
+    Ok(session::model_ref(model))
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "serde's deserialize_with signature; an unreadable usage reads as none")]
+fn context_usage<'de, D: Deserializer<'de>>(usage: D) -> Result<Option<ContextUsage>, D::Error> {
+    Ok(session::context_usage(usage))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ToolReply {
+    tool_definition: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CreatedReply {
+    active_session_id: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct LivenessReply {
+    liveness: Option<WorkerLiveness>,
+}
+
+#[derive(Deserialize, Default)]
+struct ChildrenReply {
+    children: Vec<RlmChild>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RlmChild {
+    id: Option<String>,
+    label: Option<String>,
+    session_name: Option<String>,
+    status: Option<String>,
+    duration_ms: Option<u64>,
+    model: Option<String>,
+    answer_preview: Option<String>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ChildStatus {
+    Running,
+    Queued,
+    Pending,
+    Working,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct SideQuestion<'a> {
+    #[serde(borrow)]
+    id: Option<&'a str>,
+    status: Option<QuestionStatus>,
+    #[serde(borrow)]
+    answer: Option<&'a str>,
+    #[serde(borrow)]
+    error_message: Option<&'a str>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum QuestionStatus {
+    Running,
+    Complete,
+    Cancelled,
+    Error,
+}
+
+impl QuestionStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Complete => "complete",
+            Self::Cancelled => "cancelled",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionConfig<'a> {
+    cwd: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_dir: Option<Cow<'a, str>>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename = "image", rename_all = "camelCase")]
+struct PromptImage<'a> {
+    data: String,
+    mime_type: &'a str,
+}
+
+fn read<'de, T: Deserialize<'de> + Default>(data: impl Deserializer<'de>) -> T {
+    Option::<T>::deserialize(data).ok().flatten().unwrap_or_default()
+}
+
+fn word<'de, T: Deserialize<'de>>(text: &'de str) -> Option<T> {
+    T::deserialize(StrDeserializer::<serde::de::value::Error>::new(text)).ok()
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "eukhe-types takes session configs, images and queue mutations as untyped JSON"
+)]
+fn wire(value: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|error| error.to_string())
+}
+
+fn mutate_queued(
+    active: String,
+    lane: Lane,
+    index: u64,
+    text: &str,
+    mutation: &QueueMutation<'_>,
+) -> Result<DaemonCommand, String> {
+    Ok(DaemonCommand::MutateQueuedMessage {
+        id: None,
+        active_session_id: active,
+        lane: wire(lane)?,
+        index,
+        expected_text: text.to_owned(),
+        mutation: wire(mutation)?,
+        rest: daemon::no_rest(),
+    })
 }
 
 struct Live {
@@ -1001,20 +1240,27 @@ impl Actor {
     }
 
     async fn connected(&mut self, client: DaemonClient) {
-        self.client = Some(client.clone());
         self.client_slot.send_replace(Some(client.clone()));
         self.mailbox.push(Update::Connection { state: Connection::Ready });
-        let version = Some(client.daemon_build().version.to_string()).filter(|version| !version.is_empty());
-        let pid = client.hello().get("supervisorPid").and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok());
+        let version = Some(client.daemon_build().version).filter(|version| !version.is_empty()).map(str::to_owned);
+        let pid = read::<Hello>(client.hello()).supervisor_pid;
         let mismatch = self.bundled.as_deref().and_then(|bundled| daemon::mismatch(bundled, client.daemon_build()));
         self.daemon = Some(DaemonFacts { version, pid, mismatch });
         self.push_daemon();
-        if client.supports_server_capability("agent_roster") {
-            match client.request_ok(DaemonCommand::RosterSubscribe { id: None, rest: Map::default() }).await {
-                Ok(data) => self.roster_changed(data.get("roster").cloned().unwrap_or_default(), &[], true, false),
+        if client.supports_server_capability(DaemonServerCapability::AgentRoster.as_str()) {
+            match client.request_ok(DaemonCommand::RosterSubscribe { id: None, rest: daemon::no_rest() }).await {
+                Ok(data) => {
+                    #[expect(
+                        clippy::disallowed_types,
+                        reason = "roster entries go to threads::child_row and threads::roster_row, which read them"
+                    )]
+                    let roster = read::<RosterReply<Value>>(&data).roster;
+                    self.roster_changed(&roster, &[], true, false);
+                }
                 Err(error) => self.mailbox.notice(NoticeLevel::Warning, format!("{error:#}")),
             }
         }
+        self.client = Some(client);
         self.refresh_saved().await;
         let mut reopen: Vec<String> =
             self.threads.iter().filter(|(_, thread)| thread.reopen).map(|(id, _)| id.clone()).collect();
@@ -1069,14 +1315,14 @@ impl Actor {
         self.dirty = true;
     }
 
-    async fn stop(&mut self, done: &std::sync::mpsc::Sender<()>) {
-        if let Some(client) = self.client.clone() {
+    async fn stop(&self, done: &std::sync::mpsc::Sender<()>) {
+        if let Some(client) = &self.client {
             for live in self.threads.values().filter_map(|thread| thread.live.as_ref()) {
                 let detach = DaemonCommand::Detach {
                     id: None,
                     active_session_id: Some(live.active.clone()),
                     reason: None,
-                    rest: Map::default(),
+                    rest: daemon::no_rest(),
                 };
                 if let Err(error) = client.request_ok(detach).await {
                     self.mailbox.notice(NoticeLevel::Warning, format!("{error:#}"));
@@ -1091,35 +1337,23 @@ impl Actor {
 
     fn on_timer(&mut self) {
         let now = now_ms();
-        let woke: Vec<(String, i64)> = self
-            .store
-            .threads
-            .iter()
-            .filter_map(|(id, flags)| {
-                flags.snoozed_until.filter(|until| *until <= now).map(|until| (id.clone(), until))
-            })
-            .collect();
-        for (id, until) in &woke {
-            self.store.update(id, |flags| {
+        let mut woke = false;
+        for flags in self.store.threads.values_mut() {
+            if let Some(until) = flags.snoozed_until.filter(|until| *until <= now) {
                 flags.snoozed_until = None;
-                flags.woke_at = Some(*until);
-            });
+                flags.woke_at = Some(until);
+                woke = true;
+            }
         }
-        if !woke.is_empty() {
+        if woke {
             self.save();
         }
         if self.client.is_some() {
-            let unsure: Vec<String> = self
-                .threads
-                .iter()
-                .filter(|(_, thread)| {
-                    let busy = thread.live.as_ref().is_some_and(|live| live.state.busy);
-                    (busy || thread.owed()) && thread.stopping.is_none() && !starting(thread)
-                })
-                .map(|(id, _)| id.clone())
-                .collect();
-            for thread in unsure {
-                self.itself.send(Command::Verify { thread, attempt: 0, relink: false }).ok();
+            for (id, thread) in &self.threads {
+                let busy = thread.live.as_ref().is_some_and(|live| live.state.busy);
+                if (busy || thread.owed()) && thread.stopping.is_none() && !starting(thread) {
+                    self.itself.send(Command::Verify { thread: id.clone(), attempt: 0, relink: false }).ok();
+                }
             }
         }
         self.dirty = true;
@@ -1153,7 +1387,7 @@ impl Actor {
         u32::try_from(busy.len() + children).unwrap_or(u32::MAX)
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one arm per GUI command, each a call into the method that does it")]
     async fn handle(&mut self, command: Command) {
         match command {
             Command::AddProject { path } => self.add_project(&path),
@@ -1189,18 +1423,19 @@ impl Actor {
             }
             Command::SelectThread { thread } => self.select(thread).await,
             Command::StartThread { draft, project, prompt, settings, learn } => {
-                if self.start_thread(&draft, project, prompt, settings, None).await {
-                    self.learn(learn);
+                if self.start_thread(&draft, project.as_deref(), &prompt, settings, None).await && learn {
+                    self.learn(prompt.text);
                 }
             }
             Command::StartThreads { draft, project, prompt, settings, models, learn } => {
-                if self.start_threads(&draft, project, prompt, settings, models).await {
-                    self.learn(learn);
+                if self.start_threads(&draft, project.as_deref(), &prompt, settings, models).await && learn {
+                    self.learn(prompt.text);
                 }
             }
             Command::Send { request, thread, prompt, delivery, learn } => {
-                match self.send_prompt(&thread, prompt, delivery).await {
-                    Ok(()) => self.learn(learn),
+                match self.send_prompt(&thread, &prompt, delivery).await {
+                    Ok(()) if learn => self.learn(prompt.text),
+                    Ok(()) => {}
                     Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
                 }
             }
@@ -1246,14 +1481,14 @@ impl Actor {
                         id: None,
                         active_session_id: active,
                         custom_instructions: None,
-                        rest: Map::default(),
+                        rest: daemon::no_rest(),
                     };
                     self.report(self.call(command).await);
                 }
                 Err(error) => self.mailbox.notice(NoticeLevel::Error, error),
             },
             Command::SetModel { thread, provider, model } => {
-                if let Err(error) = self.apply_model(&thread, Some(provider), Some(model), None).await {
+                if let Err(error) = self.apply_model(&thread, Some(&provider), Some(&model), None).await {
                     self.mailbox.notice(NoticeLevel::Error, error);
                 }
             }
@@ -1275,14 +1510,14 @@ impl Actor {
                 self.push_models();
             }
             Command::ListCommands { request, project } => {
-                let update = match self.project_resources(project).await {
+                let update = match self.project_resources(project.as_deref()).await {
                     Ok(resources) => Update::Commands { request, commands: resources.commands() },
                     Err(message) => Update::RequestFailed { request, message },
                 };
                 self.mailbox.push(update);
             }
             Command::ListSkills { request, project } => {
-                let update = match self.project_resources(project).await {
+                let update = match self.project_resources(project.as_deref()).await {
                     Ok(resources) => Update::Skills { request, skills: resources.skills() },
                     Err(message) => Update::RequestFailed { request, message },
                 };
@@ -1300,7 +1535,7 @@ impl Actor {
             Command::ReorderPinned { threads } => {
                 for (rank, thread) in threads.iter().enumerate() {
                     let rank = i64::try_from(rank).unwrap_or(i64::MAX).saturating_add(1);
-                    if self.store.flags(thread).pin_order.is_some() {
+                    if self.store.flags(thread).is_some_and(|flags| flags.pin_order.is_some()) {
                         self.store.update(thread, |flags| flags.pin_order = Some(rank));
                     }
                 }
@@ -1323,7 +1558,7 @@ impl Actor {
                 }
             },
             Command::SetServiceTier { thread, tier } => {
-                if let Err(error) = self.set_service_tier(&thread, tier).await {
+                if let Err(error) = self.set_service_tier(&thread, tier.as_deref()).await {
                     self.mailbox.notice(NoticeLevel::Error, error);
                 }
             }
@@ -1354,9 +1589,9 @@ impl Actor {
                     Some(active) => {
                         self.call(DaemonCommand::CancelRlmChild {
                             id: None,
-                            active_session_id: active,
+                            active_session_id: active.to_owned(),
                             child_id: child,
-                            rest: Map::default(),
+                            rest: daemon::no_rest(),
                         })
                         .await
                     }
@@ -1516,11 +1751,11 @@ impl Actor {
 
     fn emit_focus(&mut self, id: &str) {
         let Some(live) = self.threads.get(id).and_then(|thread| thread.live.as_ref()) else { return };
-        let mut batch: Vec<Update> =
-            self.info(id).map(|info| Update::Thread { thread: id.to_string(), info }).into_iter().collect();
+        let mut batch = Vec::new();
+        batch.extend(self.info(id).map(|info| Update::Thread { thread: id.to_string(), info }));
         batch.push(Update::Transcript {
             thread: id.to_string(),
-            op: crate::model::TranscriptOp::Reset { items: live.transcript.items().to_vec() },
+            op: TranscriptOp::Reset { items: live.transcript.items().to_vec() },
         });
         batch.extend(self.computer_use(id));
         self.mailbox.push_all(batch);
@@ -1534,24 +1769,20 @@ impl Actor {
     }
 
     fn computer_bar(&mut self) -> Option<Update> {
-        let shown = self
-            .focused
-            .as_ref()
-            .filter(|focused| self.computer.contains_key(*focused))
-            .or_else(|| {
-                self.computer
-                    .iter()
-                    .filter_map(|(id, state)| match state {
-                        ComputerUse::Driving { since, .. } => Some((*since, id)),
-                        ComputerUse::Idle => None,
-                    })
-                    .max()
-                    .map(|(_, id)| id)
-            })
-            .cloned();
-        (shown != self.computer_bar).then(|| {
-            self.computer_bar.clone_from(&shown);
-            Update::ComputerBar { thread: shown }
+        let shown = self.focused.as_ref().filter(|focused| self.computer.contains_key(*focused)).or_else(|| {
+            self.computer
+                .iter()
+                .filter_map(|(id, state)| match state {
+                    ComputerUse::Driving { since, .. } => Some((*since, id)),
+                    ComputerUse::Idle => None,
+                })
+                .max()
+                .map(|(_, id)| id)
+        });
+        (shown != self.computer_bar.as_ref()).then(|| {
+            let thread = shown.cloned();
+            self.computer_bar.clone_from(&thread);
+            Update::ComputerBar { thread }
         })
     }
 
@@ -1650,9 +1881,8 @@ impl Actor {
     fn info(&self, id: &str) -> Option<ThreadInfo> {
         let thread = self.threads.get(id)?;
         let live = thread.live.as_ref()?;
-        let flags = self.store.flags(id);
         let mut info = live.state.info(id, self.title(id));
-        info.project = threads::project_for(&live.state.cwd, &flags, &self.store.projects);
+        info.project = self.project_of(id, &live.state.cwd).map(str::to_owned);
         let running = self.running(id);
         info.busy = running;
         info.run_started_at = if running { thread.run_started_at } else { None };
@@ -1669,19 +1899,17 @@ impl Actor {
 
     fn title(&self, id: &str) -> String {
         let thread = self.threads.get(id);
-        let roster = self.roster_for(id);
+        let live = thread.and_then(|thread| thread.live.as_ref());
         thread
-            .and_then(|thread| thread.title.clone())
-            .or_else(|| thread.and_then(|thread| thread.live.as_ref()).and_then(|live| live.state.name.clone()))
-            .or_else(|| roster.and_then(|row| row.title.clone()))
-            .or_else(|| self.saved.get(id).and_then(|row| row.title.clone()))
-            .or_else(|| {
-                thread.and_then(|thread| thread.live.as_ref()).and_then(|live| live.transcript.first_user_text())
-            })
-            .or_else(|| thread.and_then(|thread| thread.prompt.clone()))
-            .map(|title| threads::clean_title(&title))
+            .and_then(|thread| thread.title.as_deref())
+            .or_else(|| live.and_then(|live| live.state.name.as_deref()))
+            .or_else(|| self.roster_for(id).and_then(|row| row.title.as_deref()))
+            .or_else(|| self.saved.get(id).and_then(|row| row.title.as_deref()))
+            .or_else(|| live.and_then(|live| live.transcript.first_user_text()))
+            .or_else(|| thread.and_then(|thread| thread.prompt.as_deref()))
+            .map(threads::clean_title)
             .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| NEW_THREAD_TITLE.to_string())
+            .unwrap_or_else(|| NEW_THREAD_TITLE.to_owned())
     }
 
     fn note_text(&mut self, id: &str) {
@@ -1720,26 +1948,27 @@ impl Actor {
         self.threads.contains_key(id) || self.saved.contains_key(id) || self.roster_for(id).is_some()
     }
 
-    fn live_active(&self, id: &str) -> Option<String> {
-        self.threads.get(id).and_then(|thread| thread.live.as_ref()).map(|live| live.active.clone())
+    fn live_active(&self, id: &str) -> Option<&str> {
+        self.threads.get(id).and_then(|thread| thread.live.as_ref()).map(|live| live.active.as_str())
     }
 
-    fn create_config(&self, cwd: &str) -> Value {
-        let mut config = json!({ "cwd": cwd });
-        if let Some(dir) = &self.session_dir {
-            config["sessionDir"] = Value::String(dir.to_string_lossy().into_owned());
-        }
-        config
+    fn session_config<'a>(&'a self, cwd: &'a str) -> SessionConfig<'a> {
+        SessionConfig { cwd, session_dir: self.session_dir.as_deref().map(Path::to_string_lossy) }
     }
 
+    fn client(&self) -> Result<&DaemonClient, String> {
+        self.client.as_ref().ok_or_else(|| "Not connected to the Eukhe daemon yet.".to_owned())
+    }
+
+    #[expect(
+        clippy::disallowed_types,
+        reason = "eukhe-client answers every daemon command as untyped JSON; callers read it into a reply struct"
+    )]
     async fn call(&self, command: DaemonCommand) -> Result<Value, String> {
-        let Some(client) = self.client.clone() else {
-            return Err("Not connected to the Eukhe daemon yet.".to_string());
-        };
-        client.request_ok(command).await.map_err(|error| format!("{error:#}"))
+        self.client()?.request_ok(command).await.map_err(|error| format!("{error:#}"))
     }
 
-    fn report(&self, result: Result<Value, String>) {
+    fn report<T>(&self, result: Result<T, String>) {
         if let Err(error) = result {
             self.mailbox.notice(NoticeLevel::Error, error);
         }
@@ -1747,7 +1976,7 @@ impl Actor {
 
     async fn undo_turn(&mut self, id: &str) -> Result<UndoOutcome, String> {
         let active = self.ensure_open(id).await?;
-        let client = self.client.clone().ok_or_else(|| "Not connected to the Eukhe daemon yet.".to_string())?;
+        let client = self.client()?;
         match client.undo_turn(&active).await {
             Ok(reply) => Ok(UndoOutcome::Restored {
                 text: undo_text(&reply),
@@ -1769,7 +1998,7 @@ impl Actor {
 
     async fn turn_diff(&mut self, id: &str) -> Result<TurnDiffOutcome, String> {
         let active = self.ensure_open(id).await?;
-        let client = self.client.clone().ok_or_else(|| "Not connected to the Eukhe daemon yet.".to_string())?;
+        let client = self.client()?;
         match client.get_turn_diff(&active, DiffScope::Turn).await {
             Ok(reply) => Ok(TurnDiffOutcome::Changes {
                 files: crate::workspace::parse_diff(&reply.diff),
@@ -1784,23 +2013,25 @@ impl Actor {
 
     async fn ensure_open(&mut self, id: &str) -> Result<String, String> {
         if let Some(active) = self.live_active(id) {
-            return Ok(active);
+            return Ok(active.to_owned());
         }
-        let client = self.client.clone().ok_or_else(|| "Not connected to the Eukhe daemon yet.".to_string())?;
+        let client = self.client()?;
         let thread = self.threads.get(id);
         let roster = self.roster_for(id);
         let path = thread
-            .and_then(|thread| thread.path.clone())
-            .or_else(|| self.saved.get(id).map(|row| row.path.clone()))
-            .or_else(|| roster.and_then(|row| row.session_file.clone()))
-            .ok_or_else(|| format!("The session file of thread {id} is unknown."))?;
+            .and_then(|thread| thread.path.as_deref())
+            .or_else(|| self.saved.get(id).map(|row| row.path.as_str()))
+            .or_else(|| roster.and_then(|row| row.session_file.as_deref()))
+            .ok_or_else(|| format!("The session file of thread {id} is unknown."))?
+            .to_owned();
         let cwd = thread
-            .and_then(|thread| thread.cwd.clone())
-            .or_else(|| roster.map(|row| row.cwd.clone()))
-            .or_else(|| self.saved.get(id).map(|row| row.cwd.clone()))
+            .and_then(|thread| thread.cwd.as_deref())
+            .or_else(|| roster.map(|row| row.cwd.as_str()))
+            .or_else(|| self.saved.get(id).map(|row| row.cwd.as_str()))
             .filter(|cwd| !cwd.is_empty())
-            .unwrap_or_else(|| self.home.clone());
-        let created = saved_sessions::create_resident(&client, Some(path.clone()), self.create_config(&cwd))
+            .unwrap_or(&self.home)
+            .to_owned();
+        let created = saved_sessions::create_resident(client, Some(path), wire(self.session_config(&cwd))?)
             .await
             .map_err(|error| format!("{error:#}"))?;
         let entry = self.threads.entry(id.to_string()).or_default();
@@ -1811,16 +2042,15 @@ impl Actor {
     }
 
     async fn attach(&mut self, id: &str, active: &str) -> Result<(), String> {
-        let client = self.client.clone().ok_or_else(|| "Not connected to the Eukhe daemon yet.".to_string())?;
-        let data = saved_sessions::attach(&client, active, DaemonClientKind::Interactive)
+        let data = saved_sessions::attach(self.client()?, active, DaemonClientKind::Interactive)
             .await
             .map_err(|error| format!("{error:#}"))?;
         let attach = AttachData::deserialize(&data).map_err(|error| format!("Unreadable session snapshot: {error}"))?;
         let mut state = LiveState::default();
         state.merge(&attach.snapshot.state);
-        if let Some(notice) = attach.snapshot.state.get("kernelUnavailable").and_then(Value::as_str) {
+        if let Some(notice) = read::<KernelNotice>(&attach.snapshot.state).kernel_unavailable {
             if eukhe_types::platform::agent_dir().is_none_or(|dir| eukhe_types::kernel_notice::first_showing(&dir)) {
-                self.mailbox.notice(NoticeLevel::Warning, notice.to_string());
+                self.mailbox.notice(NoticeLevel::Warning, notice);
             }
         }
         let mut transcript = Transcript::default();
@@ -1854,7 +2084,7 @@ impl Actor {
             shown: HashMap::new(),
             computer: ComputerAccess::Unknown,
         });
-        self.by_active.insert(attach.active_session_id.clone(), id.to_string());
+        self.by_active.insert(attach.active_session_id, id.to_owned());
         self.note_user_at(id, last_user_at);
         for turn in settled.into_iter().filter(|turn| !turn.files.is_empty()) {
             self.workspace.record_turn_files(id.to_string(), turn.turn, turn.files);
@@ -1873,34 +2103,24 @@ impl Actor {
     }
 
     async fn fetch_entries(&mut self, id: &str, emit: bool) {
-        let Some(active) = self.live_active(id) else { return };
+        let Some(active) = self.live_active(id).map(str::to_owned) else { return };
         let command =
-            DaemonCommand::GetUserMessagesForForking { id: None, active_session_id: active, rest: Map::default() };
-        let data = match self.call(command).await {
-            Ok(data) => data,
+            DaemonCommand::GetUserMessagesForForking { id: None, active_session_id: active, rest: daemon::no_rest() };
+        let reply: ForkMessages = match self.call(command).await {
+            Ok(data) => read(&data),
             Err(error) => {
                 self.mailbox.notice(NoticeLevel::Warning, error);
                 return;
             }
         };
-        let entries: Vec<(String, String)> = data
-            .get("messages")
-            .and_then(Value::as_array)
-            .map(|messages| {
-                messages
-                    .iter()
-                    .filter_map(|message| {
-                        Some((
-                            message.get("entryId")?.as_str()?.to_string(),
-                            message.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let entries: Vec<(String, String)> = reply
+            .messages
+            .into_iter()
+            .filter_map(|message| Some((message.entry_id?, message.text.unwrap_or_default())))
+            .collect();
         let focused = self.focused.as_deref() == Some(id);
         let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) else { return };
-        let ops = live.transcript.set_entries(&entries);
+        let ops = live.transcript.set_entries(entries);
         if emit && focused {
             for op in ops {
                 self.mailbox.push(Update::Transcript { thread: id.to_string(), op });
@@ -1922,16 +2142,16 @@ impl Actor {
             return;
         }
         let active = live.active.clone();
+        self.by_active.remove(&active);
         let detach = DaemonCommand::Detach {
             id: None,
-            active_session_id: Some(active.clone()),
+            active_session_id: Some(active),
             reason: Some(DetachReason::Switch),
-            rest: Map::default(),
+            rest: daemon::no_rest(),
         };
         if let Err(error) = self.call(detach).await {
             self.mailbox.notice(NoticeLevel::Warning, error);
         }
-        self.by_active.remove(&active);
         if let Some(thread) = self.threads.get_mut(id) {
             thread.live = None;
         }
@@ -1940,8 +2160,8 @@ impl Actor {
     async fn start_thread(
         &mut self,
         draft: &str,
-        project: Option<String>,
-        prompt: PromptDraft,
+        project: Option<&str>,
+        prompt: &PromptDraft,
         settings: ThreadSettings,
         fan_out: Option<String>,
     ) -> bool {
@@ -1954,28 +2174,26 @@ impl Actor {
                 }
             },
             Err(message) => {
-                self.mailbox.push(Update::RequestFailed { request: draft.to_string(), message });
+                self.mailbox.push(Update::RequestFailed { request: draft.to_owned(), message });
                 false
             }
         }
     }
 
-    fn learn(&self, prompt: Option<String>) {
-        if let Some(prompt) = prompt {
-            self.autocomplete.send(Ask::Learn { prompt }).ok();
-        }
+    fn learn(&self, prompt: String) {
+        self.autocomplete.send(Ask::Learn { prompt }).ok();
     }
 
     async fn create_thread(
         &mut self,
         draft: &str,
-        project: Option<String>,
+        project: Option<&str>,
         settings: ThreadSettings,
         fan_out: Option<String>,
         prompt: &str,
     ) -> Result<String, String> {
-        let client = self.client.clone().ok_or_else(|| "Not connected to the Eukhe daemon yet.".to_string())?;
-        let project_path = match &project {
+        let client = self.client()?;
+        let project_path = match project {
             Some(project) => Some(self.store.project_id(project).ok_or_else(|| format!("Unknown project {project}."))?),
             None => None,
         };
@@ -1989,37 +2207,37 @@ impl Actor {
             },
             other => other,
         };
-        let cwd = match (&choice, &project_path) {
-            (WorktreeChoice::Existing { path }, _) => path.clone(),
+        let cwd = match (choice, project_path.as_deref()) {
+            (WorktreeChoice::Existing { path }, _) => path,
             (WorktreeChoice::NewWorktree { branch, base }, Some(project)) => {
-                match self.workspace.prepare_worktree(draft, Path::new(project), branch, base.as_deref()).await? {
+                match self.workspace.prepare_worktree(draft, Path::new(project), &branch, base.as_deref()).await? {
                     PreparedWorktree::Worktree(path) => path.to_string_lossy().into_owned(),
-                    PreparedWorktree::Local => project.clone(),
+                    PreparedWorktree::Local => project.to_owned(),
                 }
             }
             (WorktreeChoice::NewWorktree { .. }, None) => {
-                return Err("A new worktree needs a project.".to_string());
+                return Err("A new worktree needs a project.".to_owned());
             }
-            (WorktreeChoice::Local | WorktreeChoice::Default, Some(project)) => project.clone(),
+            (WorktreeChoice::Local | WorktreeChoice::Default, Some(project)) => project.to_owned(),
             (WorktreeChoice::Local | WorktreeChoice::Default, None) => self.home.clone(),
         };
-        let created = saved_sessions::create_resident(&client, None, self.create_config(&cwd))
+        let created = saved_sessions::create_resident(client, None, wire(self.session_config(&cwd))?)
             .await
             .map_err(|error| format!("{error:#}"))?;
-        let id = created.session_id.clone();
+        let id = created.session_id;
         self.threads.insert(
             id.clone(),
             Thread {
-                path: Some(created.session_file.clone()),
+                path: Some(created.session_file),
                 cwd: Some(cwd),
-                prompt: Some(prompt.to_string()),
+                prompt: Some(prompt.to_owned()),
                 ..Thread::default()
             },
         );
         let now = now_ms();
         self.store.update(&id, |flags| {
             flags.activity_at = Some(now);
-            flags.project.clone_from(&project_path);
+            flags.project = project_path;
             flags.fan_out = fan_out;
         });
         self.save();
@@ -2028,11 +2246,11 @@ impl Actor {
         let model = settings.model.or(effective.default_model);
         let thinking = settings.thinking_level.or(effective.default_thinking_level);
         if (provider.is_some() && model.is_some()) || thinking.is_some() {
-            if let Err(error) = self.apply_model(&id, provider, model, thinking).await {
+            if let Err(error) = self.apply_model(&id, provider.as_deref(), model.as_deref(), thinking).await {
                 self.mailbox.notice(NoticeLevel::Warning, error);
             }
         }
-        self.mailbox.push(Update::ThreadStarted { draft: draft.to_string(), thread: id.clone() });
+        self.mailbox.push(Update::ThreadStarted { draft: draft.to_owned(), thread: id.clone() });
         self.dirty = true;
         Ok(id)
     }
@@ -2040,8 +2258,8 @@ impl Actor {
     async fn start_threads(
         &mut self,
         draft: &str,
-        project: Option<String>,
-        prompt: PromptDraft,
+        project: Option<&str>,
+        prompt: &PromptDraft,
         settings: ThreadSettings,
         models: Vec<ModelKey>,
     ) -> bool {
@@ -2055,9 +2273,9 @@ impl Actor {
         let group = format!("fanout-{}", now_ms());
         let mut sent = false;
         for (index, key) in models.into_iter().enumerate() {
-            let member = if index == 0 { draft.to_string() } else { format!("{draft}#{index}") };
-            let branch =
-                format!("local-studio/{group}-{index}-{}", branch_slug(&format!("{}-{}", key.provider, key.model)));
+            let member = if index == 0 { Cow::Borrowed(draft) } else { Cow::Owned(format!("{draft}#{index}")) };
+            let mut branch = format!("local-studio/{group}-{index}-");
+            push_slug(&mut branch, key.provider.chars().chain(['-']).chain(key.model.chars()));
             let member_settings = ThreadSettings {
                 provider: Some(key.provider),
                 model: Some(key.model),
@@ -2068,45 +2286,40 @@ impl Actor {
                     WorktreeChoice::Local
                 },
             };
-            sent |=
-                self.start_thread(&member, project.clone(), prompt.clone(), member_settings, Some(group.clone())).await;
+            sent |= self.start_thread(&member, project, prompt, member_settings, Some(group.clone())).await;
         }
         sent
     }
 
-    async fn send_prompt(&mut self, id: &str, prompt: PromptDraft, delivery: Delivery) -> Result<(), String> {
+    async fn send_prompt(&mut self, id: &str, prompt: &PromptDraft, delivery: Delivery) -> Result<(), String> {
         if !self.known(id) {
             return Err(format!("Unknown thread {id}."));
         }
-        let message = prompt_text(&prompt);
+        let message = prompt_text(prompt);
         if message.trim().is_empty() && prompt.images.is_empty() {
-            return Err("Write a message first.".to_string());
+            return Err("Write a message first.".to_owned());
         }
         let active = self.ensure_open(id).await?;
         let message = if message.starts_with('/') || message.contains('$') {
-            self.resources(id, &active).await.expand(&message)
+            self.expand(id, &active, &message).await
         } else {
             message
         };
-        let images = (!prompt.images.is_empty()).then(|| {
-            Value::Array(
-                prompt
-                    .images
-                    .iter()
-                    .map(|image| {
-                        json!({ "type": "image", "data": images::encode_base64(&image.data), "mimeType": image.mime_type })
-                    })
-                    .collect(),
-            )
-        });
+        let images = if prompt.images.is_empty() {
+            None
+        } else {
+            let images: Vec<PromptImage<'_>> = prompt
+                .images
+                .iter()
+                .map(|image| PromptImage { data: images::encode_base64(&image.data), mime_type: &image.mime_type })
+                .collect();
+            Some(wire(images)?)
+        };
         let delivery = match delivery {
-            Delivery::Default => {
-                let project = self.thread_project(id);
-                match self.workspace.effective_settings(project.as_deref()).follow_up_behavior {
-                    FollowUpBehavior::Queue => Delivery::Queue,
-                    FollowUpBehavior::Steer => Delivery::Steer,
-                }
-            }
+            Delivery::Default => match self.workspace.effective_settings(self.thread_project(id)).follow_up_behavior {
+                FollowUpBehavior::Queue => Delivery::Queue,
+                FollowUpBehavior::Steer => Delivery::Steer,
+            },
             explicit => explicit,
         };
         let behavior = match delivery {
@@ -2140,8 +2353,8 @@ impl Actor {
             id: None,
             active_session_id: active,
             message,
-            input: prompt_input(images, behavior),
-            rest: Map::default(),
+            input: PromptInput { images, ..prompt_input(behavior) },
+            rest: daemon::no_rest(),
         };
         if let Err(error) = self.call(command).await {
             if let Some(thread) = self.threads.get_mut(id) {
@@ -2155,31 +2368,36 @@ impl Actor {
         Ok(())
     }
 
-    fn thread_project(&self, id: &str) -> Option<String> {
-        let cwd = self.threads.get(id).and_then(|thread| thread.cwd.clone()).unwrap_or_default();
-        threads::project_for(&cwd, &self.store.flags(id), &self.store.projects)
+    fn thread_project(&self, id: &str) -> Option<&str> {
+        self.project_of(id, self.threads.get(id).and_then(|thread| thread.cwd.as_deref()).unwrap_or_default())
     }
 
-    async fn resources(&mut self, id: &str, active: &str) -> Resources {
-        if let Some(resources) = self.threads.get(id).and_then(|thread| thread.resources.clone()) {
-            return resources;
+    fn project_of(&self, id: &str, cwd: &str) -> Option<&str> {
+        let project = self.store.threads.get(id).and_then(|flags| flags.project.as_deref());
+        threads::project_for(cwd, project, &self.store.projects)
+    }
+
+    async fn expand(&mut self, id: &str, active: &str, message: &str) -> String {
+        if let Some(resources) = self.threads.get(id).and_then(|thread| thread.resources.as_ref()) {
+            return resources.expand(message);
         }
         let command = DaemonCommand::GetResourceSnapshot {
             id: None,
-            active_session_id: active.to_string(),
-            rest: Map::default(),
+            active_session_id: active.to_owned(),
+            rest: daemon::no_rest(),
         };
         match self.call(command).await {
             Ok(data) => {
                 let resources = Resources::parse(&data);
+                let expanded = resources.expand(message);
                 if let Some(thread) = self.threads.get_mut(id) {
-                    thread.resources = Some(resources.clone());
+                    thread.resources = Some(resources);
                 }
-                resources
+                expanded
             }
             Err(error) => {
                 self.mailbox.notice(NoticeLevel::Warning, format!("Could not read the skills: {error}"));
-                Resources::default()
+                Resources::default().expand(message)
             }
         }
     }
@@ -2194,30 +2412,33 @@ impl Actor {
             return;
         };
         let active = live.active.clone();
-        let next_steering = format!("steering:{}", live.state.queue.steering.len());
-        let result = if lane == "followUp" {
-            self.call(DaemonCommand::MutateQueuedMessage {
-                id: None,
-                active_session_id: active,
-                lane: json!(lane),
-                index,
-                expected_text: text.clone(),
-                mutation: json!({ "type": "replace", "text": text, "lane": "steering" }),
-                rest: Map::default(),
-            })
-            .await
-            .map(|data| (data, next_steering))
-        } else if self.client.as_ref().is_some_and(|client| client.supports_server_capability("abort_and_send_queued"))
-        {
-            self.call(DaemonCommand::AbortAndSendQueued { id: None, active_session_id: active, rest: Map::default() })
+        let result = match lane {
+            Lane::FollowUp => {
+                let next_steering = format!("steering:{}", live.state.queue.steering.len());
+                let mutation = QueueMutation::Replace { text, lane: Lane::Steering };
+                match mutate_queued(active, lane, index, text, &mutation) {
+                    Ok(command) => self.call(command).await.map(|data| (data, next_steering)),
+                    Err(error) => Err(error),
+                }
+            }
+            Lane::Steering
+                if self.client.as_ref().is_some_and(|client| {
+                    client.supports_server_capability(DaemonServerCapability::AbortAndSendQueued.as_str())
+                }) =>
+            {
+                self.call(DaemonCommand::AbortAndSendQueued {
+                    id: None,
+                    active_session_id: active,
+                    rest: daemon::no_rest(),
+                })
                 .await
-                .map(|data| (data, queued.to_string()))
-        } else {
-            Err("This daemon cannot send a steering message early.".to_string())
+                .map(|data| (data, queued.to_owned()))
+            }
+            Lane::Steering => Err("This daemon cannot send a steering message early.".to_owned()),
         };
         match result {
             Ok((data, sending)) => {
-                if data.get("status").and_then(Value::as_str) == Some("rejected") {
+                if matches!(read::<QueueReply>(&data).status, Some(MutationStatus::Rejected)) {
                     self.mailbox.notice(NoticeLevel::Info, "The queue changed; try again.");
                     return;
                 }
@@ -2230,7 +2451,7 @@ impl Actor {
         }
     }
 
-    async fn remove_queued(&mut self, id: &str, queued: &str) {
+    async fn remove_queued(&self, id: &str, queued: &str) {
         let Some(live) = self.threads.get(id).and_then(|thread| thread.live.as_ref()) else {
             self.mailbox.notice(NoticeLevel::Info, "Nothing is queued in that thread.");
             return;
@@ -2239,26 +2460,24 @@ impl Actor {
             self.mailbox.notice(NoticeLevel::Info, "That queued message was already sent.");
             return;
         };
-        let command = DaemonCommand::MutateQueuedMessage {
-            id: None,
-            active_session_id: live.active.clone(),
-            lane: json!(lane),
-            index,
-            expected_text: text.clone(),
-            mutation: json!({ "type": "delete" }),
-            rest: Map::default(),
+        let command = match mutate_queued(live.active.clone(), lane, index, text, &QueueMutation::Delete) {
+            Ok(command) => command,
+            Err(error) => {
+                self.mailbox.notice(NoticeLevel::Error, error);
+                return;
+            }
         };
         match self.call(command).await {
-            Ok(data) if data.get("status").and_then(Value::as_str) == Some("rejected") => {
+            Ok(data) if matches!(read::<QueueReply>(&data).status, Some(MutationStatus::Rejected)) => {
                 self.mailbox.notice(NoticeLevel::Info, "The queue changed; try again.");
             }
-            Ok(_) => self.mailbox.push(Update::ComposerText { thread: id.to_string(), text }),
+            Ok(_) => self.mailbox.push(Update::ComposerText { thread: id.to_owned(), text: text.to_owned() }),
             Err(error) => self.mailbox.notice(NoticeLevel::Error, error),
         }
     }
 
     async fn rename(&mut self, id: &str, title: &str) {
-        let title = title.trim().to_string();
+        let title = title.trim().to_owned();
         if title.is_empty() {
             self.mailbox.notice(NoticeLevel::Warning, "A thread needs a title.");
             return;
@@ -2270,10 +2489,10 @@ impl Actor {
         let command = if let Some(active) = self.live_active(id) {
             DaemonCommand::SetSessionName {
                 id: None,
-                active_session_id: active,
+                active_session_id: active.to_owned(),
                 name: title.clone(),
                 worker_token: None,
-                rest: Map::default(),
+                rest: daemon::no_rest(),
             }
         } else {
             let Some(path) = self.session_path(id) else {
@@ -2283,9 +2502,9 @@ impl Actor {
             DaemonCommand::RenameSavedSession {
                 id: None,
                 active_session_id: self.roster_for(id).and_then(|row| row.active_session_id.clone()),
-                session_path: path,
+                session_path: path.to_owned(),
                 name: title.clone(),
-                rest: Map::default(),
+                rest: daemon::no_rest(),
             }
         };
         match self.call(command).await {
@@ -2301,12 +2520,12 @@ impl Actor {
         }
     }
 
-    fn session_path(&self, id: &str) -> Option<String> {
+    fn session_path(&self, id: &str) -> Option<&str> {
         self.threads
             .get(id)
-            .and_then(|thread| thread.path.clone())
-            .or_else(|| self.saved.get(id).map(|row| row.path.clone()))
-            .or_else(|| self.roster_for(id).and_then(|row| row.session_file.clone()))
+            .and_then(|thread| thread.path.as_deref())
+            .or_else(|| self.saved.get(id).map(|row| row.path.as_str()))
+            .or_else(|| self.roster_for(id).and_then(|row| row.session_file.as_deref()))
     }
 
     async fn delete(&mut self, id: &str) {
@@ -2314,12 +2533,12 @@ impl Actor {
             self.mailbox.notice(NoticeLevel::Error, format!("Unknown thread {id}."));
             return;
         }
-        let Some(path) = self.session_path(id) else {
+        let Some(path) = self.session_path(id).map(str::to_owned) else {
             self.mailbox.notice(NoticeLevel::Error, format!("The session file of thread {id} is unknown."));
             return;
         };
         if let Some(active) = self.daemon_active(id) {
-            let kill = DaemonCommand::Kill { id: None, active_session_id: active.clone(), rest: Map::default() };
+            let kill = DaemonCommand::Kill { id: None, active_session_id: active.clone(), rest: daemon::no_rest() };
             if let Err(error) = self.probe(kill, KILL_TIMEOUT_MS).await {
                 if self.liveness(&active).await != Some(WorkerLiveness::Gone) {
                     self.mailbox.notice(NoticeLevel::Error, format!("Could not stop the thread to delete it: {error}"));
@@ -2332,20 +2551,20 @@ impl Actor {
             id: None,
             active_session_id: None,
             session_path: path,
-            rest: Map::default(),
+            rest: daemon::no_rest(),
         };
-        match self.call(command).await {
-            Ok(data) if data.get("ok").and_then(Value::as_bool) == Some(false) => {
-                let reason = data.get("error").and_then(Value::as_str).unwrap_or("unknown error");
+        match self.call(command).await.map(|data| read::<DeleteReply>(&data)) {
+            Ok(DeleteReply { ok: Some(false), error }) => {
+                let reason = error.as_deref().unwrap_or("unknown error");
                 self.mailbox.notice(NoticeLevel::Error, format!("Could not delete the thread: {reason}"));
             }
             Ok(_) => {
-                let cwd = self
+                let worktree = self
                     .threads
                     .get(id)
-                    .and_then(|thread| thread.cwd.clone())
-                    .or_else(|| self.saved.get(id).map(|row| row.cwd.clone()));
-                let worktree = cwd.and_then(|cwd| threads::git_head(&cwd).worktree);
+                    .and_then(|thread| thread.cwd.as_deref())
+                    .or_else(|| self.saved.get(id).map(|row| row.cwd.as_str()))
+                    .and_then(|cwd| threads::git_head(cwd).worktree);
                 self.workspace.thread_deleted(worktree);
                 self.threads.remove(id);
                 self.saved.remove(id);
@@ -2371,45 +2590,46 @@ impl Actor {
             custom_instructions: None,
             replace_instructions: None,
             label: None,
-            rest: Map::default(),
+            rest: daemon::no_rest(),
         };
-        let data = self.call(command).await?;
+        let reply: NavigateReply = read(&self.call(command).await?);
         self.reload_messages(id).await;
-        if let Some(text) = data.get("editorText").and_then(Value::as_str) {
-            self.mailbox.push(Update::ComposerText { thread: id.to_string(), text: text.to_string() });
+        if let Some(text) = reply.editor_text {
+            self.mailbox.push(Update::ComposerText { thread: id.to_owned(), text });
         }
         Ok(())
     }
 
     async fn fork(&mut self, id: &str) -> Result<(), String> {
         let active = self.ensure_open(id).await?;
-        let tree = self
-            .call(DaemonCommand::GetSessionTree { id: None, active_session_id: active.clone(), rest: Map::default() })
-            .await?;
-        let leaf = tree
-            .get("leafId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "The thread has nothing to fork yet.".to_string())?
-            .to_string();
+        let tree: TreeReply = read(
+            &self
+                .call(DaemonCommand::GetSessionTree {
+                    id: None,
+                    active_session_id: active.clone(),
+                    rest: daemon::no_rest(),
+                })
+                .await?,
+        );
+        let leaf = tree.leaf_id.ok_or_else(|| "The thread has nothing to fork yet.".to_owned())?;
         self.call(DaemonCommand::Fork {
             id: None,
             active_session_id: active.clone(),
             entry_id: leaf,
             position: Some(ForkPosition::At),
-            rest: Map::default(),
+            rest: daemon::no_rest(),
         })
         .await?;
-        let state = self
-            .call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: Map::default() })
-            .await?;
+        let state: ForkState = read(
+            &self
+                .call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() })
+                .await?,
+        );
         let fork_id = state
-            .get("sessionId")
-            .and_then(Value::as_str)
+            .session_id
             .filter(|fork| *fork != id)
-            .ok_or_else(|| "The daemon did not report the fork's session.".to_string())?
-            .to_string();
-        let cwd = state.get("cwd").and_then(Value::as_str).map(str::to_string);
-        let path = state.get("sessionFile").and_then(Value::as_str).map(str::to_string);
+            .ok_or_else(|| "The daemon did not report the fork's session.".to_owned())?;
+        let (cwd, path) = (state.cwd, state.session_file);
         let seen = self.handed_over(id);
         if let Some(original) = self.threads.get_mut(id) {
             original.live = None;
@@ -2417,11 +2637,11 @@ impl Actor {
             original.run_started_at = None;
         }
         self.by_active.remove(&active);
-        let flags = self.store.flags(id);
+        let project = self.store.threads.get(id).and_then(|flags| flags.project.clone());
         let now = now_ms();
         self.store.update(&fork_id, |fork| {
             fork.activity_at = Some(now);
-            fork.project = flags.project;
+            fork.project = project;
         });
         self.save();
         self.threads.insert(fork_id.clone(), Thread { path, cwd, ..Thread::default() });
@@ -2434,8 +2654,8 @@ impl Actor {
     async fn apply_model(
         &mut self,
         id: &str,
-        provider: Option<String>,
-        model: Option<String>,
+        provider: Option<&str>,
+        model: Option<&str>,
         level: Option<String>,
     ) -> Result<(), String> {
         let mut active = self.ensure_open(id).await?;
@@ -2443,9 +2663,9 @@ impl Actor {
             let command = |active: String| DaemonCommand::SetModel {
                 id: None,
                 active_session_id: active,
-                provider: provider.clone(),
-                model_id: model.clone(),
-                rest: Map::default(),
+                provider: provider.to_owned(),
+                model_id: model.to_owned(),
+                rest: daemon::no_rest(),
             };
             if let Err(error) = self.call(command(active.clone())).await {
                 let listed = self
@@ -2462,9 +2682,9 @@ impl Actor {
         if let Some(level) = level {
             self.call(DaemonCommand::SetThinkingLevel {
                 id: None,
-                active_session_id: active.clone(),
+                active_session_id: active,
                 level,
-                rest: Map::default(),
+                rest: daemon::no_rest(),
             })
             .await?;
         }
@@ -2473,8 +2693,9 @@ impl Actor {
     }
 
     async fn reload_state(&mut self, id: &str) {
-        let Some(active) = self.live_active(id) else { return };
-        match self.call(DaemonCommand::GetState { id: None, active_session_id: active, rest: Map::default() }).await {
+        let Some(active) = self.live_active(id).map(str::to_owned) else { return };
+        match self.call(DaemonCommand::GetState { id: None, active_session_id: active, rest: daemon::no_rest() }).await
+        {
             Ok(state) => {
                 if let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) {
                     live.state.merge(&state);
@@ -2488,9 +2709,9 @@ impl Actor {
     }
 
     async fn reload_messages(&mut self, id: &str) {
-        let Some(active) = self.live_active(id) else { return };
+        let Some(active) = self.live_active(id).map(str::to_owned) else { return };
         let data = match self
-            .call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: Map::default() })
+            .call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: daemon::no_rest() })
             .await
         {
             Ok(data) => data,
@@ -2517,7 +2738,7 @@ impl Actor {
             if let Some(live) = self.threads.get(id).and_then(|thread| thread.live.as_ref()) {
                 batch.push(Update::Transcript {
                     thread: id.to_string(),
-                    op: crate::model::TranscriptOp::Reset { items: live.transcript.items().to_vec() },
+                    op: TranscriptOp::Reset { items: live.transcript.items().to_vec() },
                 });
             }
         }
@@ -2526,10 +2747,10 @@ impl Actor {
     }
 
     async fn reload_context(&mut self, id: &str) {
-        let Some(active) = self.live_active(id) else { return };
-        let command = DaemonCommand::GetSessionStats { id: None, active_session_id: active, rest: Map::default() };
+        let Some(active) = self.live_active(id).map(str::to_owned) else { return };
+        let command = DaemonCommand::GetSessionStats { id: None, active_session_id: active, rest: daemon::no_rest() };
         let Ok(stats) = self.call(command).await else { return };
-        let context = stats.get("contextUsage").and_then(session::context_usage);
+        let context = read::<StatsReply>(&stats).context_usage;
         let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) else { return };
         if live.state.context != context {
             live.state.context = context;
@@ -2544,7 +2765,7 @@ impl Actor {
             active_session_id: active,
             line: format!("set computer.enabled {enabled}"),
             global: true,
-            rest: Map::default(),
+            rest: daemon::no_rest(),
         })
         .await?;
         let on = self.fresh_session().await?.computer;
@@ -2562,22 +2783,22 @@ impl Actor {
         }
         self.computer_switch = Some(on);
         self.mailbox.push(Update::ComputerSwitch { on });
-        if let Some(id) = self.focused.clone() {
-            self.emit_info(&id);
+        if let Some(id) = self.focused.as_deref() {
+            self.emit_info(id);
         }
     }
 
     async fn read_computer_access(&mut self, id: &str) {
-        let Some(active) = self.live_active(id) else { return };
+        let Some(active) = self.live_active(id).map(str::to_owned) else { return };
         let command = DaemonCommand::GetToolDefinition {
             id: None,
             active_session_id: active,
-            name: computer::OBSERVE.to_string(),
-            rest: Map::default(),
+            name: computer::OBSERVE.to_owned(),
+            rest: daemon::no_rest(),
         };
-        let access = match self.call(command).await {
-            Ok(data) if data.get("toolDefinition").is_some() => ComputerAccess::Offered,
-            Ok(_) => ComputerAccess::NotOffered,
+        let access = match self.call(command).await.map(|data| read::<ToolReply>(&data)) {
+            Ok(ToolReply { tool_definition: Some(_) }) => ComputerAccess::Offered,
+            Ok(ToolReply { tool_definition: None }) => ComputerAccess::NotOffered,
             Err(error) => {
                 self.mailbox.notice(NoticeLevel::Warning, error);
                 ComputerAccess::Unknown
@@ -2592,7 +2813,7 @@ impl Actor {
 
     async fn utility_session(&mut self) -> Result<String, String> {
         if let Some(active) = self.focused.as_deref().and_then(|id| self.live_active(id)) {
-            return Ok(active);
+            return Ok(active.to_owned());
         }
         if let Some(active) =
             self.threads.values().find_map(|thread| thread.live.as_ref().map(|live| live.active.clone()))
@@ -2612,19 +2833,17 @@ impl Actor {
                 continue_recent: None,
                 no_session: Some(true),
                 name: None,
-                config: Some(self.create_config(&self.home)),
+                config: Some(wire(self.session_config(&self.home))?),
                 runtime_metadata: None,
                 lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
                 env: None,
                 launch_env: None,
-                rest: Map::default(),
+                rest: daemon::no_rest(),
             })
             .await?;
-        let active = created
-            .get("activeSessionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "The daemon opened a session without an id.".to_string())?
-            .to_string();
+        let active = read::<CreatedReply>(&created)
+            .active_session_id
+            .ok_or_else(|| "The daemon opened a session without an id.".to_owned())?;
         self.utility = Some(active.clone());
         Ok(active)
     }
@@ -2645,7 +2864,7 @@ impl Actor {
             }
         };
         let catalog =
-            self.call(DaemonCommand::GetModelCatalog { id: None, active_session_id: active, rest: Map::default() });
+            self.call(DaemonCommand::GetModelCatalog { id: None, active_session_id: active, rest: daemon::no_rest() });
         let (catalog, fresh) = tokio::join!(catalog, self.fresh_session());
         match fresh {
             Ok(Fresh { model, thinking_level, computer }) => {
@@ -2679,51 +2898,46 @@ impl Actor {
                 continue_recent: None,
                 no_session: Some(true),
                 name: None,
-                config: Some(self.create_config(&self.home)),
+                config: Some(wire(self.session_config(&self.home))?),
                 runtime_metadata: None,
                 lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
                 env: None,
                 launch_env: None,
-                rest: Map::default(),
+                rest: daemon::no_rest(),
             })
             .await?;
-        let active = created
-            .get("activeSessionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "The daemon opened a session without an id.".to_string())?
-            .to_string();
+        let active = read::<CreatedReply>(&created)
+            .active_session_id
+            .ok_or_else(|| "The daemon opened a session without an id.".to_owned())?;
         let state = self
-            .call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: Map::default() })
+            .call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() })
             .await;
         let tool = self
             .call(DaemonCommand::GetToolDefinition {
                 id: None,
                 active_session_id: active.clone(),
-                name: computer::OBSERVE.to_string(),
-                rest: Map::default(),
+                name: computer::OBSERVE.to_owned(),
+                rest: daemon::no_rest(),
             })
             .await;
-        let killed = self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: Map::default() }).await;
-        let state = state?;
-        let tool = tool?;
+        let killed =
+            self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() }).await;
+        let state: FreshState = read(&state?);
+        let tool: ToolReply = read(&tool?);
         killed?;
         let model = state
-            .get("model")
-            .and_then(session::model_ref)
+            .model
             .filter(|model| !model.provider.is_empty())
             .map(|model| ModelKey { provider: model.provider, model: model.id });
-        let thinking_level = state.get("thinkingLevel").and_then(Value::as_str).map(str::to_string);
-        Ok(Fresh { model, thinking_level, computer: tool.get("toolDefinition").is_some() })
+        Ok(Fresh { model, thinking_level: state.thinking_level, computer: tool.tool_definition.is_some() })
     }
 
-    async fn project_resources(&mut self, project: Option<String>) -> Result<Resources, String> {
-        let project = project.and_then(|project| self.store.project_id(&project));
+    async fn project_resources(&mut self, project: Option<&str>) -> Result<Resources, String> {
+        let project = project.and_then(|project| self.store.project_id(project));
         let in_project = project.as_ref().and_then(|project| {
             self.threads.iter().find_map(|(id, thread)| {
                 let live = thread.live.as_ref()?;
-                let flags = self.store.flags(id);
-                (threads::project_for(&live.state.cwd, &flags, &self.store.projects).as_ref() == Some(project))
-                    .then(|| live.active.clone())
+                (self.project_of(id, &live.state.cwd) == Some(project.as_str())).then(|| live.active.clone())
             })
         });
         let active = match in_project {
@@ -2731,25 +2945,21 @@ impl Actor {
             None => self.utility_session().await?,
         };
         let data = self
-            .call(DaemonCommand::GetResourceSnapshot { id: None, active_session_id: active, rest: Map::default() })
+            .call(DaemonCommand::GetResourceSnapshot { id: None, active_session_id: active, rest: daemon::no_rest() })
             .await?;
         Ok(Resources::parse(&data))
     }
 
-    async fn set_service_tier(&mut self, id: &str, tier: Option<String>) -> Result<(), String> {
+    async fn set_service_tier(&mut self, id: &str, tier: Option<&str>) -> Result<(), String> {
         let active = self.ensure_open(id).await?;
-        let service_tier = match tier {
-            Some(tier) => Some(
-                serde_json::from_value::<ServiceTier>(Value::String(tier.clone()))
-                    .map_err(|_| format!("Unknown service tier {tier}."))?,
-            ),
-            None => None,
-        };
+        let service_tier = tier
+            .map(|tier| word::<ServiceTier>(tier).ok_or_else(|| format!("Unknown service tier {tier}.")))
+            .transpose()?;
         self.call(DaemonCommand::SetServiceTier {
             id: None,
             active_session_id: active,
             service_tier,
-            rest: Map::default(),
+            rest: daemon::no_rest(),
         })
         .await?;
         self.reload_state(id).await;
@@ -2781,7 +2991,12 @@ impl Actor {
     }
 
     fn drop_row(&mut self, agent: &str) {
-        let Some(row) = self.roster.remove(agent) else { return };
+        if let Some(row) = self.roster.remove(agent) {
+            self.row_gone(&row);
+        }
+    }
+
+    fn row_gone(&mut self, row: &RosterRow) {
         if let Some(thread) = self.threads.get_mut(&row.session_id).filter(|thread| thread.live.is_none()) {
             thread.step(Seen::RowGone);
         }
@@ -2792,7 +3007,9 @@ impl Actor {
     }
 
     fn daemon_active(&self, id: &str) -> Option<String> {
-        self.live_active(id).or_else(|| self.roster_for(id).and_then(|row| row.active_session_id.clone()))
+        self.live_active(id)
+            .or_else(|| self.roster_for(id).and_then(|row| row.active_session_id.as_deref()))
+            .map(str::to_owned)
     }
 
     fn later(&self, delay: Duration, command: Command) {
@@ -2803,23 +3020,24 @@ impl Actor {
         });
     }
 
+    #[expect(
+        clippy::disallowed_types,
+        reason = "eukhe-client answers every daemon command as untyped JSON; callers read it into a reply struct"
+    )]
     async fn probe(&self, command: DaemonCommand, timeout_ms: u64) -> Result<Value, String> {
-        let Some(client) = self.client.clone() else {
-            return Err("Not connected to the Eukhe daemon.".to_string());
+        let Some(client) = &self.client else {
+            return Err("Not connected to the Eukhe daemon.".to_owned());
         };
         client.request_ok_with_timeout(command, timeout_ms).await.map_err(|error| format!("{error:#}"))
     }
 
     async fn liveness(&self, active: &str) -> Option<WorkerLiveness> {
-        let command =
-            DaemonCommand::GetWorkerLiveness { id: None, active_session_id: active.to_string(), rest: Map::default() };
-        let data = self.probe(command, PROBE_TIMEOUT_MS).await.ok()?;
-        serde_json::from_value(data.get("liveness")?.clone()).ok()
-    }
-
-    async fn state_of(&self, active: &str) -> Result<Value, String> {
-        let command = DaemonCommand::GetState { id: None, active_session_id: active.to_string(), rest: Map::default() };
-        self.probe(command, PROBE_TIMEOUT_MS).await
+        let command = DaemonCommand::GetWorkerLiveness {
+            id: None,
+            active_session_id: active.to_string(),
+            rest: daemon::no_rest(),
+        };
+        read::<LivenessReply>(&self.probe(command, PROBE_TIMEOUT_MS).await.ok()?).liveness
     }
 
     fn forget_run(&mut self, id: &str) {
@@ -2956,9 +3174,11 @@ impl Actor {
             }
             Some(WorkerLiveness::Live) | None => {}
         }
-        if !relink && self.live_active(id).as_deref() == Some(active.as_str()) {
-            match self.state_of(&active).await {
-                Ok(state) if state.get("isStreaming").and_then(Value::as_bool) == Some(true) => {
+        if !relink && self.live_active(id) == Some(active.as_str()) {
+            let command =
+                DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() };
+            match self.probe(command, PROBE_TIMEOUT_MS).await {
+                Ok(state) if read::<StreamingReply>(&state).is_streaming == Some(true) => {
                     if let Some(thread) = self.threads.get_mut(id) {
                         if let Some(live) = thread.live.as_mut() {
                             live.state.merge(&state);
@@ -2998,7 +3218,7 @@ impl Actor {
             return;
         };
         self.threads.entry(id.to_string()).or_default().stopping = Some(Instant::now());
-        let abort = DaemonCommand::Abort { id: None, active_session_id: active, rest: Map::default() };
+        let abort = DaemonCommand::Abort { id: None, active_session_id: active, rest: daemon::no_rest() };
         match self.probe(abort, PROBE_TIMEOUT_MS).await {
             Ok(_) => self.later(STOP_GRACE, Command::StopCheck { thread: id.to_string() }),
             Err(error) => {
@@ -3023,8 +3243,9 @@ impl Actor {
             self.reopen_focused(id).await;
             return;
         }
-        let streaming = match self.state_of(&active).await {
-            Ok(state) => state.get("isStreaming").and_then(Value::as_bool) == Some(true),
+        let command = DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() };
+        let streaming = match self.probe(command, PROBE_TIMEOUT_MS).await {
+            Ok(state) => read::<StreamingReply>(&state).is_streaming == Some(true),
             Err(_) => true,
         };
         if !streaming {
@@ -3035,7 +3256,7 @@ impl Actor {
             return;
         }
         let grace = STOP_GRACE.as_secs();
-        let kill = DaemonCommand::Kill { id: None, active_session_id: active, rest: Map::default() };
+        let kill = DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() };
         let reason = match self.probe(kill, KILL_TIMEOUT_MS).await {
             Ok(_) => format!("did not stop within {grace} s, so Local Studio stopped its Eukhe session worker"),
             Err(error) => format!(
@@ -3070,7 +3291,8 @@ impl Actor {
             return;
         }
         let if_idle = (!force && client.supports_server_capability(IDLE_SHUTDOWN_CAPABILITY)).then_some(true);
-        let command = DaemonCommand::Shutdown { id: None, force: force.then_some(true), if_idle, rest: Map::default() };
+        let command =
+            DaemonCommand::Shutdown { id: None, force: force.then_some(true), if_idle, rest: daemon::no_rest() };
         match client.request(command).await {
             Ok(response) if !response.success => {
                 let reason = response.error.unwrap_or_else(|| "a session holds work".to_string());
@@ -3087,7 +3309,7 @@ impl Actor {
     }
 
     async fn reopen_session(&mut self, id: &str) -> Result<String, String> {
-        let active = self.live_active(id).or_else(|| self.roster_for(id).and_then(|row| row.active_session_id.clone()));
+        let active = self.daemon_active(id);
         if let Some(active) = active {
             self.by_active.remove(&active);
             if let Some(thread) = self.threads.get_mut(id) {
@@ -3095,7 +3317,7 @@ impl Actor {
                 thread.step(Seen::Dropped);
                 thread.run_started_at = None;
             }
-            self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: Map::default() }).await?;
+            self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() }).await?;
         }
         let active = self.ensure_open(id).await?;
         self.dirty = true;
@@ -3103,14 +3325,10 @@ impl Actor {
     }
 
     async fn refresh_subagents(&mut self, id: &str) {
-        let Some(active) = self.live_active(id) else { return };
-        let command = DaemonCommand::GetRlmChildren { id: None, active_session_id: active, rest: Map::default() };
+        let Some(active) = self.live_active(id).map(str::to_owned) else { return };
+        let command = DaemonCommand::GetRlmChildren { id: None, active_session_id: active, rest: daemon::no_rest() };
         if let Ok(data) = self.call(command).await {
-            let children = data
-                .get("children")
-                .and_then(Value::as_array)
-                .map(|children| children.iter().filter_map(rlm_child).collect())
-                .unwrap_or_default();
+            let children = read::<ChildrenReply>(&data).children.into_iter().filter_map(RlmChild::subagent).collect();
             if let Some(thread) = self.threads.get_mut(id) {
                 thread.rlm_children = children;
             }
@@ -3163,29 +3381,28 @@ impl Actor {
 
     async fn message_image(&mut self, id: &str, entry: &str, index: u32) -> Result<(String, Vec<u8>), String> {
         let active = self.ensure_open(id).await?;
-        let forks = self
-            .call(DaemonCommand::GetUserMessagesForForking {
-                id: None,
-                active_session_id: active.clone(),
-                rest: Map::default(),
-            })
+        let forks: ForkMessages = read(
+            &self
+                .call(DaemonCommand::GetUserMessagesForForking {
+                    id: None,
+                    active_session_id: active.clone(),
+                    rest: daemon::no_rest(),
+                })
+                .await?,
+        );
+        let mut entries = forks.messages.iter().filter_map(|message| message.entry_id.as_deref());
+        entries.position(|known| known == entry).ok_or_else(|| "Unknown message.".to_owned())?;
+        let from_end = entries.count();
+        let data = self
+            .call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: daemon::no_rest() })
             .await?;
-        let entries: Vec<&str> = forks
-            .get("messages")
-            .and_then(Value::as_array)
-            .map(|messages| messages.iter().filter_map(|message| message.get("entryId")?.as_str()).collect())
-            .unwrap_or_default();
-        let position =
-            entries.iter().position(|known| *known == entry).ok_or_else(|| "Unknown message.".to_string())?;
-        let from_end = entries.len() - 1 - position;
-        let data =
-            self.call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: Map::default() }).await?;
-        let messages = Messages::deserialize(&data).map_err(|error| format!("Unreadable transcript: {error}"))?;
-        let users: Vec<&UserContent> = messages
+        let messages = Messages::deserialize(data).map_err(|error| format!("Unreadable transcript: {error}"))?;
+        let content = messages
             .messages
-            .iter()
+            .into_iter()
+            .rev()
             .filter_map(|message| match message {
-                AgentMessage::User(user) => Some(&user.content),
+                AgentMessage::User(user) => Some(user.content),
                 AgentMessage::Assistant(_)
                 | AgentMessage::ToolResult(_)
                 | AgentMessage::BashExecution(_)
@@ -3193,37 +3410,27 @@ impl Actor {
                 | AgentMessage::BranchSummary(_)
                 | AgentMessage::CompactionSummary(_) => None,
             })
-            .collect();
-        let content = users
-            .len()
-            .checked_sub(from_end + 1)
-            .and_then(|at| users.get(at))
-            .ok_or_else(|| "That message is no longer in the conversation.".to_string())?;
-        let UserContent::Blocks(blocks) = content else { return Err("That message has no images.".to_string()) };
-        let image = blocks
-            .iter()
-            .filter_map(|block| match block {
-                UserContentBlock::Image(image) => Some(image),
-                UserContentBlock::Text(_) | UserContentBlock::Raw(_) => None,
-            })
-            .nth(usize::try_from(index).unwrap_or(usize::MAX))
-            .ok_or_else(|| "That image is not in the message.".to_string())?;
-        let bytes = images::decode_base64(&image.data).ok_or_else(|| "The image data is unreadable.".to_string())?;
-        Ok((image.mime_type.clone(), bytes))
+            .nth(from_end)
+            .ok_or_else(|| "That message is no longer in the conversation.".to_owned())?;
+        let UserContent::Blocks(blocks) = content else { return Err("That message has no images.".to_owned()) };
+        let image = nth_image(blocks, index).ok_or_else(|| "That image is not in the message.".to_owned())?;
+        let bytes = images::decode_base64(&image.data).ok_or_else(|| "The image data is unreadable.".to_owned())?;
+        Ok((image.mime_type, bytes))
     }
 
     async fn tool_image(&mut self, id: &str, call: &str, index: u32) -> Result<(String, Vec<u8>), String> {
         let active = self.ensure_open(id).await?;
-        let data =
-            self.call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: Map::default() }).await?;
-        let messages = Messages::deserialize(&data).map_err(|error| format!("Unreadable transcript: {error}"))?;
+        let data = self
+            .call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: daemon::no_rest() })
+            .await?;
+        let messages = Messages::deserialize(data).map_err(|error| format!("Unreadable transcript: {error}"))?;
         let at = usize::try_from(index).unwrap_or(usize::MAX);
-        let image = messages
+        let content = messages
             .messages
-            .iter()
+            .into_iter()
             .rev()
             .find_map(|message| match message {
-                AgentMessage::ToolResult(result) if result.tool_call_id == call => Some(&result.content),
+                AgentMessage::ToolResult(result) if result.tool_call_id == call => Some(result.content),
                 AgentMessage::ToolResult(_)
                 | AgentMessage::User(_)
                 | AgentMessage::Assistant(_)
@@ -3232,27 +3439,21 @@ impl Actor {
                 | AgentMessage::BranchSummary(_)
                 | AgentMessage::CompactionSummary(_) => None,
             })
-            .ok_or_else(|| "That tool call is no longer in the conversation.".to_string())?
-            .iter()
-            .filter_map(|block| match block {
-                UserContentBlock::Image(image) => Some(image),
-                UserContentBlock::Text(_) | UserContentBlock::Raw(_) => None,
-            })
-            .nth(at)
-            .ok_or_else(|| "That image is not in the tool result.".to_string())?;
+            .ok_or_else(|| "That tool call is no longer in the conversation.".to_owned())?;
+        let image = nth_image(content, index).ok_or_else(|| "That image is not in the tool result.".to_owned())?;
         let bytes = images::decode_base64(&image.data)
             .filter(|bytes| !bytes.is_empty())
-            .ok_or_else(|| "The image data is unreadable.".to_string())?;
-        let loaded = transcript::tool_image(image);
+            .ok_or_else(|| "The image data is unreadable.".to_owned())?;
+        let loaded = transcript::tool_image(&image);
         let shown =
             self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()?.transcript.show_image(call, at, loaded));
         let mut batch = Vec::new();
         if let (Some(op), true) = (shown, self.focused.as_deref() == Some(id)) {
-            batch.push(Update::Transcript { thread: id.to_string(), op });
+            batch.push(Update::Transcript { thread: id.to_owned(), op });
         }
         batch.extend(self.computer_use(id));
         self.mailbox.push_all(batch);
-        Ok((image.mime_type.clone(), bytes))
+        Ok((image.mime_type, bytes))
     }
 
     async fn refresh_saved(&mut self) {
@@ -3262,7 +3463,7 @@ impl Actor {
             cwd: Some(self.home.clone()),
             session_dir: self.session_dir.as_ref().map(|dir| dir.to_string_lossy().into_owned()),
             scope: Value::Null,
-            rest: Map::default(),
+            rest: daemon::no_rest(),
         };
         match self.call(command).await {
             Ok(data) => {
@@ -3291,13 +3492,16 @@ impl Actor {
         }
     }
 
-    fn roster_changed(&mut self, changed: Value, removed: &[String], resync: bool, transitions: bool) {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "roster entries go to threads::child_row and threads::roster_row, which read them"
+    )]
+    fn roster_changed(&mut self, changed: &[Value], removed: &[String], resync: bool, transitions: bool) {
         let children_before = self.children.len();
         let mut children_changed = false;
         if resync {
-            let agents: Vec<String> = self.roster.keys().cloned().collect();
-            for agent in &agents {
-                self.drop_row(agent);
+            for row in std::mem::take(&mut self.roster).into_values() {
+                self.row_gone(&row);
             }
             self.children.clear();
         }
@@ -3305,19 +3509,15 @@ impl Actor {
             self.drop_row(agent);
             children_changed |= self.children.remove(agent).is_some();
         }
-        let entries = match changed {
-            Value::Array(entries) => entries,
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => Vec::new(),
-        };
-        for entry in entries {
-            let Some(agent) = entry.get("agentId").and_then(Value::as_str).map(str::to_string) else { continue };
-            if let Some(child) = threads::child_row(&agent, &entry) {
+        for entry in changed {
+            let Some(agent) = read::<AgentRef>(entry).agent_id else { continue };
+            if let Some(child) = threads::child_row(&agent, entry) {
                 self.drop_row(&agent);
                 children_changed |= self.children.get(&agent) != Some(&child);
                 self.children.insert(agent, child);
                 continue;
             }
-            let Some(row) = threads::roster_row(&entry) else {
+            let Some(row) = threads::roster_row(entry) else {
                 self.drop_row(&agent);
                 continue;
             };
@@ -3353,8 +3553,8 @@ impl Actor {
             let idle = !row.running;
             let moved = row
                 .active_session_id
-                .as_ref()
-                .is_some_and(|active| self.live_active(&id).is_some_and(|live| &live != active));
+                .as_deref()
+                .is_some_and(|active| self.live_active(&id).is_some_and(|live| live != active));
             self.roster.insert(agent, row);
             let unsure = self.threads.get(&id).is_some_and(|thread| {
                 let busy = thread.live.as_ref().is_some_and(|live| live.state.busy);
@@ -3376,8 +3576,8 @@ impl Actor {
         }
         self.push_daemon();
         if children_changed || children_before != self.children.len() {
-            if let Some(focused) = self.focused.clone() {
-                self.emit_subagents(&focused);
+            if let Some(focused) = self.focused.as_deref() {
+                self.emit_subagents(focused);
             }
         }
         self.dirty = true;
@@ -3418,7 +3618,7 @@ impl Actor {
                 .get(id)
                 .and_then(|thread| thread.live.as_ref())
                 .and_then(|live| live.transcript.last_answer())
-                .map(|answer| threads::clean_title(&answer))
+                .map(threads::clean_title)
                 .unwrap_or_default();
             (NotificationKind::TurnDone, truncate(&answer, BODY_LIMIT))
         };
@@ -3447,7 +3647,9 @@ impl Actor {
                     thread.step(seen);
                     thread.run_started_at = None;
                 }
-                if self.focused.as_deref() == Some(id.as_str()) && reason != "replaced" {
+                if self.focused.as_deref() == Some(id.as_str())
+                    && !matches!(word(&reason), Some(DaemonSessionClosedReason::Replaced))
+                {
                     self.mailbox.notice(NoticeLevel::Info, format!("The thread's session closed ({reason})."));
                 }
                 self.dirty = true;
@@ -3463,7 +3665,7 @@ impl Actor {
                 }
             }
             DaemonClientEvent::RosterUpdate { changed, removed, resync } => {
-                self.roster_changed(Value::Array(changed), &removed, resync, true);
+                self.roster_changed(&changed, &removed, resync, true);
             }
             DaemonClientEvent::DaemonClosing { reason } => {
                 self.mailbox.notice(NoticeLevel::Info, format!("The Eukhe daemon is closing ({reason})."));
@@ -3477,67 +3679,71 @@ impl Actor {
             | DaemonClientEvent::SessionListProgress { .. }
             | DaemonClientEvent::HeartbeatsChanged
             | DaemonClientEvent::StateTreeUpdate { .. } => {}
-            DaemonClientEvent::SideQuestionEvent { event, .. } => self.title_answered(&event).await,
+            DaemonClientEvent::SideQuestionEvent { event, .. } => self.title_answered(read(&event)).await,
         }
     }
 
     async fn regenerate_title(&mut self, id: &str) -> Result<(), String> {
         if self.titles.values().any(|title| title == id) {
-            return Err("A title is already being generated for this thread.".to_string());
+            return Err("A title is already being generated for this thread.".to_owned());
         }
-        let project = self.thread_project(id);
-        let settings = self.workspace.effective_settings(project.as_deref());
+        let settings = self.workspace.effective_settings(self.thread_project(id));
         if let (Some(provider), Some(model)) = (settings.text_generation_provider, settings.text_generation_model) {
-            let excerpt: String = self
+            let excerpt = self
                 .saved
                 .get(id)
-                .map(|row| row.text.chars().take(TITLE_CONTEXT_LIMIT).collect())
-                .or_else(|| self.threads.get(id).and_then(|thread| thread.live.as_ref()?.transcript.first_user_text()))
-                .unwrap_or_else(|| self.title(id));
+                .map(|row| Cow::Borrowed(char_prefix(&row.text, TITLE_CONTEXT_LIMIT)))
+                .or_else(|| {
+                    self.threads
+                        .get(id)
+                        .and_then(|thread| thread.live.as_ref()?.transcript.first_user_text())
+                        .map(Cow::Borrowed)
+                })
+                .unwrap_or_else(|| Cow::Owned(self.title(id)));
             let prompt = format!("{TITLE_QUESTION}\n\nConversation:\n{excerpt}");
             let text = self.text.clone();
             let itself = self.itself.clone();
-            let thread = id.to_string();
+            let thread = id.to_owned();
             tokio::spawn(async move {
-                let result = text.one_shot(prompt, Some(provider), Some(model)).await;
+                let result = text.one_shot(prompt, Some(&provider), Some(&model)).await;
                 itself.send(Command::TitleGenerated { thread, result }).ok();
             });
             return Ok(());
         }
         let active = self.ensure_open(id).await?;
         let request = format!("title:{id}:{}", now_ms());
-        self.titles.insert(request.clone(), id.to_string());
         let command = DaemonCommand::StartSideQuestion {
             id: None,
             active_session_id: active,
             side_question_id: request.clone(),
-            question: TITLE_QUESTION.to_string(),
+            question: TITLE_QUESTION.to_owned(),
             previous_turns: None,
-            rest: Map::default(),
+            rest: daemon::no_rest(),
         };
         if let Err(error) = self.call(command).await {
-            self.titles.remove(&request);
             self.release(id).await;
             return Err(error);
         }
+        self.titles.insert(request, id.to_owned());
         Ok(())
     }
 
-    async fn title_answered(&mut self, event: &Value) {
-        let Some(request) = event.get("id").and_then(Value::as_str) else { return };
-        let status = event.get("status").and_then(Value::as_str).unwrap_or_default();
-        if status == "running" || !self.titles.contains_key(request) {
+    async fn title_answered(&mut self, event: SideQuestion<'_>) {
+        let Some(request) = event.id else { return };
+        if matches!(event.status, Some(QuestionStatus::Running)) {
             return;
         }
         let Some(id) = self.titles.remove(request) else { return };
-        let answer = event.get("answer").and_then(Value::as_str).unwrap_or_default();
-        match (status, clean_generated_title(answer)) {
-            ("complete", Some(title)) => self.rename(&id, &title).await,
-            ("complete", None) => {
+        match (event.status, clean_generated_title(event.answer.unwrap_or_default())) {
+            (Some(QuestionStatus::Complete), Some(title)) => self.rename(&id, &title).await,
+            (Some(QuestionStatus::Complete), None) => {
                 self.mailbox.notice(NoticeLevel::Warning, "The model returned no usable title.");
             }
-            _ => {
-                let reason = event.get("errorMessage").and_then(Value::as_str).unwrap_or(status);
+            (
+                status @ (Some(QuestionStatus::Running | QuestionStatus::Cancelled | QuestionStatus::Error) | None),
+                _,
+            ) => {
+                let reason = event.error_message.unwrap_or_else(|| status.map_or("", QuestionStatus::as_str));
                 self.mailbox.notice(NoticeLevel::Error, format!("Could not regenerate the title: {reason}"));
             }
         }
@@ -3557,8 +3763,13 @@ impl Actor {
             }
             live.seen = sequence;
         }
-        let ops: Vec<TranscriptOp> = if focused {
-            live.transcript.apply(event).into_iter().filter_map(|op| coalesce(mode, &mut live.shown, op)).collect()
+        let mut batch: Vec<Update> = if focused {
+            live.transcript
+                .apply(event)
+                .into_iter()
+                .filter_map(|op| coalesce(mode, &mut live.shown, op))
+                .map(|op| Update::Transcript { thread: id.clone(), op })
+                .collect()
         } else {
             live.transcript.apply(event);
             Vec::new()
@@ -3579,17 +3790,16 @@ impl Actor {
             }
             SessionEvent::TurnEnd { error: Some(error), .. } => {
                 thread.failed_at = Some(now);
-                failure = Some(error.clone());
+                failure = Some(error.as_str());
             }
             SessionEvent::AutoRetryEnd { success: false, final_error, .. } => {
                 thread.failed_at = Some(now);
-                failure = Some(final_error.clone().unwrap_or_else(|| "The retries ran out.".to_string()));
+                failure = Some(final_error.as_deref().unwrap_or("The retries ran out."));
             }
             SessionEvent::SessionActionUpdate { .. } => live.sending.clear(),
             _ => {}
         }
         self.note_user_at(&id, user_at);
-        let mut batch: Vec<Update> = ops.into_iter().map(|op| Update::Transcript { thread: id.clone(), op }).collect();
         batch.extend(self.computer_use(&id));
         self.mailbox.push_all(batch);
         if changed {
@@ -3620,7 +3830,7 @@ impl Actor {
                 thread: id.clone(),
                 kind: NotificationKind::Failed,
                 title,
-                body: truncate(&error, BODY_LIMIT),
+                body: truncate(error, BODY_LIMIT),
             });
             self.dirty = true;
         }
@@ -3698,16 +3908,17 @@ impl Actor {
         let roster = self.roster_for(id);
         let saved = self.saved.get(id);
         let cwd = live
-            .map(|live| live.state.cwd.clone())
+            .map(|live| live.state.cwd.as_str())
             .filter(|cwd| !cwd.is_empty())
-            .or_else(|| thread.and_then(|thread| thread.cwd.clone()))
-            .or_else(|| roster.map(|row| row.cwd.clone()))
-            .or_else(|| saved.map(|row| row.cwd.clone()))
-            .unwrap_or_default();
+            .or_else(|| thread.and_then(|thread| thread.cwd.as_deref()))
+            .or_else(|| roster.map(|row| row.cwd.as_str()))
+            .or_else(|| saved.map(|row| row.cwd.as_str()))
+            .unwrap_or_default()
+            .to_owned();
         let activity_at = self.store.activity_at(id).or_else(|| self.first_seen.get(id).copied()).unwrap_or(now);
-        let model = live.and_then(|live| live.state.model.clone());
+        let model = live.and_then(|live| live.state.model.as_ref());
         Facts {
-            id: id.to_string(),
+            id: id.to_owned(),
             title: self.title(id),
             activity_at,
             working: live.is_some_and(|live| live.state.busy)
@@ -3718,15 +3929,16 @@ impl Actor {
                 .and_then(|thread| thread.failed_at)
                 .or_else(|| roster.filter(|row| row.failed).map(|row| row.updated_at.unwrap_or(now))),
             provider: model
-                .as_ref()
-                .map(|model| model.provider.clone())
+                .map(|model| model.provider.as_str())
                 .filter(|provider| !provider.is_empty())
-                .or_else(|| roster.and_then(|row| row.provider.clone()))
-                .or_else(|| saved.and_then(|row| row.provider.clone())),
+                .or_else(|| roster.and_then(|row| row.provider.as_deref()))
+                .or_else(|| saved.and_then(|row| row.provider.as_deref()))
+                .map(str::to_owned),
             model: model
-                .map(|model| model.id)
-                .or_else(|| roster.and_then(|row| row.model.clone()))
-                .or_else(|| saved.and_then(|row| row.model.clone())),
+                .map(|model| model.id.as_str())
+                .or_else(|| roster.and_then(|row| row.model.as_deref()))
+                .or_else(|| saved.and_then(|row| row.model.as_deref()))
+                .map(str::to_owned),
             note: roster.and_then(|row| row.note.clone()),
             monitoring: roster.is_some_and(|row| row.monitoring),
             live_agents: self.live_agents(id),
@@ -3759,8 +3971,8 @@ impl Actor {
             protected.sort();
             protected.dedup();
             if protected != self.protected {
-                self.protected.clone_from(&protected);
-                self.workspace.protect_worktrees(protected);
+                self.workspace.protect_worktrees(&protected);
+                self.protected = protected;
             }
             let previous = self.last_rows.replace(rows.clone());
             self.index_rows(Some(previous.as_deref().unwrap_or_default()), None);
@@ -3778,8 +3990,7 @@ impl Actor {
         let previous = previous.unwrap_or_default();
         let before: HashMap<&str, &ThreadRow> = previous.iter().map(|row| (row.id.as_str(), row)).collect();
         let now: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
-        let gone: Vec<&str> = previous.iter().map(|row| row.id.as_str()).filter(|id| !now.contains(id)).collect();
-        let entries: Vec<Entry<'_>> = rows
+        let entries = rows
             .iter()
             .filter(|row| {
                 all || retext.contains(&row.id)
@@ -3800,8 +4011,7 @@ impl Actor {
                     .or_else(|| self.saved.get(&row.id).map(|saved| &saved.text))
                     .unwrap_or(&self.no_text),
                 recency: row.updated_at,
-            })
-            .collect();
+            });
         let mut catalog = self.search.lock();
         if let Some(batch) = landed {
             catalog.land(batch);
@@ -3809,15 +4019,16 @@ impl Actor {
         if all {
             catalog.index.begin();
         }
-        for id in gone {
+        for id in previous.iter().map(|row| row.id.as_str()).filter(|id| !now.contains(id)) {
             catalog.index.remove(id);
         }
         let mut stale = Vec::new();
-        for entry in &entries {
-            if !catalog.index.sync(entry) {
+        for entry in entries {
+            if !catalog.index.sync(&entry) {
                 stale.push(entry.stale());
             }
         }
+
         if all {
             catalog.index.sweep();
         }
@@ -3885,17 +4096,17 @@ fn coalesce(mode: ResponseStreaming, shown: &mut HashMap<u64, Vec<Block>>, op: T
         shown.remove(&item.id);
         return Some(if insert { TranscriptOp::Insert { index, item } } else { TranscriptOp::Update { index, item } });
     };
-    let visible: Vec<Block> = blocks
-        .iter()
+    let visible: Vec<Block> = std::mem::take(blocks)
+        .into_iter()
         .filter_map(|block| match block {
-            Block::Thinking { .. } => Some(block.clone()),
-            Block::Text { text } => {
-                let kept = match mode {
-                    ResponseStreaming::Turn => "",
-                    ResponseStreaming::Paragraph => text.rfind("\n\n").map_or("", |end| &text[..end]),
-                    ResponseStreaming::Token => text.as_str(),
-                };
-                (!kept.trim().is_empty()).then(|| Block::Text { text: kept.to_string() })
+            Block::Thinking { .. } => Some(block),
+            Block::Text { mut text } => {
+                match mode {
+                    ResponseStreaming::Turn => text.clear(),
+                    ResponseStreaming::Paragraph => text.truncate(text.rfind("\n\n").unwrap_or(0)),
+                    ResponseStreaming::Token => {}
+                }
+                (!text.trim().is_empty()).then_some(Block::Text { text })
             }
         })
         .collect();
@@ -3907,41 +4118,61 @@ fn coalesce(mode: ResponseStreaming, shown: &mut HashMap<u64, Vec<Block>>, op: T
     Some(if insert { TranscriptOp::Insert { index, item } } else { TranscriptOp::Update { index, item } })
 }
 
-fn rlm_child(child: &Value) -> Option<Subagent> {
-    let text = |key: &str| child.get(key).and_then(Value::as_str).filter(|value| !value.is_empty());
-    let status = text("status").unwrap_or_default();
-    Some(Subagent {
-        id: text("id")?.to_string(),
-        title: text("label")
-            .or_else(|| text("sessionName"))
-            .map_or_else(|| "Subagent".to_string(), threads::clean_title),
-        status: status.to_string(),
-        running: matches!(status, "running" | "queued" | "pending" | "working"),
-        started_at: None,
-        duration_ms: child.get("durationMs").and_then(Value::as_u64),
-        tokens: 0,
-        current_tool: None,
-        note: None,
-        model: text("model").map(str::to_string),
-        answer: text("answerPreview").map(str::to_string),
-    })
+impl RlmChild {
+    fn subagent(self) -> Option<Subagent> {
+        let text = |value: Option<String>| value.filter(|value| !value.is_empty());
+        let status = text(self.status).unwrap_or_default();
+        Some(Subagent {
+            id: text(self.id)?,
+            title: text(self.label)
+                .or_else(|| text(self.session_name))
+                .map_or_else(|| "Subagent".to_owned(), |title| threads::clean_title(&title)),
+            running: matches!(
+                word(&status),
+                Some(ChildStatus::Running | ChildStatus::Queued | ChildStatus::Pending | ChildStatus::Working)
+            ),
+            status,
+            started_at: None,
+            duration_ms: self.duration_ms,
+            tokens: 0,
+            current_tool: None,
+            note: None,
+            model: text(self.model),
+            answer: text(self.answer_preview),
+        })
+    }
 }
 
 fn clean_generated_title(answer: &str) -> Option<String> {
     let line = answer.lines().map(str::trim).find(|line| !line.is_empty())?;
     let line = line.trim_start_matches(['#', '*', '-', '>', ' ']);
     let line = line.strip_prefix("Title:").unwrap_or(line).trim();
-    let words: Vec<&str> = line
+    let mut title = String::with_capacity(line.len());
+    for word in line
         .split_whitespace()
         .map(|word| word.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '_' | '“' | '”' | '‘' | '’')))
         .filter(|word| !word.is_empty())
-        .collect();
-    let title = words.join(" ");
+    {
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+    }
     let title = title.trim_end_matches(['.', '!', '?', ',', ';', ':']).trim();
     if title.is_empty() {
         return None;
     }
-    Some(title.chars().take(GENERATED_TITLE_LIMIT).collect::<String>().trim_end().to_string())
+    Some(char_prefix(title, GENERATED_TITLE_LIMIT).trim_end().to_owned())
+}
+
+fn nth_image(blocks: Vec<UserContentBlock>, index: u32) -> Option<ImageContent> {
+    blocks
+        .into_iter()
+        .filter_map(|block| match block {
+            UserContentBlock::Image(image) => Some(image),
+            UserContentBlock::Text(_) | UserContentBlock::Raw(_) => None,
+        })
+        .nth(usize::try_from(index).unwrap_or(usize::MAX))
 }
 
 fn toggle_key(keys: &mut Vec<ModelKey>, key: ModelKey, present: bool) {
@@ -3952,22 +4183,21 @@ fn toggle_key(keys: &mut Vec<ModelKey>, key: ModelKey, present: bool) {
 }
 
 fn prompt_text(prompt: &PromptDraft) -> String {
-    let mut text = prompt.text.trim_end().to_string();
-    let files: Vec<String> =
-        prompt.files.iter().filter(|file| !file.trim().is_empty()).map(|file| format!("@{}", file.trim())).collect();
-    if !files.is_empty() {
-        if !text.is_empty() {
-            text.push_str("\n\n");
-        }
-        text.push_str(&files.join("\n"));
+    let mut text = prompt.text.trim_end().to_owned();
+    let mut separator = if text.is_empty() { "" } else { "\n\n" };
+    for file in prompt.files.iter().map(|file| file.trim()).filter(|file| !file.is_empty()) {
+        text.push_str(separator);
+        text.push('@');
+        text.push_str(file);
+        separator = "\n";
     }
     text
 }
 
-fn prompt_input(images: Option<Value>, behavior: StreamingBehavior) -> PromptInput {
+fn prompt_input(behavior: StreamingBehavior) -> PromptInput {
     PromptInput {
         content: None,
-        images,
+        images: None,
         streaming_behavior: Some(behavior),
         queue_if_busy: Some(true),
         expand_prompt_templates: None,
@@ -3982,21 +4212,36 @@ fn prompt_input(images: Option<Value>, behavior: StreamingBehavior) -> PromptInp
     }
 }
 
-fn branch_slug(text: &str) -> String {
-    let slug: String = text
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c.to_ascii_lowercase() } else { '-' })
-        .collect();
-    slug.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-")
+fn push_slug(out: &mut String, text: impl IntoIterator<Item = char>) {
+    let mut started = false;
+    let mut gap = false;
+    for c in text {
+        if c.is_ascii_alphanumeric() || c == '.' || c == '_' {
+            if gap && started {
+                out.push('-');
+            }
+            out.push(c.to_ascii_lowercase());
+            started = true;
+            gap = false;
+        } else {
+            gap = true;
+        }
+    }
+}
+
+fn char_prefix(text: &str, limit: usize) -> &str {
+    text.char_indices().nth(limit).and_then(|(end, _)| text.split_at_checked(end)).map_or(text, |(head, _)| head)
 }
 
 fn truncate(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_string();
+    let cut = char_prefix(text, limit);
+    if cut.len() == text.len() {
+        return text.to_owned();
     }
-    let mut cut: String = text.chars().take(limit).collect();
-    cut.push('…');
-    cut
+    let mut out = String::with_capacity(cut.len() + '…'.len_utf8());
+    out.push_str(cut);
+    out.push('…');
+    out
 }
 
 fn starting(thread: &Thread) -> bool {

@@ -9,7 +9,7 @@ mod history;
 mod kernel;
 mod links;
 mod local;
-pub mod model;
+pub(crate) mod model;
 pub(crate) mod process;
 mod projects;
 mod providers;
@@ -19,6 +19,7 @@ mod terminal;
 mod time;
 mod usage;
 mod watch;
+mod wire;
 mod writer;
 
 pub use self::api::terminal_preview;
@@ -75,7 +76,7 @@ struct Inner {
     dashboard: Mutex<Option<tokio::task::AbortHandle>>,
     watcher: GitWatcher,
     watch_lock: tokio::sync::Mutex<()>,
-    pull_requests: Mutex<HashMap<(String, String), CachedPullRequest>>,
+    pull_requests: Mutex<HashMap<String, HashMap<String, CachedPullRequest>>>,
     providers: Mutex<providers::ProviderState>,
     providers_lock: tokio::sync::Mutex<()>,
     models_reloader: Mutex<Option<ModelsReloader>>,
@@ -183,10 +184,14 @@ impl Workspace {
     }
 
     pub(crate) fn record_turn_files(&self, thread: String, turn: u64, files: Vec<String>) {
-        let projects = self.inner.projects.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let touched: Vec<String> = projects
-            .into_iter()
+        let touched: Vec<String> = self
+            .inner
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
             .filter(|project| files.iter().any(|file| Path::new(file).starts_with(project)))
+            .cloned()
             .collect();
         self.inner
             .turn_files
@@ -227,15 +232,21 @@ impl Workspace {
         self.inner.mailbox.notice(NoticeLevel::Error, text);
     }
 
-    fn answer<F>(&self, request: String, work: F)
+    fn setting<T>(&self, read: impl FnOnce(&Settings) -> T) -> T {
+        read(&self.inner.settings.borrow())
+    }
+
+    fn answer<T, W, R>(&self, request: String, work: W, reply: R)
     where
-        F: Future<Output = Result<Vec<Update>, String>> + Send + 'static,
+        W: Future<Output = Result<T, String>> + Send + 'static,
+        T: Send + 'static,
+        R: FnOnce(String, T) -> Vec<Update> + Send + 'static,
     {
         let mailbox = Arc::clone(&self.inner.mailbox);
         self.inner.runtime.spawn(async move {
             match work.await {
-                Ok(updates) => {
-                    for update in updates {
+                Ok(value) => {
+                    for update in reply(request, value) {
                         mailbox.push(update);
                     }
                 }
@@ -244,27 +255,37 @@ impl Workspace {
         });
     }
 
-    fn answer_blocking<F>(&self, request: String, work: F)
+    fn answer_blocking<T, W, R>(&self, request: String, work: W, reply: R)
     where
-        F: FnOnce() -> Result<Update, String> + Send + 'static,
+        W: FnOnce() -> Result<T, String> + Send + 'static,
+        T: Send + 'static,
+        R: FnOnce(String, T) -> Update + Send + 'static,
     {
-        self.answer(request, async move {
-            tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())?.map(|update| vec![update])
-        });
+        self.answer(
+            request,
+            async move { tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())? },
+            |request, value| vec![reply(request, value)],
+        );
     }
 
     async fn status_update(&self, project: &str) -> Result<Update, String> {
         let mut status = git::status(Path::new(project)).await?;
-        if let Some(branch) = status.branch.clone().filter(|_| status.upstream.is_some()) {
-            status.pull_request = self.pull_request_for(project, &branch).await;
+        if let (Some(branch), Some(_)) = (&status.branch, &status.upstream) {
+            status.pull_request = self.pull_request_for(project, branch).await;
         }
         self.refresh_links_for(project);
         Ok(Update::GitStatus { project: project.to_string(), status })
     }
 
     async fn pull_request_for(&self, project: &str, branch: &str) -> Option<PullRequest> {
-        let key = (project.to_string(), branch.to_string());
-        if let Some((at, cached)) = self.inner.pull_requests.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
+        if let Some((at, cached)) = self
+            .inner
+            .pull_requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(project)
+            .and_then(|branches| branches.get(branch))
+        {
             if at.elapsed() < PULL_REQUEST_TTL {
                 return cached.clone();
             }
@@ -274,16 +295,14 @@ impl Workspace {
             .pull_requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, (Instant::now(), found.clone()));
+            .entry(project.to_string())
+            .or_default()
+            .insert(branch.to_string(), (Instant::now(), found.clone()));
         found
     }
 
     fn forget_pull_requests(&self, project: &str) {
-        self.inner
-            .pull_requests
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(owner, _), _| owner != project);
+        self.inner.pull_requests.lock().unwrap_or_else(PoisonError::into_inner).remove(project);
     }
 
     pub(crate) fn git_status(&self, project: String) {
@@ -298,13 +317,14 @@ impl Workspace {
 
     async fn fetch_loop(&self) {
         loop {
-            let interval = u64::from(self.current_settings().git_fetch_interval_seconds);
+            let interval = u64::from(self.setting(|settings| settings.git_fetch_interval_seconds));
             tokio::time::sleep(Duration::from_secs(if interval == 0 { 30 } else { interval.max(10) })).await;
             if self.inner.stopped.load(Ordering::SeqCst) {
                 return;
             }
-            let settings = self.current_settings();
-            if settings.git_fetch_interval_seconds == 0 {
+            let (interval, auto_pull) =
+                self.setting(|settings| (settings.git_fetch_interval_seconds, settings.auto_pull));
+            if interval == 0 {
                 continue;
             }
             let projects = self.inner.projects.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -312,30 +332,36 @@ impl Workspace {
                 if self.inner.stopped.load(Ordering::SeqCst) {
                     return;
                 }
-                if git::fetch(Path::new(&project), settings.auto_pull).await {
+                if git::fetch(Path::new(&project), auto_pull).await {
                     self.git_status(project);
                 }
             }
         }
     }
 
+    async fn status_done(&self, project: &str, message: String) -> Result<(Update, String), String> {
+        Ok((self.status_update(project).await?, message))
+    }
+
     pub(crate) fn list_branches(&self, request: String, project: String, query: String, limit: u32) {
-        let reply = request.clone();
-        self.answer(request, async move {
-            let (branches, total) = git::branches(Path::new(&project), &query, limit).await?;
-            Ok(vec![Update::Branches { request: reply, branches, total }])
-        });
+        self.answer(
+            request,
+            async move { git::branches(Path::new(&project), &query, limit).await },
+            |request, (branches, total)| vec![Update::Branches { request, branches, total }],
+        );
     }
 
     pub(crate) fn create_worktree(&self, request: String, project: String, branch: String, base: Option<String>) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let path = workspace.create_worktree_path(Path::new(&project), &branch, base.as_deref()).await?;
-            let path = path.to_string_lossy().into_owned();
-            let status = workspace.status_update(&path).await?;
-            Ok(vec![status, Update::RequestDone { request: reply, message: path }])
-        });
+        self.answer(
+            request,
+            async move {
+                let path = workspace.create_worktree_path(Path::new(&project), &branch, base.as_deref()).await?;
+                let path = path.to_string_lossy().into_owned();
+                workspace.status_done(&path, path.clone()).await
+            },
+            done,
+        );
     }
 
     fn turn_paths(&self, project: &str, thread: &str, turn: Option<u64>) -> Vec<String> {
@@ -352,11 +378,11 @@ impl Workspace {
             .filter_map(|file| {
                 let path = Path::new(file);
                 let relative = if path.is_absolute() {
-                    path.strip_prefix(&root).or_else(|_| path.strip_prefix(project)).ok()?.to_path_buf()
+                    path.strip_prefix(&root).or_else(|_| path.strip_prefix(project)).ok()?
                 } else {
-                    path.to_path_buf()
+                    path
                 };
-                let relative = relative.to_string_lossy().into_owned();
+                let relative = relative.to_string_lossy();
                 (!relative.is_empty()).then(|| format!(":(literal){relative}"))
             })
             .collect()
@@ -364,53 +390,59 @@ impl Workspace {
 
     pub(crate) fn load_diff(&self, request: String, project: String, scope: DiffScope) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let whitespace = workspace.current_settings().hide_whitespace;
-            let root = Path::new(&project);
-            let files = match scope {
-                DiffScope::WorkingTree => git::diff_against(root, None, None, whitespace).await?,
-                DiffScope::Branch { base } => {
-                    let base = git::merge_base(root, base).await?;
-                    git::diff_against(root, Some(base), None, whitespace).await?
+        self.answer(
+            request,
+            async move {
+                let whitespace = workspace.setting(|settings| settings.hide_whitespace);
+                let root = Path::new(&project);
+                match scope {
+                    DiffScope::WorkingTree => git::diff_against(root, None, None, whitespace).await,
+                    DiffScope::Branch { base } => {
+                        let base = git::merge_base(root, base.as_deref()).await?;
+                        git::diff_against(root, Some(&base), None, whitespace).await
+                    }
+                    DiffScope::LatestTurn { thread } => {
+                        let paths = workspace.turn_paths(&project, &thread, None);
+                        git::diff_against(root, None, Some(&paths), whitespace).await
+                    }
+                    DiffScope::Turn { thread, turn } => {
+                        let paths = workspace.turn_paths(&project, &thread, Some(turn));
+                        git::diff_against(root, None, Some(&paths), whitespace).await
+                    }
                 }
-                DiffScope::LatestTurn { thread } => {
-                    let paths = workspace.turn_paths(&project, &thread, None);
-                    git::diff_against(root, None, Some(&paths), whitespace).await?
-                }
-                DiffScope::Turn { thread, turn } => {
-                    let paths = workspace.turn_paths(&project, &thread, Some(turn));
-                    git::diff_against(root, None, Some(&paths), whitespace).await?
-                }
-            };
-            Ok(vec![Update::Diff { request: reply, files }])
-        });
+            },
+            |request, files| vec![Update::Diff { request, files }],
+        );
     }
 
     pub(crate) fn commit(&self, request: String, project: String, message: Option<String>) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let style = workspace.current_settings().writing_style;
-            let message = match message.filter(|text| !text.trim().is_empty()) {
-                Some(message) => Some(message),
-                None => workspace.generated_commit_message(Path::new(&project)).await,
-            };
-            let done = git::commit(Path::new(&project), message, style).await?;
-            let status = workspace.status_update(&project).await?;
-            Ok(vec![status, Update::RequestDone { request: reply, message: done }])
-        });
+        self.answer(
+            request,
+            async move {
+                let style = workspace.setting(|settings| settings.writing_style);
+                let message = match message.filter(|text| !text.trim().is_empty()) {
+                    Some(message) => Some(message),
+                    None => workspace.generated_commit_message(Path::new(&project)).await,
+                };
+                let done = git::commit(Path::new(&project), message.as_deref(), style).await?;
+                workspace.status_done(&project, done).await
+            },
+            done,
+        );
     }
 
     pub(crate) fn push_branch(&self, request: String, project: String) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let done = git::push(Path::new(&project)).await?;
-            workspace.forget_pull_requests(&project);
-            let status = workspace.status_update(&project).await?;
-            Ok(vec![status, Update::RequestDone { request: reply, message: done }])
-        });
+        self.answer(
+            request,
+            async move {
+                let done = git::push(Path::new(&project)).await?;
+                workspace.forget_pull_requests(&project);
+                workspace.status_done(&project, done).await
+            },
+            done,
+        );
     }
 
     pub(crate) fn create_pull_request(
@@ -422,37 +454,44 @@ impl Workspace {
         draft: bool,
     ) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let (title, body) = workspace.pull_request_text(Path::new(&project), &title, &body).await;
-            let pull = git::create_pull_request(Path::new(&project), &title, &body, draft).await?;
-            workspace.forget_pull_requests(&project);
-            let status = workspace.status_update(&project).await?;
-            Ok(vec![status, Update::PullRequests { request: reply, pulls: vec![pull] }])
-        });
+        self.answer(
+            request,
+            async move {
+                let (title, body) = workspace.pull_request_text(Path::new(&project), &title, &body).await;
+                let pull = git::create_pull_request(Path::new(&project), &title, &body, draft).await?;
+                workspace.forget_pull_requests(&project);
+                Ok((workspace.status_update(&project).await?, pull))
+            },
+            |request, (status, pull)| vec![status, Update::PullRequests { request, pulls: vec![pull] }],
+        );
     }
 
     pub(crate) fn checkout_pull_request(&self, request: String, project: String, number: u64) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let root = workspace.inner.data_dir.join("worktrees");
-            let path = git::checkout_pull_request(Path::new(&project), &root, number).await?;
-            let path = path.to_string_lossy().into_owned();
-            let status = workspace.status_update(&path).await?;
-            Ok(vec![status, Update::RequestDone { request: reply, message: path }])
-        });
+        self.answer(
+            request,
+            async move {
+                let root = workspace.inner.data_dir.join("worktrees");
+                let path = git::checkout_pull_request(Path::new(&project), &root, number).await?;
+                let path = path.to_string_lossy().into_owned();
+                workspace.status_done(&path, path.clone()).await
+            },
+            done,
+        );
     }
 
     pub(crate) fn clone_project(&self, request: String, url: String, parent_dir: String) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let path = git::clone_project(&url, Path::new(&parent_dir)).await?;
-            let path = path.to_string_lossy().into_owned();
-            workspace.add_project_path(path.clone());
-            Ok(vec![Update::RequestDone { request: reply, message: path }])
-        });
+        self.answer(
+            request,
+            async move {
+                let path = git::clone_project(&url, Path::new(&parent_dir)).await?;
+                let path = path.to_string_lossy().into_owned();
+                workspace.add_project_path(path.clone());
+                Ok(path)
+            },
+            |request, message| vec![Update::RequestDone { request, message }],
+        );
     }
 
     pub(crate) fn merge_pull_request(
@@ -463,118 +502,121 @@ impl Workspace {
         method: Option<MergeMethod>,
     ) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let method = method.unwrap_or_else(|| workspace.current_settings().merge_method);
-            let done = git::merge_pull_request(Path::new(&project), number, method).await?;
-            workspace.forget_pull_requests(&project);
-            let status = workspace.status_update(&project).await?;
-            Ok(vec![status, Update::RequestDone { request: reply, message: done }])
-        });
+        self.answer(
+            request,
+            async move {
+                let method = method.unwrap_or_else(|| workspace.setting(|settings| settings.merge_method));
+                let done = git::merge_pull_request(Path::new(&project), number, method).await?;
+                workspace.forget_pull_requests(&project);
+                workspace.status_done(&project, done).await
+            },
+            done,
+        );
     }
 
     pub(crate) fn load_pull_request(&self, request: String, project: String, number: u64) {
-        let reply = request.clone();
-        self.answer(request, async move {
-            let detail = forge::pull_request_detail(Path::new(&project), number).await?;
-            Ok(vec![Update::PullRequestDetail { request: reply, detail }])
-        });
+        self.answer(
+            request,
+            async move { forge::pull_request_detail(Path::new(&project), number).await },
+            |request, detail| vec![Update::PullRequestDetail { request, detail }],
+        );
     }
 
     pub(crate) fn pull(&self, request: String, project: String) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let done = git::pull(Path::new(&project)).await?;
-            let status = workspace.status_update(&project).await?;
-            Ok(vec![status, Update::RequestDone { request: reply, message: done }])
-        });
+        self.answer(
+            request,
+            async move {
+                let done = git::pull(Path::new(&project)).await?;
+                workspace.status_done(&project, done).await
+            },
+            done,
+        );
     }
 
     pub(crate) fn publish_repository(&self, request: String, project: String, name: String, private: bool) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let done = git::publish_repository(Path::new(&project), &name, private).await?;
-            workspace.forget_pull_requests(&project);
-            let status = workspace.status_update(&project).await?;
-            Ok(vec![status, Update::RequestDone { request: reply, message: done }])
-        });
+        self.answer(
+            request,
+            async move {
+                let done = git::publish_repository(Path::new(&project), &name, private).await?;
+                workspace.forget_pull_requests(&project);
+                workspace.status_done(&project, done).await
+            },
+            done,
+        );
     }
 
     pub(crate) fn list_devices(&self, request: String) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let (devices, missing) = workspace.inner.devices.list().await;
-            if devices.is_empty() && !missing.is_empty() {
-                workspace.inner.mailbox.notice(NoticeLevel::Info, missing.join(" "));
-            }
-            Ok(vec![Update::Devices { request: reply, devices }])
-        });
+        self.answer(
+            request,
+            async move {
+                let (devices, missing) = workspace.inner.devices.list().await;
+                if devices.is_empty() && !missing.is_empty() {
+                    workspace.inner.mailbox.notice(NoticeLevel::Info, missing.join(" "));
+                }
+                Ok(devices)
+            },
+            |request, devices| vec![Update::Devices { request, devices }],
+        );
     }
 
     pub(crate) fn boot_device(&self, request: String, device: String) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let done = workspace.inner.devices.boot(&device).await?;
-            Ok(vec![Update::RequestDone { request: reply, message: done }])
+        self.answer(request, async move { workspace.inner.devices.boot(&device).await }, |request, message| {
+            vec![Update::RequestDone { request, message }]
         });
     }
 
     pub(crate) fn shutdown_device(&self, request: String, device: String) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let done = workspace.inner.devices.shutdown(&device).await?;
-            Ok(vec![Update::RequestDone { request: reply, message: done }])
+        self.answer(request, async move { workspace.inner.devices.shutdown(&device).await }, |request, message| {
+            vec![Update::RequestDone { request, message }]
         });
     }
 
     pub(crate) fn list_pull_requests(&self, request: String, project: String) {
-        let reply = request.clone();
-        self.answer(request, async move {
-            let pulls = git::list_pull_requests(Path::new(&project)).await?;
-            Ok(vec![Update::PullRequests { request: reply, pulls }])
+        self.answer(request, async move { git::list_pull_requests(Path::new(&project)).await }, |request, pulls| {
+            vec![Update::PullRequests { request, pulls }]
         });
     }
 
     pub(crate) fn list_directory(&self, request: String, project: String, relative: String) {
-        let reply = request.clone();
-        self.answer_blocking(request, move || {
-            let entries = files::list_directory(&project, &relative)?;
-            Ok(Update::Files { request: reply, entries })
-        });
+        self.answer_blocking(
+            request,
+            move || files::list_directory(&project, &relative),
+            |request, entries| Update::Files { request, entries },
+        );
     }
 
     pub(crate) fn read_file(&self, request: String, project: String, relative: String) {
-        let reply = request.clone();
-        self.answer_blocking(request, move || {
-            let (path, content) = files::read_file(&project, &relative)?;
-            Ok(Update::FileContent { request: reply, path, content })
-        });
+        self.answer_blocking(
+            request,
+            move || files::read_file(&project, &relative),
+            |request, (path, content)| Update::FileContent { request, path, content },
+        );
     }
 
     pub(crate) fn search_files(&self, request: String, project: String, query: String, limit: u32) {
-        let reply = request.clone();
-        self.answer_blocking(request, move || {
-            let results = files::search_files(&project, &query, limit)?;
-            Ok(Update::SearchResults { request: reply, results })
-        });
+        self.answer_blocking(
+            request,
+            move || files::search_files(&project, &query, limit),
+            |request, results| Update::SearchResults { request, results },
+        );
     }
 
     pub(crate) fn search_text(&self, request: String, project: String, query: String, limit: u32) {
-        let reply = request.clone();
-        self.answer_blocking(request, move || {
-            let results = files::search_text(&project, &query, limit)?;
-            Ok(Update::SearchResults { request: reply, results })
-        });
+        self.answer_blocking(
+            request,
+            move || files::search_text(&project, &query, limit),
+            |request, results| Update::SearchResults { request, results },
+        );
     }
 
     pub(crate) fn open_terminal(&self, request: String, project: String, cols: u16, rows: u16) {
         let workspace = self.clone();
-        let scrollback = self.current_settings().terminal_scrollback;
+        let scrollback = self.setting(|settings| settings.terminal_scrollback);
         self.inner.runtime.spawn_blocking(move || {
             let inner = &workspace.inner;
             let opened = files::root(&project).and_then(|root| {
@@ -587,27 +629,29 @@ impl Workspace {
         });
     }
 
-    pub(crate) fn write_terminal(&self, terminal: String, data: Vec<u8>) {
+    pub(crate) fn write_terminal(&self, terminal: &str, data: Vec<u8>) {
         self.terminal(terminal, Message::Write(data));
     }
 
-    pub(crate) fn resize_terminal(&self, terminal: String, size: TerminalSize) {
+    pub(crate) fn resize_terminal(&self, terminal: &str, size: TerminalSize) {
         self.terminal(terminal, Message::Resize(size));
     }
 
-    pub(crate) fn terminal(&self, terminal: String, message: Message) {
-        if let Err(message) = self.inner.terminals.send(terminal, message) {
-            self.error(message);
+    pub(crate) fn terminal(&self, terminal: &str, message: Message) {
+        if let Err((_, reason)) = self.inner.terminals.send(terminal, message) {
+            self.error(reason);
         }
     }
 
-    pub(crate) fn terminal_request(&self, request: String, terminal: String, message: Message) {
-        if let Err(message) = self.inner.terminals.send(terminal, message) {
-            self.push(Update::RequestFailed { request, message });
+    pub(crate) fn terminal_request(&self, terminal: &str, message: Message) {
+        if let Err((Message::SelectionText(request) | Message::RecentOutput(request, _), reason)) =
+            self.inner.terminals.send(terminal, message)
+        {
+            self.push(Update::RequestFailed { request, message: reason });
         }
     }
 
-    pub(crate) fn close_terminal(&self, terminal: String) {
+    pub(crate) fn close_terminal(&self, terminal: &str) {
         if let Err(message) = self.inner.terminals.close(terminal) {
             self.error(message);
         }
@@ -616,31 +660,37 @@ impl Workspace {
     pub(crate) fn load_usage(&self, request: String, period: UsagePeriod) {
         let daemon = self.inner.daemon.clone();
         let ledger = Arc::clone(&self.inner.usage);
-        let reply = request.clone();
-        self.answer(request, async move {
-            let report = usage::load(&daemon, ledger, period, time::now_ms()).await?;
-            Ok(vec![Update::Usage { request: reply, report }])
-        });
+        self.answer(
+            request,
+            async move { usage::load(&daemon, ledger, period, time::now_ms()).await },
+            |request, report| vec![Update::Usage { request, report }],
+        );
     }
 
     pub(crate) fn local_snapshot(&self, request: String) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let snapshot = workspace.inner.local.snapshot(&workspace.current_settings()).await?;
-            workspace.fleet_seen(snapshot.controllers.clone());
-            Ok(vec![Update::Local { request: reply, snapshot }])
-        });
+        self.answer(
+            request,
+            async move {
+                let snapshot = workspace.inner.local.snapshot(&workspace.current_settings()).await?;
+                workspace.fleet_seen(snapshot.controllers.clone());
+                Ok(snapshot)
+            },
+            |request, snapshot| vec![Update::Local { request, snapshot }],
+        );
     }
 
     pub(crate) fn local_action(&self, request: String, action: LocalAction) {
         let workspace = self.clone();
-        let reply = request.clone();
-        self.answer(request, async move {
-            let snapshot = workspace.inner.local.act(&workspace.current_settings(), action).await?;
-            workspace.fleet_seen(snapshot.controllers.clone());
-            Ok(vec![Update::Local { request: reply, snapshot }])
-        });
+        self.answer(
+            request,
+            async move {
+                let snapshot = workspace.inner.local.act(&workspace.current_settings(), action).await?;
+                workspace.fleet_seen(snapshot.controllers.clone());
+                Ok(snapshot)
+            },
+            |request, snapshot| vec![Update::Local { request, snapshot }],
+        );
     }
 
     pub(crate) fn watch_local_dashboard(&self, controller: Option<String>) {
@@ -667,26 +717,32 @@ impl Workspace {
             let settings = settings::sanitize(settings);
             let _guard = workspace.inner.save_lock.lock().await;
             let path = workspace.inner.data_dir.join("settings.json");
-            let saved = settings.clone();
-            let result = tokio::task::spawn_blocking(move || settings::save_json(&path, &saved))
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result);
-            if let Err(message) = result {
-                workspace.error(message);
-            }
+            let saved = tokio::task::spawn_blocking(move || {
+                let result = settings::save_json(&path, &settings);
+                (settings, result)
+            })
+            .await;
+            let settings = match saved {
+                Ok((settings, result)) => {
+                    if let Err(message) = result {
+                        workspace.error(message);
+                    }
+                    settings
+                }
+                Err(error) => return workspace.error(error.to_string()),
+            };
             workspace.inner.settings.send_replace(settings.clone());
             workspace.push(Update::Settings { settings });
             workspace.push_overridden_projects();
         });
     }
 
-    pub(crate) fn set_keybinding(&self, command: String, shortcut: Option<String>) {
+    pub(crate) fn set_keybinding(&self, command: String, shortcut: Option<&str>) {
         if !settings::is_known_command(&command) {
             self.error(format!("Unknown command {command}."));
             return;
         }
-        let shortcut = match shortcut.map(|shortcut| settings::normalize_shortcut(&shortcut)).transpose() {
+        let shortcut = match shortcut.map(settings::normalize_shortcut).transpose() {
             Ok(shortcut) => shortcut,
             Err(message) => {
                 self.error(message);
@@ -720,4 +776,15 @@ impl Workspace {
             }
         });
     }
+}
+
+fn trimmed(mut text: String) -> String {
+    text.truncate(text.trim_end().len());
+    let start = text.len() - text.trim_start().len();
+    text.drain(..start);
+    text
+}
+
+fn done(request: String, (status, message): (Update, String)) -> Vec<Update> {
+    vec![status, Update::RequestDone { request, message }]
 }

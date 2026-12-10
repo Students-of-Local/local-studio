@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::rc::Weak;
 
 use adw::prelude::*;
@@ -44,13 +45,13 @@ impl Options {
         compare.add_css_class("flat");
         let tier = tier_picker(app);
         tier.button.set_visible(false);
-        Self { compare, tier, compare_list, app: app.clone() }
+        Self { compare, tier, compare_list, app: Weak::clone(app) }
     }
 
     pub fn render(&self, state: &State) {
         self.render_compare(state);
         let info = state.selected.as_ref().and(state.info.as_ref());
-        let tiers = info.map(|info| info.service_tiers.clone()).unwrap_or_default();
+        let tiers = info.map_or(&[][..], |info| info.service_tiers.as_slice());
         self.tier.button.set_visible(!tiers.is_empty());
         let current = info.and_then(|info| info.service_tier.as_ref()).filter(|tier| tiers.contains(tier));
         let mut rows = vec![Row::new(STANDARD, "Standard").checked(current.is_none())];
@@ -58,7 +59,7 @@ impl Options {
             tiers.iter().map(|tier| Row::new(format!("{TIER}{tier}"), tier_label(tier)).checked(current == Some(tier))),
         );
         self.tier.set_rows(rows);
-        self.tier.set_label(&current.map_or_else(|| "Standard".to_string(), |tier| tier_label(tier)));
+        self.tier.set_label(&current.map_or(Cow::Borrowed("Standard"), |tier| tier_label(tier)));
     }
 
     fn render_compare(&self, state: &State) {
@@ -86,7 +87,7 @@ impl Options {
             let key = ModelKey { provider: model.provider.clone(), model: model.id.clone() };
             let check = gtk::CheckButton::with_label(&model.name);
             check.set_active(state.draft_settings.compare.contains(&key));
-            let weak = self.app.clone();
+            let weak = Weak::clone(&self.app);
             check.connect_toggled(move |check| {
                 let Some(app) = weak.upgrade() else { return };
                 {
@@ -112,7 +113,7 @@ impl Options {
 }
 
 fn tier_picker(app: &Weak<App>) -> Picker {
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     let spec = Spec { tooltip: "Speed (service tier)", title: Some("Speed"), width: 220, ..Spec::default() };
     Picker::new(&spec, move |id| {
         let Some(app) = weak.upgrade() else { return };
@@ -125,10 +126,10 @@ fn tier_picker(app: &Weak<App>) -> Picker {
     })
 }
 
-fn tier_label(tier: &str) -> String {
+fn tier_label(tier: &str) -> Cow<'static, str> {
     match tier {
-        "priority" => "Fast".to_string(),
-        "flex" => "Flex (cheaper)".to_string(),
-        other => format::capitalize(other),
+        "priority" => Cow::Borrowed("Fast"),
+        "flex" => Cow::Borrowed("Flex (cheaper)"),
+        other => Cow::Owned(format::capitalize(other)),
     }
 }

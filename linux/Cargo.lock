@@ -1362,6 +1362,7 @@ dependencies = [
  "libadwaita",
  "local-studio-core",
  "pangocairo",
+ "serde",
  "serde_json",
  "webkit6",
 ]

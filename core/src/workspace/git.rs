@@ -1,9 +1,9 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::Value;
 
 use super::diff;
 use super::model::{Branch, FileDiff, GitStatus, MergeMethod, PullRequest, WritingStyle};
@@ -130,6 +130,7 @@ pub(crate) async fn branches(project: &Path, query: &str, limit: u32) -> Result<
         QUICK,
     )
     .await?;
+    #[expect(clippy::disallowed_methods, reason = "a case-insensitive search key")]
     let needle = query.trim().to_lowercase();
     let mut local = Vec::new();
     let mut remote = Vec::new();
@@ -148,7 +149,9 @@ pub(crate) async fn branches(project: &Path, query: &str, limit: u32) -> Result<
         } else {
             continue;
         };
-        if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
+        #[expect(clippy::disallowed_methods, reason = "a case-insensitive search key")]
+        let hit = needle.is_empty() || name.to_lowercase().contains(&needle);
+        if !hit {
             continue;
         }
         let branch = Branch { name: name.to_string(), remote: is_remote, current, worktree };
@@ -200,7 +203,7 @@ pub(crate) async fn create_worktree(
     }
     git(project, &["check-ref-format", "--branch", branch], QUICK)
         .await
-        .map_err(|_| format!("`{branch}` is not a valid branch name."))?;
+        .map_err(|_error| format!("`{branch}` is not a valid branch name."))?;
     let toplevel = git(project, &["rev-parse", "--show-toplevel"], QUICK).await?;
     let toplevel = PathBuf::from(toplevel.trim());
     let name = toplevel.file_name().map_or_else(|| "project".to_string(), |name| slug(&name.to_string_lossy()));
@@ -238,7 +241,7 @@ async fn empty_tree(project: &Path) -> Result<String, String> {
 
 pub(crate) async fn diff_against(
     project: &Path,
-    base: Option<String>,
+    base: Option<&str>,
     paths: Option<&[String]>,
     ignore_whitespace: bool,
 ) -> Result<Vec<FileDiff>, String> {
@@ -248,17 +251,17 @@ pub(crate) async fn diff_against(
     if paths.is_some_and(<[String]>::is_empty) {
         return Ok(Vec::new());
     }
-    let base = match base {
-        Some(base) => base,
-        None if has_head(project).await => "HEAD".to_string(),
-        None => empty_tree(project).await?,
+    let base: Cow<'_, str> = match base {
+        Some(base) => base.into(),
+        None if has_head(project).await => "HEAD".into(),
+        None => empty_tree(project).await?.into(),
     };
     let mut args =
         vec!["diff", "--no-color", "--no-ext-diff", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U3"];
     if ignore_whitespace {
         args.push("-w");
     }
-    args.push(base.as_str());
+    args.push(&base);
     args.push("--");
     if let Some(paths) = paths {
         args.extend(paths.iter().map(String::as_str));
@@ -321,17 +324,17 @@ async fn untracked_diff(project: &Path, relative: &str) -> FileDiff {
     }
 }
 
-pub(crate) async fn merge_base(project: &Path, base: Option<String>) -> Result<String, String> {
+pub(crate) async fn merge_base(project: &Path, base: Option<&str>) -> Result<String, String> {
     let requested = base.filter(|base| !base.trim().is_empty());
-    let base = if let Some(base) = requested {
-        base
+    let base: Cow<'_, str> = if let Some(base) = requested {
+        base.into()
     } else {
         let name = default_branch(project).await.ok_or("No default branch found; choose a base ref.")?;
         let remote = format!("refs/remotes/origin/{name}");
         if git(project, &["show-ref", "--verify", "--quiet", &remote], QUICK).await.is_ok() {
-            format!("origin/{name}")
+            format!("origin/{name}").into()
         } else {
-            name
+            name.into()
         }
     };
     let out = git(project, &["merge-base", &base, "HEAD"], QUICK).await.map_err(|error| format!("{base}: {error}"))?;
@@ -353,36 +356,32 @@ pub(crate) async fn generated_message(project: &Path, style: WritingStyle) -> Re
             fields.next()
         };
         if let Some(path) = path {
-            paths.push(path.to_string());
+            paths.push(path);
         }
     }
-    if paths.is_empty() {
-        return Err("Nothing to commit.".to_string());
-    }
-    let verb = match (statuses.len(), statuses.iter().next()) {
-        (1, Some('A')) => "Add",
-        (1, Some('D')) => "Remove",
-        (1, Some('R')) => "Rename",
-        _ => "Update",
+    let (verb, kind) = match (statuses.len(), statuses.iter().next()) {
+        (1, Some('A')) => ("Add", "feat"),
+        (1, Some('D')) => ("Remove", "chore"),
+        (1, Some('R')) => ("Rename", "chore"),
+        _ => ("Update", "chore"),
     };
-    let names: Vec<String> = paths
+    let names: Vec<Cow<'_, str>> = paths
         .iter()
-        .map(|path| {
-            Path::new(path).file_name().map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned())
-        })
+        .map(|path| Path::new(path).file_name().map_or(Cow::Borrowed(*path), |name| name.to_string_lossy()))
         .collect();
     let directories: BTreeSet<&str> =
         paths.iter().map(|path| path.rsplit_once('/').map_or("", |(directory, _)| directory)).collect();
-    let subject = match names.len() {
-        1 => format!("{verb} {}", names[0]),
-        2 => format!("{verb} {} and {}", names[0], names[1]),
-        3 => format!("{verb} {}, {} and {}", names[0], names[1], names[2]),
-        count => match directories.iter().next() {
+    let subject = match names.as_slice() {
+        [one] => format!("{verb} {one}"),
+        [first, second] => format!("{verb} {first} and {second}"),
+        [first, second, third] => format!("{verb} {first}, {second} and {third}"),
+        [first, second, ..] => match directories.iter().next() {
             Some(directory) if directories.len() == 1 && !directory.is_empty() => {
-                format!("{verb} {directory} ({count} files)")
+                format!("{verb} {directory} ({} files)", names.len())
             }
-            _ => format!("{verb} {}, {} and {} more files", names[0], names[1], count - 2),
+            _ => format!("{verb} {first}, {second} and {} more files", names.len() - 2),
         },
+        [] => return Err("Nothing to commit.".to_string()),
     };
     let conventional = match style {
         WritingStyle::ConventionalCommits => true,
@@ -390,11 +389,15 @@ pub(crate) async fn generated_message(project: &Path, style: WritingStyle) -> Re
         WritingStyle::RepoConventions => uses_conventional_commits(project).await,
     };
     if conventional {
-        let kind = if verb == "Add" { "feat" } else { "chore" };
+        let mut message = String::with_capacity(kind.len() + 2 + subject.len());
         let mut chars = subject.chars();
-        let lowered =
-            chars.next().map(|first| first.to_lowercase().collect::<String>() + chars.as_str()).unwrap_or_default();
-        return Ok(format!("{kind}: {lowered}"));
+        message.push_str(kind);
+        message.push_str(": ");
+        if let Some(first) = chars.next() {
+            message.extend(first.to_lowercase());
+            message.push_str(chars.as_str());
+        }
+        return Ok(message);
     }
     Ok(subject)
 }
@@ -418,15 +421,15 @@ async fn uses_conventional_commits(project: &Path) -> bool {
     conventional * 2 >= subjects.len()
 }
 
-pub(crate) async fn commit(project: &Path, message: Option<String>, style: WritingStyle) -> Result<String, String> {
+pub(crate) async fn commit(project: &Path, message: Option<&str>, style: WritingStyle) -> Result<String, String> {
     git(project, &["add", "-A"], SLOW).await?;
     let staged = git_output(project, &["diff", "--cached", "--quiet"], QUICK).await?;
     if staged.success() {
         return Err("Nothing to commit.".to_string());
     }
-    let message = match message.map(|text| text.trim().to_string()).filter(|text| !text.is_empty()) {
-        Some(message) => message,
-        None => generated_message(project, style).await?,
+    let message: Cow<'_, str> = match message.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(message) => message.into(),
+        None => generated_message(project, style).await?.into(),
     };
     git(project, &["commit", "--quiet", "-m", &message], NETWORK).await?;
     let sha = git(project, &["rev-parse", "--short", "HEAD"], QUICK).await?;
@@ -472,45 +475,78 @@ pub(crate) struct GhPull {
     #[serde(default)]
     base_ref_name: String,
     #[serde(default)]
-    status_check_rollup: Vec<Value>,
+    status_check_rollup: Vec<RollupCheck>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum CheckWord {
+    Failure,
+    Cancelled,
+    TimedOut,
+    ActionRequired,
+    StartupFailure,
+    Error,
+    Pending,
+    Expected,
+    Completed,
+    #[serde(rename = "")]
+    Blank,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct RollupCheck {
+    conclusion: Option<CheckWord>,
+    state: Option<CheckWord>,
+    status: Option<CheckWord>,
 }
 
 impl GhPull {
     pub(crate) fn into_pull(self) -> PullRequest {
-        let checks = checks(&self.status_check_rollup);
         PullRequest {
             number: self.number,
             title: self.title,
             url: self.url,
             state: self.state,
-            checks,
+            checks: checks(&self.status_check_rollup).to_string(),
             head: self.head_ref_name,
             base: self.base_ref_name,
         }
     }
 }
 
-fn checks(rollup: &[Value]) -> String {
+fn checks(rollup: &[RollupCheck]) -> &'static str {
     if rollup.is_empty() {
-        return "none".to_string();
+        return "none";
     }
-    let text =
-        |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_ascii_uppercase();
     let mut pending = false;
     for check in rollup {
-        let conclusion = text(check, "conclusion");
-        let state = text(check, "state");
-        let status = text(check, "status");
-        if matches!(conclusion.as_str(), "FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE")
-            || matches!(state.as_str(), "FAILURE" | "ERROR")
-        {
-            return "failing".to_string();
+        let failed = matches!(
+            check.conclusion,
+            Some(
+                CheckWord::Failure
+                    | CheckWord::Cancelled
+                    | CheckWord::TimedOut
+                    | CheckWord::ActionRequired
+                    | CheckWord::StartupFailure
+            )
+        ) || matches!(check.state, Some(CheckWord::Failure | CheckWord::Error));
+        if failed {
+            return "failing";
         }
-        if (!status.is_empty() && status != "COMPLETED") || matches!(state.as_str(), "PENDING" | "EXPECTED") {
+        if !matches!(check.status, None | Some(CheckWord::Blank | CheckWord::Completed))
+            || matches!(check.state, Some(CheckWord::Pending | CheckWord::Expected))
+        {
             pending = true;
         }
     }
-    if pending { "pending" } else { "passing" }.to_string()
+    if pending {
+        "pending"
+    } else {
+        "passing"
+    }
 }
 
 pub(crate) async fn list_pull_requests(project: &Path) -> Result<Vec<PullRequest>, String> {
@@ -533,7 +569,7 @@ pub(crate) async fn create_pull_request(
     draft: bool,
 ) -> Result<PullRequest, String> {
     let status = status(project).await?;
-    let branch = status.branch.clone().ok_or("HEAD is detached; check out a branch first.")?;
+    let branch = status.branch.ok_or("HEAD is detached; check out a branch first.")?;
     if status.upstream.is_none() || status.ahead > 0 {
         push(project).await?;
     }
@@ -542,9 +578,8 @@ pub(crate) async fn create_pull_request(
         args.push("--draft");
     }
     let out = run_ok("gh", &args, project, NETWORK).await?;
-    let url =
-        out.lines().rev().map(str::trim).find(|line| line.starts_with("http")).unwrap_or(branch.as_str()).to_string();
-    let view = run_ok("gh", ["pr", "view", url.as_str(), "--json", PR_FIELDS], project, SLOW).await?;
+    let url = out.lines().rev().map(str::trim).find(|line| line.starts_with("http")).unwrap_or(branch.as_str());
+    let view = run_ok("gh", ["pr", "view", url, "--json", PR_FIELDS], project, SLOW).await?;
     serde_json::from_str::<GhPull>(&view)
         .map(GhPull::into_pull)
         .map_err(|error| format!("unexpected gh output: {error}"))
@@ -628,7 +663,7 @@ pub(crate) async fn publish_repository(project: &Path, name: &str, private: bool
         NETWORK,
     )
     .await?;
-    let url = out.lines().map(str::trim).rfind(|line| line.starts_with("http")).unwrap_or(name).to_string();
+    let url = out.lines().map(str::trim).rfind(|line| line.starts_with("http")).unwrap_or(name);
     Ok(format!("Published {url}"))
 }
 
@@ -672,14 +707,13 @@ pub(crate) async fn merge_pull_request(project: &Path, number: u64, method: Merg
                 SLOW,
             )
             .await?;
-            let allowed: Value =
+            let allowed: MergeMethods =
                 serde_json::from_str(&out).map_err(|error| format!("unexpected gh output: {error}"))?;
-            let on = |key: &str| allowed.get(key).and_then(Value::as_bool).unwrap_or(false);
-            if on("mergeCommitAllowed") {
+            if allowed.merge_commit == Some(true) {
                 "--merge"
-            } else if on("squashMergeAllowed") {
+            } else if allowed.squash == Some(true) {
                 "--squash"
-            } else if on("rebaseMergeAllowed") {
+            } else if allowed.rebase == Some(true) {
                 "--rebase"
             } else {
                 return Err("The repository allows no merge method.".to_string());
@@ -691,11 +725,28 @@ pub(crate) async fn merge_pull_request(project: &Path, number: u64, method: Merg
     Ok(format!("Merged #{number} ({})", flag.trim_start_matches('-')))
 }
 
+#[derive(Deserialize)]
+struct MergeMethods {
+    #[serde(rename = "mergeCommitAllowed")]
+    merge_commit: Option<bool>,
+    #[serde(rename = "squashMergeAllowed")]
+    squash: Option<bool>,
+    #[serde(rename = "rebaseMergeAllowed")]
+    rebase: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HeadRef<'a> {
+    #[serde(borrow)]
+    head_ref_name: Option<Cow<'a, str>>,
+}
+
 pub(crate) async fn checkout_pull_request(project: &Path, root: &Path, number: u64) -> Result<PathBuf, String> {
     let number_text = number.to_string();
     let view = run_ok("gh", ["pr", "view", number_text.as_str(), "--json", "headRefName"], project, SLOW).await?;
-    let head: Value = serde_json::from_str(&view).map_err(|error| format!("unexpected gh output: {error}"))?;
-    let branch = head.get("headRefName").and_then(Value::as_str).unwrap_or_default();
+    let head: HeadRef<'_> = serde_json::from_str(&view).map_err(|error| format!("unexpected gh output: {error}"))?;
+    let branch = head.head_ref_name.as_deref().unwrap_or_default();
     let toplevel = PathBuf::from(git(project, &["rev-parse", "--show-toplevel"], QUICK).await?.trim());
     let name = toplevel.file_name().map_or_else(|| "project".to_string(), |name| slug(&name.to_string_lossy()));
     let parent = root.join(name);
@@ -716,7 +767,7 @@ pub(crate) async fn checkout_pull_request(project: &Path, root: &Path, number: u
     Ok(path)
 }
 
-pub(crate) fn clone_name(url: &str) -> Option<String> {
+pub(crate) fn clone_name(url: &str) -> Option<&str> {
     let trimmed = url.trim().trim_end_matches('/');
     let last = trimmed.rsplit(['/', ':']).next()?;
     let name = last.strip_suffix(".git").unwrap_or(last);
@@ -724,7 +775,7 @@ pub(crate) fn clone_name(url: &str) -> Option<String> {
         && name != "."
         && name != ".."
         && name.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'));
-    valid.then(|| name.to_string())
+    valid.then_some(name)
 }
 
 pub(crate) async fn clone_project(url: &str, parent: &Path) -> Result<PathBuf, String> {
@@ -734,7 +785,7 @@ pub(crate) async fn clone_project(url: &str, parent: &Path) -> Result<PathBuf, S
     }
     let name = clone_name(url).ok_or_else(|| format!("Cannot derive a folder name from `{url}`."))?;
     std::fs::create_dir_all(parent).map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-    let destination = parent.join(&name);
+    let destination = parent.join(name);
     if destination.exists() {
         return Err(format!("{} already exists.", destination.display()));
     }
@@ -795,12 +846,11 @@ pub(crate) async fn remove_clean_worktree(main: &Path, worktree: &Path) -> Resul
 
 const CONTEXT_CHARS: usize = 12_000;
 
-fn clip(text: &str, limit: usize) -> String {
-    if text.len() <= limit {
-        return text.to_string();
+fn clip(text: &mut String, limit: usize) {
+    if text.len() > limit {
+        text.truncate(text.floor_char_boundary(limit));
+        text.push_str("\n… (truncated)");
     }
-    let end = (0..=limit).rev().find(|index| text.is_char_boundary(*index)).unwrap_or(0);
-    format!("{}\n… (truncated)", &text[..end])
 }
 
 pub(crate) async fn stage_all(project: &Path) -> Result<(), String> {
@@ -809,14 +859,15 @@ pub(crate) async fn stage_all(project: &Path) -> Result<(), String> {
 
 pub(crate) async fn staged_summary(project: &Path) -> Result<String, String> {
     let stat = git(project, &["diff", "--cached", "--stat"], QUICK).await?;
-    let patch = git(project, &["diff", "--cached", "--no-color", "--no-ext-diff"], SLOW).await?;
-    Ok(format!("{}\n{}", stat.trim(), clip(&patch, CONTEXT_CHARS)))
+    let mut patch = git(project, &["diff", "--cached", "--no-color", "--no-ext-diff"], SLOW).await?;
+    clip(&mut patch, CONTEXT_CHARS);
+    Ok(format!("{}\n{patch}", stat.trim()))
 }
 
 pub(crate) async fn recent_subjects(project: &Path) -> Vec<String> {
     git(project, &["log", "-15", "--format=%s"], QUICK)
         .await
-        .map(|log| log.lines().map(str::to_string).filter(|line| !line.trim().is_empty()).collect())
+        .map(|log| log.lines().filter(|line| !line.trim().is_empty()).map(str::to_string).collect())
         .unwrap_or_default()
 }
 
@@ -832,7 +883,9 @@ pub(crate) async fn branch_summary(project: &Path) -> (String, Option<String>) {
         Err(_) => (git(project, &["log", "-20", "--format=- %s%n%b"], QUICK).await.unwrap_or_default(), String::new()),
     };
     let last = git(project, &["log", "-1", "--format=%s"], QUICK).await.ok().map(|line| line.trim().to_string());
-    (clip(&format!("{}\n\n{}", log.trim(), stat.trim()), CONTEXT_CHARS), last.filter(|line| !line.is_empty()))
+    let mut summary = format!("{}\n\n{}", log.trim(), stat.trim());
+    clip(&mut summary, CONTEXT_CHARS);
+    (summary, last.filter(|line| !line.is_empty()))
 }
 
 pub(crate) fn pull_request_template(project: &Path) -> Option<String> {

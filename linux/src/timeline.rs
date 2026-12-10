@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
@@ -10,6 +11,7 @@ use crate::app::App;
 use crate::format;
 use crate::icons;
 use crate::markdown::Views;
+use crate::panels::Surface;
 
 const THINKING_KEY: u64 = 1 << 63;
 const DETAIL_LIMIT: usize = 6_000;
@@ -32,7 +34,7 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one timeline layout built in place")]
     pub fn new(app: Weak<App>) -> Self {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let hidden: Rc<RefCell<HashSet<u64>>> = Rc::default();
@@ -67,7 +69,7 @@ impl Timeline {
         let (bind_cursor, bind_ring) = (Rc::clone(&cursor), Rc::clone(&ring));
         let views: Rc<RefCell<Views>> = Rc::default();
         let bind_views = Rc::clone(&views);
-        let keyboard = app.clone();
+        let keyboard = Weak::clone(&app);
         factory.connect_bind(move |_, object| {
             let Some(item) = object.downcast_ref::<gtk::ListItem>() else { return };
             let Some(clamp) = item.child().and_downcast::<adw::Clamp>() else { return };
@@ -148,32 +150,31 @@ impl Timeline {
         }
     }
 
-    pub fn set_local(&self, items: &[Item]) {
-        let shown: Vec<Item> = (0..self.local.n_items())
-            .filter_map(|position| self.local.item(position).and_downcast::<glib::BoxedAnyObject>())
-            .map(|object| object.borrow::<Item>().clone())
-            .collect();
-        if shown == items {
+    pub fn set_local(&self, items: Vec<Item>) {
+        let count = self.local.n_items();
+        let same = usize::try_from(count).is_ok_and(|count| count == items.len())
+            && (0..count).zip(&items).all(|(position, item)| {
+                self.local
+                    .item(position)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|object| *object.borrow::<Item>() == *item)
+            });
+        if same {
             return;
         }
-        let grew = items.len() > shown.len();
-        let objects: Vec<glib::BoxedAnyObject> =
-            items.iter().map(|item| glib::BoxedAnyObject::new(item.clone())).collect();
-        self.local.splice(0, self.local.n_items(), &objects);
+        let grew = usize::try_from(count).is_ok_and(|count| items.len() > count);
+        let objects: Vec<glib::BoxedAnyObject> = items.into_iter().map(glib::BoxedAnyObject::new).collect();
+        self.local.splice(0, count, &objects);
         if grew {
             self.follow.set(true);
             self.scroll_to_end();
         }
     }
 
-    pub fn local_texts(&self) -> Vec<String> {
+    pub fn has_local(&self, wanted: impl Fn(&str) -> bool) -> bool {
         (0..self.local.n_items())
             .filter_map(|position| self.local.item(position).and_downcast::<glib::BoxedAnyObject>())
-            .filter_map(|object| match &object.borrow::<Item>().kind {
-                ItemKind::User { text, .. } => Some(text.clone()),
-                _ => None,
-            })
-            .collect()
+            .any(|object| matches!(&object.borrow::<Item>().kind, ItemKind::User { text, .. } if wanted(text)))
     }
 
     pub fn user_count(&self, text: &str) -> usize {
@@ -222,26 +223,23 @@ impl Timeline {
 
     pub fn visible_text(&self) -> String {
         let items = self.items.borrow();
-        let texts: Vec<String> = items
-            .iter()
-            .rev()
-            .filter_map(|item| match &item.kind {
-                ItemKind::User { text, .. } => Some(format!("User: {text}")),
-                ItemKind::Assistant { blocks, .. } => {
-                    let text: Vec<&str> = blocks
-                        .iter()
-                        .filter_map(|block| match block {
-                            Block::Text { text } => Some(text.as_str()),
-                            Block::Thinking { .. } => None,
-                        })
-                        .collect();
-                    (!text.is_empty()).then(|| format!("Assistant: {}", text.join("\n")))
-                }
-                _ => None,
-            })
-            .take(6)
-            .collect();
-        texts.into_iter().rev().collect::<Vec<_>>().join("\n\n")
+        let shown: Vec<&Item> = items.iter().rev().filter(|item| transcript_text(item).is_some()).take(6).collect();
+        let mut out = String::new();
+        for item in shown.iter().rev() {
+            let Some((speaker, mut lines)) = transcript_text(item) else { continue };
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(speaker);
+            if let Some(first) = lines.next() {
+                out.push_str(first);
+            }
+            for line in lines {
+                out.push('\n');
+                out.push_str(line);
+            }
+        }
+        out
     }
 
     pub fn items(&self) -> Ref<'_, Vec<Item>> {
@@ -284,7 +282,9 @@ impl Timeline {
             Some(index) => index.saturating_add_signed(offset).min(last),
             None => last,
         };
-        self.set_cursor(ids[next], &ids);
+        if let Some(id) = ids.get(next) {
+            self.set_cursor(*id, &ids);
+        }
     }
 
     pub fn cursor_edge(&self, top: bool) {
@@ -333,7 +333,7 @@ impl Timeline {
     fn refresh_item(&self, id: Option<u64>) {
         let Some(id) = id else { return };
         let found = self.items.try_borrow().ok().and_then(|items| {
-            items.iter().position(|item| item.id == id).map(|position| (position, items[position].clone()))
+            items.iter().enumerate().find(|(_, item)| item.id == id).map(|(position, item)| (position, item.clone()))
         });
         if let Some((position, item)) = found {
             if let Ok(position) = u32::try_from(position) {
@@ -407,8 +407,9 @@ impl Timeline {
             self.follow.set(false);
             self.refold(false);
         }
-        if let Some(position) = position {
-            let item = self.items.borrow()[position].clone();
+        let item =
+            position.and_then(|position| self.items.borrow().get(position).cloned().map(|item| (position, item)));
+        if let Some((position, item)) = item {
             self.store.splice(u32::try_from(position).unwrap_or(u32::MAX), 1, &[glib::BoxedAnyObject::new(item)]);
         }
     }
@@ -422,7 +423,7 @@ impl Timeline {
             if expanded.contains(&item.id) {
                 continue;
             }
-            for previous in items[..index].iter().rev() {
+            for previous in items.get(..index).unwrap_or_default().iter().rev() {
                 if previous.turn != turn || matches!(previous.kind, ItemKind::User { .. }) {
                     break;
                 }
@@ -607,7 +608,7 @@ fn screenshots(app: &Weak<App>, call: &str, images: &[ToolImage]) -> gtk::Widget
             strip.append(&label);
             continue;
         };
-        let (weak, call) = (app.clone(), call.to_string());
+        let (weak, call) = (Weak::clone(app), call.to_string());
         button.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let Some(thread) = app.state.borrow().selected.clone() else { return };
@@ -635,17 +636,17 @@ fn turn_actions(app: &Weak<App>, row: &gtk::Box) {
         .label("Diff")
         .tooltip_text("Show what changed in the project since the last prompt started")
         .build();
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     diff.connect_clicked(move |_| {
         let Some(app) = weak.upgrade() else { return };
         app.panel.diff.select_turn();
-        app.open_surface("diff");
+        app.open_surface(Surface::Diff);
     });
     let undo = gtk::Button::builder()
         .label(crate::flows::UNDO)
         .tooltip_text("Put the whole project back to how it was when the last prompt started")
         .build();
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     undo.connect_clicked(move |_| {
         if let Some(app) = weak.upgrade() {
             crate::flows::confirm_undo(&app);
@@ -679,7 +680,7 @@ fn user_widget(
         strip.set_halign(gtk::Align::End);
         for (index, thumbnail) in thumbnails.iter().enumerate() {
             let Some(button) = thumb_button(thumbnail, 72, 72, gtk::ContentFit::Cover) else { continue };
-            let (weak, entry) = (app.clone(), entry.map(str::to_string));
+            let (weak, entry) = (Weak::clone(app), entry.map(str::to_string));
             button.connect_clicked(move |_| {
                 let (Some(app), Some(entry)) = (weak.upgrade(), entry.clone()) else { return };
                 let Some(thread) = app.state.borrow().selected.clone() else { return };
@@ -705,7 +706,7 @@ fn user_widget(
     actions.append(&copy);
     if let Some(entry) = entry {
         let edit = icons::flat(icons::EDIT, "Edit from Here");
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         let entry = entry.to_string();
         edit.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
@@ -721,7 +722,7 @@ fn user_widget(
     column.upcast()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each argument is one part of the assistant row")]
 fn assistant_widget(
     app: &Weak<App>,
     id: u64,
@@ -744,10 +745,10 @@ fn assistant_widget(
                 let key = id | THINKING_KEY;
                 let open = expanded.contains(&key);
                 let preview = if streaming && !has_text {
-                    "Thinking".to_string()
+                    Cow::Borrowed("Thinking")
                 } else {
                     let first = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim();
-                    format!("Thought · {first}")
+                    Cow::Owned(format!("Thought · {first}"))
                 };
                 let (button, _, _) = toggle_row(app, key, "", &preview, open, "ls-summary");
                 button.set_halign(gtk::Align::Fill);
@@ -847,7 +848,7 @@ fn toggle_row(
     let button = gtk::Button::builder().child(&row).build();
     button.add_css_class("flat");
     button.add_css_class(class);
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     button.connect_clicked(move |_| {
         if let Some(app) = weak.upgrade() {
             app.timeline.toggle(key);
@@ -857,14 +858,9 @@ fn toggle_row(
 }
 
 fn detail_box(text: &str) -> gtk::Widget {
-    let text = if text.len() > DETAIL_LIMIT {
-        let mut end = DETAIL_LIMIT;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!("{}\n…", &text[..end])
-    } else {
-        text.to_string()
+    let text = match text.get(..text.floor_char_boundary(DETAIL_LIMIT)) {
+        Some(head) if text.len() > DETAIL_LIMIT => Cow::Owned(format!("{head}\n…")),
+        _ => Cow::Borrowed(text),
     };
     let label = gtk::Label::new(Some(&text));
     label.set_xalign(0.0);
@@ -990,7 +986,7 @@ fn minimap(list: &gtk::ListView, scroller: &gtk::ScrolledWindow) -> (gtk::Box, g
 fn install_keys(app: &Weak<App>, list: &gtk::ListView) {
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let (weak, watched) = (app.clone(), list.downgrade());
+    let (weak, watched) = (Weak::clone(app), list.downgrade());
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         let (Some(app), Some(list)) = (weak.upgrade(), watched.upgrade()) else { return glib::Propagation::Proceed };
         if !list.is_focus() {
@@ -1000,7 +996,7 @@ fn install_keys(app: &Weak<App>, list: &gtk::ListView) {
     });
     list.add_controller(keys);
     let focus = gtk::EventControllerFocus::new();
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     focus.connect_leave(move |_| {
         if let Some(app) = weak.upgrade() {
             app.timeline.set_ring(false);
@@ -1013,14 +1009,17 @@ fn copy_text(kind: &ItemKind) -> String {
     match kind {
         ItemKind::User { text, .. } | ItemKind::Notice { text, .. } | ItemKind::RunReport { text, .. } => text.clone(),
         ItemKind::Assistant { blocks, error, .. } => {
-            let mut text = blocks
-                .iter()
-                .filter_map(|block| match block {
-                    Block::Text { text } => Some(text.as_str()),
-                    Block::Thinking { .. } => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n");
+            let mut text = String::new();
+            let parts = blocks.iter().filter_map(|block| match block {
+                Block::Text { text } => Some(text.as_str()),
+                Block::Thinking { .. } => None,
+            });
+            for (index, part) in parts.enumerate() {
+                if index > 0 {
+                    text.push_str("\n\n");
+                }
+                text.push_str(part);
+            }
             if let Some(error) = error {
                 text.push_str("\n\n");
                 text.push_str(error);
@@ -1030,4 +1029,21 @@ fn copy_text(kind: &ItemKind) -> String {
         ItemKind::Tool { summary, .. } | ItemKind::Compaction { summary, .. } => summary.clone(),
         ItemKind::TurnSummary { .. } => String::new(),
     }
+}
+
+fn transcript_text(item: &Item) -> Option<(&'static str, impl Iterator<Item = &str>)> {
+    let (speaker, user, blocks) = match &item.kind {
+        ItemKind::User { text, .. } => ("User: ", Some(text.as_str()), &[][..]),
+        ItemKind::Assistant { blocks, .. } => ("Assistant: ", None, blocks.as_slice()),
+        _ => return None,
+    };
+    let mut texts = user
+        .into_iter()
+        .chain(blocks.iter().filter_map(|block| match block {
+            Block::Text { text } => Some(text.as_str()),
+            Block::Thinking { .. } => None,
+        }))
+        .peekable();
+    texts.peek()?;
+    Some((speaker, texts))
 }

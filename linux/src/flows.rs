@@ -77,15 +77,15 @@ pub fn install(app: &Rc<App>) {
     let strings: [(&str, StringAction); 7] = [
         ("settings-page", |app, page| app.open_settings(Some(&page))),
         ("pr-checkout", |app, number| {
-            let dir = app.state.borrow().workspace_dir();
+            let dir = app.state.borrow().workspace_dir().map(str::to_owned);
             if let (Some(dir), Ok(number)) = (dir, number.parse::<u64>()) {
-                checkout_pull_request(app, &dir, number);
+                checkout_pull_request(app, dir, number);
             }
         }),
         ("pr-merge", |app, number| {
-            let dir = app.state.borrow().workspace_dir();
+            let dir = app.state.borrow().workspace_dir().map(str::to_owned);
             if let (Some(dir), Ok(number)) = (dir, number.parse::<u64>()) {
-                merge_pull_request(app, &dir, number);
+                merge_pull_request(app, dir, number);
             }
         }),
         ("thread-restart", |app, id| {
@@ -140,7 +140,7 @@ fn restart_daemon(app: &Rc<App>) {
 
 pub fn new_thread_in_on_shift(app: &Weak<App>, button: &gtk::Button) {
     let click = gtk::GestureClick::builder().button(1).propagation_phase(gtk::PropagationPhase::Capture).build();
-    let (weak, anchor) = (app.clone(), button.downgrade());
+    let (weak, anchor) = (Weak::clone(app), button.downgrade());
     click.connect_pressed(move |gesture, _, _, _| {
         if !gesture.current_event_state().contains(gdk::ModifierType::SHIFT_MASK) {
             return;
@@ -154,7 +154,7 @@ pub fn new_thread_in_on_shift(app: &Weak<App>, button: &gtk::Button) {
             menu.append_item(&item);
         }
         let none = gio::MenuItem::new(Some("Without a Project"), None);
-        none.set_action_and_target_value(Some("win.new-thread-in"), Some(&String::new().to_variant()));
+        none.set_action_and_target_value(Some("win.new-thread-in"), Some(&"".to_variant()));
         let tail = gio::Menu::new();
         tail.append_item(&none);
         menu.append_section(None, &tail);
@@ -177,8 +177,15 @@ fn clone_project(app: &Rc<App>) {
     );
     let fields = adw::PreferencesGroup::new();
     let url = adw::EntryRow::builder().title("Repository").build();
-    let base = app.state.borrow().settings.add_project_base_directory.clone();
-    let parent = if base.is_empty() { glib::home_dir().join("code") } else { PathBuf::from(base) };
+    let parent = {
+        let state = app.state.borrow();
+        let base = &state.settings.add_project_base_directory;
+        if base.is_empty() {
+            glib::home_dir().join("code")
+        } else {
+            PathBuf::from(base)
+        }
+    };
     let folder = adw::ActionRow::builder()
         .title("Clone into")
         .subtitle(format::escape(&parent.to_string_lossy()))
@@ -268,23 +275,25 @@ fn snooze_custom(app: &Rc<App>, id: String) {
         }
         let id = id.clone();
         app.core.run(|studio| studio.snooze(id, Some(until)));
-        app.toast(&format!(
-            "Snoozed until {}",
-            at.format("%a %e %b, %H:%M").map(|text| text.to_string()).unwrap_or_default()
-        ));
+        match at.format("%a %e %b, %H:%M") {
+            Ok(text) => app.toast(&format!("Snoozed until {text}")),
+            Err(_) => app.toast("Snoozed until "),
+        }
     });
     dialog.present(Some(&app.window));
 }
 
 fn new_on_branch(app: &Rc<App>, id: &str) {
-    let row = app.state.borrow().row(id).cloned();
-    let Some(row) = row else { return };
-    let Some(branch) = row.branch.clone() else {
+    let (project, branch, worktree) = {
+        let state = app.state.borrow();
+        let Some(row) = state.row(id) else { return };
+        (row.project.clone(), row.branch.clone(), row.worktree.clone())
+    };
+    let Some(branch) = branch else {
         app.toast("This thread has no branch.");
         return;
     };
-    app.new_thread(row.project.clone());
-    let worktree = row.worktree.clone();
+    app.new_thread(project);
     app.branches.preset(
         worktree.is_some(),
         Some(Branch { name: branch, remote: false, current: worktree.is_none(), worktree }),
@@ -293,39 +302,38 @@ fn new_on_branch(app: &Rc<App>, id: &str) {
     app.branches.render(&state);
 }
 
-fn checkout_pull_request(app: &Rc<App>, project: &str, number: u64) {
-    let (request, project) = (app.core.request(), project.to_string());
+fn checkout_pull_request(app: &Rc<App>, project: String, number: u64) {
+    let request = app.core.request();
     app.toast(&format!("Checking out #{number} into a worktree…"));
     app.core.run(|studio| studio.checkout_pull_request(request, project, number));
 }
 
-fn merge_pull_request(app: &Rc<App>, project: &str, number: u64) {
+const METHODS: [(MergeMethod, &str); 4] = [
+    (MergeMethod::RepositoryDefault, "Repository default"),
+    (MergeMethod::Merge, "Merge commit"),
+    (MergeMethod::Squash, "Squash"),
+    (MergeMethod::Rebase, "Rebase"),
+];
+
+fn merge_pull_request(app: &Rc<App>, project: String, number: u64) {
     let dialog = adw::AlertDialog::new(
         Some(&format!("Merge #{number}?")),
         Some("The pull request is merged on the forge with the method you pick."),
     );
-    let methods = ["Repository default", "Merge commit", "Squash", "Rebase"];
     let default = app.state.borrow().settings.merge_method;
-    let method = gtk::DropDown::from_strings(&methods);
-    method.set_selected(match default {
-        MergeMethod::RepositoryDefault => 0,
-        MergeMethod::Merge => 1,
-        MergeMethod::Squash => 2,
-        MergeMethod::Rebase => 3,
-    });
+    let method = gtk::DropDown::from_strings(&METHODS.map(|(_, label)| label));
+    method.set_selected((0..).zip(METHODS).find(|(_, (known, _))| *known == default).map_or(0, |(index, _)| index));
     dialog.set_extra_child(Some(&method));
     dialog.add_responses(&[("cancel", "Cancel"), ("merge", "Merge")]);
     dialog.set_response_appearance("merge", adw::ResponseAppearance::Suggested);
     dialog.set_close_response("cancel");
-    let (weak, project) = (Rc::downgrade(app), project.to_string());
+    let weak = Rc::downgrade(app);
     dialog.connect_response(Some("merge"), move |_, _| {
         let Some(app) = weak.upgrade() else { return };
-        let chosen = match method.selected() {
-            1 => MergeMethod::Merge,
-            2 => MergeMethod::Squash,
-            3 => MergeMethod::Rebase,
-            _ => MergeMethod::RepositoryDefault,
-        };
+        let chosen = usize::try_from(method.selected())
+            .ok()
+            .and_then(|index| METHODS.get(index))
+            .map_or(MergeMethod::RepositoryDefault, |(method, _)| *method);
         let (request, project) = (app.core.request(), project.clone());
         app.toast(&format!("Merging #{number}…"));
         app.core.run(|studio| studio.merge_pull_request(request, project, number, Some(chosen)));

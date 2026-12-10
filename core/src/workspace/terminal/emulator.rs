@@ -280,14 +280,14 @@ impl Emulator {
         Ok(out)
     }
 
-    pub(super) fn focus(&mut self, focused: bool) -> Result<Vec<u8>, Error> {
+    pub(super) fn focus(&self, focused: bool) -> Result<Vec<u8>, Error> {
         if !self.vt.mode(Mode::FOCUS_EVENT)? {
             return Ok(Vec::new());
         }
         let mut out = [0u8; 8];
         let event = if focused { focus::Event::Gained } else { focus::Event::Lost };
         let written = event.encode(&mut out)?;
-        Ok(out[..written].to_vec())
+        Ok(out.get(..written).unwrap_or_default().to_vec())
     }
 
     pub(super) fn mouse(&mut self, input: &TerminalMouse) -> Result<Vec<u8>, Error> {
@@ -401,7 +401,7 @@ impl Emulator {
         let kept: Vec<&str> = text.lines().collect();
         let begin = kept.iter().position(|line| !line.trim().is_empty()).unwrap_or(kept.len());
         let finish = kept.iter().rposition(|line| !line.trim().is_empty()).map_or(begin, |index| index + 1);
-        Ok(kept[begin..finish].join("\n"))
+        Ok(kept.get(begin..finish).unwrap_or_default().join("\n"))
     }
 
     fn typed(&mut self) -> Result<(), Error> {
@@ -523,13 +523,17 @@ fn clamp(size: TerminalSize) -> TerminalSize {
     }
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the cell index is clamped to the grid, whose size is a u16"
+)]
 fn cell_index(pixels: f64, cell: u32, count: u16) -> u16 {
     let last = f64::from(count.saturating_sub(1));
     (pixels / f64::from(cell)).floor().clamp(0.0, last) as u16
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[expect(clippy::cast_possible_truncation, reason = "a mouse position in pixels fits an f32")]
 fn position(x: f64, y: f64) -> mouse::Position {
     mouse::Position { x: x as f32, y: y as f32 }
 }
@@ -619,9 +623,9 @@ fn row_record(
             if graphemes.len() < count {
                 graphemes.resize(count, '\0');
             }
-            cell.graphemes_buf(&mut graphemes[..count])?;
+            cell.graphemes_buf(graphemes.get_mut(..count).unwrap_or_default())?;
         }
-        let cluster: &[char] = if count == 0 { &[' '] } else { &graphemes[..count] };
+        let cluster: &[char] = if count == 0 { &[' '] } else { graphemes.get(..count).unwrap_or_default() };
         let width = if wide { 2 } else { 1 };
         let single = cluster.len() == 1;
         match runs.last_mut() {

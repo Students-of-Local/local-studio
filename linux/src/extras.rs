@@ -1,10 +1,11 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use local_studio_core::{ImageAttachment, ItemKind, PullRequest, SearchHit, SlashCommand};
+use local_studio_core::{ImageAttachment, Item, ItemKind, PullRequest, SearchHit, SkillEntry, SlashCommand};
 
 use crate::app::{App, Target};
 use crate::format;
@@ -20,18 +21,16 @@ enum Kind {
     Skill,
 }
 
-#[derive(Clone)]
 struct Trigger {
     kind: Kind,
     start: i32,
     query: String,
 }
 
-#[derive(Clone)]
 struct Suggestion {
     title: String,
     detail: String,
-    badge: String,
+    badge: Cow<'static, str>,
     insert: String,
     file: Option<String>,
     context: Option<(String, String)>,
@@ -47,7 +46,7 @@ pub struct Extras {
     trigger: RefCell<Option<Trigger>>,
     commands: RefCell<Vec<SlashCommand>>,
     commands_key: RefCell<Option<String>>,
-    skills: RefCell<Vec<local_studio_core::SkillEntry>>,
+    skills: RefCell<Vec<SkillEntry>>,
     skills_key: RefCell<Option<String>>,
     pulls: RefCell<Vec<PullRequest>>,
     pulls_key: RefCell<Option<String>>,
@@ -81,13 +80,13 @@ impl Extras {
             .build();
         chips.set_visible(false);
         let attach = icons::flat(icons::ATTACH, "Attach Files");
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         attach.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 pick_files(&app);
             }
         });
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         list.connect_row_activated(move |_, row| {
             if let Some(app) = weak.upgrade() {
                 app.composer.extras.accept(&app, usize::try_from(row.index()).unwrap_or(0));
@@ -117,16 +116,16 @@ impl Extras {
         }
     }
 
-    pub fn suggestions(&self) -> Vec<String> {
-        self.items.borrow().iter().map(|item| item.title.clone()).collect()
+    pub fn has_suggestion(&self, title: &str) -> bool {
+        self.items.borrow().iter().any(|item| item.title == title)
     }
 
     pub fn has_attachments(&self) -> bool {
         !self.images.borrow().is_empty() || !self.files.borrow().is_empty() || !self.contexts.borrow().is_empty()
     }
 
-    pub fn context_texts(&self) -> Vec<String> {
-        self.contexts.borrow().iter().map(|(_, text)| text.clone()).collect()
+    pub fn has_context(&self, needle: &str) -> bool {
+        self.contexts.borrow().iter().any(|(_, text)| text.contains(needle))
     }
 
     pub fn add_context(&self, label: &str, text: &str) {
@@ -159,34 +158,36 @@ impl Extras {
     pub fn changed(&self, app: &Rc<App>, view: &gtk::TextView) {
         let buffer = view.buffer();
         let cursor = buffer.cursor_position();
-        let before = buffer.text(&buffer.start_iter(), &buffer.iter_at_offset(cursor), false).to_string();
+        let before = buffer.text(&buffer.start_iter(), &buffer.iter_at_offset(cursor), false);
         let Some(trigger) = trigger_at(&before) else {
             self.close();
             return;
         };
-        self.trigger.replace(Some(trigger.clone()));
+        let kind = trigger.kind;
+        self.trigger.replace(Some(trigger));
+        let stored = self.trigger.borrow();
+        let query = stored.as_ref().map_or("", |trigger| trigger.query.as_str());
         let (project, root) = {
             let state = app.state.borrow();
-            (state.current_project(), state.workspace_dir())
+            (state.current_project().map(str::to_owned), state.workspace_dir().map(str::to_owned))
         };
-        match trigger.kind {
+        let key = project.as_deref().unwrap_or_default();
+        match kind {
             Kind::Command => {
-                let key = project.clone().unwrap_or_default();
-                if self.commands_key.borrow().as_ref() != Some(&key) {
-                    self.commands_key.replace(Some(key));
+                if self.commands_key.borrow().as_deref() != Some(key) {
+                    self.commands_key.replace(Some(key.to_owned()));
                     let request = app.ask(Target::Commands);
                     app.core.run(|studio| studio.list_commands(request, project));
                 }
-                self.show_commands(&trigger.query);
+                self.show_commands(query);
             }
             Kind::Skill => {
-                let key = project.clone().unwrap_or_default();
-                if self.skills_key.borrow().as_ref() != Some(&key) {
-                    self.skills_key.replace(Some(key));
+                if self.skills_key.borrow().as_deref() != Some(key) {
+                    self.skills_key.replace(Some(key.to_owned()));
                     let request = app.ask(Target::Skills);
                     app.core.run(|studio| studio.list_skills(request, project));
                 }
-                self.show_skills(&trigger.query);
+                self.show_skills(query);
             }
             Kind::Pull => {
                 let Some(root) = root else {
@@ -198,7 +199,7 @@ impl Extras {
                     let request = app.ask(Target::HashPulls);
                     app.core.run(|studio| studio.list_pull_requests(request, root));
                 }
-                self.show_pulls(&trigger.query);
+                self.show_pulls(query);
             }
             Kind::Mention => {
                 let Some(root) = root else {
@@ -207,7 +208,7 @@ impl Extras {
                 };
                 let request = app.ask(Target::Mentions);
                 self.pending.replace(request.clone());
-                let query = trigger.query.clone();
+                let query = query.to_owned();
                 if !app.core.is_live() {
                     return;
                 }
@@ -219,15 +220,14 @@ impl Extras {
         }
     }
 
-    pub fn pulls_loaded(&self, pulls: &[PullRequest]) {
-        self.pulls.replace(pulls.to_vec());
-        let query =
-            self.trigger.borrow().as_ref().filter(|trigger| trigger.kind == Kind::Pull).map(|t| t.query.clone());
-        if let Some(query) = query {
-            self.show_pulls(&query);
+    pub fn pulls_loaded(&self, pulls: Vec<PullRequest>) {
+        self.pulls.replace(pulls);
+        if let Some(trigger) = self.trigger.borrow().as_ref().filter(|trigger| trigger.kind == Kind::Pull) {
+            self.show_pulls(&trigger.query);
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "folds case for a search match and a shown badge")]
     fn show_pulls(&self, query: &str) {
         let query = query.to_lowercase();
         let items: Vec<Suggestion> = self
@@ -239,7 +239,7 @@ impl Extras {
             .map(|pull| Suggestion {
                 title: format!("#{} {}", pull.number, pull.title),
                 detail: format!("{} → {} · {}", pull.head, pull.base, pull.url),
-                badge: format::capitalize(&pull.state.to_lowercase()),
+                badge: Cow::Owned(format::capitalize(&pull.state.to_lowercase())),
                 insert: format!("#{} ", pull.number),
                 file: None,
                 context: Some((
@@ -251,6 +251,7 @@ impl Extras {
         self.show(items, "No matching pull requests.");
     }
 
+    #[expect(clippy::disallowed_methods, reason = "folds case for a search match")]
     fn show_skills(&self, query: &str) {
         let query = query.to_lowercase();
         let items: Vec<Suggestion> = self
@@ -262,7 +263,7 @@ impl Extras {
             .map(|skill| Suggestion {
                 title: format!("${}", skill.name),
                 detail: skill.description.clone(),
-                badge: skill_source(skill.source).to_string(),
+                badge: Cow::Borrowed(skill_source(skill.source)),
                 insert: format!("${} ", skill.name),
                 file: None,
                 context: None,
@@ -271,21 +272,17 @@ impl Extras {
         self.show(items, "No matching skill.");
     }
 
-    pub fn skills_loaded(&self, skills: &[local_studio_core::SkillEntry]) {
-        self.skills.replace(skills.to_vec());
-        let query =
-            self.trigger.borrow().as_ref().filter(|trigger| trigger.kind == Kind::Skill).map(|t| t.query.clone());
-        if let Some(query) = query {
-            self.show_skills(&query);
+    pub fn skills_loaded(&self, skills: Vec<SkillEntry>) {
+        self.skills.replace(skills);
+        if let Some(trigger) = self.trigger.borrow().as_ref().filter(|trigger| trigger.kind == Kind::Skill) {
+            self.show_skills(&trigger.query);
         }
     }
 
     pub fn commands_loaded(&self, commands: Vec<SlashCommand>) {
         self.commands.replace(commands);
-        let query =
-            self.trigger.borrow().as_ref().filter(|trigger| trigger.kind == Kind::Command).map(|t| t.query.clone());
-        if let Some(query) = query {
-            self.show_commands(&query);
+        if let Some(trigger) = self.trigger.borrow().as_ref().filter(|trigger| trigger.kind == Kind::Command) {
+            self.show_commands(&trigger.query);
         }
     }
 
@@ -303,7 +300,7 @@ impl Extras {
             .map(|hit| Suggestion {
                 title: format!("@{}", hit.relative),
                 detail: hit.preview.clone(),
-                badge: String::new(),
+                badge: Cow::Borrowed(""),
                 insert: format!("@{} ", hit.relative),
                 file: Some(hit.relative.clone()),
                 context: None,
@@ -312,30 +309,32 @@ impl Extras {
         self.show(items, "No matching files or folders.");
     }
 
+    #[expect(clippy::disallowed_methods, reason = "folds case for a search match")]
     fn show_commands(&self, query: &str) {
         let query = query.to_lowercase();
-        let mut items: Vec<Suggestion> = vec![Suggestion {
-            title: "/model".to_string(),
-            detail: "Switch response model for this thread".to_string(),
-            badge: "App".to_string(),
-            insert: "/model ".to_string(),
+        let model = "model".contains(&query).then(|| Suggestion {
+            title: "/model".to_owned(),
+            detail: "Switch response model for this thread".to_owned(),
+            badge: Cow::Borrowed("App"),
+            insert: "/model ".to_owned(),
             file: None,
             context: None,
-        }];
-        items.extend(self.commands.borrow().iter().map(|command| Suggestion {
-            title: format!("/{}", command.name),
-            detail: command.description.clone(),
-            badge: match command.kind {
-                local_studio_core::CommandKind::Template => "Template".to_string(),
-                local_studio_core::CommandKind::Skill => "Skill".to_string(),
-                local_studio_core::CommandKind::Command => command.source.clone(),
-            },
-            insert: format!("/{} ", command.name),
-            file: None,
-            context: None,
-        }));
-        items.retain(|item| item.title[1..].to_lowercase().contains(&query));
-        items.truncate(MENU_LIMIT);
+        });
+        let commands = self.commands.borrow();
+        let matching =
+            commands.iter().filter(|command| command.name.to_lowercase().contains(&query)).map(|command| Suggestion {
+                title: format!("/{}", command.name),
+                detail: command.description.clone(),
+                badge: match command.kind {
+                    local_studio_core::CommandKind::Template => Cow::Borrowed("Template"),
+                    local_studio_core::CommandKind::Skill => Cow::Borrowed("Skill"),
+                    local_studio_core::CommandKind::Command => Cow::Owned(command.source.clone()),
+                },
+                insert: format!("/{} ", command.name),
+                file: None,
+                context: None,
+            });
+        let items = model.into_iter().chain(matching).take(MENU_LIMIT).collect();
         self.show(items, "No matching command.");
     }
 
@@ -404,7 +403,9 @@ impl Extras {
         if !browsing && (buffer.char_count() > 0 || key == gdk::Key::Down) {
             return glib::Propagation::Proceed;
         }
-        let history = self.history_for(app);
+        let items = app.timeline.items();
+        let own = self.history.borrow();
+        let history = history(&items, &own);
         if history.is_empty() {
             return glib::Propagation::Proceed;
         }
@@ -415,37 +416,20 @@ impl Extras {
             _ => None,
         };
         self.history_index.set(next);
-        buffer.set_text(next.and_then(|index| history.get(index)).map_or("", String::as_str));
+        buffer.set_text(next.and_then(|index| history.get(index)).copied().unwrap_or_default());
         self.history_index.set(next);
         glib::Propagation::Stop
     }
 
-    fn history_for(&self, app: &Rc<App>) -> Vec<String> {
-        let mut history: Vec<String> = app
-            .timeline
-            .items()
-            .iter()
-            .filter_map(|item| match &item.kind {
-                ItemKind::User { text, .. } => Some(text.clone()),
-                _ => None,
-            })
-            .collect();
-        for text in self.history.borrow().iter() {
-            if !history.contains(text) {
-                history.push(text.clone());
-            }
-        }
-        history
-    }
-
     fn accept(&self, app: &Rc<App>, index: usize) {
-        let (Some(item), Some(trigger)) = (self.items.borrow().get(index).cloned(), self.trigger.borrow().clone())
-        else {
+        let Some(start) = self.trigger.borrow().as_ref().map(|trigger| trigger.start) else { return };
+        if index >= self.items.borrow().len() {
             return;
-        };
+        }
+        let Some(item) = self.items.take().into_iter().nth(index) else { return };
         let view = app.composer.view();
         let buffer = view.buffer();
-        let mut start = buffer.iter_at_offset(trigger.start);
+        let mut start = buffer.iter_at_offset(start);
         let mut end = buffer.iter_at_offset(buffer.cursor_position());
         buffer.delete(&mut start, &mut end);
         buffer.insert(&mut start, &item.insert);
@@ -549,7 +533,7 @@ impl Extras {
         button.add_css_class("ls-chip-remove");
         button.set_halign(gtk::Align::End);
         button.set_valign(gtk::Align::Start);
-        let weak = self.app.clone();
+        let weak = Weak::clone(&self.app);
         button.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let extras = &app.composer.extras;
@@ -605,14 +589,29 @@ fn skill_source(source: local_studio_core::SkillSource) -> &'static str {
     }
 }
 
+fn history<'a>(items: &'a [Item], own: &'a [String]) -> Vec<&'a str> {
+    let mut history: Vec<&str> = items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for text in own {
+        if !history.contains(&text.as_str()) {
+            history.push(text);
+        }
+    }
+    history
+}
+
 fn trigger_at(before: &str) -> Option<Trigger> {
-    let token_start = before
-        .rfind(char::is_whitespace)
-        .map_or(0, |index| index + before[index..].chars().next().map_or(1, char::len_utf8));
-    let token = &before[token_start..];
-    let start = i32::try_from(before[..token_start].chars().count()).ok()?;
+    let token_start =
+        before.char_indices().rev().find(|(_, ch)| ch.is_whitespace()).map_or(0, |(index, ch)| index + ch.len_utf8());
+    let (head, token) = before.split_at_checked(token_start)?;
+    let start = i32::try_from(head.chars().count()).ok()?;
     if let Some(query) = token.strip_prefix('/') {
-        let line_start = token_start == 0 || before[..token_start].ends_with('\n');
+        let line_start = head.is_empty() || head.ends_with('\n');
         return line_start.then(|| Trigger { kind: Kind::Command, start, query: query.to_string() });
     }
     if let Some(query) = token.strip_prefix('#') {
@@ -625,14 +624,11 @@ fn trigger_at(before: &str) -> Option<Trigger> {
 }
 
 fn image_mime(path: &Path) -> Option<&'static str> {
-    let extension = path.extension()?.to_string_lossy().to_lowercase();
-    match extension.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        _ => None,
-    }
+    let extension = path.extension()?.to_str()?;
+    [("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp")]
+        .into_iter()
+        .find(|(known, _)| extension.eq_ignore_ascii_case(known))
+        .map(|(_, mime)| mime)
 }
 
 fn pick_files(app: &Rc<App>) {
@@ -652,7 +648,7 @@ fn pick_files(app: &Rc<App>) {
 
 pub fn drop_target(app: &Weak<App>) -> gtk::DropTarget {
     let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     target.connect_drop(move |_, value, _, _| {
         let (Some(app), Ok(list)) = (weak.upgrade(), value.get::<gdk::FileList>()) else { return false };
         let paths: Vec<PathBuf> = list.files().iter().filter_map(gio::File::path).collect();

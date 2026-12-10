@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::fmt::Write;
 
 pub const GILDRB: &str = "gildrb";
@@ -240,23 +240,23 @@ pub const DEFAULT_LIGHT: Colors = Colors {
 };
 
 thread_local! {
-    static CURRENT: RefCell<Colors> = const { RefCell::new(DEFAULT_DARK) };
+    static CURRENT: Cell<&'static Colors> = const { Cell::new(&DEFAULT_DARK) };
 }
 
-pub fn current() -> Colors {
-    CURRENT.with(|current| current.borrow().clone())
+pub fn current() -> &'static Colors {
+    CURRENT.with(Cell::get)
 }
 
-pub fn set_current(colors: &Colors) {
-    CURRENT.with(|current| current.replace(colors.clone()));
+pub fn set_current(colors: &'static Colors) {
+    CURRENT.with(|current| current.set(colors));
 }
 
-pub fn resolve(theme: Option<&str>, dark: bool) -> Colors {
+pub fn resolve(theme: Option<&str>, dark: bool) -> &'static Colors {
     match (theme, dark) {
-        (Some(GILDRB), true) => GILDRB_DARK,
-        (Some(GILDRB), false) => GILDRB_LIGHT,
-        (_, true) => DEFAULT_DARK,
-        (_, false) => DEFAULT_LIGHT,
+        (Some(GILDRB), true) => &GILDRB_DARK,
+        (Some(GILDRB), false) => &GILDRB_LIGHT,
+        (_, true) => &DEFAULT_DARK,
+        (_, false) => &DEFAULT_LIGHT,
     }
 }
 

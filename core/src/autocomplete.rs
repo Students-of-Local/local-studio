@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 
@@ -77,7 +78,7 @@ pub(crate) fn spawn(data_dir: &Path, mailbox: Arc<Mailbox>, settings: watch::Rec
     let path = data_dir.join(FILE);
     let notices = Arc::clone(&mailbox);
     if let Err(error) = std::thread::Builder::new()
-        .name("local-studio-autocomplete".to_string())
+        .name("local-studio-autocomplete".to_owned())
         .spawn(move || run(&path, &mailbox, &settings, &receiver))
     {
         notices.notice(NoticeLevel::Warning, format!("Autocomplete did not start: {error}"));
@@ -218,7 +219,7 @@ fn scan(text: &str) -> Scan {
                 if word.is_empty() {
                     continue;
                 }
-                tokens.push(if word.chars().count() > LONGEST { Token::Gap } else { Token::Word(word.to_lowercase()) });
+                tokens.push(if word.chars().count() > LONGEST { Token::Gap } else { Token::Word(fold(word)) });
             }
             if piece.ends_with(['.', '!', '?', ':', ';']) {
                 tokens.push(Token::Start);
@@ -230,21 +231,39 @@ fn scan(text: &str) -> Scan {
     Scan { tokens, in_code: fence || code }
 }
 
-fn context(tokens: &[Token]) -> Vec<String> {
-    let mut context = Vec::new();
+fn context(tokens: &[Token]) -> Vec<&str> {
+    let mut context = Vec::with_capacity(3);
     for token in tokens {
         match token {
-            Token::Start => context = vec![START.to_string()],
-            Token::Gap => context.clear(),
-            Token::Word(word) => {
-                context.push(word.clone());
-                if context.len() > 2 {
-                    context.remove(0);
-                }
+            Token::Start => {
+                context.clear();
+                context.push(START);
             }
+            Token::Gap => context.clear(),
+            Token::Word(word) => shift(&mut context, word),
         }
     }
     context
+}
+
+fn shift<'a>(context: &mut Vec<&'a str>, word: &'a str) {
+    context.push(word);
+    if context.len() > 2 {
+        context.remove(0);
+    }
+}
+
+fn triple_key(context: &[&str]) -> Option<String> {
+    match context {
+        [first, second] => {
+            let mut key = String::with_capacity(first.len() + 1 + second.len());
+            key.push_str(first);
+            key.push(' ');
+            key.push_str(second);
+            Some(key)
+        }
+        _ => None,
+    }
 }
 
 fn typed_like(prompt: &str) -> bool {
@@ -258,7 +277,7 @@ fn weight(triple: u32, pair: u32, word: u32, refused: u32) -> u64 {
 }
 
 fn bump(map: &mut BTreeMap<String, u32>, key: &str) {
-    let count = map.entry(key.to_string()).or_default();
+    let count = map.entry(key.to_owned()).or_default();
     *count = count.saturating_add(1);
 }
 
@@ -289,40 +308,43 @@ impl Counts {
         self.refused.retain(|word, _| words.contains_key(word));
     }
 
-    fn weight(&self, context: &[String], word: &str, with_word: bool) -> u64 {
-        let pair = context.last().map_or(0, |last| count(self.pairs.get(last), word));
-        let triple = if context.len() == 2 { count(self.triples.get(&context.join(" ")), word) } else { 0 };
+    fn weight(&self, context: &[&str], triple: Option<&str>, word: &str, with_word: bool) -> u64 {
+        let pair = context.last().map_or(0, |last| count(self.pairs.get(*last), word));
+        let triple = triple.map_or(0, |key| count(self.triples.get(key), word));
         let alone = if with_word { count(Some(&self.words), word) } else { 0 };
         weight(triple, pair, alone, count(Some(&self.refused), word))
     }
 
-    fn complete(&self, context: &[String], key: &str) -> Option<String> {
+    fn complete(&self, context: &[&str], key: &str) -> Option<&str> {
+        let triple = triple_key(context);
         let mut best: Option<(&str, u64)> = None;
         let mut total = 0u64;
-        for (word, &seen) in self.words.range(key.to_string()..).take_while(|(word, _)| word.starts_with(key)) {
-            let weight = self.weight(context, word, true);
+        let from = (Bound::Included(key), Bound::Unbounded);
+        for (word, &seen) in self.words.range::<str, _>(from).take_while(|(word, _)| word.starts_with(key)) {
+            let weight = self.weight(context, triple.as_deref(), word, true);
             total += weight;
             if word.len() > key.len() && seen >= SEEN && best.is_none_or(|(_, top)| weight > top) {
                 best = Some((word, weight));
             }
         }
         let (word, weight) = best?;
-        (weight > total / 2).then(|| word.to_string())
+        (weight > total / 2).then_some(word)
     }
 
-    fn follow(&self, context: &[String]) -> Option<String> {
+    fn follow(&self, context: &[&str]) -> Option<&str> {
         let last = context.last()?;
+        let triple = triple_key(context);
         let mut best: Option<(&str, u64)> = None;
         let mut total = 0u64;
-        for (word, &pair) in self.pairs.get(last)? {
-            let weight = self.weight(context, word, false);
+        for (word, &pair) in self.pairs.get(*last)? {
+            let weight = self.weight(context, triple.as_deref(), word, false);
             total += weight;
             if pair >= FOLLOWED && best.is_none_or(|(_, top)| weight > top) {
                 best = Some((word, weight));
             }
         }
         let (word, weight) = best?;
-        (weight > total / 2).then(|| word.to_string())
+        (weight > total / 2).then_some(word)
     }
 }
 
@@ -331,23 +353,24 @@ impl Engine {
         if !typed_like(prompt) {
             return;
         }
-        let mut context: Vec<String> = Vec::new();
-        for token in scan(prompt).tokens {
+        let scan = scan(prompt);
+        let mut context: Vec<&str> = Vec::with_capacity(3);
+        for token in &scan.tokens {
             match token {
-                Token::Start => context = vec![START.to_string()],
+                Token::Start => {
+                    context.clear();
+                    context.push(START);
+                }
                 Token::Gap => context.clear(),
                 Token::Word(word) => {
-                    bump(&mut self.counts.words, &word);
+                    bump(&mut self.counts.words, word);
                     if let Some(last) = context.last() {
-                        bump(self.counts.pairs.entry(last.clone()).or_default(), &word);
+                        bump(self.counts.pairs.entry((*last).to_owned()).or_default(), word);
                     }
-                    if context.len() == 2 {
-                        bump(self.counts.triples.entry(context.join(" ")).or_default(), &word);
+                    if let Some(key) = triple_key(&context) {
+                        bump(self.counts.triples.entry(key).or_default(), word);
                     }
-                    context.push(word);
-                    if context.len() > 2 {
-                        context.remove(0);
-                    }
+                    shift(&mut context, word);
                 }
             }
         }
@@ -366,7 +389,7 @@ impl Engine {
         self.judge(composer, before);
         let suggestion = self.complete(before, after);
         if let Some((suggestion, typed, words)) = suggestion {
-            self.shown.insert(composer.to_string(), Shown { before: before.to_string(), typed, words });
+            self.shown.insert(composer.to_owned(), Shown { before: before.to_owned(), typed, words });
             return Some(suggestion);
         }
         None
@@ -381,50 +404,49 @@ impl Engine {
             .rev()
             .find(|(_, character)| !word_char(*character))
             .map_or(0, |(at, c)| at + c.len_utf8());
-        let typed = &before[start..];
+        let (head, typed) = before.split_at(start);
         if typed.chars().count() < PREFIX || typed.chars().count() > LONGEST {
             return None;
         }
-        let token = before[..start]
+        let token = head
             .char_indices()
             .rev()
             .find(|(_, character)| character.is_whitespace())
             .map_or(0, |(at, c)| at + c.len_utf8());
-        if !before[token..start].chars().all(|character| matches!(character, '(' | '[' | '"' | '-')) {
+        if !head.split_at(token).1.chars().all(|character| matches!(character, '(' | '[' | '"' | '-')) {
             return None;
         }
-        let scan = scan(&before[..start]);
+        let scan = scan(head);
         if scan.in_code {
             return None;
         }
         let mut context = context(&scan.tokens);
-        let key = typed.to_lowercase();
+        let key = fold(typed);
         let word = self.counts.complete(&context, &key)?;
-        context.push(word.clone());
-        if context.len() > 2 {
-            context.remove(0);
-        }
-        let mut words = vec![word.clone()];
-        let mut text = word[key.len()..].to_string();
+        shift(&mut context, word);
+        let mut words = vec![word.to_owned()];
+        let mut text = word.strip_prefix(key.as_str()).unwrap_or_default().to_owned();
         if let Some(next) = self.counts.follow(&context) {
             text.push(' ');
-            text.push_str(&next);
-            words.push(next);
+            text.push_str(next);
+            words.push(next.to_owned());
         }
         if typed.chars().all(char::is_uppercase) {
-            text = text.to_uppercase();
+            text = shout(&text);
         }
-        Some((Suggestion { before: before.to_string(), text }, key, words))
+        Some((Suggestion { before: before.to_owned(), text }, key, words))
     }
 
     fn judge(&mut self, composer: &str, before: &str) {
         let Some(shown) = self.shown.remove(composer) else { return };
         let Some(typed) = before.strip_prefix(shown.before.as_str()) else { return };
-        let letters: String = typed.chars().take_while(|character| word_char(*character)).collect();
-        let current = format!("{}{}", shown.typed, letters.to_lowercase());
+        let end = typed.char_indices().find(|(_, character)| !word_char(*character)).map_or(typed.len(), |(at, _)| at);
+        let letters = typed.split_at(end).0;
+        let mut current = shown.typed;
+        current.push_str(&fold(letters));
         let Some(word) = shown.words.first() else { return };
-        let finished = letters.len() < typed.len();
-        let refused = if finished { &current != word } else { !word.starts_with(&current) };
+        let finished = end < typed.len();
+        let refused = if finished { current != *word } else { !word.starts_with(&current) };
         if refused {
             bump(&mut self.counts.refused, word);
             self.dirty = true;
@@ -453,13 +475,22 @@ impl Engine {
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
-#[allow(clippy::needless_pass_by_value)]
 #[must_use]
-pub fn ghost_text(suggestion: Suggestion, before: String, after: String) -> Option<String> {
+pub fn ghost_text(suggestion: &Suggestion, before: &str, after: &str) -> Option<String> {
     if !after.is_empty() {
         return None;
     }
     let typed = before.strip_prefix(suggestion.before.as_str())?;
     let rest = suggestion.text.strip_prefix(typed)?;
-    (!rest.is_empty()).then(|| rest.to_string())
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
+
+#[expect(clippy::disallowed_methods, reason = "folds case for a lookup key")]
+fn fold(text: &str) -> String {
+    text.to_lowercase()
+}
+
+#[expect(clippy::disallowed_methods, reason = "shouts a suggestion for text typed in capitals")]
+fn shout(text: &str) -> String {
+    text.to_uppercase()
 }

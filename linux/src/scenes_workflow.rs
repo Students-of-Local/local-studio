@@ -8,16 +8,17 @@ use local_studio_core::{
 use crate::app::App;
 use crate::fixtures::{base, conversation, project_id, FOCUSED};
 use crate::format;
+use crate::panels::Surface;
 
 const MINUTE: i64 = 60_000;
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one arm per fixture scene")]
 pub fn stage(app: &Rc<App>, scene: &str) {
     match scene {
         "39-subagents-panel" => {
             conversation(app, true);
             app.apply(vec![Update::Subagents { thread: FOCUSED.to_string(), agents: subagents() }]);
-            app.panel.show("agents");
+            app.panel.show(Surface::Agents);
         }
         "40-fast-mode" => {
             conversation(app, false);
@@ -41,7 +42,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "42-skills-trigger" => {
             conversation(app, false);
             app.composer.type_text(app, "Use $re");
-            app.composer.extras.skills_loaded(&skills());
+            app.composer.extras.skills_loaded(skills());
         }
         "43-project-defaults" => {
             app.apply(base());
@@ -96,8 +97,8 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         }
         "50-review-comment" => {
             conversation(app, false);
-            app.panel.show("diff");
-            app.panel.diff.set_fixture(&crate::fixtures::diff_files_public(), false);
+            app.panel.show(Surface::Diff);
+            app.panel.diff.set_fixture(crate::fixtures::diff_files_public(), false);
             app.composer.extras.add_context(
                 "Review comment on linux/src/theme.rs",
                 "+.ls-thread.selected { background: alpha(var(--accent-bg-color), 0.16); }\n\nUse the hairline token here too.",
@@ -108,7 +109,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "54-gildrb-file-preview-light" => {
             gildrb(app, local_studio_core::ColorScheme::Light);
             app.drawer.reset();
-            app.panel.show("files");
+            app.panel.show(Surface::Files);
             app.panel.files.preview(
                 "linux/src/branches.rs",
                 &local_studio_core::FileContent::Text {
@@ -120,35 +121,19 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "55-gildrb-diff-split" => {
             gildrb(app, local_studio_core::ColorScheme::Dark);
             app.drawer.reset();
-            app.panel.diff.set_fixture(&crate::fixtures::diff_files_public(), true);
+            app.panel.diff.set_fixture(crate::fixtures::diff_files_public(), true);
             app.set_panel_maximized(true);
         }
         "51-palette-grouped" => {
             conversation(app, false);
             crate::palette::open(app);
         }
-        "56-follow-up-bubble" | "57-follow-up-sending" => {
-            let live = scene == "57-follow-up-sending";
-            conversation(app, live);
-            let text = "Also add a test for the shelf headers.".to_string();
-            let pending = crate::state::PendingSend {
-                request: "fixture-send".to_string(),
-                thread: FOCUSED.to_string(),
-                baseline: app.timeline.user_count(&text),
-                queue_baseline: 0,
-                draft: text.clone(),
-                text,
-                images: 0,
-                queued: live,
-            };
-            app.state.borrow_mut().pending.push(pending);
-            app.render_pending();
-            app.render(crate::app::Dirty { composer: true, ..crate::app::Dirty::default() });
-        }
+        "56-follow-up-bubble" => follow_up(app, false),
+        "57-follow-up-sending" => follow_up(app, true),
         "59-kernel-banner" => {
             conversation(app, false);
-            app.panel.show("diff");
-            app.panel.diff.set_fixture(&crate::fixtures::diff_files_public(), false);
+            app.panel.show(Surface::Diff);
+            app.panel.diff.set_fixture(crate::fixtures::diff_files_public(), false);
             let message = "Eukhe could not fetch its Python kernel (network unreachable)".to_string();
             app.banners.render_kernel(Some(&local_studio_core::KernelState::Failed { message }), true);
         }
@@ -163,6 +148,24 @@ pub fn stage(app: &Rc<App>, scene: &str) {
     }
 }
 
+fn follow_up(app: &Rc<App>, live: bool) {
+    conversation(app, live);
+    let text = "Also add a test for the shelf headers.".to_string();
+    let pending = crate::state::PendingSend {
+        request: "fixture-send".to_string(),
+        thread: FOCUSED.to_string(),
+        baseline: app.timeline.user_count(&text),
+        queue_baseline: 0,
+        draft: text.clone(),
+        text,
+        images: 0,
+        queued: live,
+    };
+    app.state.borrow_mut().pending.push(pending);
+    app.render_pending();
+    app.render(crate::app::Dirty { composer: true, ..crate::app::Dirty::default() });
+}
+
 fn gildrb(app: &Rc<App>, scheme: local_studio_core::ColorScheme) {
     conversation(app, false);
     let settings = Settings {
@@ -171,8 +174,8 @@ fn gildrb(app: &Rc<App>, scheme: local_studio_core::ColorScheme) {
         ..app.state.borrow().settings.clone()
     };
     app.apply(vec![Update::Settings { settings }]);
-    app.panel.show("diff");
-    app.panel.diff.set_fixture(&crate::fixtures::diff_files_public(), false);
+    app.panel.show(Surface::Diff);
+    app.panel.diff.set_fixture(crate::fixtures::diff_files_public(), false);
     app.drawer.fixture(
         &["\x1b[38;5;3m~/code/local-studio\x1b[0m on \x1b[35m linux/gtk\x1b[0m\r\n\x1b[1m❯\x1b[0m cargo test\r\n   \x1b[32mCompiling\x1b[0m local-studio-gtk v0.1.0\r\n\x1b[31merror\x1b[0m: 1 warning treated as error\r\n\x1b[33mwarning\x1b[0m: unused import\r\n\x1b[36minfo\x1b[0m: retrying with \x1b[34m--offline\x1b[0m\r\n\x1b[1m❯\x1b[0m "],
         crate::drawer::Layout::Stacked,

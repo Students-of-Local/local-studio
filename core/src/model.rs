@@ -53,7 +53,7 @@ pub enum ThreadStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools, reason = "each flag is one independent property of a sidebar row")]
 pub struct ThreadRow {
     pub id: String,
     pub project: Option<String>,
@@ -434,7 +434,7 @@ pub struct DaemonMismatch {
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-#[allow(clippy::large_enum_variant)]
+#[expect(clippy::large_enum_variant, reason = "each update is built once and moved to the GUI, never stored in bulk")]
 pub enum Update {
     Connection { state: Connection },
     Projects { projects: Vec<Project> },

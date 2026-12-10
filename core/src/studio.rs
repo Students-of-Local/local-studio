@@ -10,12 +10,14 @@ use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent, RequestReject
 use eukhe_client::saved_sessions;
 use eukhe_types::ai::{ImageContent, ServiceTier, UserContent, UserContentBlock};
 use eukhe_types::daemon::{
-    DaemonClientKind, DaemonCommand, DaemonErrorInfo, DaemonSessionLifecycle, DaemonSessionSnapshot, DetachReason,
-    ForkPosition, PromptInput, SessionEvent, StreamingBehavior, WorkerLiveness, IDLE_SHUTDOWN_CAPABILITY,
+    DaemonClientKind, DaemonCommand, DaemonErrorInfo, DaemonServerCapability, DaemonSessionClosedReason,
+    DaemonSessionLifecycle, DaemonSessionSnapshot, DetachReason, ForkPosition, PromptInput, SessionEvent,
+    StreamingBehavior, WorkerLiveness, IDLE_SHUTDOWN_CAPABILITY,
 };
 use eukhe_types::session::AgentMessage;
 use eukhe_types::undo::{undo_text, DiffScope};
 use local_studio_search::{Entry, Stale};
+use serde::de::value::StrDeserializer;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize};
 #[expect(
@@ -927,6 +929,15 @@ struct RlmChild {
     answer_preview: Option<String>,
 }
 
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ChildStatus {
+    Running,
+    Queued,
+    Pending,
+    Working,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct SideQuestion<'a> {
@@ -976,6 +987,10 @@ struct PromptImage<'a> {
 
 fn read<'de, T: Deserialize<'de> + Default>(data: impl Deserializer<'de>) -> T {
     Option::<T>::deserialize(data).ok().flatten().unwrap_or_default()
+}
+
+fn word<'de, T: Deserialize<'de>>(text: &'de str) -> Option<T> {
+    T::deserialize(StrDeserializer::<serde::de::value::Error>::new(text)).ok()
 }
 
 #[expect(
@@ -1227,12 +1242,12 @@ impl Actor {
     async fn connected(&mut self, client: DaemonClient) {
         self.client_slot.send_replace(Some(client.clone()));
         self.mailbox.push(Update::Connection { state: Connection::Ready });
-        let version = Some(client.daemon_build().version.to_string()).filter(|version| !version.is_empty());
+        let version = Some(client.daemon_build().version).filter(|version| !version.is_empty()).map(str::to_owned);
         let pid = read::<Hello>(client.hello()).supervisor_pid;
         let mismatch = self.bundled.as_deref().and_then(|bundled| daemon::mismatch(bundled, client.daemon_build()));
         self.daemon = Some(DaemonFacts { version, pid, mismatch });
         self.push_daemon();
-        if client.supports_server_capability("agent_roster") {
+        if client.supports_server_capability(DaemonServerCapability::AgentRoster.as_str()) {
             match client.request_ok(DaemonCommand::RosterSubscribe { id: None, rest: daemon::no_rest() }).await {
                 Ok(data) => {
                     #[expect(
@@ -1543,7 +1558,7 @@ impl Actor {
                 }
             },
             Command::SetServiceTier { thread, tier } => {
-                if let Err(error) = self.set_service_tier(&thread, tier).await {
+                if let Err(error) = self.set_service_tier(&thread, tier.as_deref()).await {
                     self.mailbox.notice(NoticeLevel::Error, error);
                 }
             }
@@ -1736,8 +1751,8 @@ impl Actor {
 
     fn emit_focus(&mut self, id: &str) {
         let Some(live) = self.threads.get(id).and_then(|thread| thread.live.as_ref()) else { return };
-        let mut batch: Vec<Update> =
-            self.info(id).map(|info| Update::Thread { thread: id.to_string(), info }).into_iter().collect();
+        let mut batch = Vec::new();
+        batch.extend(self.info(id).map(|info| Update::Thread { thread: id.to_string(), info }));
         batch.push(Update::Transcript {
             thread: id.to_string(),
             op: TranscriptOp::Reset { items: live.transcript.items().to_vec() },
@@ -1754,24 +1769,20 @@ impl Actor {
     }
 
     fn computer_bar(&mut self) -> Option<Update> {
-        let shown = self
-            .focused
-            .as_ref()
-            .filter(|focused| self.computer.contains_key(*focused))
-            .or_else(|| {
-                self.computer
-                    .iter()
-                    .filter_map(|(id, state)| match state {
-                        ComputerUse::Driving { since, .. } => Some((*since, id)),
-                        ComputerUse::Idle => None,
-                    })
-                    .max()
-                    .map(|(_, id)| id)
-            })
-            .cloned();
-        (shown != self.computer_bar).then(|| {
-            self.computer_bar.clone_from(&shown);
-            Update::ComputerBar { thread: shown }
+        let shown = self.focused.as_ref().filter(|focused| self.computer.contains_key(*focused)).or_else(|| {
+            self.computer
+                .iter()
+                .filter_map(|(id, state)| match state {
+                    ComputerUse::Driving { since, .. } => Some((*since, id)),
+                    ComputerUse::Idle => None,
+                })
+                .max()
+                .map(|(_, id)| id)
+        });
+        (shown != self.computer_bar.as_ref()).then(|| {
+            let thread = shown.cloned();
+            self.computer_bar.clone_from(&thread);
+            Update::ComputerBar { thread }
         })
     }
 
@@ -1871,7 +1882,7 @@ impl Actor {
         let thread = self.threads.get(id)?;
         let live = thread.live.as_ref()?;
         let mut info = live.state.info(id, self.title(id));
-        info.project = self.project_of(id, &live.state.cwd);
+        info.project = self.project_of(id, &live.state.cwd).map(str::to_owned);
         let running = self.running(id);
         info.busy = running;
         info.run_started_at = if running { thread.run_started_at } else { None };
@@ -2305,13 +2316,10 @@ impl Actor {
             Some(wire(images)?)
         };
         let delivery = match delivery {
-            Delivery::Default => {
-                let project = self.thread_project(id);
-                match self.workspace.effective_settings(project.as_deref()).follow_up_behavior {
-                    FollowUpBehavior::Queue => Delivery::Queue,
-                    FollowUpBehavior::Steer => Delivery::Steer,
-                }
-            }
+            Delivery::Default => match self.workspace.effective_settings(self.thread_project(id)).follow_up_behavior {
+                FollowUpBehavior::Queue => Delivery::Queue,
+                FollowUpBehavior::Steer => Delivery::Steer,
+            },
             explicit => explicit,
         };
         let behavior = match delivery {
@@ -2360,13 +2368,13 @@ impl Actor {
         Ok(())
     }
 
-    fn thread_project(&self, id: &str) -> Option<String> {
+    fn thread_project(&self, id: &str) -> Option<&str> {
         self.project_of(id, self.threads.get(id).and_then(|thread| thread.cwd.as_deref()).unwrap_or_default())
     }
 
-    fn project_of(&self, id: &str, cwd: &str) -> Option<String> {
+    fn project_of(&self, id: &str, cwd: &str) -> Option<&str> {
         let project = self.store.threads.get(id).and_then(|flags| flags.project.as_deref());
-        threads::project_for(cwd, project, &self.store.projects).map(str::to_owned)
+        threads::project_for(cwd, project, &self.store.projects)
     }
 
     async fn expand(&mut self, id: &str, active: &str, message: &str) -> String {
@@ -2414,10 +2422,9 @@ impl Actor {
                 }
             }
             Lane::Steering
-                if self
-                    .client
-                    .as_ref()
-                    .is_some_and(|client| client.supports_server_capability("abort_and_send_queued")) =>
+                if self.client.as_ref().is_some_and(|client| {
+                    client.supports_server_capability(DaemonServerCapability::AbortAndSendQueued.as_str())
+                }) =>
             {
                 self.call(DaemonCommand::AbortAndSendQueued {
                     id: None,
@@ -2776,8 +2783,8 @@ impl Actor {
         }
         self.computer_switch = Some(on);
         self.mailbox.push(Update::ComputerSwitch { on });
-        if let Some(id) = self.focused.clone() {
-            self.emit_info(&id);
+        if let Some(id) = self.focused.as_deref() {
+            self.emit_info(id);
         }
     }
 
@@ -2930,7 +2937,7 @@ impl Actor {
         let in_project = project.as_ref().and_then(|project| {
             self.threads.iter().find_map(|(id, thread)| {
                 let live = thread.live.as_ref()?;
-                (self.project_of(id, &live.state.cwd).as_ref() == Some(project)).then(|| live.active.clone())
+                (self.project_of(id, &live.state.cwd) == Some(project.as_str())).then(|| live.active.clone())
             })
         });
         let active = match in_project {
@@ -2943,17 +2950,11 @@ impl Actor {
         Ok(Resources::parse(&data))
     }
 
-    async fn set_service_tier(&mut self, id: &str, tier: Option<String>) -> Result<(), String> {
+    async fn set_service_tier(&mut self, id: &str, tier: Option<&str>) -> Result<(), String> {
         let active = self.ensure_open(id).await?;
-        let service_tier = match tier {
-            Some(tier) => Some(
-                ServiceTier::ALL
-                    .into_iter()
-                    .find(|known| known.as_str() == tier)
-                    .ok_or_else(|| format!("Unknown service tier {tier}."))?,
-            ),
-            None => None,
-        };
+        let service_tier = tier
+            .map(|tier| word::<ServiceTier>(tier).ok_or_else(|| format!("Unknown service tier {tier}.")))
+            .transpose()?;
         self.call(DaemonCommand::SetServiceTier {
             id: None,
             active_session_id: active,
@@ -3389,9 +3390,9 @@ impl Actor {
                 })
                 .await?,
         );
-        let entries: Vec<&str> = forks.messages.iter().filter_map(|message| message.entry_id.as_deref()).collect();
-        let position = entries.iter().position(|known| *known == entry).ok_or_else(|| "Unknown message.".to_owned())?;
-        let from_end = entries.len() - 1 - position;
+        let mut entries = forks.messages.iter().filter_map(|message| message.entry_id.as_deref());
+        entries.position(|known| known == entry).ok_or_else(|| "Unknown message.".to_owned())?;
+        let from_end = entries.count();
         let data = self
             .call(DaemonCommand::GetMessages { id: None, active_session_id: active, rest: daemon::no_rest() })
             .await?;
@@ -3575,8 +3576,8 @@ impl Actor {
         }
         self.push_daemon();
         if children_changed || children_before != self.children.len() {
-            if let Some(focused) = self.focused.clone() {
-                self.emit_subagents(&focused);
+            if let Some(focused) = self.focused.as_deref() {
+                self.emit_subagents(focused);
             }
         }
         self.dirty = true;
@@ -3646,7 +3647,9 @@ impl Actor {
                     thread.step(seen);
                     thread.run_started_at = None;
                 }
-                if self.focused.as_deref() == Some(id.as_str()) && reason != "replaced" {
+                if self.focused.as_deref() == Some(id.as_str())
+                    && !matches!(word(&reason), Some(DaemonSessionClosedReason::Replaced))
+                {
                     self.mailbox.notice(NoticeLevel::Info, format!("The thread's session closed ({reason})."));
                 }
                 self.dirty = true;
@@ -3684,8 +3687,7 @@ impl Actor {
         if self.titles.values().any(|title| title == id) {
             return Err("A title is already being generated for this thread.".to_owned());
         }
-        let project = self.thread_project(id);
-        let settings = self.workspace.effective_settings(project.as_deref());
+        let settings = self.workspace.effective_settings(self.thread_project(id));
         if let (Some(provider), Some(model)) = (settings.text_generation_provider, settings.text_generation_model) {
             let excerpt = self
                 .saved
@@ -3984,8 +3986,7 @@ impl Actor {
         let previous = previous.unwrap_or_default();
         let before: HashMap<&str, &ThreadRow> = previous.iter().map(|row| (row.id.as_str(), row)).collect();
         let now: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
-        let gone: Vec<&str> = previous.iter().map(|row| row.id.as_str()).filter(|id| !now.contains(id)).collect();
-        let entries: Vec<Entry<'_>> = rows
+        let entries = rows
             .iter()
             .filter(|row| {
                 all || retext.contains(&row.id)
@@ -4006,8 +4007,7 @@ impl Actor {
                     .or_else(|| self.saved.get(&row.id).map(|saved| &saved.text))
                     .unwrap_or(&self.no_text),
                 recency: row.updated_at,
-            })
-            .collect();
+            });
         let mut catalog = self.search.lock();
         if let Some(batch) = landed {
             catalog.land(batch);
@@ -4015,15 +4015,16 @@ impl Actor {
         if all {
             catalog.index.begin();
         }
-        for id in gone {
+        for id in previous.iter().map(|row| row.id.as_str()).filter(|id| !now.contains(id)) {
             catalog.index.remove(id);
         }
         let mut stale = Vec::new();
-        for entry in &entries {
-            if !catalog.index.sync(entry) {
+        for entry in entries {
+            if !catalog.index.sync(&entry) {
                 stale.push(entry.stale());
             }
         }
+
         if all {
             catalog.index.sweep();
         }
@@ -4122,7 +4123,10 @@ impl RlmChild {
             title: text(self.label)
                 .or_else(|| text(self.session_name))
                 .map_or_else(|| "Subagent".to_owned(), |title| threads::clean_title(&title)),
-            running: matches!(status.as_str(), "running" | "queued" | "pending" | "working"),
+            running: matches!(
+                word(&status),
+                Some(ChildStatus::Running | ChildStatus::Queued | ChildStatus::Pending | ChildStatus::Working)
+            ),
             status,
             started_at: None,
             duration_ms: self.duration_ms,

@@ -106,7 +106,7 @@ jobs:
         id: build
         env:
           COMMIT: ${{ needs.admit.outputs.commit }}
-          CARGO_TARGET_DIR: ${{ runner.tool_cache }}/local-studio-gate/target
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
         run: |
           set -euo pipefail
           test "$(git rev-parse 'HEAD^{commit}')" = "${COMMIT}"

@@ -271,6 +271,7 @@ def events-of [flow: record]: nothing -> list<string> {
 def check-workflows [ctx: record]: nothing -> record {
     let gate = ($ctx.tree | path join ".github" "workflows" "gate.yml")
     let wanted = (gate-flow)
+    let checks = ($wanted.jobs | items { |id, job| if $job.uses? == null { $id } } | compact)
     let held = if ($gate | path exists) { open --raw $gate | from yaml } else { {} }
     let differs = if $held == $wanted { [] } else {
         let parts = ($wanted | columns | append ($held | columns) | uniq | where { |key| ($held | get --optional $key) != ($wanted | get --optional $key) })
@@ -282,8 +283,11 @@ def check-workflows [ctx: record]: nothing -> record {
         let events = (events-of $flow)
         let unlisted = ($flow.jobs | values | each { |job| $job.steps? | default [] | each { |step| $step.uses? } | append $job.uses? } | flatten | compact | where $it not-in ($ACTIONS | append $RELEASE_CALL))
         let writers = if $name in ["gate.yml" "release.yml"] { [] } else { $flow.jobs | items { |id, job| if ($job.permissions? | to json --raw) =~ 'write' { $id } } | compact }
+        let decoys = if $name in ["gate.yml" "release.yml"] { [] } else { $flow.jobs | items { |id, job| let shown = ($job.name? | default $id | into string); if $shown =~ '\$\{\{' or ($shown | str trim | str lowercase) in $checks { $shown } } | compact }
         [
             (if $name != "gate.yml" and ($events | any { |event| $event not-in $FLOW_EVENTS }) { $"runs on ($events | str join ', '): only gate.yml runs on a pull request, and only for a branch of this repository; every other workflow runs on ($FLOW_EVENTS | str join ', ')" })
+            (if $name == "release.yml" and $events != [workflow_call] { $"runs on ($events | str join ', '): release.yml runs only when gate.yml calls it \(workflow_call), after both gate jobs passed on main" })
+            (if ($decoys | is-not-empty) { $"has a job reported as ($decoys | str join ', '): only gate.yml's jobs carry the names of the required checks \(($checks | str join ', ')), and no other job's name holds an expression, which could render one" })
             (if ($flow.permissions? | to json --raw) != "{}" { "has no top-level `permissions: {}`" })
             (if ($unlisted | is-not-empty) { $"uses ($unlisted | str join ', '): use only the actions in gate.nu's ACTIONS, each pinned by its full commit SHA, which `nu gate.nu settings` allows and nothing else, or ($RELEASE_CALL)" })
             (if ($writers | is-not-empty) { $"grants write to ($writers | str join ', '): only the release, called by gate.yml on main, writes; a token that writes can push the v* tags the release ruleset lets GitHub Actions create" })
@@ -758,7 +762,7 @@ def settings-wanted [repo: string]: nothing -> list<record> {
     let checks = ([linux-x64] | append (if $macos { [macos-arm64] } else { [] }) | each { |context| { context: $context, integration_id: $ACTIONS_APP } })
     let refs = { |include| { ref_name: { include: [$include], exclude: [] } } }
     [
-        { name: "Actions run only the selected actions, each pinned by its full commit SHA", path: $"($root)/actions/permissions", wanted: { enabled: true, allowed_actions: selected, sha_pinning_required: true } }
+        { name: "Actions run only the selected actions, each pinned by its full commit SHA, and the owner's own (GitHub allows those whenever actions are selected)", path: $"($root)/actions/permissions", wanted: { enabled: true, allowed_actions: selected, sha_pinning_required: true } }
         { name: "the selected actions are exactly gate.nu's ACTIONS", path: $"($root)/actions/permissions/selected-actions", wanted: { github_owned_allowed: false, verified_allowed: false, patterns_allowed: $ACTIONS } }
         { name: "the default GITHUB_TOKEN only reads and approves no pull request", path: $"($root)/actions/permissions/workflow", wanted: { default_workflow_permissions: read, can_approve_pull_request_reviews: false } }
         { name: "a workflow run for an outside contributor's pull request waits for an approval", path: $"($root)/actions/permissions/fork-pr-contributor-approval", wanted: { approval_policy: all_external_contributors } }
@@ -781,7 +785,7 @@ def settings-wanted [repo: string]: nothing -> list<record> {
             }
         }
         {
-            name: "v* tags are created only by GitHub Actions (the release job of the gate on main), and never moved or deleted"
+            name: "v* tags are created only by GitHub Actions (the release job of the gate on main)"
             ruleset: $"($root)/rulesets"
             wanted: {
                 name: release-tags
@@ -789,7 +793,19 @@ def settings-wanted [repo: string]: nothing -> list<record> {
                 enforcement: active
                 conditions: (do $refs "refs/tags/v*")
                 bypass_actors: [{ actor_id: $ACTIONS_APP, actor_type: Integration, bypass_mode: always }]
-                rules: [{ type: creation } { type: update } { type: deletion }]
+                rules: [{ type: creation }]
+            }
+        }
+        {
+            name: "v* tags are never moved or deleted, by anyone"
+            ruleset: $"($root)/rulesets"
+            wanted: {
+                name: release-tags-fixed
+                target: tag
+                enforcement: active
+                conditions: (do $refs "refs/tags/v*")
+                bypass_actors: []
+                rules: [{ type: update } { type: deletion }]
             }
         }
     ]
@@ -830,6 +846,16 @@ def write-setting [part: record] {
     }
 }
 
+def login-administers [repo: string]: nothing -> any {
+    let probe = ({} | to json --raw | do { ^gh api --method POST $"repos/($repo)/rulesets" --input - } | complete)
+    let status = (try { $probe.stdout | from json | get status | into string } catch { "" })
+    match $status {
+        "403" | "404" => null
+        "422" => "the gh login of this machine administers the repository (an empty ruleset got past authorization to validation), and every job on a runner can read that login: a runner's login is a fine-grained token with Administration and Variables read-only, and `nu gate.nu settings` runs with the owner's own login on another machine"
+        _ => $"gh on this machine could not be asked whether its login administers the repository: ($probe.stdout | str trim) ($probe.stderr | str trim)"
+    }
+}
+
 def "main settings" [--check] {
     let repo = (github-repo)
     let parts = (settings-wanted $repo)
@@ -841,14 +867,20 @@ def "main settings" [--check] {
         }
     }
     let left = if $check { $found } else { drifted $parts }
-    if ($left | is-empty) {
+    let login = if $check and $env.GITHUB_ACTIONS? == "true" { login-administers $repo }
+    if ($left | is-empty) and $login == null {
         print $"SETTINGS ($repo): all ($parts | length) are as gate.nu states"
         return
     }
     for part in $left {
         print $"DRIFT ($part.name)\n  wanted ($part.wanted | to json --raw)\n  found  ($part.found | to json --raw)"
     }
-    print $"SETTINGS ($repo): ($left | length) of ($parts | length) are not as gate.nu states; `nu gate.nu settings` sets them, with a login that administers the repository"
+    if $login != null {
+        print $"LOGIN ($login)"
+    }
+    if ($left | is-not-empty) {
+        print $"SETTINGS ($repo): ($left | length) of ($parts | length) are not as gate.nu states; `nu gate.nu settings` sets them, with a login that administers the repository"
+    }
     exit 1
 }
 
@@ -985,12 +1017,13 @@ def "main runner check" [] {
         (if ($listener | is-not-empty) and ($environment.RUNNER_TOOL_CACHE? | is-empty) { "the runner has no RUNNER_TOOL_CACHE for the gate dir" })
         (if ($environment | columns | any { |key| $key starts-with "EUKHE_" }) { "the runner's environment holds EUKHE_ variables" })
         $settings
+        (login-administers $repo)
     ] | compact
     if ($problems | is-not-empty) {
         print $"RUNNER ($runner.agentName) of ($repo):\n($problems | each { |problem| $'  ($problem)' } | str join "\n")"
         exit 1
     }
-    print $"RUNNER ($runner.agentName) of ($repo): online with labels ($labels | str join ', '), started at boot, PATH finds ($RUNNER_TOOLS | str join ' '), LOCAL_STUDIO_SMOKE_AGENT ($agent), RUNNER_TOOL_CACHE ($environment.RUNNER_TOOL_CACHE), gh reads the repository settings"
+    print $"RUNNER ($runner.agentName) of ($repo): online with labels ($labels | str join ', '), started at boot, PATH finds ($RUNNER_TOOLS | str join ' '), LOCAL_STUDIO_SMOKE_AGENT ($agent), RUNNER_TOOL_CACHE ($environment.RUNNER_TOOL_CACHE), gh reads the repository settings and does not administer the repository"
 }
 
 def "main install" [] {
@@ -1121,6 +1154,10 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         (flow-plant workflow-pull-request "runs on pull_request, push" "on:\n  push:\n" "on:\n  pull_request:\n  push:\n")
         (flow-plant workflow-grants-write "grants write to planted" "    runs-on: ubuntu-24.04\n" "    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n")
         (flow-plant workflow-unlisted-action "uses actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830" $CHECKOUT "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830")
+        (flow-plant workflow-decoy-check "has a job reported as linux-x64" "  planted:\n" "  linux-x64:\n")
+        (flow-plant workflow-decoy-name 'has a job reported as \$\{\{ format' "    runs-on: ubuntu-24.04\n" "    name: ${{ format('linux-{0}', 'x64') }}\n    runs-on: ubuntu-24.04\n")
+        { name: release-on-push, mode: fast, expect: [workflows], says: 'release\.yml runs on workflow_call, push', plant: [(edit ".github/workflows/release.yml" "on:\n  workflow_call:\n" "on:\n  workflow_call:\n  push:\n")] }
+        { name: release-skips-the-mac, mode: fast, expect: [workflows], says: 'gate\.yml is not the workflow', plant: [(edit $flow "    needs: [linux-x64, macos-arm64]\n" "    needs: [linux-x64]\n")] }
         (flow-plant workflow-default-token "has no top-level" "permissions: {}\n" "")
         (flow-plant workflow-action-by-tag "uses actions/checkout@v4" $CHECKOUT "actions/checkout@v4")
         (flow-plant workflow-accepts-skip "accepts a skip" "full --runner" "full --accept-skip smokes")

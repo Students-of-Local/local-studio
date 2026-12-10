@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::rc::Weak;
 
 use adw::prelude::*;
@@ -133,13 +135,13 @@ impl UsageView {
     pub fn fill(&self, report: &UsageReport, metric: Metric, selected: UsagePeriod) {
         self.heading.set_label(period_heading(report.period));
         self.detail.set_label(&if report.sessions > 0 {
-            format!(
+            Cow::Owned(format!(
                 "{} · {}",
                 numbers::plural(report.sessions, "session"),
                 numbers::plural(u64::try_from(report.by_model.len()).unwrap_or(u64::MAX), "model")
-            )
+            ))
         } else {
-            "No agent session used a model in this period.".to_string()
+            Cow::Borrowed("No agent session used a model in this period.")
         });
         for (period, button) in &self.periods {
             parts::set_bordered(button, *period == selected);
@@ -412,23 +414,22 @@ fn limit_row(limit: &UsageLimit, name: &str) -> gtk::Box {
 
 fn limit_detail(limit: &UsageLimit) -> String {
     let mut window = limit.window.chars();
-    let mut parts =
-        vec![window.next().map_or_else(String::new, |first| first.to_uppercase().chain(window).collect::<String>())];
+    let mut detail: String =
+        window.next().map_or_else(String::new, |first| first.to_uppercase().chain(window).collect());
     let now = format::now_ms();
     match (limit.parked, limit.resets_at) {
         (true, Some(resets)) => {
-            let clock = gtk::glib::DateTime::from_unix_local(resets / 1000)
-                .ok()
-                .and_then(|time| time.format("%H:%M").ok())
-                .map(|text| text.to_string())
-                .unwrap_or_default();
-            parts.push(format!("parked until {clock} ({})", until(resets, now)));
+            let clock =
+                gtk::glib::DateTime::from_unix_local(resets / 1000).ok().and_then(|time| time.format("%H:%M").ok());
+            write!(detail, " · parked until {} ({})", clock.as_deref().unwrap_or_default(), until(resets, now)).ok();
         }
-        (true, None) => parts.push("parked".to_string()),
-        (false, Some(resets)) => parts.push(format!("resets {}", until(resets, now))),
+        (true, None) => detail.push_str(" · parked"),
+        (false, Some(resets)) => {
+            write!(detail, " · resets {}", until(resets, now)).ok();
+        }
         (false, None) => {}
     }
-    parts.join(" · ")
+    detail
 }
 
 fn until(at: i64, now: i64) -> String {

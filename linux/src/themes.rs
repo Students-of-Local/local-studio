@@ -60,9 +60,47 @@ fn lenient_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::E
 struct VsCodeTheme {
     name: Option<Lenient<String>>,
     #[serde(rename = "type")]
-    kind: Option<Lenient<String>>,
+    kind: Option<Lenient<Kind>>,
     #[serde(default, deserialize_with = "present")]
     colors: Option<Lenient<HashMap<String, Lenient<String>>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Light,
+    #[serde(other)]
+    Other,
+}
+
+enum ImportError {
+    Read(std::io::Error),
+    Parse(serde_json::Error),
+    NoColors,
+    NoCanvas,
+}
+
+impl From<std::io::Error> for ImportError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Read(error)
+    }
+}
+
+impl From<serde_json::Error> for ImportError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Parse(error)
+    }
+}
+
+impl std::fmt::Display for ImportError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read(error) => write!(formatter, "{error}"),
+            Self::Parse(error) => write!(formatter, "Not a VS Code theme: {error}"),
+            Self::NoColors => formatter.write_str("The theme has no \"colors\" section."),
+            Self::NoCanvas => formatter.write_str("The theme has no editor.background colour."),
+        }
+    }
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
@@ -142,10 +180,11 @@ pub fn find(settings: &Settings) -> Option<Theme> {
 fn color(colors: &HashMap<String, Lenient<String>>, keys: &[&str]) -> Option<Text> {
     keys.iter().find_map(|key| colors.get(*key).and_then(Lenient::get)).map(|value| {
         let value = value.trim();
-        match value.get(..7) {
-            Some(rgb) if value.len() == 9 && value.starts_with('#') => Cow::Owned(rgb.to_owned()),
-            _ => Cow::Owned(value.to_owned()),
-        }
+        let kept = match value.get(..7) {
+            Some(rgb) if value.len() == 9 && value.starts_with('#') => rgb,
+            _ => value,
+        };
+        Cow::Owned(kept.to_owned())
     })
 }
 
@@ -154,24 +193,27 @@ fn luminance(hex: &str) -> f64 {
     0.2126 * f64::from(rgba.red()) + 0.7152 * f64::from(rgba.green()) + 0.0722 * f64::from(rgba.blue())
 }
 
-pub fn import_vscode(path: &Path) -> Result<Theme, String> {
-    let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+fn import_vscode(path: &Path) -> Result<Theme, ImportError> {
+    let text = std::fs::read_to_string(path)?;
     let mut kept = String::with_capacity(text.len());
     for line in text.lines().filter(|line| !line.trim_start().starts_with("//")) {
         kept.push_str(line);
         kept.push('\n');
     }
     let cleaned = kept.replace(",\n}", "\n}").replace(",\n  }", "\n  }");
-    let json: VsCodeTheme = serde_json::from_str(&cleaned).map_err(|error| format!("Not a VS Code theme: {error}"))?;
-    let colors = json.colors.ok_or("The theme has no \"colors\" section.")?.value().unwrap_or_default();
-    let canvas = color(&colors, &["editor.background"]).ok_or("The theme has no editor.background colour.")?;
+    let json: VsCodeTheme = serde_json::from_str(&cleaned)?;
+    let colors = json.colors.ok_or(ImportError::NoColors)?.value().unwrap_or_default();
+    let canvas = color(&colors, &["editor.background"]).ok_or(ImportError::NoCanvas)?;
     let theme = Theme {
         name: json
             .name
             .and_then(Lenient::value)
             .or_else(|| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
             .map_or(Cow::Borrowed("Imported"), Cow::Owned),
-        dark: json.kind.and_then(Lenient::value).map_or_else(|| luminance(&canvas) < 0.5, |kind| kind != "light"),
+        dark: json
+            .kind
+            .and_then(Lenient::value)
+            .map_or_else(|| luminance(&canvas) < 0.5, |kind| matches!(kind, Kind::Other)),
         sidebar: color(&colors, &["sideBar.background", "activityBar.background"]).unwrap_or_else(|| canvas.clone()),
         card: color(&colors, &["editorWidget.background", "input.background", "sideBar.background"])
             .unwrap_or_else(|| canvas.clone()),
@@ -200,7 +242,7 @@ pub fn pick_import(app: &Rc<App>) {
                 crate::settings::change(&app, move |settings| store(settings, theme));
                 app.toast(&message);
             }
-            Err(error) => app.toast(&error),
+            Err(error) => app.toast(&error.to_string()),
         }
     });
 }

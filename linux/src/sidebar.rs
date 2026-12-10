@@ -165,17 +165,17 @@ impl Sidebar {
         bulk_label.add_css_class("ls-meta");
         bulk.append(&bulk_label);
         let mut bulk_unpin = None;
-        for (icon, tooltip, action) in [
-            (icons::UNREAD, "Mark Unread", "bulk-unread"),
-            (icons::PIN, "Unpin", "bulk-unpin"),
-            (icons::DONE, "Settle", "bulk-settle"),
-            (icons::ARCHIVE, "Archive", "bulk-archive"),
-            (icons::DELETE, "Delete", "bulk-delete"),
-            (icons::CLOSE, "Clear Selection (Esc)", "bulk-clear"),
+        for (icon, tooltip, action, unpin) in [
+            (icons::UNREAD, "Mark Unread", "bulk-unread", false),
+            (icons::PIN, "Unpin", "bulk-unpin", true),
+            (icons::DONE, "Settle", "bulk-settle", false),
+            (icons::ARCHIVE, "Archive", "bulk-archive", false),
+            (icons::DELETE, "Delete", "bulk-delete", false),
+            (icons::CLOSE, "Clear Selection (Esc)", "bulk-clear", false),
         ] {
             let button = icons::flat(icon, tooltip);
             button.set_action_name(Some(&format!("win.{action}")));
-            if action == "bulk-unpin" {
+            if unpin {
                 bulk_unpin = Some(button.clone());
             }
             bulk.append(&button);
@@ -269,7 +269,7 @@ impl Sidebar {
     }
 
     pub fn type_search(&self, input: char) {
-        let mut text = self.search.text().to_string();
+        let mut text = String::from(self.search.text());
         text.push(input);
         self.search.set_text(&text);
         self.search.grab_focus();
@@ -370,7 +370,7 @@ impl Sidebar {
     }
 
     pub fn search_loaded(&self, hits: Vec<ThreadSearchHit>) {
-        self.hits.replace(Some((self.search.text().trim().to_string(), hits)));
+        self.hits.replace(Some((folded(self.search.text().trim()), hits)));
     }
 
     pub fn search_text(&self, query: &str) {
@@ -408,11 +408,12 @@ impl Sidebar {
             .borrow()
             .iter()
             .filter_map(|entry| match entry {
-                Entry::Thread(card) => Some(card.row.id.clone()),
-                Entry::Hit { hit, .. } => Some(hit.thread.clone()),
+                Entry::Thread(card) => Some(card.row.id.as_str()),
+                Entry::Hit { hit, .. } => Some(hit.thread.as_str()),
                 _ => None,
             })
             .nth(index)
+            .map(str::to_owned)
     }
 
     pub fn visible_threads(&self) -> Vec<String> {
@@ -442,7 +443,7 @@ impl Sidebar {
 
     pub fn set_fixture_search(&self, query: &str, hits: Vec<ThreadSearchHit>) {
         self.search.set_text(query);
-        self.hits.replace(Some((query.to_string(), hits)));
+        self.hits.replace(Some((folded(query), hits)));
     }
 
     pub fn render(&self, state: &State) {
@@ -484,14 +485,13 @@ impl Sidebar {
     }
 
     #[expect(clippy::too_many_lines, reason = "one pass over every sidebar section")]
-    #[expect(clippy::disallowed_methods, reason = "folds case for a search match")]
     fn entries_for(&self, state: &State) -> Vec<Entry> {
         let now = format::now_ms();
-        let query: Rc<str> = state.search.trim().to_lowercase().into();
+        let query: Rc<str> = folded(state.search.trim()).into();
         let selected = |id: &str| state.page == Page::Thread && state.selected.as_deref() == Some(id);
         if !query.is_empty() {
             if let Some((searched, hits)) = &*self.hits.borrow() {
-                if searched.to_lowercase() == *query {
+                if **searched == *query {
                     let mut entries: Vec<Entry> = hits
                         .iter()
                         .filter(|hit| state.filter.is_none() || hit.project == state.filter)
@@ -517,7 +517,7 @@ impl Sidebar {
             .iter()
             .filter(|row| !row.archived)
             .filter(|row| state.filter.is_none() || row.project == state.filter)
-            .filter(|row| query.is_empty() || row.title.to_lowercase().contains(&*query))
+            .filter(|row| query.is_empty() || folded(&row.title).contains(&*query))
             .collect();
         let mut entries = Vec::new();
         if state.projects.is_empty() && visible.is_empty() {
@@ -806,12 +806,16 @@ fn activate(app: &Rc<App>, entry: &Entry, modifiers: gdk::ModifierType) {
                 return;
             }
             if modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
-                let anchor = app.sidebar.anchor.borrow().clone().or_else(|| app.state.borrow().selected.clone());
                 let order = app.sidebar.visible_threads();
-                let (Some(from), Some(to)) = (
-                    anchor.and_then(|anchor| order.iter().position(|known| *known == anchor)),
-                    order.iter().position(|known| *known == id),
-                ) else {
+                let from = {
+                    let anchor = app.sidebar.anchor.borrow();
+                    let state = app.state.borrow();
+                    anchor
+                        .as_deref()
+                        .or(state.selected.as_deref())
+                        .and_then(|anchor| order.iter().position(|known| known == anchor))
+                };
+                let (Some(from), Some(to)) = (from, order.iter().position(|known| *known == id)) else {
                     return;
                 };
                 let (low, high) = if from <= to { (from, to) } else { (to, from) };
@@ -961,8 +965,12 @@ fn hit_widget(hit: &ThreadSearchHit, project: Option<&str>, query: &str, selecte
 }
 
 #[expect(clippy::disallowed_methods, reason = "folds case for a search match")]
+fn folded(text: &str) -> String {
+    text.to_lowercase()
+}
+
 fn highlight(text: &str, query: &str) -> String {
-    let lower = text.to_lowercase();
+    let lower = folded(text);
     if query.is_empty() || lower.len() != text.len() {
         return format::escape(text);
     }
@@ -1139,7 +1147,7 @@ fn rename_entry(app: &Weak<App>, row: &ThreadRow) -> gtk::Widget {
         let weak = Weak::clone(app);
         let id = row.id.clone();
         let original = row.title.clone();
-        move |entry: &gtk::Entry, commit: bool| {
+        Rc::new(move |entry: &gtk::Entry, commit: bool| {
             let Some(app) = weak.upgrade() else { return };
             if app.sidebar.finish_rename().is_none() {
                 return;
@@ -1155,12 +1163,12 @@ fn rename_entry(app: &Weak<App>, row: &ThreadRow) -> gtk::Widget {
                     app.render(Dirty { sidebar: true, ..Dirty::default() });
                 }
             });
-        }
+        })
     };
-    let on_activate = finish.clone();
+    let on_activate = Rc::clone(&finish);
     entry.connect_activate(move |entry| on_activate(entry, true));
     let keys = gtk::EventControllerKey::new();
-    let on_escape = finish.clone();
+    let on_escape = Rc::clone(&finish);
     let escaped = entry.clone();
     keys.connect_key_pressed(move |_, key, _, _| {
         if key == gdk::Key::Escape {

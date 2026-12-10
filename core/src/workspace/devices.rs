@@ -4,10 +4,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde::Deserialize;
 
 use super::model::{Device, DevicePlatform};
 use super::process::{self, run_ok};
+use super::wire::{Entries, Lax};
+use crate::session::Loose;
 
 const QUICK: Duration = Duration::from_secs(20);
 const BOOT: Duration = Duration::from_secs(120);
@@ -24,48 +26,61 @@ fn android_tool(name: &str, subdir: &str) -> Option<PathBuf> {
     if let Some(path) = process::which(name) {
         return Some(path);
     }
-    let mut roots: Vec<PathBuf> = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+    let sdks = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
         .iter()
-        .filter_map(|key| std::env::var_os(key).filter(|value| !value.is_empty()).map(PathBuf::from))
-        .collect();
-    if let Some(home) = std::env::var_os("HOME") {
-        roots.push(Path::new(&home).join("Library/Android/sdk"));
-        roots.push(Path::new(&home).join("Android/Sdk"));
-    }
-    roots.into_iter().map(|root| root.join(subdir).join(name)).find(|path| path.is_file())
+        .filter_map(|key| std::env::var_os(key).filter(|value| !value.is_empty()).map(PathBuf::from));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let homes = home.iter().flat_map(|home| [home.join("Library/Android/sdk"), home.join("Android/Sdk")]);
+    sdks.chain(homes).map(|root| root.join(subdir).join(name)).find(|path| path.is_file())
 }
 
 fn runtime_name(key: &str) -> String {
     let short = key.rsplit('.').next().unwrap_or(key);
     let mut parts = short.split('-');
-    let platform = parts.next().unwrap_or_default();
-    let version: Vec<&str> = parts.collect();
-    if version.is_empty() {
-        platform.to_string()
-    } else {
-        format!("{platform} {}", version.join("."))
+    let mut name = parts.next().unwrap_or_default().to_string();
+    for (index, part) in parts.enumerate() {
+        name.push(if index == 0 { ' ' } else { '.' });
+        name.push_str(part);
     }
+    name
+}
+
+#[derive(Deserialize, Default)]
+struct SimulatorList {
+    #[serde(default)]
+    devices: Lax<Entries<Lax<Vec<Lax<Simulator>>>>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Simulator {
+    #[serde(default)]
+    udid: Lax<String>,
+    #[serde(default)]
+    name: Lax<String>,
+    #[serde(default)]
+    state: Lax<String>,
+    #[serde(default)]
+    is_available: Loose<bool>,
 }
 
 fn parse_simulators(json: &str) -> Vec<Device> {
-    let Ok(value) = serde_json::from_str::<Value>(json) else { return Vec::new() };
-    let Some(runtimes) = value.get("devices").and_then(Value::as_object) else { return Vec::new() };
+    let Ok(list) = serde_json::from_str::<SimulatorList>(json) else { return Vec::new() };
     let mut devices = Vec::new();
-    for (key, list) in runtimes {
-        let runtime = runtime_name(key);
+    for (key, Lax(simulators)) in list.devices.0 .0 {
+        let runtime = runtime_name(&key);
         if !runtime.starts_with("iOS") {
             continue;
         }
-        for device in list.as_array().map_or(&[][..], Vec::as_slice) {
-            if device.get("isAvailable").and_then(Value::as_bool) == Some(false) {
+        for Lax(simulator) in simulators {
+            if simulator.is_available.value() == Some(false) {
                 continue;
             }
-            let field = |name: &str| device.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
             devices.push(Device {
-                id: field("udid"),
-                name: field("name"),
+                id: simulator.udid.0,
+                name: simulator.name.0,
                 platform: DevicePlatform::IosSimulator,
-                state: field("state"),
+                state: simulator.state.0,
                 runtime: Some(runtime.clone()),
             });
         }
@@ -127,7 +142,7 @@ impl Devices {
         }
         let mut running_avds = BTreeSet::new();
         if let Some(adb) = android_tool("adb", "platform-tools") {
-            let adb = adb.to_string_lossy().into_owned();
+            let adb = adb.to_string_lossy();
             if let Ok(out) = run_ok(&adb, ["devices", "-l"], root, QUICK).await {
                 for mut device in parse_adb(&out) {
                     if device.platform == DevicePlatform::AndroidEmulator && device.state == "Booted" {
@@ -236,9 +251,8 @@ impl Devices {
                     .status();
             }
         }
-        let emulators: Vec<Child> =
-            self.emulators.lock().unwrap_or_else(PoisonError::into_inner).drain().map(|(_, child)| child).collect();
-        for mut child in emulators {
+        let emulators = std::mem::take(&mut *self.emulators.lock().unwrap_or_else(PoisonError::into_inner));
+        for mut child in emulators.into_values() {
             process::stop_group(&mut child, STOP_GRACE);
         }
     }

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -68,9 +69,8 @@ impl Setups {
     }
 
     pub(crate) fn stop_all(&self) {
-        let pids: Vec<u32> =
-            self.pids.lock().unwrap_or_else(PoisonError::into_inner).drain().map(|(_, pid)| pid).collect();
-        for pid in pids {
+        let pids = std::mem::take(&mut *self.pids.lock().unwrap_or_else(PoisonError::into_inner));
+        for pid in pids.into_values() {
             process::signal_pid_group("-KILL", pid);
         }
         self.controls.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -117,16 +117,21 @@ impl Progress {
         }
     }
 
-    fn output(&mut self, index: usize, line: &str) {
-        self.tail.push_back(line.to_string());
+    fn output(&mut self, index: usize, line: String) {
+        self.tail.push_back(line);
         while self.tail.len() > TAIL_LINES {
             self.tail.pop_front();
         }
-        let mut text: String = self.tail.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
+        let mut text = String::new();
+        for line in &self.tail {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(line);
+        }
         if text.len() > TAIL_CHARS {
-            let cut = text.len() - TAIL_CHARS;
-            let start = (cut..text.len()).find(|index| text.is_char_boundary(*index)).unwrap_or(text.len());
-            text = text[start..].to_string();
+            let start = text.ceil_char_boundary(text.len() - TAIL_CHARS);
+            text.drain(..start);
         }
         if let Some(stage) = self.stages.get_mut(index) {
             stage.output_tail = text;
@@ -221,11 +226,11 @@ async fn run_script(
     let mut flush = tokio::time::interval(PUSH_INTERVAL);
     let end = loop {
         tokio::select! {
-            Some(line) = received.recv() => progress.output(index, &line),
+            Some(line) = received.recv() => progress.output(index, line),
             _ = flush.tick() => progress.flush(),
             status = child.wait() => {
                 while let Ok(line) = received.try_recv() {
-                    progress.output(index, &line);
+                    progress.output(index, line);
                 }
                 break ScriptEnd::Exited(status.ok().and_then(|status| status.code()));
             }
@@ -244,17 +249,17 @@ async fn run_script(
 }
 
 impl Workspace {
-    pub(crate) fn cancel_worktree_setup(&self, thread: String) {
+    pub(crate) fn cancel_worktree_setup(&self, thread: &str) {
         self.signal_setup(thread, Signal::Cancel);
     }
 
-    pub(crate) fn skip_worktree_setup(&self, thread: String) {
+    pub(crate) fn skip_worktree_setup(&self, thread: &str) {
         self.signal_setup(thread, Signal::Local);
     }
 
-    fn signal_setup(&self, thread: String, signal: Signal) {
-        if !self.inner.setups.signal(&thread, signal) {
-            self.inner.mailbox.notice(NoticeLevel::Info, thread + " has no worktree setup running.");
+    fn signal_setup(&self, thread: &str, signal: Signal) {
+        if !self.inner.setups.signal(thread, signal) {
+            self.inner.mailbox.notice(NoticeLevel::Info, format!("{thread} has no worktree setup running."));
         }
     }
 
@@ -265,22 +270,24 @@ impl Workspace {
         branch: &str,
         base: Option<&str>,
     ) -> Result<PreparedWorktree, String> {
-        let project_key = project.to_string_lossy().into_owned();
-        let scripts: Vec<ProjectScript> = self
-            .project_entry(&project_key)
-            .scripts
-            .into_iter()
-            .filter(|script| script.run_on_worktree_setup)
-            .collect();
-        let effective = self.effective_settings(Some(&project_key));
-        let mut names = vec!["Create worktree".to_string()];
+        let project_key = project.to_string_lossy();
+        let (scripts, from_origin): (Vec<ProjectScript>, Option<bool>) = self.read_project(&project_key, |entry| {
+            entry.map_or((Vec::new(), None), |entry| {
+                let scripts = entry.scripts.iter().filter(|script| script.run_on_worktree_setup).cloned().collect();
+                (scripts, entry.settings.new_worktrees_start_from_origin)
+            })
+        });
+        let from_origin =
+            from_origin.unwrap_or_else(|| self.setting(|settings| settings.new_worktrees_start_from_origin));
+        let mut names = Vec::with_capacity(scripts.len() + 1);
+        names.push("Create worktree".to_string());
         names.extend(scripts.iter().map(|script| script.name.clone()));
         let mut progress = Progress::new(draft, names, Arc::clone(&self.inner.mailbox));
         let mut signal = self.inner.setups.register(draft);
         progress.set(0, SetupStageState::Running);
-        let base = match base.map(str::trim).filter(|base| !base.is_empty()) {
-            Some(base) => Some(base.to_string()),
-            None if effective.new_worktrees_start_from_origin => git::origin_base(project).await,
+        let base: Option<Cow<'_, str>> = match base.map(str::trim).filter(|base| !base.is_empty()) {
+            Some(base) => Some(base.into()),
+            None if from_origin => git::origin_base(project).await.map(Cow::Owned),
             None => None,
         };
         let created =
@@ -321,7 +328,6 @@ impl Workspace {
             scripts,
             progress,
             signal,
-            draft: draft.to_string(),
             project: project.to_path_buf(),
             worktree: worktree.clone(),
         };
@@ -340,7 +346,6 @@ struct SetupRun {
     last_waiting: Option<usize>,
     progress: Progress,
     signal: watch::Receiver<Signal>,
-    draft: String,
     project: PathBuf,
     worktree: PathBuf,
 }
@@ -381,7 +386,7 @@ impl SetupRun {
                     } else {
                         self.progress.push(true, Some("Worktree setup was cancelled.".to_string()));
                     }
-                    setups.finish(&self.draft);
+                    setups.finish(&self.progress.draft);
                     return;
                 }
                 Err(failure) => {
@@ -403,6 +408,6 @@ impl SetupRun {
         if let Some(ready) = ready.take() {
             let _ = ready.send(Outcome::Ready);
         }
-        setups.finish(&self.draft);
+        setups.finish(&self.progress.draft);
     }
 }

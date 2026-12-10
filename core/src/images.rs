@@ -51,14 +51,13 @@ pub(crate) fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
 pub(crate) fn encode_base64(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
-        let bytes = [chunk[0], chunk.get(1).copied().unwrap_or(0), chunk.get(2).copied().unwrap_or(0)];
-        let triple = (u32::from(bytes[0]) << 16) | (u32::from(bytes[1]) << 8) | u32::from(bytes[2]);
+        let byte = |at: usize| u32::from(chunk.get(at).copied().unwrap_or(0));
+        let triple = (byte(0) << 16) | (byte(1) << 8) | byte(2);
         for position in 0..4 {
-            if position <= chunk.len() {
-                let index = usize::try_from((triple >> (18 - 6 * position)) & 0x3f).unwrap_or(0);
-                out.push(char::from(BASE64[index]));
-            } else {
-                out.push('=');
+            let index = usize::try_from((triple >> (18 - 6 * position)) & 0x3f).unwrap_or(0);
+            match BASE64.get(index) {
+                Some(&symbol) if position <= chunk.len() => out.push(char::from(symbol)),
+                Some(_) | None => out.push('='),
             }
         }
     }

@@ -10,13 +10,27 @@ use crate::icons;
 use crate::state::State;
 use crate::usage_dashboard::{LimitsView, Metric, UsageView};
 
-const MODES: [(&str, &str); 3] = [("tokens", "Tokens"), ("cost", "Cost"), ("limits", "Limits")];
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UsageMode {
+    Tokens,
+    Cost,
+    Limits,
+}
+
+const MODES: [(UsageMode, &str, char); 3] =
+    [(UsageMode::Tokens, "Tokens", 't'), (UsageMode::Cost, "Cost", 'c'), (UsageMode::Limits, "Limits", 'l')];
+
+impl UsageMode {
+    pub fn from_key(key: char) -> Option<Self> {
+        MODES.iter().find(|(_, _, shortcut)| *shortcut == key).map(|(mode, _, _)| *mode)
+    }
+}
 
 pub struct UsagePage {
     pub root: gtk::ScrolledWindow,
-    tabs: Vec<(&'static str, gtk::ToggleButton)>,
+    tabs: Vec<(UsageMode, gtk::ToggleButton)>,
     since: gtk::Label,
-    mode: Cell<&'static str>,
+    mode: Cell<UsageMode>,
     period: Cell<UsagePeriod>,
     request: RefCell<Option<String>>,
     failed: Cell<bool>,
@@ -29,16 +43,16 @@ pub struct UsagePage {
 impl UsagePage {
     pub fn new(app: &Weak<App>) -> Self {
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let mut tabs = Vec::new();
-        for (name, title) in MODES {
+        let mut tabs = Vec::with_capacity(MODES.len());
+        for (name, title, key) in MODES {
             let button = parts::tab(&gtk::Label::new(Some(title)));
             button.set_valign(gtk::Align::BaselineCenter);
-            button.set_tooltip_text(Some(&format!("{title} ({})", &name[..1])));
+            button.set_tooltip_text(Some(&format!("{title} ({key})")));
             if let Some((_, leader)) = tabs.first() {
                 button.set_group(Some(leader));
             }
-            button.set_active(name == "tokens");
-            let weak = app.clone();
+            button.set_active(name == UsageMode::Tokens);
+            let weak = Weak::clone(app);
             button.connect_toggled(move |button| {
                 let Some(app) = weak.upgrade() else { return };
                 if button.is_active() && app.usage.mode.replace(name) != name {
@@ -79,7 +93,7 @@ impl UsagePage {
             root,
             tabs,
             since,
-            mode: Cell::new("tokens"),
+            mode: Cell::new(UsageMode::Tokens),
             period: Cell::new(UsagePeriod::Week),
             request: RefCell::new(None),
             failed: Cell::new(false),
@@ -90,7 +104,7 @@ impl UsagePage {
         }
     }
 
-    pub fn set_mode(&self, mode: &str) {
+    pub fn set_mode(&self, mode: UsageMode) {
         if let Some((_, button)) = self.tabs.iter().find(|(name, _)| *name == mode) {
             button.set_active(true);
         }
@@ -133,18 +147,19 @@ impl UsagePage {
             return;
         };
         self.since.set_label(&parts::since_text(Some(&report.lifetime)));
-        self.since.set_visible(self.mode.get() != "limits");
-        match self.mode.get() {
-            "limits" => {
+        let mode = self.mode.get();
+        self.since.set_visible(mode != UsageMode::Limits);
+        let metric = match mode {
+            UsageMode::Limits => {
                 self.limits.fill(&report.limits, &state.providers);
                 self.stack.set_visible_child_name("limits");
+                return;
             }
-            mode => {
-                let metric = if mode == "cost" { Metric::Cost } else { Metric::Tokens };
-                self.view.fill(report, metric, self.period.get());
-                self.stack.set_visible_child_name("dashboard");
-            }
-        }
+            UsageMode::Cost => Metric::Cost,
+            UsageMode::Tokens => Metric::Tokens,
+        };
+        self.view.fill(report, metric, self.period.get());
+        self.stack.set_visible_child_name("dashboard");
     }
 }
 
@@ -174,26 +189,23 @@ pub(crate) fn chart_card(title: &str, days: &[UsageDay], cost: bool) -> gtk::Box
     label.add_css_class("ls-meta");
     label.set_xalign(0.0);
     card.append(&label);
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a daily token count plots as f64")]
     let values: Vec<f64> = days.iter().map(|day| if cost { day.cost_usd } else { day.tokens as f64 }).collect();
-    let first = days.first().map(|day| day.day.clone()).unwrap_or_default();
-    let last = days.last().map(|day| day.day.clone()).unwrap_or_default();
     let area = gtk::DrawingArea::new();
     area.set_content_height(120);
     area.set_hexpand(true);
     area.set_draw_func(move |area, cairo, width, height| {
         let color = area.color();
-        #[allow(clippy::cast_lossless)]
         let (width, height) = (f64::from(width), f64::from(height));
         let max = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss, reason = "a day count is exact in f64")]
         let count = values.len().max(1) as f64;
         let slot = width / count;
         let bar = (slot * 0.7).max(1.0);
         cairo.set_source_rgba(0.204, 0.420, 0.945, 1.0);
         for (index, value) in values.iter().enumerate() {
             let size = (value / max) * (height - 6.0);
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(clippy::cast_precision_loss, reason = "a bar index is exact in f64")]
             let x = index as f64 * slot + (slot - bar) / 2.0;
             cairo.rectangle(x, height - size, bar, size.max(if *value > 0.0 { 2.0 } else { 0.0 }));
         }
@@ -204,11 +216,11 @@ pub(crate) fn chart_card(title: &str, days: &[UsageDay], cost: bool) -> gtk::Box
     });
     card.append(&area);
     let axis = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    let start = gtk::Label::new(Some(&first));
+    let start = gtk::Label::new(days.first().map(|day| day.day.as_str()));
     start.add_css_class("ls-meta");
     start.set_hexpand(true);
     start.set_xalign(0.0);
-    let end = gtk::Label::new(Some(&last));
+    let end = gtk::Label::new(days.last().map(|day| day.day.as_str()));
     end.add_css_class("ls-meta");
     axis.append(&start);
     axis.append(&end);

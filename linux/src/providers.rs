@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -49,26 +51,28 @@ pub fn api_title(api: ProviderApi) -> &'static str {
     }
 }
 
-fn credential_text(provider: &ProviderStatus) -> String {
+fn credential_text(provider: &ProviderStatus) -> Cow<'static, str> {
     match provider.credential {
-        ProviderCredential::StoredKey => "Key saved".to_string(),
-        ProviderCredential::SignedIn => "Signed in".to_string(),
-        ProviderCredential::Environment => {
-            provider.env_var.as_ref().map_or_else(|| "From the environment".to_string(), |var| format!("From {var}"))
-        }
-        ProviderCredential::ModelsJson => "Key in models.json".to_string(),
-        ProviderCredential::NotRequired => "No key needed".to_string(),
-        ProviderCredential::Missing => {
-            provider.env_var.as_ref().map_or_else(|| "Not set".to_string(), |var| format!("Not set · {var} also works"))
-        }
+        ProviderCredential::StoredKey => Cow::Borrowed("Key saved"),
+        ProviderCredential::SignedIn => Cow::Borrowed("Signed in"),
+        ProviderCredential::Environment => provider
+            .env_var
+            .as_ref()
+            .map_or(Cow::Borrowed("From the environment"), |var| Cow::Owned(format!("From {var}"))),
+        ProviderCredential::ModelsJson => Cow::Borrowed("Key in models.json"),
+        ProviderCredential::NotRequired => Cow::Borrowed("No key needed"),
+        ProviderCredential::Missing => provider
+            .env_var
+            .as_ref()
+            .map_or(Cow::Borrowed("Not set"), |var| Cow::Owned(format!("Not set · {var} also works"))),
     }
 }
 
-fn models_text(count: u32) -> String {
+fn models_text(count: u32) -> Cow<'static, str> {
     if count == 1 {
-        "1 model".to_string()
+        Cow::Borrowed("1 model")
     } else {
-        format!("{count} models")
+        Cow::Owned(format!("{count} models"))
     }
 }
 
@@ -132,17 +136,18 @@ pub fn failed(app: &Rc<App>, request: &str, message: &str) {
     app.render(Dirty { settings: true, ..Dirty::default() });
 }
 
-pub fn discovered(request: &str, base_url: &str, models: &[ProviderModel]) {
+pub fn discovered(request: &str, base_url: &str, models: Vec<ProviderModel>) {
     let open = DIALOG.with(|dialog| dialog.borrow().clone());
     let Some(dialog) = open.filter(|dialog| dialog.discover.borrow().as_deref() == Some(request)) else { return };
     dialog.discover.replace(None);
-    let existing: HashSet<String> = dialog
-        .editing
-        .as_ref()
-        .map(|provider| provider.models.iter().map(|model| model.id.clone()).collect())
-        .unwrap_or_default();
     let found: HashSet<String> = models.iter().map(|model| model.id.clone()).collect();
-    let kept: HashSet<String> = existing.intersection(&found).cloned().collect();
+    let kept: HashSet<String> = dialog
+        .editing
+        .iter()
+        .flat_map(|provider| provider.models.iter())
+        .filter(|model| found.contains(&model.id))
+        .map(|model| model.id.clone())
+        .collect();
     dialog.selected.replace(if kept.is_empty() { found } else { kept });
     dialog.tested.replace(Some(base_url.to_string()));
     dialog.base.set_text(base_url);
@@ -151,7 +156,7 @@ pub fn discovered(request: &str, base_url: &str, models: &[ProviderModel]) {
         let host = base_url.split("//").nth(1).and_then(|rest| rest.split(['/', ':']).next()).unwrap_or(base_url);
         dialog.name.set_text(host);
     }
-    dialog.discovered.replace(Some(models.to_vec()));
+    dialog.discovered.replace(Some(models));
     dialog.error.set_visible(false);
     dialog.render_models();
     dialog.sync();
@@ -182,7 +187,7 @@ fn errors_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         row.add_prefix(&icons::image(icons::ERROR));
         let dismiss = gtk::Button::builder().label("Dismiss").valign(gtk::Align::Center).build();
         dismiss.add_css_class("flat");
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         dismiss.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.state.borrow_mut().provider_error = None;
@@ -200,9 +205,8 @@ fn keys_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         .title("API Keys")
         .description("Keys are saved in Eukhe's auth.json, readable only by you, and apply without restarting. A key exported in the agent's environment works too.")
         .build();
-    let builtins: Vec<&ProviderStatus> =
-        state.providers.iter().filter(|provider| provider.kind == ProviderKind::BuiltIn).collect();
-    if builtins.is_empty() {
+    let mut builtins = state.providers.iter().filter(|provider| provider.kind == ProviderKind::BuiltIn).peekable();
+    if builtins.peek().is_none() {
         group.add(
             &adw::ActionRow::builder()
                 .title(if state.providers_loaded { "No built-in providers." } else { "Loading providers…" })
@@ -212,7 +216,7 @@ fn keys_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
     for provider in builtins {
         let pending = state.provider_pending.contains(&provider.id);
         let subtitle = if provider.model_count > 0 {
-            format!("{} · {}", credential_text(provider), models_text(provider.model_count))
+            Cow::Owned(format!("{} · {}", credential_text(provider), models_text(provider.model_count)))
         } else {
             credential_text(provider)
         };
@@ -222,7 +226,7 @@ fn keys_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
             .sensitive(!pending)
             .build();
         row.add_prefix(&dot(provider.configured));
-        let (weak, id) = (app.clone(), provider.id.clone());
+        let (weak, id) = (Weak::clone(app), provider.id.clone());
         row.connect_apply(move |row| {
             let Some(app) = weak.upgrade() else { return };
             let key = row.text().trim().to_string();
@@ -238,7 +242,7 @@ fn keys_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
             let remove = gtk::Button::builder().label("Remove").valign(gtk::Align::Center).sensitive(!pending).build();
             remove.add_css_class("flat");
             remove.add_css_class("destructive-action");
-            let (weak, id) = (app.clone(), provider.id.clone());
+            let (weak, id) = (Weak::clone(app), provider.id.clone());
             remove.connect_clicked(move |_| {
                 let Some(app) = weak.upgrade() else { return };
                 let request = track(&app, &id);
@@ -259,32 +263,30 @@ fn endpoints_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         .build();
     let add = gtk::Button::builder().label("Add Endpoint…").valign(gtk::Align::Center).build();
     add.add_css_class("flat");
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     add.connect_clicked(move |_| {
         if let Some(app) = weak.upgrade() {
             present(&app, None);
         }
     });
     group.set_header_suffix(Some(&add));
-    let customs: Vec<&ProviderStatus> =
-        state.providers.iter().filter(|provider| provider.kind == ProviderKind::Custom).collect();
-    if customs.is_empty() {
+    let mut customs = state.providers.iter().filter(|provider| provider.kind == ProviderKind::Custom).peekable();
+    if customs.peek().is_none() {
         group.add(&adw::ActionRow::builder().title("No custom endpoints.").build());
     }
     for provider in customs {
         let pending = state.provider_pending.contains(&provider.id);
-        let detail: Vec<String> = [
-            provider.base_url.clone(),
-            provider.api.map(|api| api_title(api).to_string()),
-            Some(models_text(provider.model_count)),
-            Some(credential_text(provider)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let mut detail = String::new();
+        if let Some(base_url) = &provider.base_url {
+            write!(detail, "{base_url} · ").ok();
+        }
+        if let Some(api) = provider.api {
+            write!(detail, "{} · ", api_title(api)).ok();
+        }
+        write!(detail, "{} · {}", models_text(provider.model_count), credential_text(provider)).ok();
         let row = adw::ActionRow::builder()
             .title(format::escape(&provider.name))
-            .subtitle(format::escape(&detail.join(" · ")))
+            .subtitle(format::escape(&detail))
             .subtitle_lines(1)
             .build();
         row.add_prefix(&dot(provider.configured));
@@ -292,7 +294,7 @@ fn endpoints_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         buttons.set_valign(gtk::Align::Center);
         buttons.set_sensitive(!pending);
         let refresh = icons::flat(icons::REFRESH, "Refresh models from the endpoint");
-        let (weak, id) = (app.clone(), provider.id.clone());
+        let (weak, id) = (Weak::clone(app), provider.id.clone());
         refresh.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let request = track(&app, &id);
@@ -301,14 +303,15 @@ fn endpoints_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         });
         let edit = gtk::Button::with_label("Edit…");
         edit.add_css_class("flat");
-        let (weak, editing) = (app.clone(), provider.clone());
+        let shared = Rc::new(provider.clone());
+        let (weak, editing) = (Weak::clone(app), Rc::clone(&shared));
         edit.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
-                present(&app, Some(editing.clone()));
+                present(&app, Some(ProviderStatus::clone(&editing)));
             }
         });
         let remove = icons::flat(icons::DELETE, "Remove the endpoint");
-        let (weak, target) = (app.clone(), provider.clone());
+        let (weak, target) = (Weak::clone(app), shared);
         remove.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 confirm_remove(&app, &target);
@@ -377,7 +380,7 @@ fn engine_row(app: &Weak<App>, state: &State, engine: &LocalEngine) -> adw::Acti
             .valign(gtk::Align::Center)
             .sensitive(!state.provider_pending.contains(&engine.id))
             .build();
-        let (weak, id) = (app.clone(), engine.id.clone());
+        let (weak, id) = (Weak::clone(app), engine.id.clone());
         button.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let request = track(&app, &id);
@@ -407,11 +410,12 @@ pub fn signin_group() -> adw::PreferencesGroup {
     group
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one endpoint dialog built in place")]
 pub fn present(app: &Rc<App>, editing: Option<ProviderStatus>) {
-    let title =
-        editing.as_ref().map_or_else(|| "Add Endpoint".to_string(), |provider| format!("Edit {}", provider.name));
-    let window = adw::Dialog::builder().title(&title).content_width(520).content_height(640).build();
+    let title = editing
+        .as_ref()
+        .map_or(Cow::Borrowed("Add Endpoint"), |provider| Cow::Owned(format!("Edit {}", provider.name)));
+    let window = adw::Dialog::builder().title(&*title).content_width(520).content_height(640).build();
     let page = adw::PreferencesPage::new();
     let fields = adw::PreferencesGroup::builder()
         .description("The key is saved in Eukhe's auth.json, readable only by you. Leave it empty for local servers that need none.")
@@ -425,8 +429,7 @@ pub fn present(app: &Rc<App>, editing: Option<ProviderStatus>) {
         .title("Base URL")
         .text(editing.as_ref().and_then(|provider| provider.base_url.as_deref()).unwrap_or_default())
         .build();
-    let api_names: Vec<&str> = APIS.iter().map(|api| api_title(*api)).collect();
-    let api = adw::ComboRow::builder().title("API").model(&gtk::StringList::new(&api_names)).build();
+    let api = adw::ComboRow::builder().title("API").model(&gtk::StringList::new(&APIS.map(api_title))).build();
     let api_index = editing
         .as_ref()
         .and_then(|provider| provider.api)
@@ -438,10 +441,11 @@ pub fn present(app: &Rc<App>, editing: Option<ProviderStatus>) {
         .title(if stored { "API key (saved · type to replace)" } else { "API key (optional)" })
         .build();
     if editing.is_none() {
-        let mut names = vec!["Custom"];
+        let mut names = Vec::with_capacity(presets.len() + 1);
+        names.push("Custom");
         names.extend(presets.iter().map(|preset| preset.name.as_str()));
         let preset = adw::ComboRow::builder().title("Preset").model(&gtk::StringList::new(&names)).build();
-        let (name, base, api, presets) = (name.clone(), base.clone(), api.clone(), presets.clone());
+        let (name, base, api) = (name.clone(), base.clone(), api.clone());
         preset.connect_selected_notify(move |row| {
             let Some(found) = usize::try_from(row.selected())
                 .ok()
@@ -562,7 +566,7 @@ impl Dialog {
         let me = Rc::downgrade(self);
         self.base.connect_changed(move |entry| {
             let Some(dialog) = me.upgrade() else { return };
-            let next = entry.text().to_string();
+            let next = entry.text();
             if dialog.tested.borrow().as_deref() != Some(next.trim()) {
                 dialog.invalidate();
             }
@@ -650,8 +654,8 @@ impl Dialog {
         let base_url = self.tested.borrow().clone().unwrap_or_else(|| self.base.text().trim().to_string());
         let provider =
             CustomProvider { name: self.name.text().trim().to_string(), base_url, api: self.api_value(), key, models };
-        let target = self.editing.as_ref().map_or_else(|| provider.name.clone(), |editing| editing.id.clone());
-        let request = track(app, &target);
+        let target = self.editing.as_ref().map_or(provider.name.as_str(), |editing| editing.id.as_str());
+        let request = track(app, target);
         self.saving.replace(Some(request.clone()));
         self.error.set_visible(false);
         self.sync();
@@ -683,34 +687,37 @@ impl Dialog {
         } else {
             self.count.set_label("");
             self.footer.set_label(&match &self.editing {
-                Some(provider) => format!(
+                Some(provider) => Cow::Owned(format!(
                     "Test the connection to change which models are enabled; otherwise the current {} stay.",
                     models_text(provider.model_count)
-                ),
-                None => "Test the connection to list the endpoint's models.".to_string(),
+                )),
+                None => Cow::Borrowed("Test the connection to list the endpoint's models."),
             });
         }
     }
 
     fn render_models(self: &Rc<Self>) {
         self.models.remove_all();
-        let discovered = self.discovered.borrow().clone();
-        let Some(found) = discovered else {
+        let discovered = self.discovered.borrow();
+        let Some(found) = discovered.as_ref() else {
             self.models.set_visible(false);
             return;
         };
         self.models.set_visible(true);
-        for model in &found {
-            let mut detail = Vec::new();
+        for model in found {
+            let mut detail = String::new();
             if model.name != model.id {
-                detail.push(model.id.clone());
+                detail.push_str(&model.id);
             }
             if model.context_window > 0 {
-                detail.push(format!("{}k context", model.context_window / 1000));
+                if !detail.is_empty() {
+                    detail.push_str(" · ");
+                }
+                write!(detail, "{}k context", model.context_window / 1000).ok();
             }
             let row = adw::ActionRow::builder().title(format::escape(&model.name)).activatable(true).build();
             if !detail.is_empty() {
-                row.set_subtitle(&format::escape(&detail.join(" · ")));
+                row.set_subtitle(&format::escape(&detail));
             }
             let check = gtk::CheckButton::builder()
                 .active(self.selected.borrow().contains(&model.id))
@@ -753,15 +760,15 @@ impl Dialog {
     }
 }
 
-pub fn fixture_dialog(app: &Rc<App>, editing: Option<ProviderStatus>, models: &[ProviderModel], base_url: &str) {
+pub fn fixture_dialog(app: &Rc<App>, editing: Option<ProviderStatus>, models: Vec<ProviderModel>, base_url: &str) {
     present(app, editing);
     let open = DIALOG.with(|dialog| dialog.borrow().clone());
     if let Some(dialog) = open {
         dialog.name.set_text("Office vLLM");
         dialog.base.set_text(base_url);
-        let request = "fixture-discover".to_string();
-        dialog.discover.replace(Some(request.clone()));
-        discovered(&request, base_url, models);
+        let request = "fixture-discover";
+        dialog.discover.replace(Some(request.to_owned()));
+        discovered(request, base_url, models);
     }
 }
 

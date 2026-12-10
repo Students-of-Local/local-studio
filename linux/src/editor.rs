@@ -1,6 +1,7 @@
+use std::fmt;
 use std::path::{Path, PathBuf};
 
-use gtk::{gio, prelude::*};
+use gtk::{gio, glib, prelude::*};
 
 use crate::prefs;
 
@@ -13,11 +14,24 @@ const CANDIDATES: [(&str, &str, &[&str]); 6] = [
     ("xdg-open", "Default Application", &["xdg-open"]),
 ];
 
-#[derive(Clone)]
 pub struct Editor {
     pub id: &'static str,
     pub name: &'static str,
     binary: PathBuf,
+}
+
+pub enum OpenError<'a> {
+    NotInstalled(&'a str),
+    Launch(glib::Error),
+}
+
+impl fmt::Display for OpenError<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotInstalled(id) => write!(formatter, "{id} is not installed."),
+            Self::Launch(error) => write!(formatter, "{error}"),
+        }
+    }
 }
 
 pub struct Editors {
@@ -46,13 +60,12 @@ impl Editors {
         wanted.and_then(|wanted| self.list.iter().find(|editor| editor.id == wanted)).or_else(|| self.list.first())
     }
 
-    pub fn open(&self, id: &str, path: &Path) -> Result<&'static str, String> {
-        let editor =
-            self.list.iter().find(|editor| editor.id == id).ok_or_else(|| format!("{id} is not installed."))?;
+    pub fn open<'a>(&self, id: &'a str, path: &Path) -> Result<&'static str, OpenError<'a>> {
+        let editor = self.list.iter().find(|editor| editor.id == id).ok_or(OpenError::NotInstalled(id))?;
         let command = format!("\"{}\"", editor.binary.display());
         let info = gio::AppInfo::create_from_commandline(command, Some(editor.name), gio::AppInfoCreateFlags::NONE)
-            .map_err(|error| error.to_string())?;
-        info.launch(&[gio::File::for_path(path)], None::<&gio::AppLaunchContext>).map_err(|error| error.to_string())?;
+            .map_err(OpenError::Launch)?;
+        info.launch(&[gio::File::for_path(path)], None::<&gio::AppLaunchContext>).map_err(OpenError::Launch)?;
         prefs::set("editor", editor.id);
         Ok(editor.name)
     }

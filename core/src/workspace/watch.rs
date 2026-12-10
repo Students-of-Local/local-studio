@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -23,8 +24,8 @@ fn relevant(path: &Path) -> bool {
     if text.contains("/logs/") || text.contains("/objects/") {
         return false;
     }
-    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    name == "HEAD" || name == "index" || name == "packed-refs" || text.contains("/refs/")
+    matches!(path.file_name().and_then(OsStr::to_str), Some("HEAD" | "index" | "packed-refs"))
+        || text.contains("/refs/")
 }
 
 impl GitWatcher {
@@ -59,9 +60,10 @@ impl GitWatcher {
         }
         for project in wanted.difference(&current) {
             let Some((git_dir, common)) = git::watch_dirs(Path::new(project)).await else { continue };
+            let separate = common != git_dir;
             let mut targets =
-                vec![(git_dir.clone(), RecursiveMode::NonRecursive), (common.join("refs"), RecursiveMode::Recursive)];
-            if common != git_dir {
+                vec![(git_dir, RecursiveMode::NonRecursive), (common.join("refs"), RecursiveMode::Recursive)];
+            if separate {
                 targets.push((common, RecursiveMode::NonRecursive));
             }
             self.watch(project, targets);

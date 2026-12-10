@@ -1,48 +1,26 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
 use eukhe_client::daemon_client::DaemonClient;
-use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
     Block, Connection, DaemonLaunch, Item, ItemKind, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadStatus,
     ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
-use serde_json::Map;
 
+#[path = "support/daemon.rs"]
+mod daemon;
 #[path = "support/real_model.rs"]
 mod real_model;
+
+use daemon::{stop_daemon, Signal};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 const MARK: &str = "durable-ok";
 const PROMPT: &str =
     "Use the bash tool to run exactly this command once: `sleep 8 && echo durable-ok`. Then reply with only the word finished.";
 const CLOSED_FOR: Duration = Duration::from_secs(20);
-
-#[derive(Default)]
-struct Signal {
-    pending: Mutex<bool>,
-    ready: Condvar,
-}
-
-impl Waker for Signal {
-    fn wake(&self) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ready.notify_one();
-    }
-}
-
-impl Signal {
-    fn wait(&self, timeout: Duration) {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut pending, _) = self
-            .ready
-            .wait_timeout_while(pending, timeout, |pending| !*pending)
-            .unwrap_or_else(PoisonError::into_inner);
-        *pending = false;
-    }
-}
 
 #[derive(Default)]
 struct View {
@@ -183,7 +161,7 @@ fn tool_ran(items: &[Item]) -> Option<usize> {
 
 fn answered(items: &[Item]) -> bool {
     let Some(tool) = tool_ran(items) else { return false };
-    items[tool + 1..].iter().any(|item| match &item.kind {
+    items.iter().skip(tool + 1).any(|item| match &item.kind {
         ItemKind::Assistant { blocks, streaming, .. } => {
             !streaming && blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty()))
         }
@@ -201,7 +179,7 @@ fn quit_mid_turn(harness: &mut Harness, work: &Path) -> anyhow::Result<String> {
     harness.pump_until("daemon launched and connected", |view| matches!(view.connection, Some(Connection::Ready)))?;
     studio.add_project(work.to_string_lossy().into_owned());
     harness.pump_until("project added", |view| view.projects.len() == 1)?;
-    let project = harness.view.projects[0].clone();
+    let project = harness.view.projects.pop().context("project id")?;
     studio.start_thread(
         "draft-durable".to_string(),
         Some(project),
@@ -214,7 +192,7 @@ fn quit_mid_turn(harness: &mut Harness, work: &Path) -> anyhow::Result<String> {
             .and_then(|thread| view.row(thread))
             .is_some_and(|row| row.status == ThreadStatus::Working)
     })?;
-    let thread = harness.view.started.clone().context("thread id")?;
+    let thread = harness.view.started.take().context("thread id")?;
     if tool_ran(&harness.view.items).is_some() {
         bail!("the tool finished before the app quit; the turn was not in flight");
     }
@@ -230,19 +208,7 @@ fn daemon_alive(socket: &Path) -> anyhow::Result<()> {
     })
 }
 
-fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
-        client
-            .request_ok(DaemonCommand::Shutdown { id: None, force: Some(true), if_idle: None, rest: Map::default() })
-            .await?;
-        println!("ok   daemon stopped");
-        anyhow::Ok(())
-    })
-}
-
-fn drive(config: &StudioConfig, socket: &Path, work: &Path) -> anyhow::Result<()> {
+fn drive(config: StudioConfig, socket: &Path, work: &Path) -> anyhow::Result<()> {
     let mut first = Harness::new(config.clone())?;
     let started = quit_mid_turn(&mut first, work);
     first.studio.shutdown();
@@ -251,15 +217,19 @@ fn drive(config: &StudioConfig, socket: &Path, work: &Path) -> anyhow::Result<()
     daemon_alive(socket)?;
     println!("ok   the Eukhe daemon kept running after the app quit");
     std::thread::sleep(CLOSED_FOR);
-    let mut reopened = Harness::new(config.clone())?;
+    let mut reopened = Harness::new(config)?;
     let outcome = reopened
         .pump_until("reopened app connected", |view| matches!(view.connection, Some(Connection::Ready)))
         .and_then(|()| {
-            reopened.view.started = Some(thread.clone());
             reopened.studio.select_thread(Some(thread.clone()));
+            reopened.view.started = Some(thread);
             reopened.pump_until("the turn kept running while the app was closed and its answer is shown", |view| {
                 answered(&view.items)
-                    && view.row(&thread).is_some_and(|row| !matches!(row.status, ThreadStatus::Working))
+                    && view
+                        .started
+                        .as_deref()
+                        .and_then(|thread| view.row(thread))
+                        .is_some_and(|row| !matches!(row.status, ThreadStatus::Working))
             })
         })
         .and_then(|()| {
@@ -294,7 +264,7 @@ fn main() -> anyhow::Result<()> {
         controller_main: None,
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
     };
-    let outcome = drive(&config, &socket, &work);
+    let outcome = drive(config, &socket, &work);
     let stopped = stop_daemon(&socket);
     outcome?;
     stopped?;

@@ -1,33 +1,59 @@
-use serde_json::Value;
+use serde::Deserialize;
 
-const WINDOWS: &str = "computer_windows";
+use crate::session::Text;
+use crate::transcript::Args;
+
 pub(crate) const OBSERVE: &str = "computer_observe";
-const ACT: &str = "computer_act";
 
-pub(crate) fn is_tool(name: &str) -> bool {
-    matches!(name, WINDOWS | OBSERVE | ACT)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tool {
+    Windows,
+    Observe,
+    Act,
 }
 
-pub(crate) fn drives(name: &str) -> bool {
-    matches!(name, OBSERVE | ACT)
+impl Tool {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "computer_windows" => Some(Self::Windows),
+            OBSERVE => Some(Self::Observe),
+            "computer_act" => Some(Self::Act),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn drives(self) -> bool {
+        matches!(self, Self::Observe | Self::Act)
+    }
+
+    pub(crate) fn target(self, args: &Args<'_>) -> Option<String> {
+        match self {
+            Self::Windows => args.named.named(),
+            Self::Observe | Self::Act => args.window.get()?.named(),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct Window<'a> {
+    #[serde(borrow, default)]
+    app: Text<'a>,
+    #[serde(borrow, default)]
+    title: Text<'a>,
+    #[serde(borrow, default)]
+    id: Text<'a>,
+}
+
+impl Window<'_> {
+    fn named(&self) -> Option<String> {
+        match (self.app.trimmed(), self.title.trimmed()) {
+            (Some(app), Some(title)) => Some(format!("{app}: {title}")),
+            (Some(only), None) | (None, Some(only)) => Some(only.to_owned()),
+            (None, None) => self.id.trimmed().map(str::to_owned),
+        }
+    }
 }
 
 pub(crate) fn label(target: Option<&str>) -> String {
     format!("Using {}", target.unwrap_or("your computer"))
-}
-
-pub(crate) fn target(name: &str, args: &Value) -> Option<String> {
-    let text = |value: &Value, key: &str| {
-        value.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string)
-    };
-    let named = |value: &Value| match (text(value, "app"), text(value, "title")) {
-        (Some(app), Some(title)) => Some(format!("{app}: {title}")),
-        (Some(only), None) | (None, Some(only)) => Some(only),
-        (None, None) => text(value, "id"),
-    };
-    match name {
-        WINDOWS => named(args),
-        OBSERVE | ACT => args.get("window").and_then(named),
-        _ => None,
-    }
 }

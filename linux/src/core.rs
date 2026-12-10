@@ -48,7 +48,7 @@ impl Core {
     }
 
     pub fn run(&self, action: impl FnOnce(&Studio)) {
-        let studio = self.studio.borrow().clone();
+        let studio = self.studio.borrow().as_ref().map(Arc::clone);
         if let Some(studio) = studio {
             action(&studio);
         }
@@ -72,10 +72,8 @@ fn eukhe_program() -> Option<String> {
         return Some(program.to_string_lossy().into_owned());
     }
     let sibling = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("eukhe")));
-    let on_path = std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
-        .map(|dir| dir.join("eukhe"));
+    let paths = std::env::var_os("PATH");
+    let on_path = paths.iter().flat_map(std::env::split_paths).map(|dir| dir.join("eukhe"));
     sibling.into_iter().chain(on_path).find(|path| is_executable(path)).map(|path| path.to_string_lossy().into_owned())
 }
 

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::{Rc, Weak};
@@ -16,14 +17,14 @@ const NO_PROJECT: &str = "no-project";
 const ADD_PROJECT: &str = "add-project";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools, reason = "each flag marks one independent row state")]
 pub struct Row {
     pub id: String,
     pub title: String,
     pub icon: Option<&'static str>,
     pub subtitle: Option<String>,
     pub detail: Option<String>,
-    pub section: Option<String>,
+    pub section: Option<&'static str>,
     pub checked: bool,
     pub disabled: bool,
     pub destructive: bool,
@@ -55,8 +56,8 @@ impl Row {
     }
 
     #[must_use]
-    pub fn section(mut self, section: &str) -> Self {
-        self.section = Some(section.to_string());
+    pub fn section(mut self, section: &'static str) -> Self {
+        self.section = Some(section);
         self
     }
 
@@ -86,16 +87,16 @@ impl Row {
 }
 
 #[derive(Clone, Copy)]
-pub struct Spec<'a> {
-    pub tooltip: &'a str,
-    pub title: Option<&'a str>,
-    pub search: Option<&'a str>,
-    pub empty: Option<&'a str>,
+pub struct Spec {
+    pub tooltip: &'static str,
+    pub title: Option<&'static str>,
+    pub search: Option<&'static str>,
+    pub empty: Option<&'static str>,
     pub width: i32,
     pub max_height: i32,
 }
 
-impl Default for Spec<'_> {
+impl Default for Spec {
     fn default() -> Self {
         Self { tooltip: "", title: None, search: None, empty: None, width: 280, max_height: 380 }
     }
@@ -115,7 +116,7 @@ struct Inner {
     list: gtk::Box,
     empty: gtk::Label,
     note: gtk::Label,
-    title: Option<String>,
+    title: Option<&'static str>,
     search: Option<gtk::SearchEntry>,
     rows: RefCell<Vec<Row>>,
     widgets: RefCell<Vec<gtk::Box>>,
@@ -187,7 +188,7 @@ impl Picker {
             list,
             empty,
             note,
-            title: spec.title.map(str::to_string),
+            title: spec.title,
             search,
             rows: RefCell::new(Vec::new()),
             widgets: RefCell::new(Vec::new()),
@@ -310,29 +311,29 @@ impl Inner {
         glib::Propagation::Stop
     }
 
-    fn enabled_ids(&self) -> Vec<String> {
-        self.rows.borrow().iter().filter(|row| !row.disabled).map(|row| row.id.clone()).collect()
-    }
-
-    fn current_index(&self, ids: &[String]) -> Option<usize> {
+    fn current_index(&self, rows: &[Row]) -> Option<usize> {
         let highlighted = self.highlighted.borrow();
-        highlighted.as_ref().and_then(|id| ids.iter().position(|candidate| candidate == id))
+        let id = highlighted.as_deref()?;
+        enabled(rows).position(|row| row.id == id)
     }
 
     fn step(&self, forward: bool) {
-        let ids = self.enabled_ids();
-        let Some(last) = ids.len().checked_sub(1) else { return };
-        let index = match self.current_index(&ids) {
+        let rows = self.rows.borrow();
+        let Some(last) = enabled(&rows).count().checked_sub(1) else { return };
+        let index = match self.current_index(&rows) {
             Some(index) if forward => (index + 1).min(last),
             Some(index) => index.saturating_sub(1),
             None if forward => 0,
             None => last,
         };
-        if let Some(id) = ids.get(index) {
-            self.highlight(Some(id.clone()), true);
+        let next = enabled(&rows).nth(index).map(|row| row.id.clone());
+        drop(rows);
+        if next.is_some() {
+            self.highlight(next, true);
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "folds case for a type-ahead match")]
     fn type_select(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> glib::Propagation {
         let blocked = gdk::ModifierType::CONTROL_MASK
             | gdk::ModifierType::ALT_MASK
@@ -345,26 +346,23 @@ impl Inner {
             return glib::Propagation::Proceed;
         };
         let now = glib::monotonic_time();
-        let prefix = {
-            let mut buffer = self.typed.borrow_mut();
-            if now - self.typed_at.get() > TYPE_AHEAD_US {
-                buffer.clear();
-            }
-            buffer.extend(typed.to_lowercase());
-            buffer.clone()
-        };
-        self.typed_at.set(now);
-        let ids = self.enabled_ids();
+        let mut prefix = self.typed.borrow_mut();
+        if now - self.typed_at.get() > TYPE_AHEAD_US {
+            prefix.clear();
+        }
+        prefix.extend(typed.to_lowercase());
+        let rows = self.rows.borrow();
+        let count = enabled(&rows).count();
         let single = prefix.chars().count() == 1;
-        let start = self.current_index(&ids).map_or(0, |index| if single { index + 1 } else { index }).min(ids.len());
-        let found = {
-            let all = self.rows.borrow();
-            ids.iter()
-                .skip(start)
-                .chain(ids.iter().take(start))
-                .find(|id| all.iter().any(|row| &row.id == *id && row.title.to_lowercase().starts_with(&prefix)))
-                .cloned()
-        };
+        let start = self.current_index(&rows).map_or(0, |index| if single { index + 1 } else { index }).min(count);
+        let found = enabled(&rows)
+            .skip(start)
+            .chain(enabled(&rows).take(start))
+            .find(|row| row.title.to_lowercase().starts_with(prefix.as_str()))
+            .map(|row| row.id.clone());
+        drop(rows);
+        drop(prefix);
+        self.typed_at.set(now);
         if found.is_some() {
             self.highlight(found, true);
         }
@@ -407,8 +405,8 @@ impl Inner {
     }
 
     fn reveal_highlighted(&self) {
-        let highlighted = self.highlighted.borrow().clone();
-        let Some(id) = highlighted else { return };
+        let highlighted = self.highlighted.borrow();
+        let Some(id) = highlighted.as_deref() else { return };
         let all = self.rows.borrow();
         let shown = self.widgets.borrow();
         if let Some((_, widget)) = all.iter().zip(shown.iter()).find(|(row, _)| row.id == id) {
@@ -440,13 +438,13 @@ impl Inner {
             self.list.remove(&child);
         }
         let mut built = Vec::with_capacity(items.len());
-        if let Some(title) = &self.title {
+        if let Some(title) = self.title {
             self.list.append(&header(title, true));
         }
         let mut started = false;
         let mut current: Option<&str> = None;
         for row in &items {
-            let section = row.section.as_deref();
+            let section = row.section;
             if !started || section != current {
                 match section {
                     Some(text) => self.list.append(&header(text, !started && self.title.is_none())),
@@ -464,14 +462,16 @@ impl Inner {
             self.list.append(&widget);
             built.push(widget);
         }
-        let previous = self.highlighted.borrow().clone();
+        let previous = self.highlighted.take();
         let searching = self.search.as_ref().is_some_and(|search| !search.text().is_empty());
         self.rows.replace(items);
         self.widgets.replace(built);
         self.refresh_empty();
-        let ids = self.enabled_ids();
-        let kept = previous.filter(|id| !searching && ids.contains(id));
-        let next = if searching { ids.first().cloned() } else { kept.or_else(|| self.initial()) };
+        let next = if searching {
+            enabled(&self.rows.borrow()).next().map(|row| row.id.clone())
+        } else {
+            previous.filter(|id| enabled(&self.rows.borrow()).any(|row| &row.id == id)).or_else(|| self.initial())
+        };
         self.highlight(next, false);
     }
 
@@ -550,6 +550,10 @@ impl Inner {
     }
 }
 
+fn enabled(rows: &[Row]) -> impl Iterator<Item = &Row> {
+    rows.iter().filter(|row| !row.disabled)
+}
+
 fn labels(row: &Row) -> gtk::Box {
     let labels = gtk::Box::new(gtk::Orientation::Vertical, 1);
     labels.set_hexpand(true);
@@ -583,7 +587,7 @@ fn header(text: &str, first: bool) -> gtk::Label {
 }
 
 pub fn projects(app: &Weak<App>) -> Picker {
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     let picker = Picker::new(&Spec { tooltip: "Project", width: 300, ..Spec::default() }, move |id| {
         let Some(app) = weak.upgrade() else { return };
         if id == ADD_PROJECT {
@@ -601,17 +605,14 @@ pub fn projects(app: &Weak<App>) -> Picker {
 pub fn render_projects(picker: &Picker, state: &State) {
     let current = state.draft_project.as_deref();
     let home = glib::home_dir();
-    let mut rows: Vec<Row> = state
-        .projects
-        .iter()
-        .map(|project| {
-            Row::new(&project.id, &project.name)
-                .icon(icons::FOLDER)
-                .subtitle(tilde(&home, &project.path))
-                .checked(current == Some(project.id.as_str()))
-                .section("Projects")
-        })
-        .collect();
+    let mut rows = Vec::with_capacity(state.projects.len() + 2);
+    rows.extend(state.projects.iter().map(|project| {
+        Row::new(&project.id, &project.name)
+            .icon(icons::FOLDER)
+            .subtitle(tilde(&home, &project.path))
+            .checked(current == Some(project.id.as_str()))
+            .section("Projects")
+    }));
     rows.push(Row::new(NO_PROJECT, "No project").icon(icons::NONE).checked(current.is_none()).section("Projects"));
     rows.push(Row::new(ADD_PROJECT, "Add Project…").icon(icons::FOLDER_NEW));
     picker.set_rows(rows);
@@ -619,6 +620,6 @@ pub fn render_projects(picker: &Picker, state: &State) {
     picker.set_label(name.as_deref().unwrap_or("No project"));
 }
 
-fn tilde(home: &Path, path: &str) -> String {
-    Path::new(path).strip_prefix(home).map_or_else(|_| path.to_string(), |rest| format!("~/{}", rest.display()))
+fn tilde<'a>(home: &Path, path: &'a str) -> Cow<'a, str> {
+    Path::new(path).strip_prefix(home).map_or(Cow::Borrowed(path), |rest| Cow::Owned(format!("~/{}", rest.display())))
 }

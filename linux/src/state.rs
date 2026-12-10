@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use local_studio_core::{
@@ -110,38 +111,37 @@ impl State {
         self.projects.iter().find(|candidate| candidate.id == project)
     }
 
-    pub fn project_name(&self, project: Option<&str>) -> Option<String> {
+    pub fn project_name<'a>(&'a self, project: Option<&'a str>) -> Option<Cow<'a, str>> {
         let project = project?;
-        Some(self.project(project).map_or_else(|| short_path(project), |project| project.name.clone()))
+        Some(self.project(project).map_or_else(|| short_path(project), |project| Cow::Borrowed(project.name.as_str())))
     }
 
-    pub fn current_project(&self) -> Option<String> {
+    pub fn current_project(&self) -> Option<&str> {
         if let Some(selected) = &self.selected {
-            let project = self.info.as_ref().and_then(|info| info.project.clone());
-            if project.is_some() {
-                return project;
+            if let Some(project) = self.info.as_ref().and_then(|info| info.project.as_deref()) {
+                return Some(project);
             }
-            if let Some(project) = self.row(selected).and_then(|row| row.project.clone()) {
+            if let Some(project) = self.row(selected).and_then(|row| row.project.as_deref()) {
                 return Some(project);
             }
         }
         if self.selected.is_none() && self.draft_project.is_some() {
-            return self.draft_project.clone();
+            return self.draft_project.as_deref();
         }
         self.filter
-            .clone()
-            .or_else(|| self.threads.iter().find_map(|row| row.project.clone()))
-            .or_else(|| self.projects.first().map(|project| project.id.clone()))
+            .as_deref()
+            .or_else(|| self.threads.iter().find_map(|row| row.project.as_deref()))
+            .or_else(|| self.projects.first().map(|project| project.id.as_str()))
     }
 
-    pub fn workspace_dir(&self) -> Option<String> {
+    pub fn workspace_dir(&self) -> Option<&str> {
         if self.selected.is_some() {
             if let Some(info) = &self.info {
-                if let Some(worktree) = info.worktree.clone().filter(|path| !path.is_empty()) {
+                if let Some(worktree) = info.worktree.as_deref().filter(|path| !path.is_empty()) {
                     return Some(worktree);
                 }
                 if !info.cwd.is_empty() {
-                    return Some(info.cwd.clone());
+                    return Some(&info.cwd);
                 }
             }
         }
@@ -152,48 +152,53 @@ impl State {
         self.models.iter().find(|model| model.provider == key.provider && model.id == key.model)
     }
 
-    pub fn active_model(&self) -> Option<ModelKey> {
+    pub fn active_model(&self) -> Option<Cow<'_, ModelKey>> {
         if self.selected.is_some() {
             return self
                 .info
                 .as_ref()
                 .and_then(|info| info.model.as_ref())
-                .map(|model| ModelKey { provider: model.provider.clone(), model: model.id.clone() });
+                .map(|model| Cow::Owned(ModelKey { provider: model.provider.clone(), model: model.id.clone() }));
         }
         self.draft_settings
             .model
-            .clone()
+            .as_ref()
+            .map(Cow::Borrowed)
             .or_else(|| match (&self.settings.default_provider, &self.settings.default_model) {
-                (Some(provider), Some(model)) => Some(ModelKey { provider: provider.clone(), model: model.clone() }),
+                (Some(provider), Some(model)) => {
+                    Some(Cow::Owned(ModelKey { provider: provider.clone(), model: model.clone() }))
+                }
                 _ => None,
             })
-            .or_else(|| self.daemon_model.clone())
+            .or_else(|| self.daemon_model.as_ref().map(Cow::Borrowed))
     }
 
-    pub fn thinking_levels(&self) -> Vec<String> {
+    pub fn thinking_levels(&self) -> &[String] {
         if self.selected.is_some() {
             if let Some(info) = &self.info {
                 if !info.thinking_levels.is_empty() {
-                    return info.thinking_levels.clone();
+                    return &info.thinking_levels;
                 }
             }
         }
         self.active_model()
-            .and_then(|key| self.model_option(&key).map(|model| model.thinking_levels.clone()))
-            .unwrap_or_default()
+            .and_then(|key| self.model_option(&key))
+            .map_or(&[], |model| model.thinking_levels.as_slice())
     }
 
-    pub fn active_thinking(&self) -> Option<String> {
+    pub fn active_thinking(&self) -> Option<&str> {
         if self.selected.is_some() {
-            return self.info.as_ref().map(|info| info.thinking_level.clone()).filter(|level| !level.is_empty());
+            return self.info.as_ref().map(|info| info.thinking_level.as_str()).filter(|level| !level.is_empty());
         }
-        if let Some(level) =
-            self.draft_settings.thinking.clone().or_else(|| self.settings.default_thinking_level.clone())
+        if let Some(level) = self.draft_settings.thinking.as_deref().or(self.settings.default_thinking_level.as_deref())
         {
             return Some(level);
         }
         let levels = self.thinking_levels();
-        self.daemon_thinking.clone().filter(|level| levels.contains(level)).or_else(|| levels.first().cloned())
+        self.daemon_thinking
+            .as_deref()
+            .filter(|level| levels.iter().any(|known| known == level))
+            .or_else(|| levels.first().map(String::as_str))
     }
 
     pub fn run_start(&self, thread: &str, reported: Option<i64>) -> Option<i64> {
@@ -210,8 +215,8 @@ impl State {
     }
 }
 
-pub fn short_path(path: &str) -> String {
-    std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |name| name.to_string_lossy().into_owned())
+pub fn short_path(path: &str) -> Cow<'_, str> {
+    std::path::Path::new(path).file_name().map_or(Cow::Borrowed(path), |name| name.to_string_lossy())
 }
 
 pub fn initials(name: &str) -> String {

@@ -1,15 +1,43 @@
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use eukhe_client::daemon_client::DaemonClient;
 use eukhe_types::daemon::{DaemonCommand, DaemonSessionLifecycle, PromptInput};
-use serde_json::{json, Map, Value};
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
+
+use crate::daemon::no_rest;
 
 #[derive(Clone)]
 pub(crate) struct TextGen {
     client: watch::Receiver<Option<DaemonClient>>,
     session_dir: Option<PathBuf>,
     home: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Config<'a> {
+    cwd: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_dir: Option<Cow<'a, str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Created<'a> {
+    #[serde(borrow)]
+    active_session_id: Cow<'a, str>,
+}
+
+#[derive(Deserialize)]
+struct Answer<'a> {
+    #[serde(borrow)]
+    text: Cow<'a, str>,
 }
 
 impl TextGen {
@@ -24,18 +52,18 @@ impl TextGen {
     pub(crate) async fn one_shot(
         &self,
         prompt: String,
-        provider: Option<String>,
-        model: Option<String>,
+        provider: Option<&str>,
+        model: Option<&str>,
     ) -> Result<String, String> {
-        let client = self.client.borrow().clone().ok_or_else(|| "Not connected to the Eukhe daemon.".to_string())?;
-        let mut config = json!({ "cwd": self.home });
-        if let Some(dir) = &self.session_dir {
-            config["sessionDir"] = Value::String(dir.to_string_lossy().into_owned());
-        }
-        if let (Some(provider), Some(model)) = (provider, model) {
-            config["provider"] = Value::String(provider);
-            config["model"] = Value::String(model);
-        }
+        let client = self.client.borrow().clone().ok_or_else(|| "Not connected to the Eukhe daemon.".to_owned())?;
+        let (provider, model) = provider.zip(model).unzip();
+        let config = Config {
+            cwd: &self.home,
+            session_dir: self.session_dir.as_deref().map(|dir| dir.to_string_lossy()),
+            provider,
+            model,
+        };
+        let config = serde_json::to_value(config).map_err(|error| error.to_string())?;
         let created = client
             .request_ok(DaemonCommand::Create {
                 id: None,
@@ -48,18 +76,17 @@ impl TextGen {
                 lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
                 env: None,
                 launch_env: None,
-                rest: Map::default(),
+                rest: no_rest(),
             })
             .await
             .map_err(|error| format!("{error:#}"))?;
-        let active = created
-            .get("activeSessionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "The daemon opened a session without an id.".to_string())?
-            .to_string();
+        let active = Created::deserialize(&created)
+            .map_err(|_error| "The daemon opened a session without an id.".to_owned())?
+            .active_session_id
+            .into_owned();
         let answer = ask(&client, &active, prompt).await;
         let killed =
-            client.request_ok(DaemonCommand::Kill { id: None, active_session_id: active, rest: Map::default() }).await;
+            client.request_ok(DaemonCommand::Kill { id: None, active_session_id: active, rest: no_rest() }).await;
         let answer = answer?;
         killed.map_err(|error| format!("{error:#}"))?;
         Ok(answer)
@@ -70,7 +97,7 @@ async fn ask(client: &DaemonClient, active: &str, prompt: String) -> Result<Stri
     client
         .request_ok(DaemonCommand::PromptAndWait {
             id: None,
-            active_session_id: active.to_string(),
+            active_session_id: active.to_owned(),
             message: prompt,
             input: PromptInput {
                 content: None,
@@ -87,21 +114,21 @@ async fn ask(client: &DaemonClient, active: &str, prompt: String) -> Result<Stri
                 rlm_notice_nonce: None,
                 reply_to: None,
             },
-            rest: Map::default(),
+            rest: no_rest(),
         })
         .await
         .map_err(|error| format!("{error:#}"))?;
     let data = client
         .request_ok(DaemonCommand::GetLastAssistantText {
             id: None,
-            active_session_id: active.to_string(),
-            rest: Map::default(),
+            active_session_id: active.to_owned(),
+            rest: no_rest(),
         })
         .await
         .map_err(|error| format!("{error:#}"))?;
-    data.get("text")
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    Answer::deserialize(&data)
+        .ok()
+        .map(|answer| answer.text.into_owned())
         .filter(|text| !text.trim().is_empty())
-        .ok_or_else(|| "The model returned no text.".to_string())
+        .ok_or_else(|| "The model returned no text.".to_owned())
 }

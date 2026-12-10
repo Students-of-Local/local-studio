@@ -62,10 +62,34 @@ async fn settle(millis: u64) {
     glib::timeout_future(Duration::from_millis(millis)).await;
 }
 
-fn capture(window: &adw::ApplicationWindow, path: &Path) -> Result<(), String> {
+enum CaptureError {
+    NoSize,
+    NothingRendered,
+    NoRenderer,
+    Save(glib::BoolError),
+}
+
+impl From<glib::BoolError> for CaptureError {
+    fn from(error: glib::BoolError) -> Self {
+        Self::Save(error)
+    }
+}
+
+impl std::fmt::Display for CaptureError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoSize => formatter.write_str("the window has no size"),
+            Self::NothingRendered => formatter.write_str("nothing was rendered"),
+            Self::NoRenderer => formatter.write_str("the window has no renderer"),
+            Self::Save(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+fn capture(window: &adw::ApplicationWindow, path: &Path) -> Result<(), CaptureError> {
     let (width, height) = (window.width(), window.height());
     if width <= 0 || height <= 0 {
-        return Err("the window has no size".to_string());
+        return Err(CaptureError::NoSize);
     }
     let paintable = gtk::WidgetPaintable::new(Some(window));
     let snapshot = gtk::Snapshot::new();
@@ -78,17 +102,17 @@ fn capture(window: &adw::ApplicationWindow, path: &Path) -> Result<(), String> {
         let y = f64::from(popup.position_y()) + inner_y - window_y;
         let content = gtk::WidgetPaintable::new(Some(&popover));
         snapshot.save();
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(clippy::cast_possible_truncation, reason = "a scene position fits f32")]
         snapshot.translate(&graphene::Point::new(x as f32, y as f32));
         content.snapshot(&snapshot, f64::from(popover.width()), f64::from(popover.height()));
         snapshot.restore();
     }
-    let node = snapshot.to_node().ok_or_else(|| "nothing was rendered".to_string())?;
-    let renderer = window.renderer().ok_or_else(|| "the window has no renderer".to_string())?;
-    #[allow(clippy::cast_precision_loss)]
+    let node = snapshot.to_node().ok_or(CaptureError::NothingRendered)?;
+    let renderer = window.renderer().ok_or(CaptureError::NoRenderer)?;
+    #[expect(clippy::cast_precision_loss, reason = "a scene size is exact in f32")]
     let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
     let texture = renderer.render_texture(&node, Some(&bounds));
-    texture.save_to_png(path).map_err(|error| error.to_string())
+    Ok(texture.save_to_png(path)?)
 }
 
 fn popovers(root: &gtk::Widget) -> Vec<gtk::Popover> {

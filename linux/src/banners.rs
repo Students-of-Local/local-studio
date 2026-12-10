@@ -79,11 +79,11 @@ impl ComputerBar {
             return;
         };
         let here = state.selected.as_deref() == Some(thread);
-        let title = state.row(thread).map(|row| row.title.clone()).filter(|title| !title.is_empty());
+        let title = state.row(thread).map(|row| row.title.as_str()).filter(|title| !title.is_empty());
         self.target.set_label(label);
         self.since.set(Some((*since, here)));
         self.detail.set_label(&elapsed(*since, here));
-        self.detail.set_tooltip_text(title.as_deref());
+        self.detail.set_tooltip_text(title);
         let texture =
             screen.as_ref().and_then(|screen| gdk::Texture::from_bytes(&glib::Bytes::from(&screen.data)).ok());
         self.screen.set_visible(texture.is_some());
@@ -172,7 +172,7 @@ impl Banners {
     pub fn render(&self, state: &State) {
         let missing = state.active_model().and_then(|key| {
             let known = state.providers.iter().find(|provider| provider.id == key.provider)?;
-            (!known.configured).then(|| known.name.clone())
+            (!known.configured).then_some(known.name.as_str())
         });
         match missing {
             Some(name) => {

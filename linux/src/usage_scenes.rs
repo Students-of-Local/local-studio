@@ -4,6 +4,7 @@ use adw::prelude::*;
 use local_studio_core::{ColorScheme, Settings, Update, UsagePeriod};
 
 use crate::app::App;
+use crate::pages::UsageMode;
 use crate::state::Page;
 
 const LIVE: [&str; 9] = [
@@ -20,9 +21,9 @@ const LIVE: [&str; 9] = [
 
 struct Live {
     period: UsagePeriod,
-    mode: &'static str,
+    mode: UsageMode,
     color_scheme: ColorScheme,
-    theme: Option<String>,
+    theme: Option<&'static str>,
 }
 
 fn live(scene: &str) -> Option<Live> {
@@ -36,17 +37,17 @@ fn live(scene: &str) -> Option<Live> {
         ColorScheme::Dark
     };
     let mode = if scene.contains("-cost") {
-        "cost"
+        UsageMode::Cost
     } else if scene.contains("-limits") {
-        "limits"
+        UsageMode::Limits
     } else {
-        "tokens"
+        UsageMode::Tokens
     };
     Some(Live {
         period: if scene.contains("-day") { UsagePeriod::Day } else { UsagePeriod::Month },
         mode,
         color_scheme,
-        theme: gildrb.then(|| crate::colors::GILDRB.to_string()),
+        theme: gildrb.then_some(crate::colors::GILDRB),
     })
 }
 
@@ -92,7 +93,10 @@ pub fn finish(app: &Rc<App>, scene: &str) -> bool {
 }
 
 fn appearance(app: &Rc<App>, live: &Live) {
-    let settings =
-        Settings { color_scheme: live.color_scheme, theme: live.theme.clone(), ..app.state.borrow().settings.clone() };
+    let settings = Settings {
+        color_scheme: live.color_scheme,
+        theme: live.theme.map(str::to_owned),
+        ..app.state.borrow().settings.clone()
+    };
     app.apply(vec![Update::Settings { settings }]);
 }

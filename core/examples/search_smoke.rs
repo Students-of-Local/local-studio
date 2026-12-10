@@ -1,22 +1,23 @@
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, ensure, Context};
-use eukhe_client::daemon_client::DaemonClient;
-use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
     Connection, DaemonLaunch, Delivery, Project, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadSearchHit,
     ThreadStatus, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
+#[path = "support/daemon.rs"]
+mod daemon;
 #[path = "support/real_model.rs"]
 mod real_model;
+
+use daemon::{stop_daemon, Signal};
 
 const THREADS: usize = 5000;
 const LISTED_AFTER_RESTART: usize = THREADS - 2 + 1;
@@ -26,7 +27,8 @@ const LIMIT: u32 = 50;
 const STEP_TIMEOUT: Duration = Duration::from_secs(150);
 const LIST_BOUND: Duration = Duration::from_secs(10);
 const SEARCH_BOUND: Duration = Duration::from_millis(16);
-const PROJECTS: [&str; 4] = ["harbor-ops", "atlas-web", "ember-cli", "nimbus-data"];
+const HARBOR: &str = "harbor-ops";
+const PROJECTS: [&str; 4] = [HARBOR, "atlas-web", "ember-cli", "nimbus-data"];
 const PLANTED_TITLE: &str = "Untangle the zeppelin cache invalidation";
 const TITLE_TYPO: &str = "zepelin cahce";
 const PLANTED_TEXT: &str = "the periwinkle semaphore deadlocks when two workers flush at once";
@@ -154,30 +156,6 @@ const VERBS: [&str; 12] =
     ["Fix", "Refactor", "Speed up", "Debug", "Document", "Remove", "Add", "Rewrite", "Test", "Review", "Split", "Port"];
 
 #[derive(Default)]
-struct Signal {
-    pending: Mutex<bool>,
-    ready: Condvar,
-}
-
-impl Waker for Signal {
-    fn wake(&self) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ready.notify_one();
-    }
-}
-
-impl Signal {
-    fn wait(&self, timeout: Duration) {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut pending, _) = self
-            .ready
-            .wait_timeout_while(pending, timeout, |pending| !*pending)
-            .unwrap_or_else(PoisonError::into_inner);
-        *pending = false;
-    }
-}
-
-#[derive(Default)]
 struct View {
     connection: Option<Connection>,
     projects: Vec<Project>,
@@ -298,7 +276,7 @@ impl Session {
     fn ask(&mut self, query: &str) -> String {
         self.asked += 1;
         let request = format!("search-{}", self.asked);
-        self.studio.search_threads(request.clone(), query.to_string(), LIMIT);
+        self.studio.search_threads(request.clone(), query.to_owned(), LIMIT);
         self.view.newest.clone_from(&request);
         request
     }
@@ -336,18 +314,6 @@ struct Planted {
     inner: String,
 }
 
-fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
-        client
-            .request_ok(DaemonCommand::Shutdown { id: None, force: Some(true), if_idle: None, rest: Map::default() })
-            .await?;
-        println!("ok   daemon stopped");
-        anyhow::Ok(())
-    })
-}
-
 struct Dice(u64);
 
 impl Dice {
@@ -358,8 +324,8 @@ impl Dice {
         self.0
     }
 
-    fn below(&mut self, bound: usize) -> usize {
-        usize::try_from(self.next() % u64::try_from(bound).unwrap_or(1)).unwrap_or(0)
+    fn below(&mut self, bound: usize) -> anyhow::Result<usize> {
+        Ok(usize::try_from(self.next() % u64::try_from(bound)?)?)
     }
 }
 
@@ -375,11 +341,11 @@ impl Vocabulary {
         words.extend(WORDS.iter().map(|word| (*word).to_owned()));
         for coined in 0..VOCABULARY - WORDS.len() {
             let mut word = String::with_capacity(12);
-            word.push_str(SYLLABLES[coined % SYLLABLES.len()]);
-            word.push_str(SYLLABLES[coined / SYLLABLES.len() % SYLLABLES.len()]);
+            word.push_str(cycled(&SYLLABLES, coined));
+            word.push_str(cycled(&SYLLABLES, coined / SYLLABLES.len()));
             if coined >= SYLLABLES.len() * SYLLABLES.len() {
-                word.push_str(SYLLABLES[coined / (SYLLABLES.len() * SYLLABLES.len()) % SYLLABLES.len()]);
-                word.push_str(SUFFIXES[coined % SUFFIXES.len()]);
+                word.push_str(cycled(&SYLLABLES, coined / (SYLLABLES.len() * SYLLABLES.len())));
+                word.push_str(cycled(&SUFFIXES, coined));
             }
             words.push(word);
         }
@@ -394,29 +360,34 @@ impl Vocabulary {
         Self { words, reach, seen: vec![false; VOCABULARY] }
     }
 
-    fn word(&mut self, dice: &mut Dice) -> &str {
-        let total = self.reach.last().copied().unwrap_or(1);
+    fn word(&mut self, dice: &mut Dice) -> anyhow::Result<&str> {
+        let total = self.reach.last().copied().context("an empty vocabulary")?;
         let at = dice.next() % total;
         let rank = self.reach.partition_point(|&reach| reach <= at);
         if let Some(seen) = self.seen.get_mut(rank) {
             *seen = true;
         }
-        self.words.get(rank).map_or("", String::as_str)
+        self.words.get(rank).map(String::as_str).context("a rank past the vocabulary")
     }
 
     fn distinct(&self) -> usize {
         self.seen.iter().filter(|&&seen| seen).count()
     }
 
-    fn sentence(&mut self, dice: &mut Dice, out: &mut String, words: usize) {
+    fn sentence(&mut self, dice: &mut Dice, out: &mut String, words: usize) -> anyhow::Result<()> {
         for at in 0..words {
             if at > 0 {
                 out.push(' ');
             }
-            out.push_str(self.word(dice));
+            out.push_str(self.word(dice)?);
         }
         out.push_str(". ");
+        Ok(())
     }
+}
+
+fn cycled(list: &[&'static str], index: usize) -> &'static str {
+    list.get(index % list.len()).copied().unwrap_or_default()
 }
 
 fn iso(ms: i64) -> String {
@@ -547,38 +518,43 @@ fn write_session(
     let id = format!("01900000-0000-7000-8000-{number:012x}");
     let stamp = iso(at);
     let cwd = cwd.to_string_lossy();
-    let mut body = String::with_capacity(text.len() * 2 + 1024);
-    let header = Line::Session { version: 3, id: &id, timestamp: &stamp, cwd: &cwd };
-    writeln!(body, "{}", serde_json::to_string(&header)?)?;
-    let chunks: Vec<&str> = text.split("\n\n").collect();
-    let count = usize::from(named) + 1 + chunks.len();
-    let ids: Vec<String> = (1..=count).map(|index| format!("{index:08x}")).collect();
-    let link = |at: usize| Link {
-        id: ids.get(at).map_or("", String::as_str),
-        parent_id: at.checked_sub(1).and_then(|before| ids.get(before)).map(String::as_str),
-        timestamp: &stamp,
+    let mut body = Vec::with_capacity(text.len() * 2 + 1024);
+    let mut push = |line: &Line<'_>| -> anyhow::Result<()> {
+        serde_json::to_writer(&mut body, line)?;
+        body.push(b'\n');
+        Ok(())
     };
-    let mut lines: Vec<Line<'_>> = Vec::with_capacity(count);
+    push(&Line::Session { version: 3, id: &id, timestamp: &stamp, cwd: &cwd })?;
+    let count = usize::from(named) + 1 + text.matches("\n\n").count() + 1;
+    let ids: Vec<String> = (1..=count).map(|index| format!("{index:08x}")).collect();
+    let link = |at: usize| -> anyhow::Result<Link<'_>> {
+        Ok(Link {
+            id: ids.get(at).context("a line past the planned ids")?,
+            parent_id: at.checked_sub(1).and_then(|before| ids.get(before)).map(String::as_str),
+            timestamp: &stamp,
+        })
+    };
+    let mut written = 0;
     if named {
-        lines.push(Line::SessionInfo { link: link(lines.len()), name: title });
+        push(&Line::SessionInfo { link: link(written)?, name: title })?;
+        written += 1;
     }
-    lines.push(Line::Message { link: link(lines.len()), message: Message::User { content: title, timestamp: at } });
+    push(&Line::Message { link: link(written)?, message: Message::User { content: title, timestamp: at } })?;
+    written += 1;
     let mut last = at;
-    for (turn, chunk) in chunks.into_iter().enumerate() {
+    for (turn, chunk) in text.split("\n\n").enumerate() {
         last += 30_000;
         let message = if turn % 2 == 0 {
             Message::assistant(chunk, last)
         } else {
             Message::User { content: chunk, timestamp: last }
         };
-        lines.push(Line::Message { link: link(lines.len()), message });
-    }
-    for line in &lines {
-        writeln!(body, "{}", serde_json::to_string(line)?)?;
+        push(&Line::Message { link: link(written)?, message })?;
+        written += 1;
     }
     let path = dir.join(format!("{id}.jsonl"));
-    std::fs::File::create(&path)?.write_all(body.as_bytes())?;
-    let modified = UNIX_EPOCH + Duration::from_millis(u64::try_from(last).unwrap_or(0));
+    std::fs::File::create(&path)?.write_all(&body)?;
+    let modified = UNIX_EPOCH + Duration::from_millis(u64::try_from(last)?);
     std::fs::File::options().write(true).open(&path)?.set_modified(modified)?;
     Ok(id)
 }
@@ -591,23 +567,23 @@ fn plant(sessions: &Path, work: &Path) -> anyhow::Result<Planted> {
     let mut ids = Vec::with_capacity(THREADS);
     let begun = Instant::now();
     let mut bytes = 0;
-    for number in 0..THREADS {
-        let project = work.join(PROJECTS[number % PROJECTS.len()]);
-        let verb = VERBS[dice.below(VERBS.len())];
-        let mut title = format!("{verb} the {} ", vocabulary.word(&mut dice));
-        title.push_str(vocabulary.word(&mut dice));
+    for (number, name) in (0..THREADS).zip(PROJECTS.iter().cycle()) {
+        let project = work.join(name);
+        let verb = VERBS.get(dice.below(VERBS.len())?).context("a verb past the list")?;
+        let mut title = format!("{verb} the {} ", vocabulary.word(&mut dice)?);
+        title.push_str(vocabulary.word(&mut dice)?);
         title.push_str(" in the ");
-        title.push_str(vocabulary.word(&mut dice));
+        title.push_str(vocabulary.word(&mut dice)?);
         let mut text = String::new();
-        let turns = 2 + dice.below(10);
+        let turns = 2 + dice.below(10)?;
         for turn in 0..turns {
             if turn > 0 {
                 text.push_str("\n\n");
             }
-            let sentences = 2 + dice.below(if turn % 2 == 0 { 24 } else { 6 });
+            let sentences = 2 + dice.below(if turn % 2 == 0 { 24 } else { 6 })?;
             for _ in 0..sentences {
-                let words = 6 + dice.below(12);
-                vocabulary.sentence(&mut dice, &mut text, words);
+                let words = 6 + dice.below(12)?;
+                vocabulary.sentence(&mut dice, &mut text, words)?;
             }
         }
         if number == THREADS / 3 {
@@ -674,8 +650,8 @@ fn first(hits: &[ThreadSearchHit], id: &str, query: &str) -> anyhow::Result<()> 
 
 fn typing(session: &mut Session, word: &str, pause: Duration) -> anyhow::Result<()> {
     let mut last = String::new();
-    for end in 1..=word.len() {
-        last = session.ask(&word[..end]);
+    for end in word.char_indices().map(|(at, letter)| at + letter.len_utf8()) {
+        last = session.ask(word.get(..end).unwrap_or(word));
         session.drain();
         std::thread::sleep(pause);
     }
@@ -713,11 +689,10 @@ fn ranking(session: &mut Session, planted: &Planted) -> anyhow::Result<()> {
     first(&hits, &planted.text, "periwinkle semaphore")?;
     let hits = timed(session, "message text with a typo", TEXT_TYPO)?;
     ensure!(hits.iter().any(|hit| hit.thread == planted.text), "{TEXT_TYPO:?} did not find the periwinkle thread");
-    let harbor =
-        session.view.projects.iter().find(|project| project.name == PROJECTS[0]).map(|project| project.id.clone());
     let hits = timed(session, "project", "harbor")?;
+    let harbor = session.view.projects.iter().find(|project| project.name == HARBOR).map(|project| &project.id);
     ensure!(
-        hits.len() == LIMIT as usize && hits.iter().all(|hit| hit.project == harbor),
+        hits.len() == LIMIT as usize && hits.iter().all(|hit| hit.project.as_ref() == harbor),
         "\"harbor\" did not list {LIMIT} threads of the harbor-ops project"
     );
     let hits = timed(session, "common words", "cache daemon")?;
@@ -760,27 +735,24 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
         timed(&mut session, "after projects were added", TYPED)?;
         ranking(&mut session, planted)?;
         session.studio.select_thread(Some(planted.title.clone()));
-        let id = planted.title.clone();
-        session.pump("planted thread opened", move |view| view.opened.contains(&id))?;
+        session.pump("planted thread opened", |view| view.opened.contains(&planted.title))?;
         session.studio.select_thread(Some(planted.text.clone()));
-        let id = planted.text.clone();
-        session.pump("thread to rename opened", move |view| view.opened.contains(&id))?;
-        session.studio.rename_thread(planted.text.clone(), RENAMED.to_string());
-        let id = planted.text.clone();
-        session.pump("planted thread renamed", move |view| view.row(&id).is_some_and(|row| row.title == RENAMED))?;
+        session.pump("thread to rename opened", |view| view.opened.contains(&planted.text))?;
+        session.studio.rename_thread(planted.text.clone(), RENAMED.to_owned());
+        session
+            .pump("planted thread renamed", |view| view.row(&planted.text).is_some_and(|row| row.title == RENAMED))?;
         session.studio.select_thread(None);
         let hits = timed(&mut session, "after a rename", "xylophone")?;
         first(&hits, &planted.text, "xylophone")?;
         session.studio.delete_thread(planted.title.clone());
-        let id = planted.title.clone();
-        session.pump("planted thread deleted", move |view| view.row(&id).is_none())?;
+        session.pump("planted thread deleted", |view| view.row(&planted.title).is_none())?;
         let hits = timed(&mut session, "after a delete", "zeppelin")?;
         ensure!(hits.iter().all(|hit| hit.thread != planted.title), "a deleted thread is still found");
         ensure!(
             hits.iter().any(|hit| hit.thread == planted.typed),
             "\"zeppelin\" lost the thread that says it in a message"
         );
-        let project = session.view.projects[0].id.clone();
+        let project = std::mem::take(&mut session.view.projects).into_iter().next().context("project")?.id;
         let prompt = format!("Reply with only the word ok. Ignore this tag: {APPENDED}");
         session.studio.start_thread(
             "draft-appended".to_string(),
@@ -789,10 +761,9 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
             real_model::thread_settings(WorktreeChoice::Local),
         );
         session.pump("real thread started", |view| view.started.contains_key("draft-appended"))?;
-        let fresh = session.view.started["draft-appended"].clone();
-        let id = fresh.clone();
-        session.pump("real thread answered", move |view| {
-            view.row(&id).is_some_and(|row| matches!(row.status, ThreadStatus::Done | ThreadStatus::Idle))
+        let fresh = session.view.started.remove("draft-appended").context("real thread id")?;
+        session.pump("real thread answered", |view| {
+            view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Done | ThreadStatus::Idle))
         })?;
         let hits = timed(&mut session, "a message just sent", APPENDED)?;
         first(&hits, &fresh, APPENDED)?;
@@ -804,9 +775,8 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
             PromptDraft { text: prompt, images: Vec::new(), files: Vec::new() },
             Delivery::Default,
         );
-        let id = fresh.clone();
-        session.pump("second prompt running", move |view| {
-            view.row(&id).is_some_and(|row| matches!(row.status, ThreadStatus::Working))
+        session.pump("second prompt running", |view| {
+            view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Working))
         })?;
         let hits = timed(&mut session, "a message sent while its run is going", SENT)?;
         first(&hits, &fresh, SENT)?;
@@ -814,9 +784,8 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
             session.view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Working)),
             "precondition: the run of the second prompt ended before its search was answered"
         );
-        let id = fresh.clone();
-        session.pump("second prompt answered", move |view| {
-            view.row(&id).is_some_and(|row| matches!(row.status, ThreadStatus::Done | ThreadStatus::Idle))
+        session.pump("second prompt answered", |view| {
+            view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Done | ThreadStatus::Idle))
         })?;
         Ok(fresh)
     })();
@@ -853,11 +822,14 @@ enum Archive {
     Off,
 }
 
+#[expect(clippy::disallowed_types, reason = "the other settings pass through untouched")]
+type OtherSettings = serde_json::Map<String, serde_json::Value>;
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentSettings<Kept> {
     #[serde(flatten)]
-    rest: Map<String, Value>,
+    rest: OtherSettings,
     #[serde(default)]
     session_archive_max_age_days: Kept,
     #[serde(default)]
@@ -866,7 +838,7 @@ struct AgentSettings<Kept> {
 
 fn keep_every_session(agent_dir: &Path) -> anyhow::Result<()> {
     let path = agent_dir.join("settings.json");
-    let read: AgentSettings<Option<Value>> = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let read: AgentSettings<Option<IgnoredAny>> = serde_json::from_slice(&std::fs::read(&path)?)?;
     let settings = AgentSettings {
         rest: read.rest,
         session_archive_max_age_days: Archive::Off,

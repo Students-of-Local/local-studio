@@ -1,5 +1,5 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -10,12 +10,13 @@ use crate::actions;
 use crate::app::{App, Dirty};
 use crate::format;
 use crate::icons;
+use crate::pulls::{state_label, PullState};
 use crate::state::{initials, Page, State};
 
 const SETTLED_PAGE: usize = 8;
 
 #[derive(Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools, reason = "each flag marks one independent card state")]
 struct Card {
     row: ThreadRow,
     project: Option<String>,
@@ -33,9 +34,9 @@ struct Card {
 enum Entry {
     Shelf { shelf: Shelf, label: &'static str, count: usize, collapsed: bool },
     Thread(Box<Card>),
-    Hit { hit: ThreadSearchHit, project: Option<String>, query: String, selected: bool },
+    Hit { hit: ThreadSearchHit, project: Option<String>, query: Rc<str>, selected: bool },
     More { remaining: usize },
-    Empty(String),
+    Empty(Cow<'static, str>),
 }
 
 pub struct Sidebar {
@@ -53,7 +54,7 @@ pub struct Sidebar {
     bulk_label: gtk::Label,
     bulk_unpin: gtk::Button,
     entries: RefCell<Vec<Entry>>,
-    collapsed: RefCell<HashSet<String>>,
+    collapsed: RefCell<Vec<Shelf>>,
     show_all_settled: Cell<bool>,
     footer: Vec<(Page, gtk::Button)>,
     hits: RefCell<Option<(String, Vec<ThreadSearchHit>)>>,
@@ -64,7 +65,7 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one sidebar layout built in place")]
     pub fn new(app: Weak<App>) -> Self {
         let header = adw::HeaderBar::new();
         header.set_show_end_title_buttons(false);
@@ -112,7 +113,7 @@ impl Sidebar {
 
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let factory = gtk::SignalListItemFactory::new();
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         factory.connect_setup(move |_, object| {
             let Some(item) = object.downcast_ref::<gtk::ListItem>() else { return };
             let holder = adw::Bin::new();
@@ -120,23 +121,27 @@ impl Sidebar {
             item.set_child(Some(&holder));
             item.set_focusable(false);
         });
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         factory.connect_bind(move |_, object| {
             let Some(item) = object.downcast_ref::<gtk::ListItem>() else { return };
             let Some(holder) = item.child().and_downcast::<adw::Bin>() else { return };
-            let Some(entry) = entry_of(item) else { return };
-            item.set_activatable(!matches!(entry, Entry::Empty(_)));
-            let widget = entry_widget(&weak, &entry);
-            if weak.upgrade().is_some_and(|app| app.sidebar.ringed(&entry)) {
-                widget.add_css_class("ls-focus-ring");
+            let widget = with_entry(item, |entry| {
+                item.set_activatable(!matches!(entry, Entry::Empty(_)));
+                let widget = entry_widget(&weak, entry);
+                if weak.upgrade().is_some_and(|app| app.sidebar.ringed(entry)) {
+                    widget.add_css_class("ls-focus-ring");
+                }
+                widget
+            });
+            if let Some(widget) = widget {
+                holder.set_child(Some(&widget));
             }
-            holder.set_child(Some(&widget));
         });
         let list = gtk::ListView::new(Some(gtk::NoSelection::new(Some(store.clone()))), Some(factory));
         list.add_css_class("ls-list");
         list.set_focusable(true);
         install_list_keys(&app, &list, &search);
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         list.connect_activate(move |list, position| {
             let Some(app) = weak.upgrade() else { return };
             let entry = list
@@ -160,17 +165,17 @@ impl Sidebar {
         bulk_label.add_css_class("ls-meta");
         bulk.append(&bulk_label);
         let mut bulk_unpin = None;
-        for (icon, tooltip, action) in [
-            (icons::UNREAD, "Mark Unread", "bulk-unread"),
-            (icons::PIN, "Unpin", "bulk-unpin"),
-            (icons::DONE, "Settle", "bulk-settle"),
-            (icons::ARCHIVE, "Archive", "bulk-archive"),
-            (icons::DELETE, "Delete", "bulk-delete"),
-            (icons::CLOSE, "Clear Selection (Esc)", "bulk-clear"),
+        for (icon, tooltip, action, unpin) in [
+            (icons::UNREAD, "Mark Unread", "bulk-unread", false),
+            (icons::PIN, "Unpin", "bulk-unpin", true),
+            (icons::DONE, "Settle", "bulk-settle", false),
+            (icons::ARCHIVE, "Archive", "bulk-archive", false),
+            (icons::DELETE, "Delete", "bulk-delete", false),
+            (icons::CLOSE, "Clear Selection (Esc)", "bulk-clear", false),
         ] {
             let button = icons::flat(icon, tooltip);
             button.set_action_name(Some(&format!("win.{action}")));
-            if action == "bulk-unpin" {
+            if unpin {
                 bulk_unpin = Some(button.clone());
             }
             bulk.append(&button);
@@ -189,7 +194,7 @@ impl Sidebar {
             (Page::Local, icons::SERVER, "Local"),
         ] {
             let button = icons::flat(icon, tooltip);
-            let weak = app.clone();
+            let weak = Weak::clone(&app);
             button.connect_clicked(move |_| {
                 let Some(app) = weak.upgrade() else { return };
                 let current = app.state.borrow().page;
@@ -205,7 +210,7 @@ impl Sidebar {
         root.append(&bulk);
         root.append(&footer_box);
 
-        let weak = app.clone();
+        let weak = Weak::clone(&app);
         search.connect_search_changed(move |entry| {
             let Some(app) = weak.upgrade() else { return };
             let query = entry.text().trim().to_string();
@@ -244,7 +249,7 @@ impl Sidebar {
             bulk_label,
             bulk_unpin,
             entries: RefCell::new(Vec::new()),
-            collapsed: RefCell::new(HashSet::new()),
+            collapsed: RefCell::new(Vec::new()),
             show_all_settled: Cell::new(false),
             footer,
             hits: RefCell::new(None),
@@ -264,18 +269,24 @@ impl Sidebar {
     }
 
     pub fn type_search(&self, input: char) {
-        let text = format!("{}{input}", self.search.text());
+        let mut text = String::from(self.search.text());
+        text.push(input);
         self.search.set_text(&text);
         self.search.grab_focus();
         self.search.set_position(-1);
     }
 
     pub fn focus_list(&self, app: &App) {
-        let order = self.cursor_order();
-        let keep = self.cursor.borrow().as_ref().is_some_and(|cursor| order.contains(cursor));
-        if !keep {
-            let selected = app.state.borrow().selected.clone().filter(|selected| order.contains(selected));
-            self.set_cursor(selected.or_else(|| order.first().cloned()));
+        let pick = self.with_order(|order| {
+            let keep = self.cursor.borrow().as_deref().is_some_and(|cursor| order.contains(&cursor));
+            (!keep).then(|| {
+                let state = app.state.borrow();
+                let selected = state.selected.as_deref().filter(|selected| order.contains(selected));
+                selected.or_else(|| order.first().copied()).map(str::to_owned)
+            })
+        });
+        if let Some(next) = pick {
+            self.set_cursor(next);
         }
         self.set_ring(true);
         gtk::prelude::RootExt::set_focus(&app.window, Some(&self.list));
@@ -284,8 +295,7 @@ impl Sidebar {
 
     pub fn set_ring(&self, on: bool) {
         if self.ring.replace(on) != on {
-            let cursor = self.cursor.borrow().clone();
-            self.refresh_row(cursor.as_deref());
+            self.refresh_row(self.cursor.borrow().as_deref());
         }
     }
 
@@ -294,41 +304,48 @@ impl Sidebar {
     }
 
     pub fn move_cursor(&self, offset: isize) {
-        let order = self.cursor_order();
-        let Some(last) = order.len().checked_sub(1) else { return };
-        let index = self.cursor.borrow().as_ref().and_then(|cursor| order.iter().position(|known| known == cursor));
-        let next = match index {
-            Some(index) => index.saturating_add_signed(offset).min(last),
-            None if offset > 0 => 0,
-            None => last,
-        };
-        self.set_cursor(order.get(next).cloned());
+        let next = self.with_order(|order| {
+            let last = order.len().checked_sub(1)?;
+            let index =
+                self.cursor.borrow().as_deref().and_then(|cursor| order.iter().position(|known| *known == cursor));
+            let next = match index {
+                Some(index) => index.saturating_add_signed(offset).min(last),
+                None if offset > 0 => 0,
+                None => last,
+            };
+            Some(order.get(next).map(|id| (*id).to_owned()))
+        });
+        if let Some(next) = next {
+            self.set_cursor(next);
+        }
     }
 
     pub fn cursor_edge(&self, top: bool) {
-        let order = self.cursor_order();
-        let target = if top { order.first() } else { order.last() };
-        self.set_cursor(target.cloned());
+        let target = self.with_order(|order| if top { order.first() } else { order.last() }.map(|id| (*id).to_owned()));
+        self.set_cursor(target);
     }
 
     fn ringed(&self, entry: &Entry) -> bool {
         self.ring.get() && entry_thread(entry).is_some_and(|id| self.cursor.borrow().as_deref() == Some(id))
     }
 
-    fn cursor_order(&self) -> Vec<String> {
-        self.entries.try_borrow().map_or_else(
-            |_| Vec::new(),
-            |entries| entries.iter().filter_map(entry_thread).map(ToString::to_string).collect(),
-        )
+    fn with_order<R>(&self, read: impl FnOnce(&[&str]) -> R) -> R {
+        let entries = self.entries.try_borrow();
+        let order: Vec<&str> = match &entries {
+            Ok(entries) => entries.iter().filter_map(entry_thread).collect(),
+            Err(_) => Vec::new(),
+        };
+        read(&order)
     }
 
-    #[allow(clippy::needless_pass_by_value)]
     fn set_cursor(&self, next: Option<String>) {
-        let previous = self.cursor.replace(next.clone());
-        if previous != next {
+        let previous = self.cursor.replace(next);
+        let cursor = self.cursor.borrow();
+        if previous != *cursor {
             self.refresh_row(previous.as_deref());
-            self.refresh_row(next.as_deref());
+            self.refresh_row(cursor.as_deref());
         }
+        drop(cursor);
         self.scroll_to_cursor();
     }
 
@@ -346,14 +363,14 @@ impl Sidebar {
     }
 
     fn scroll_to_cursor(&self) {
-        let cursor = self.cursor.borrow().clone();
+        let cursor = self.cursor.borrow();
         if let Some(position) = cursor.as_deref().and_then(|thread| self.position_of(thread)) {
             self.list.scroll_to(position, gtk::ListScrollFlags::NONE, None);
         }
     }
 
     pub fn search_loaded(&self, hits: Vec<ThreadSearchHit>) {
-        self.hits.replace(Some((self.search.text().trim().to_string(), hits)));
+        self.hits.replace(Some((folded(self.search.text().trim()), hits)));
     }
 
     pub fn search_text(&self, query: &str) {
@@ -391,11 +408,12 @@ impl Sidebar {
             .borrow()
             .iter()
             .filter_map(|entry| match entry {
-                Entry::Thread(card) => Some(card.row.id.clone()),
-                Entry::Hit { hit, .. } => Some(hit.thread.clone()),
+                Entry::Thread(card) => Some(card.row.id.as_str()),
+                Entry::Hit { hit, .. } => Some(hit.thread.as_str()),
                 _ => None,
             })
             .nth(index)
+            .map(str::to_owned)
     }
 
     pub fn visible_threads(&self) -> Vec<String> {
@@ -425,21 +443,20 @@ impl Sidebar {
 
     pub fn set_fixture_search(&self, query: &str, hits: Vec<ThreadSearchHit>) {
         self.search.set_text(query);
-        self.hits.replace(Some((query.to_string(), hits)));
+        self.hits.replace(Some((folded(query), hits)));
     }
 
     pub fn render(&self, state: &State) {
         let entries = self.entries_for(state);
         let mut current = self.entries.borrow_mut();
         let prefix = current.iter().zip(&entries).take_while(|(old, new)| old == new).count();
-        let suffix = current[prefix..]
-            .iter()
-            .rev()
-            .zip(entries[prefix..].iter().rev())
-            .take_while(|(old, new)| old == new)
-            .count();
-        let removed = current.len() - prefix - suffix;
-        let added: Vec<glib::BoxedAnyObject> = entries[prefix..entries.len() - suffix]
+        let old_rest = current.get(prefix..).unwrap_or_default();
+        let new_rest = entries.get(prefix..).unwrap_or_default();
+        let suffix = old_rest.iter().rev().zip(new_rest.iter().rev()).take_while(|(old, new)| old == new).count();
+        let removed = old_rest.len() - suffix;
+        let added: Vec<glib::BoxedAnyObject> = new_rest
+            .get(..new_rest.len() - suffix)
+            .unwrap_or_default()
             .iter()
             .map(|entry| glib::BoxedAnyObject::new(entry.clone()))
             .collect();
@@ -467,26 +484,26 @@ impl Sidebar {
         self.bulk_unpin.set_visible(marked.iter().any(|id| state.row(id).is_some_and(|row| row.pinned)));
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, reason = "one pass over every sidebar section")]
     fn entries_for(&self, state: &State) -> Vec<Entry> {
         let now = format::now_ms();
-        let query = state.search.trim().to_lowercase();
+        let query: Rc<str> = folded(state.search.trim()).into();
         let selected = |id: &str| state.page == Page::Thread && state.selected.as_deref() == Some(id);
         if !query.is_empty() {
             if let Some((searched, hits)) = &*self.hits.borrow() {
-                if searched.to_lowercase() == query {
+                if **searched == *query {
                     let mut entries: Vec<Entry> = hits
                         .iter()
                         .filter(|hit| state.filter.is_none() || hit.project == state.filter)
                         .map(|hit| Entry::Hit {
                             hit: hit.clone(),
-                            project: state.project_name(hit.project.as_deref()),
-                            query: query.clone(),
+                            project: state.project_name(hit.project.as_deref()).map(Cow::into_owned),
+                            query: Rc::clone(&query),
                             selected: selected(&hit.thread),
                         })
                         .collect();
                     if entries.is_empty() {
-                        entries.push(Entry::Empty("No threads found".to_string()));
+                        entries.push(Entry::Empty(Cow::Borrowed("No threads found")));
                     }
                     return entries;
                 }
@@ -500,20 +517,20 @@ impl Sidebar {
             .iter()
             .filter(|row| !row.archived)
             .filter(|row| state.filter.is_none() || row.project == state.filter)
-            .filter(|row| query.is_empty() || row.title.to_lowercase().contains(&query))
+            .filter(|row| query.is_empty() || folded(&row.title).contains(&*query))
             .collect();
         let mut entries = Vec::new();
         if state.projects.is_empty() && visible.is_empty() {
-            entries.push(Entry::Empty("No projects yet".to_string()));
+            entries.push(Entry::Empty(Cow::Borrowed("No projects yet")));
             return entries;
         }
         if visible.is_empty() {
             let text = if !query.is_empty() {
-                "No threads found".to_string()
+                Cow::Borrowed("No threads found")
             } else if let Some(name) = state.project_name(state.filter.as_deref()) {
-                format!("No threads in {name} yet")
+                Cow::Owned(format!("No threads in {name} yet"))
             } else {
-                "No threads yet".to_string()
+                Cow::Borrowed("No threads yet")
             };
             entries.push(Entry::Empty(text));
             return entries;
@@ -531,7 +548,7 @@ impl Sidebar {
                 continue;
             }
             let slim = matches!(shelf, Shelf::Snoozed | Shelf::Settled);
-            let is_collapsed = collapsed.contains(&format!("{shelf:?}"));
+            let is_collapsed = collapsed.contains(&shelf);
             if !label.is_empty() {
                 entries.push(Entry::Shelf { shelf, label, count: rows.len(), collapsed: is_collapsed });
             }
@@ -545,14 +562,14 @@ impl Sidebar {
             };
             for row in rows.iter().take(limit) {
                 let when = if row.shelf == Shelf::Snoozed {
-                    row.snoozed_until.map(|until| format::countdown(until, now)).unwrap_or_default()
+                    row.snoozed_until.map(|until| format::countdown(until, now).to_string()).unwrap_or_default()
                 } else {
                     format::relative(row.status_since.unwrap_or(row.updated_at).max(row.updated_at), now)
                 };
                 hint += 1;
                 entries.push(Entry::Thread(Box::new(Card {
                     row: (**row).clone(),
-                    project: state.project_name(row.project.as_deref()),
+                    project: state.project_name(row.project.as_deref()).map(Cow::into_owned),
                     slim,
                     selected: selected(&row.id),
                     marked: marked.contains(&row.id),
@@ -579,17 +596,18 @@ impl Sidebar {
         while let Some(child) = self.projects.first_child() {
             self.projects.remove(&child);
         }
-        let mut rows: Vec<(String, String, Option<String>)> = vec![(String::new(), "All projects".to_string(), None)];
-        rows.extend(
-            state.projects.iter().map(|project| (project.id.clone(), project.name.clone(), Some(project.path.clone()))),
-        );
-        for (id, name, path) in rows {
-            let row = adw::ActionRow::builder().title(format::escape(&name)).activatable(true).build();
-            row.set_widget_name(&id);
-            if let Some(path) = &path {
+        let all = std::iter::once(("", "All projects", None));
+        let projects = state
+            .projects
+            .iter()
+            .map(|project| (project.id.as_str(), project.name.as_str(), Some(project.path.as_str())));
+        for (id, name, path) in all.chain(projects) {
+            let row = adw::ActionRow::builder().title(format::escape(name)).activatable(true).build();
+            row.set_widget_name(id);
+            if let Some(path) = path {
                 row.set_subtitle(&format::escape(path));
                 row.set_subtitle_lines(1);
-                let tile = gtk::Label::new(Some(&initials(&name)));
+                let tile = gtk::Label::new(Some(&initials(name)));
                 tile.add_css_class("ls-tile");
                 tile.set_valign(gtk::Align::Center);
                 row.add_prefix(&tile);
@@ -625,27 +643,22 @@ impl Sidebar {
 
 fn install_row_controllers(app: &Weak<App>, item: &gtk::ListItem, holder: &adw::Bin) {
     let menu = gtk::GestureClick::builder().button(3).build();
-    let (weak, item_ref, holder_ref) = (app.clone(), item.downgrade(), holder.downgrade());
+    let (weak, item_ref, holder_ref) = (Weak::clone(app), item.downgrade(), holder.downgrade());
     menu.connect_pressed(move |_, _, x, y| {
         let (Some(app), Some(item), Some(holder)) = (weak.upgrade(), item_ref.upgrade(), holder_ref.upgrade()) else {
             return;
         };
-        let id = match entry_of(&item) {
-            Some(Entry::Thread(card)) => card.row.id,
-            Some(Entry::Hit { hit, .. }) => hit.thread,
-            _ => return,
+        let Some(id) = with_entry(&item, |entry| entry_thread(entry).map(str::to_owned)).flatten() else { return };
+        let bulk = {
+            let marked = app.sidebar.marked.borrow();
+            marked.len() > 1 && marked.contains(&id)
         };
-        let marked = app.sidebar.marked();
-        let menu = if marked.len() > 1 && marked.contains(&id) {
-            crate::commands::bulk_menu()
-        } else {
-            actions::thread_menu(&app.state.borrow(), &id)
-        };
+        let menu = if bulk { crate::commands::bulk_menu() } else { actions::thread_menu(&app.state.borrow(), &id) };
         actions::popup_menu(&holder, &menu, x, y);
     });
     holder.add_controller(menu);
     let click = gtk::GestureClick::builder().button(1).build();
-    let (weak, item_ref) = (app.clone(), item.downgrade());
+    let (weak, item_ref) = (Weak::clone(app), item.downgrade());
     click.connect_released(move |gesture, presses, _, _| {
         let (Some(app), Some(item)) = (weak.upgrade(), item_ref.upgrade()) else { return };
         let Some(entry) = entry_of(&item) else { return };
@@ -673,12 +686,11 @@ fn install_row_dnd(app: &Weak<App>, item: &gtk::ListItem, holder: &adw::Bin) {
     let item_ref = item.downgrade();
     drag.connect_prepare(move |_, _, _| {
         let item = item_ref.upgrade()?;
-        match entry_of(&item) {
-            Some(Entry::Thread(card)) if !card.renaming => {
-                Some(gdk::ContentProvider::for_value(&card.row.id.to_value()))
-            }
+        with_entry(&item, |entry| match entry {
+            Entry::Thread(card) if !card.renaming => Some(gdk::ContentProvider::for_value(&card.row.id.to_value())),
             _ => None,
-        }
+        })
+        .flatten()
     });
     holder.add_controller(drag);
     let drop = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
@@ -688,11 +700,12 @@ fn install_row_dnd(app: &Weak<App>, item: &gtk::ListItem, holder: &adw::Bin) {
         let (Some(item), Some(holder)) = (item_ref.upgrade(), badge_holder.upgrade()) else {
             return gdk::DragAction::empty();
         };
-        let verb = match entry_of(&item) {
-            Some(Entry::Thread(card)) => Some(drop_verb(card.row.shelf)),
-            Some(Entry::Shelf { shelf, .. }) => Some(drop_verb(shelf)),
+        let verb = with_entry(&item, |entry| match entry {
+            Entry::Thread(card) => Some(drop_verb(card.row.shelf)),
+            Entry::Shelf { shelf, .. } => Some(drop_verb(*shelf)),
             _ => None,
-        };
+        })
+        .flatten();
         match verb {
             Some(verb) => {
                 holder.set_tooltip_text(Some(verb));
@@ -709,7 +722,7 @@ fn install_row_dnd(app: &Weak<App>, item: &gtk::ListItem, holder: &adw::Bin) {
             holder.set_tooltip_text(None);
         }
     });
-    let (weak, item_ref, badge_holder) = (app.clone(), item.downgrade(), holder.downgrade());
+    let (weak, item_ref, badge_holder) = (Weak::clone(app), item.downgrade(), holder.downgrade());
     drop.connect_drop(move |_, value, _, _| {
         if let Some(holder) = badge_holder.upgrade() {
             holder.remove_css_class("ls-drop-target");
@@ -777,8 +790,9 @@ fn activate(app: &Rc<App>, entry: &Entry, modifiers: gdk::ModifierType) {
                 {
                     let mut marked = app.sidebar.marked.borrow_mut();
                     if marked.is_empty() {
-                        if let Some(selected) = app.state.borrow().selected.clone().filter(|selected| *selected != id) {
-                            marked.push(selected);
+                        let state = app.state.borrow();
+                        if let Some(selected) = state.selected.as_deref().filter(|selected| *selected != id) {
+                            marked.push(selected.to_owned());
                         }
                     }
                     if let Some(index) = marked.iter().position(|known| *known == id) {
@@ -792,16 +806,20 @@ fn activate(app: &Rc<App>, entry: &Entry, modifiers: gdk::ModifierType) {
                 return;
             }
             if modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
-                let anchor = app.sidebar.anchor.borrow().clone().or_else(|| app.state.borrow().selected.clone());
                 let order = app.sidebar.visible_threads();
-                let (Some(from), Some(to)) = (
-                    anchor.and_then(|anchor| order.iter().position(|known| *known == anchor)),
-                    order.iter().position(|known| *known == id),
-                ) else {
+                let from = {
+                    let anchor = app.sidebar.anchor.borrow();
+                    let state = app.state.borrow();
+                    anchor
+                        .as_deref()
+                        .or(state.selected.as_deref())
+                        .and_then(|anchor| order.iter().position(|known| known == anchor))
+                };
+                let (Some(from), Some(to)) = (from, order.iter().position(|known| *known == id)) else {
                     return;
                 };
                 let (low, high) = if from <= to { (from, to) } else { (to, from) };
-                app.sidebar.marked.replace(order[low..=high].to_vec());
+                app.sidebar.marked.replace(order.into_iter().skip(low).take(high - low + 1).collect());
                 app.render(Dirty { sidebar: true, ..Dirty::default() });
                 return;
             }
@@ -812,11 +830,13 @@ fn activate(app: &Rc<App>, entry: &Entry, modifiers: gdk::ModifierType) {
         }
         Entry::Hit { hit, .. } => app.select_thread(Some(hit.thread.clone())),
         Entry::Shelf { shelf, .. } => {
-            let key = format!("{shelf:?}");
             {
                 let mut collapsed = app.sidebar.collapsed.borrow_mut();
-                if !collapsed.remove(&key) {
-                    collapsed.insert(key);
+                match collapsed.iter().position(|known| known == shelf) {
+                    Some(index) => {
+                        collapsed.swap_remove(index);
+                    }
+                    None => collapsed.push(*shelf),
                 }
             }
             app.render(Dirty { sidebar: true, ..Dirty::default() });
@@ -830,7 +850,13 @@ fn activate(app: &Rc<App>, entry: &Entry, modifiers: gdk::ModifierType) {
 }
 
 fn entry_of(item: &gtk::ListItem) -> Option<Entry> {
-    item.item().and_downcast::<glib::BoxedAnyObject>().map(|object| object.borrow::<Entry>().clone())
+    with_entry(item, Entry::clone)
+}
+
+fn with_entry<R>(item: &gtk::ListItem, read: impl FnOnce(&Entry) -> R) -> Option<R> {
+    let object = item.item().and_downcast::<glib::BoxedAnyObject>()?;
+    let entry = object.borrow::<Entry>();
+    Some(read(&entry))
 }
 
 fn entry_thread(entry: &Entry) -> Option<&str> {
@@ -844,7 +870,7 @@ fn entry_thread(entry: &Entry) -> Option<&str> {
 fn install_list_keys(app: &Weak<App>, list: &gtk::ListView, search: &gtk::SearchEntry) {
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let (weak, watched) = (app.clone(), list.downgrade());
+    let (weak, watched) = (Weak::clone(app), list.downgrade());
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         let (Some(app), Some(list)) = (weak.upgrade(), watched.upgrade()) else { return glib::Propagation::Proceed };
         if !list.is_focus() {
@@ -855,7 +881,7 @@ fn install_list_keys(app: &Weak<App>, list: &gtk::ListView, search: &gtk::Search
     });
     list.add_controller(keys);
     let focus = gtk::EventControllerFocus::new();
-    let weak = app.clone();
+    let weak = Weak::clone(app);
     focus.connect_leave(move |_| {
         if let Some(app) = weak.upgrade() {
             app.sidebar.set_ring(false);
@@ -864,7 +890,7 @@ fn install_list_keys(app: &Weak<App>, list: &gtk::ListView, search: &gtk::Search
     list.add_controller(focus);
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let (weak, field) = (app.clone(), search.downgrade());
+    let (weak, field) = (Weak::clone(app), search.downgrade());
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         let (Some(app), Some(field)) = (weak.upgrade(), field.upgrade()) else { return glib::Propagation::Proceed };
         if !crate::keyboard::plain(modifiers) {
@@ -938,30 +964,38 @@ fn hit_widget(hit: &ThreadSearchHit, project: Option<&str>, query: &str, selecte
     card.upcast()
 }
 
+#[expect(clippy::disallowed_methods, reason = "folds case for a search match")]
+fn folded(text: &str) -> String {
+    text.to_lowercase()
+}
+
 fn highlight(text: &str, query: &str) -> String {
-    let lower = text.to_lowercase();
+    let lower = folded(text);
     if query.is_empty() || lower.len() != text.len() {
         return format::escape(text);
     }
     let mut out = String::new();
-    let mut cursor = 0;
-    while let Some(found) = lower[cursor..].find(query) {
-        let start = cursor + found;
+    let mut rest = text;
+    let mut lower_rest = lower.as_str();
+    while let Some(start) = lower_rest.find(query) {
         let end = start + query.len();
-        if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        let (Some(before), Some(found), Some(after), Some(lower_after)) =
+            (rest.get(..start), rest.get(start..end), rest.get(end..), lower_rest.get(end..))
+        else {
             break;
-        }
-        out.push_str(&format::escape(&text[cursor..start]));
+        };
+        out.push_str(&format::escape(before));
         out.push_str("<b>");
-        out.push_str(&format::escape(&text[start..end]));
+        out.push_str(&format::escape(found));
         out.push_str("</b>");
-        cursor = end;
+        rest = after;
+        lower_rest = lower_after;
     }
-    out.push_str(&format::escape(&text[cursor..]));
+    out.push_str(&format::escape(rest));
     out
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one thread row built in place")]
 fn thread_widget(app: &Weak<App>, card: &Card) -> gtk::Widget {
     let row = &card.row;
     let project = card.project.as_deref();
@@ -1066,10 +1100,10 @@ fn thread_widget(app: &Weak<App>, card: &Card) -> gtk::Widget {
     }
     column.append(&top);
     column.append(&title);
-    let branch = row.branch.clone().filter(|branch| !branch.is_empty());
+    let branch = row.branch.as_deref().filter(|branch| !branch.is_empty());
     if branch.is_some() || row.additions > 0 || row.deletions > 0 || row.pull_request.is_some() {
         let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let label = gtk::Label::new(branch.as_deref());
+        let label = gtk::Label::new(branch);
         label.add_css_class("ls-meta");
         label.set_xalign(0.0);
         label.set_hexpand(true);
@@ -1081,17 +1115,13 @@ fn thread_widget(app: &Weak<App>, card: &Card) -> gtk::Widget {
         if let Some(pull) = &row.pull_request {
             let badge = gtk::Label::new(Some(&format!("#{}", pull.number)));
             badge.add_css_class("ls-pr-badge");
-            badge.add_css_class(match pull.state.to_ascii_lowercase().as_str() {
-                "merged" => "merged",
-                "closed" => "closed",
-                "draft" => "draft",
-                _ => "open",
+            badge.add_css_class(match PullState::of(&pull.state) {
+                PullState::Merged => "merged",
+                PullState::Closed => "closed",
+                PullState::Draft => "draft",
+                PullState::Open | PullState::Other => "open",
             });
-            badge.set_tooltip_text(Some(&format!(
-                "{} · {}",
-                pull.title,
-                format::capitalize(&pull.state.to_lowercase())
-            )));
+            badge.set_tooltip_text(Some(&format!("{} · {}", pull.title, state_label(&pull.state))));
             bottom.append(&badge);
         }
         if row.additions > 0 || row.deletions > 0 {
@@ -1114,10 +1144,10 @@ fn rename_entry(app: &Weak<App>, row: &ThreadRow) -> gtk::Widget {
     let entry = gtk::Entry::builder().text(&row.title).hexpand(true).build();
     entry.add_css_class("ls-rename");
     let finish = {
-        let weak = app.clone();
+        let weak = Weak::clone(app);
         let id = row.id.clone();
         let original = row.title.clone();
-        move |entry: &gtk::Entry, commit: bool| {
+        Rc::new(move |entry: &gtk::Entry, commit: bool| {
             let Some(app) = weak.upgrade() else { return };
             if app.sidebar.finish_rename().is_none() {
                 return;
@@ -1133,12 +1163,12 @@ fn rename_entry(app: &Weak<App>, row: &ThreadRow) -> gtk::Widget {
                     app.render(Dirty { sidebar: true, ..Dirty::default() });
                 }
             });
-        }
+        })
     };
-    let on_activate = finish.clone();
+    let on_activate = Rc::clone(&finish);
     entry.connect_activate(move |entry| on_activate(entry, true));
     let keys = gtk::EventControllerKey::new();
-    let on_escape = finish.clone();
+    let on_escape = Rc::clone(&finish);
     let escaped = entry.clone();
     keys.connect_key_pressed(move |_, key, _, _| {
         if key == gdk::Key::Escape {

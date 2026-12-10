@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use crate::workspace::model::{LocalController, LocalElsewhere, LocalEndpoint, LocalEngineState, LocalMachineStatus};
 
 fn age(ms: i64) -> String {
@@ -21,8 +23,9 @@ fn confirmed(endpoint: &LocalEndpoint, now: i64) -> Option<String> {
     endpoint.confirmed_at_ms.map(|at| format!("confirmed {} ago", age(now - at)))
 }
 
-fn models(endpoints: &[&LocalEndpoint]) -> String {
-    let mut all: Vec<&str> = endpoints.iter().flat_map(|endpoint| endpoint.models.iter().map(String::as_str)).collect();
+fn models<'a>(endpoints: impl IntoIterator<Item = &'a LocalEndpoint>) -> String {
+    let mut all: Vec<&str> =
+        endpoints.into_iter().flat_map(|endpoint| endpoint.models.iter().map(String::as_str)).collect();
     all.sort_unstable();
     all.dedup();
     all.join(", ")
@@ -47,21 +50,23 @@ fn serving(controller: &mut LocalController, now: i64) {
     let loaded: Vec<&LocalEndpoint> =
         controller.endpoints.iter().filter(|endpoint| endpoint.state == LocalEngineState::Loaded).collect();
     let Some(first) = loaded.first() else { return };
-    let mut detail = vec![controller.name.clone(), place(first)];
+    let mut detail = String::new();
+    let _ = write!(detail, "{} · {}", controller.name, place(first));
     if first.stale {
-        let since = confirmed(first, now).unwrap_or_else(|| "not confirmed yet".to_string());
-        detail.push(match &first.error {
-            Some(error) => format!("last {since}; the latest check failed: {error}"),
-            None => format!("last {since}"),
-        });
+        let since = confirmed(first, now);
+        let since = since.as_deref().unwrap_or("not confirmed yet");
+        let _ = match &first.error {
+            Some(error) => write!(detail, " · last {since}; the latest check failed: {error}"),
+            None => write!(detail, " · last {since}"),
+        };
     } else if let Some(latency) = first.latency_ms.filter(|_| first.controller_id.is_empty()) {
-        detail.push(format!("answered /models in {latency} ms"));
+        let _ = write!(detail, " · answered /models in {latency} ms");
     }
     if loaded.len() > 1 {
         let more = loaded.len() - 1;
-        detail.push(format!("{more} more engine{} running", if more == 1 { "" } else { "s" }));
+        let _ = write!(detail, " · {more} more engine{} running", if more == 1 { "" } else { "s" });
     }
-    let names = models(&loaded);
+    let names = models(loaded.iter().copied());
     controller.summary = if first.stale {
         format!(
             "{names} · not confirmed for {}",
@@ -71,24 +76,26 @@ fn serving(controller: &mut LocalController, now: i64) {
         names.clone()
     };
     controller.headline = names;
-    controller.detail = detail.join(" · ");
+    controller.detail = detail;
 }
 
 fn unreachable(controller: &mut LocalController, now: i64) {
     let down: Vec<&LocalEndpoint> =
         controller.endpoints.iter().filter(|endpoint| endpoint.state == LocalEngineState::Unreachable).collect();
     let Some(first) = down.first() else { return };
-    let error = first.error.clone().unwrap_or_else(|| "It did not answer.".to_string());
-    let last = models(&down);
-    let base = format!("{} · {}: {error}", controller.name, place(first));
-    let detail = if last.is_empty() {
-        base
-    } else {
-        let since = confirmed(first, now).map(|since| format!(", {since}")).unwrap_or_default();
-        format!("{base} It last served {last}{since}.")
-    };
+    let error = first.error.as_deref().unwrap_or("It did not answer.");
+    let last = models(down.iter().copied());
+    let mut detail = format!("{} · {}: {error}", controller.name, place(first));
+    if !last.is_empty() {
+        let _ = write!(detail, " It last served {last}");
+        if let Some(since) = confirmed(first, now) {
+            let _ = write!(detail, ", {since}");
+        }
+        detail.push('.');
+    }
+    let summary = format!("Engine not answering: {error}");
     controller.headline = format!("The engine on {} is not answering", controller.name);
-    controller.summary = format!("Engine not answering: {error}");
+    controller.summary = summary;
     controller.detail = detail;
 }
 
@@ -117,9 +124,8 @@ pub(super) fn describe(controllers: &mut [LocalController], now: i64) {
         .iter()
         .filter(|controller| controller.status == LocalMachineStatus::Serving)
         .map(|controller| {
-            let loaded: Vec<&LocalEndpoint> =
-                controller.endpoints.iter().filter(|endpoint| endpoint.state == LocalEngineState::Loaded).collect();
-            LocalElsewhere { url: controller.url.clone(), name: controller.name.clone(), models: models(&loaded) }
+            let loaded = controller.endpoints.iter().filter(|endpoint| endpoint.state == LocalEngineState::Loaded);
+            LocalElsewhere { url: controller.url.clone(), name: controller.name.clone(), models: models(loaded) }
         })
         .collect();
     for controller in controllers.iter_mut() {
@@ -144,15 +150,16 @@ pub(super) fn describe(controllers: &mut [LocalController], now: i64) {
                 controller.summary = job.map(|job| format!("Loading {}", job.recipe_id)).unwrap_or_default();
             }
             LocalMachineStatus::Offline => {
-                let last = models(&controller.endpoints.iter().collect::<Vec<_>>());
-                let error = controller.error.clone().unwrap_or_else(|| "Its controller does not answer.".to_string());
-                controller.headline = format!("{} is offline", controller.name);
-                controller.summary.clone_from(&error);
-                controller.detail = if last.is_empty() {
+                let last = models(&controller.endpoints);
+                let error = controller.error.as_deref().unwrap_or("Its controller does not answer.");
+                let detail = if last.is_empty() {
                     format!("{error} It shows live figures again once it reconnects.")
                 } else {
                     format!("{error} It last ran {last}. It shows live figures again once it reconnects.")
                 };
+                controller.summary = error.to_string();
+                controller.headline = format!("{} is offline", controller.name);
+                controller.detail = detail;
             }
         }
     }

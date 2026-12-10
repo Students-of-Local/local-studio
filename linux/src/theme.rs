@@ -308,10 +308,10 @@ pub fn apply(settings: &local_studio_core::Settings) {
         _ => adw::StyleManager::default().is_dark(),
     };
     let colors = crate::colors::resolve(settings.theme.as_deref(), dark);
-    crate::colors::set_current(&colors);
+    crate::colors::set_current(colors);
     let mut css = settings_css(settings);
     match &theme {
-        Some(theme) if theme.adaptive() => css.push_str(&crate::colors::css(&colors)),
+        Some(theme) if theme.adaptive() => css.push_str(&crate::colors::css(colors)),
         Some(theme) => css.push_str(&theme.css()),
         None => {}
     }
@@ -336,7 +336,7 @@ pub fn apply(settings: &local_studio_core::Settings) {
     });
     LISTENERS.with(|listeners| {
         for listener in listeners.borrow().iter() {
-            listener(&colors);
+            listener(colors);
         }
     });
     if let Some(gtk_settings) = gtk::Settings::default() {

@@ -201,8 +201,10 @@ fn plain_language(token: &str) -> bool {
     PLAIN_LANGUAGES.contains(&token)
 }
 
+#[expect(clippy::disallowed_methods, reason = "a fence's language is a lookup key that ignores case")]
 fn fence_token(language: &str) -> String {
-    let token = language
+    const PREFIX: &str = "language-";
+    let mut token = language
         .trim()
         .trim_start_matches('{')
         .trim_start_matches('.')
@@ -210,7 +212,10 @@ fn fence_token(language: &str) -> String {
         .next()
         .unwrap_or_default()
         .to_lowercase();
-    token.strip_prefix("language-").map_or(token.clone(), str::to_string)
+    if token.starts_with(PREFIX) {
+        token.drain(..PREFIX.len());
+    }
+    token
 }
 
 fn usable(syntax: &SyntaxReference) -> Option<&SyntaxReference> {
@@ -303,13 +308,10 @@ impl<'a> LineParser<'a> {
         for (range, op) in ScopeRangeIterator::new(&ops, line) {
             if self.stack.apply(op).is_err() {
                 self.state = None;
-                push(segments, &line[range.start..], SyntaxKind::Plain);
+                push(segments, line.get(range.start..).unwrap_or_default(), SyntaxKind::Plain);
                 return;
             }
-            if range.is_empty() {
-                continue;
-            }
-            let text = &line[range];
+            let Some(text) = line.get(range).filter(|text| !text.is_empty()) else { continue };
             let kind = match self.classifier.kind(self.stack.as_slice()) {
                 SyntaxKind::Keyword if PRIMITIVE_TYPES.contains(&text) => SyntaxKind::Type,
                 kind => kind,
@@ -392,15 +394,15 @@ pub(crate) fn highlight_code_lines(
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
-#[allow(clippy::needless_pass_by_value)]
+#[expect(clippy::needless_pass_by_value, reason = "UniFFI cannot lift an Option<&str>")]
 #[must_use]
-pub fn highlight(code: String, language: Option<String>, path: Option<String>) -> Vec<CodeSegment> {
-    highlight_code(&code, language.as_deref(), path.as_deref())
+pub fn highlight(code: &str, language: Option<String>, path: Option<String>) -> Vec<CodeSegment> {
+    highlight_code(code, language.as_deref(), path.as_deref())
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
-#[allow(clippy::needless_pass_by_value)]
+#[expect(clippy::needless_pass_by_value, reason = "UniFFI cannot lift an Option<&str>")]
 #[must_use]
-pub fn highlight_lines(lines: Vec<String>, language: Option<String>, path: Option<String>) -> Vec<Vec<CodeSegment>> {
-    highlight_code_lines(&lines, language.as_deref(), path.as_deref())
+pub fn highlight_lines(lines: &[String], language: Option<String>, path: Option<String>) -> Vec<Vec<CodeSegment>> {
+    highlight_code_lines(lines, language.as_deref(), path.as_deref())
 }

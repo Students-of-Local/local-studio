@@ -4,50 +4,30 @@ use std::net::TcpListener;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
-use eukhe_client::daemon_client::DaemonClient;
-use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    Block, Connection, CustomProvider, DaemonLaunch, Delivery, Item, ItemKind, LocalEngine, ModelOption, PromptDraft,
-    ProviderApi, ProviderCredential, ProviderKey, ProviderKind, ProviderModel, ProviderStatus, Studio, StudioConfig,
-    ThreadRow, ThreadSettings, ThreadStatus, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
+    Block, Connection, CustomProvider, DaemonLaunch, Delivery, Item, ItemKind, LocalEngine, ModelOption, ModelRef,
+    PromptDraft, ProviderApi, ProviderCredential, ProviderKey, ProviderKind, ProviderModel, ProviderStatus, Studio,
+    StudioConfig, ThreadRow, ThreadSettings, ThreadStatus, TranscriptOp, Update, UsagePeriod, UsageReport, Waker,
+    WorktreeChoice,
 };
-use serde_json::{Map, Value};
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::Deserialize;
 
+#[path = "support/daemon.rs"]
+mod daemon;
 #[path = "support/real_model.rs"]
 mod real_model;
+
+use daemon::{stop_daemon, Signal};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(90);
 const KEY: &str = "sk-stub-local-smoke-0001";
 const WRONG_KEY: &str = "sk-stub-wrong-0002";
 const OPENAI_KEY: &str = "sk-openai-smoke-not-real";
-
-#[derive(Default)]
-struct Signal {
-    pending: Mutex<bool>,
-    ready: Condvar,
-}
-
-impl Waker for Signal {
-    fn wake(&self) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ready.notify_one();
-    }
-}
-
-impl Signal {
-    fn wait(&self, timeout: Duration) {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut pending, _) = self
-            .ready
-            .wait_timeout_while(pending, timeout, |pending| !*pending)
-            .unwrap_or_else(PoisonError::into_inner);
-        *pending = false;
-    }
-}
 
 #[derive(Default)]
 struct View {
@@ -61,15 +41,62 @@ struct View {
     engines: Vec<LocalEngine>,
     errors: Vec<String>,
     discovered: Vec<(String, String, Vec<ProviderModel>)>,
-    thread_models: HashMap<String, String>,
+    thread_models: HashMap<String, ModelRef>,
     local: Vec<String>,
     done: Vec<(String, String)>,
     failed: Vec<(String, String)>,
     usage: Option<UsageReport>,
 }
 
+#[expect(clippy::disallowed_types, reason = "the providers are compared whole, as written")]
+type Providers = serde_json::Value;
+
+#[derive(Deserialize, Default)]
+struct ProvidersSnapshot {
+    #[serde(default)]
+    providers: Providers,
+}
+
+#[derive(Deserialize)]
+struct ModelsFile {
+    #[serde(default)]
+    providers: HashMap<String, ProviderEntry>,
+}
+
+#[derive(Deserialize, PartialEq, Eq, Debug)]
+enum Api {
+    #[serde(rename = "openai-completions")]
+    OpenAiCompletions,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct ProviderEntry {
+    api: Option<Api>,
+    api_key: Option<String>,
+    models: Option<Vec<IgnoredAny>>,
+}
+
+#[derive(Deserialize)]
+struct AuthEntry {
+    #[serde(default)]
+    accounts: Vec<Account>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Account {
+    ApiKey {
+        key: Option<String>,
+    },
+    #[serde(other)]
+    Other,
+}
+
 struct Original {
-    providers: Value,
+    providers: ProvidersSnapshot,
     keys: BTreeSet<String>,
 }
 
@@ -94,29 +121,37 @@ impl View {
     }
 
     fn answer(&self, thread: &str) -> String {
-        self.transcripts
+        let texts = self
+            .transcripts
             .get(thread)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| match &item.kind {
-                        ItemKind::Assistant { blocks, .. } => Some(blocks),
-                        ItemKind::User { .. }
-                        | ItemKind::Tool { .. }
-                        | ItemKind::TurnSummary { .. }
-                        | ItemKind::Notice { .. }
-                        | ItemKind::Compaction { .. }
-                        | ItemKind::RunReport { .. } => None,
-                    })
-                    .flatten()
-                    .filter_map(|block| match block {
-                        Block::Text { text } => Some(text.as_str()),
-                        Block::Thinking { .. } => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
+            .into_iter()
+            .flatten()
+            .filter_map(|item| match &item.kind {
+                ItemKind::Assistant { blocks, .. } => Some(blocks),
+                ItemKind::User { .. }
+                | ItemKind::Tool { .. }
+                | ItemKind::TurnSummary { .. }
+                | ItemKind::Notice { .. }
+                | ItemKind::Compaction { .. }
+                | ItemKind::RunReport { .. } => None,
             })
-            .unwrap_or_default()
+            .flatten()
+            .filter_map(|block| match block {
+                Block::Text { text } => Some(text.as_str()),
+                Block::Thinking { .. } => None,
+            });
+        let mut answer = String::new();
+        for (index, text) in texts.enumerate() {
+            if index > 0 {
+                answer.push('\n');
+            }
+            answer.push_str(text);
+        }
+        answer
+    }
+
+    fn on_model(&self, thread: &str, provider: &str, model: &str) -> bool {
+        self.thread_models.get(thread).is_some_and(|known| known.provider == provider && known.id == model)
     }
 
     fn idle(&self, thread: &str) -> bool {
@@ -155,7 +190,8 @@ impl Harness {
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 for (thread, items) in &self.view.transcripts {
-                    println!("     {thread} on {:?}", self.view.thread_models.get(thread));
+                    let model = self.view.thread_models.get(thread);
+                    println!("     {thread} on {:?}", model.map(|model| (&model.provider, &model.id)));
                     for item in items {
                         println!("     {thread}: {:?}", item.kind);
                     }
@@ -167,8 +203,7 @@ impl Harness {
     }
 
     fn answer(&mut self, step: &str, request: &str) -> anyhow::Result<()> {
-        let id = request.to_string();
-        self.pump_until(step, move |view| view.answered(&id))?;
+        self.pump_until(step, |view| view.answered(request))?;
         if let Some(message) = self.view.failure(request) {
             bail!("{step} failed: {message}");
         }
@@ -187,9 +222,8 @@ impl Harness {
     }
 
     fn failure(&mut self, step: &str, request: &str, expected: &str) -> anyhow::Result<()> {
-        let id = request.to_string();
-        self.pump_until(step, move |view| view.answered(&id))?;
-        let message = self.view.failure(request).context(format!("{step}: expected a failure"))?.to_string();
+        self.pump_until(step, |view| view.answered(request))?;
+        let message = self.view.failure(request).with_context(|| format!("{step}: expected a failure"))?;
         ensure!(message.contains(expected), "{step}: unexpected message {message:?}");
         ensure!(!message.contains(KEY) && !message.contains(WRONG_KEY), "{step}: the error leaked a key");
         println!("     surfaced: {message}");
@@ -197,10 +231,9 @@ impl Harness {
     }
 
     fn start(&mut self, draft: &str, project: &str, text: &str, settings: ThreadSettings) -> anyhow::Result<String> {
-        self.studio.start_thread(draft.to_string(), Some(project.to_string()), prompt(text), settings);
-        let key = draft.to_string();
-        self.pump_until(&format!("{draft} started"), move |view| view.started.contains_key(&key))?;
-        let thread = self.view.started.get(draft).cloned().context("thread")?;
+        self.studio.start_thread(draft.to_owned(), Some(project.to_owned()), prompt(text), settings);
+        self.pump_until(&format!("{draft} started"), |view| view.started.contains_key(draft))?;
+        let thread = self.view.started.remove(draft).context("thread")?;
         self.studio.select_thread(Some(thread.clone()));
         Ok(thread)
     }
@@ -246,7 +279,7 @@ impl Harness {
             Update::Notice { level, text } => println!("     notice {level:?}: {text}"),
             Update::Thread { thread, info } => {
                 if let Some(model) = info.model {
-                    view.thread_models.insert(thread, format!("{}/{}", model.provider, model.id));
+                    view.thread_models.insert(thread, model);
                 }
             }
             Update::ArchivedThreads { .. }
@@ -333,28 +366,26 @@ fn stop_stub(mut child: Child) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
-        client
-            .request_ok(DaemonCommand::Shutdown { id: None, force: Some(true), if_idle: None, rest: Map::default() })
-            .await?;
-        println!("ok   daemon stopped");
-        anyhow::Ok(())
-    })
-}
-
 fn mode(path: &Path) -> anyhow::Result<u32> {
     Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
 }
 
-fn read_json(path: &Path) -> anyhow::Result<Value> {
+fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
 }
 
+#[expect(clippy::zero_sized_map_values, reason = "only the keys of auth.json are read")]
 fn auth_keys(agent: &Path) -> anyhow::Result<BTreeSet<String>> {
-    Ok(read_json(&agent.join("auth.json"))?.as_object().map(|map| map.keys().cloned().collect()).unwrap_or_default())
+    let auth: HashMap<String, IgnoredAny> = read_json(&agent.join("auth.json"))?;
+    Ok(auth.into_keys().collect())
+}
+
+fn is_v1(base_url: &str, port: u16) -> bool {
+    base_url
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.strip_suffix("/v1"))
+        .and_then(|rest| rest.parse::<u16>().ok())
+        == Some(port)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -393,7 +424,7 @@ fn run(daemon: &Path, root: &Path, stub: Option<u16>) -> anyhow::Result<()> {
     std::fs::create_dir_all(&work)?;
     let models = agent.join("models.json");
     let original = Original {
-        providers: if models.exists() { read_json(&models)?["providers"].clone() } else { Value::Null },
+        providers: if models.exists() { read_json(&models)? } else { ProvidersSnapshot::default() },
         keys: auth_keys(&agent)?,
     };
     std::env::set_var("LOCAL_STUDIO_DATA_DIR", root.join("data"));
@@ -405,7 +436,7 @@ fn run(daemon: &Path, root: &Path, stub: Option<u16>) -> anyhow::Result<()> {
         session_dir: Some(agent.join("sessions").to_string_lossy().into_owned()),
         data_dir: None,
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
-        controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_string()),
+        controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_owned()),
     };
     let outcome = Harness::new(config).and_then(|mut harness| {
         let outcome = drive(&mut harness, &agent, &work, stub, &original);
@@ -428,7 +459,7 @@ fn drive(
     harness.pump_until("daemon launched and connected", |view| matches!(view.connection, Some(Connection::Ready)))?;
     studio.add_project(work.to_string_lossy().into_owned());
     harness.pump_until("project added", |view| view.projects.len() == 1)?;
-    let project = harness.view.projects[0].clone();
+    let project = harness.view.projects.pop().context("project id")?;
     let Some(port) = stub else {
         built_in(harness, &project)?;
         let request = harness.request();
@@ -459,12 +490,8 @@ fn built_in(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
         "Reply with only the word pong.",
         real_model::thread_settings(WorktreeChoice::Local),
     )?;
-    let watched = thread.clone();
-    let expected = format!("{provider}/{model}");
-    harness.pump_until("a thread on the real built-in provider gets a streamed reply", move |view| {
-        !view.answer(&watched).trim().is_empty()
-            && view.idle(&watched)
-            && view.thread_models.get(&watched) == Some(&expected)
+    harness.pump_until("a thread on the real built-in provider gets a streamed reply", |view| {
+        !view.answer(&thread).trim().is_empty() && view.idle(&thread) && view.on_model(&thread, provider, model)
     })?;
     println!("     {provider}/{model} replied: {}", harness.view.answer(&thread).trim());
     Ok(())
@@ -515,12 +542,9 @@ fn discovery(harness: &mut Harness, port: u16) -> anyhow::Result<()> {
     );
     harness.answer("discovery lists the endpoint's models", &request)?;
     let (_, base_url, models) =
-        harness.view.discovered.iter().find(|(id, _, _)| *id == request).cloned().context("discovered")?;
-    ensure!(base_url == format!("http://127.0.0.1:{port}/v1"), "discovery did not settle on /v1: {base_url}");
-    ensure!(
-        models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>() == ["stub-1", "stub-2"],
-        "models {models:?}"
-    );
+        harness.view.discovered.iter().find(|(id, _, _)| *id == request).context("discovered")?;
+    ensure!(is_v1(base_url, port), "discovery did not settle on /v1: {base_url}");
+    ensure!(models.iter().map(|model| model.id.as_str()).eq(["stub-1", "stub-2"]), "models {models:?}");
     ensure!(models.iter().all(|model| model.context_window == 32768), "context windows {models:?}");
     println!("     discovered {base_url} {:?}", models.iter().map(|model| &model.id).collect::<Vec<_>>());
     Ok(())
@@ -551,17 +575,15 @@ fn add_and_chat(harness: &mut Harness, agent: &Path, port: u16, project: &str) -
                 provider.kind == ProviderKind::Custom
                     && provider.credential == ProviderCredential::StoredKey
                     && provider.model_count == 1
-                    && provider.base_url.as_deref() == Some(&format!("http://127.0.0.1:{port}/v1"))
+                    && provider.base_url.as_deref().is_some_and(|base_url| is_v1(base_url, port))
             })
     })?;
     check_files(agent, "stub-endpoint", 1)?;
 
     let thread = harness.start("stub-draft", project, "ping", settings("stub-endpoint", "stub-1"))?;
-    let watched = thread.clone();
-    harness
-        .pump_until("a new thread on the endpoint gets the stub's streamed reply with the saved key", move |view| {
-            view.answer(&watched).contains("Stub reply from stub-1 (key ok).") && view.idle(&watched)
-        })?;
+    harness.pump_until("a new thread on the endpoint gets the stub's streamed reply with the saved key", |view| {
+        view.answer(&thread).contains("Stub reply from stub-1 (key ok).") && view.idle(&thread)
+    })?;
     println!("     transcript: {}", harness.view.answer(&thread));
 
     let request = harness.request();
@@ -572,12 +594,11 @@ fn add_and_chat(harness: &mut Harness, agent: &Path, port: u16, project: &str) -
             && view.provider("stub-endpoint").is_some_and(|provider| provider.model_count == 2)
     })?;
 
-    studio.set_model(thread.clone(), "stub-endpoint".to_string(), "stub-2".to_string());
+    studio.set_model(thread.clone(), "stub-endpoint".to_owned(), "stub-2".to_owned());
     studio.send(harness.request(), thread.clone(), prompt("ping again"), Delivery::Default);
-    let watched = thread.clone();
-    harness.pump_until("a thread opened before the model existed switches to it and gets the reply", move |view| {
-        view.answer(&watched).contains("Stub reply from stub-2 (key ok).")
-            && view.thread_models.get(&watched).map(String::as_str) == Some("stub-endpoint/stub-2")
+    harness.pump_until("a thread opened before the model existed switches to it and gets the reply", |view| {
+        view.answer(&thread).contains("Stub reply from stub-2 (key ok).")
+            && view.on_model(&thread, "stub-endpoint", "stub-2")
     })?;
 
     let request = harness.request();
@@ -596,7 +617,7 @@ fn add_and_chat(harness: &mut Harness, agent: &Path, port: u16, project: &str) -
         view.has_model("stub-two", "stub-1")
             && view.has_model("stub-two", "stub-2")
             && view.provider("stub-two").is_some_and(|provider| {
-                provider.base_url.as_deref() == Some(&format!("http://127.0.0.1:{port}/v1"))
+                provider.base_url.as_deref().is_some_and(|base_url| is_v1(base_url, port))
                     && provider.models.iter().all(|model| model.context_window == 32768)
             })
     })?;
@@ -654,7 +675,7 @@ fn edit_and_keys(harness: &mut Harness, agent: &Path, port: u16) -> anyhow::Resu
     harness.pump_until("built-in back to missing", |view| {
         view.provider("openai").is_some_and(|provider| provider.credential == ProviderCredential::Missing)
     })?;
-    ensure!(read_json(&agent.join("auth.json"))?.get("openai").is_none(), "openai key left in auth.json");
+    ensure!(!auth_keys(agent)?.contains("openai"), "openai key left in auth.json");
     Ok(())
 }
 
@@ -668,12 +689,12 @@ fn cleanup(harness: &mut Harness, agent: &Path, original: &Original) -> anyhow::
             !view.models.iter().any(|model| model.provider == id) && view.provider(id).is_none()
         })?;
     }
-    let models = read_json(&agent.join("models.json"))?;
+    let models: ProvidersSnapshot = read_json(&agent.join("models.json"))?;
     ensure!(
-        models["providers"] == original.providers,
+        models.providers == original.providers.providers,
         "models.json providers changed: {} (was {})",
-        models["providers"],
-        original.providers
+        models.providers,
+        original.providers.providers
     );
     let keys = auth_keys(agent)?;
     ensure!(keys == original.keys, "auth.json providers changed: {keys:?} (was {:?})", original.keys);
@@ -683,10 +704,10 @@ fn cleanup(harness: &mut Harness, agent: &Path, original: &Original) -> anyhow::
 }
 
 fn only_account_is_key(agent: &Path, id: &str) -> anyhow::Result<bool> {
-    let auth = read_json(&agent.join("auth.json"))?;
-    Ok(auth[id]["accounts"].as_array().is_some_and(|accounts| {
-        accounts.len() == 1 && accounts[0]["type"] == "api_key" && accounts[0]["key"].as_str() == Some(KEY)
-    }))
+    let auth: HashMap<String, AuthEntry> = read_json(&agent.join("auth.json"))?;
+    Ok(auth
+        .get(id)
+        .is_some_and(|entry| matches!(entry.accounts.as_slice(), [Account::ApiKey { key: Some(key) }] if key == KEY)))
 }
 
 fn check_files(agent: &Path, id: &str, count: usize) -> anyhow::Result<()> {
@@ -695,10 +716,10 @@ fn check_files(agent: &Path, id: &str, count: usize) -> anyhow::Result<()> {
     ensure!(mode(&models_path)? == 0o600, "models.json is not 0600");
     ensure!(mode(&auth_path)? == 0o600, "auth.json is not 0600");
     ensure!(!std::fs::read_to_string(&models_path)?.contains(KEY), "the key landed in models.json");
-    let models = read_json(&models_path)?;
-    let entry = &models["providers"][id];
-    ensure!(entry["api"] == "openai-completions" && entry["apiKey"] == "none", "entry {entry}");
-    ensure!(entry["models"].as_array().is_some_and(|list| list.len() == count), "entry models {entry}");
+    let models: ModelsFile = read_json(&models_path)?;
+    let entry = models.providers.get(id).with_context(|| format!("models.json has no {id}"))?;
+    ensure!(entry.api == Some(Api::OpenAiCompletions) && entry.api_key.as_deref() == Some("none"), "entry {entry:?}");
+    ensure!(entry.models.as_ref().is_some_and(|list| list.len() == count), "entry models {entry:?}");
     ensure!(only_account_is_key(agent, id)?, "auth.json entry for {id} is wrong");
     ensure!(!agent.join("auth.json.lock").exists(), "auth.json.lock left behind");
     println!("ok   models.json and auth.json are 0600, the key lives only in auth.json");
@@ -721,16 +742,17 @@ fn local_fleet(harness: &mut Harness, port: u16, project: &str) -> anyhow::Resul
         harness.settle(Duration::from_secs(2))?;
     }
     println!("ok   the controller lists the stub as a fleet engine");
-    let engine = harness.view.engines.iter().find(|engine| engine.port == port).cloned().context("engine")?;
+    let index = harness.view.engines.iter().position(|engine| engine.port == port).context("engine")?;
+    let engine = harness.view.engines.swap_remove(index);
     println!("     engine {} via {} models {:?}", engine.id, engine.base_url, engine.models);
     ensure!(!engine.added, "engine already added");
     let request = harness.request();
-    studio.use_local_engine(request.clone(), engine.id.clone());
+    studio.use_local_engine(request.clone(), engine.id);
     harness.answer("Use this engine", &request)?;
-    let provider = engine.provider.clone();
-    let shown = provider.clone();
-    harness.pump_until("engine provider reaches the picker", move |view| {
-        view.has_model(&shown, "stub-1") && view.engines.iter().any(|engine| engine.provider == shown && engine.added)
+    let provider = engine.provider;
+    harness.pump_until("engine provider reaches the picker", |view| {
+        view.has_model(&provider, "stub-1")
+            && view.engines.iter().any(|engine| engine.provider == provider && engine.added)
     })?;
     let thread = harness.start("engine-draft", project, "ping", settings(&provider, "stub-1"))?;
     harness.pump_until("a thread on the fleet engine gets the stub's reply through the controller", move |view| {

@@ -1,4 +1,5 @@
 #![no_std]
+#![warn(clippy::wildcard_enum_match_arm)]
 
 #[cfg_attr(not(anneal), derive(Clone, Copy, Default))]
 pub enum Phase {

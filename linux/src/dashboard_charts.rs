@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -51,9 +52,12 @@ impl Sparkline {
     }
 
     pub fn set(&self, values: &[f64]) {
-        if self.values.borrow().as_slice() != values {
-            self.values.replace(values.to_vec());
+        let mut stored = self.values.borrow_mut();
+        if stored.as_slice() != values {
+            stored.clear();
+            stored.extend_from_slice(values);
         }
+        drop(stored);
         self.area.queue_draw();
     }
 }
@@ -64,14 +68,14 @@ fn draw_sparkline(area: &gtk::DrawingArea, cr: &cairo::Context, width: f64, heig
     }
     let peak = values.iter().copied().fold(0.0_f64, f64::max);
     let top = (peak * 1.05).max(1.0);
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a sample count is exact in f64")]
     let span = (values.len().max(2) - 1) as f64;
     let inset = 1.5;
     let points: Vec<(f64, f64)> = values
         .iter()
         .enumerate()
         .map(|(index, value)| {
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(clippy::cast_precision_loss, reason = "a sample index is exact in f64")]
             let x = index as f64 / span * width;
             (x, inset + (height - 2.0 * inset) * (1.0 - value.max(0.0) / top))
         })
@@ -103,10 +107,14 @@ fn trace(cr: &cairo::Context, points: &[(f64, f64)], floor: f64) {
     cr.move_to(first.0, first.1);
     let last = points.len() - 1;
     for index in 0..last {
-        let before = points[index.saturating_sub(1)];
-        let from = points[index];
-        let to = points[index + 1];
-        let after = points[(index + 2).min(last)];
+        let (Some(before), Some(from), Some(to), Some(after)) = (
+            points.get(index.saturating_sub(1)),
+            points.get(index),
+            points.get(index + 1),
+            points.get((index + 2).min(last)),
+        ) else {
+            break;
+        };
         cr.curve_to(
             from.0 + (to.0 - before.0) / 6.0,
             (from.1 + (to.1 - before.1) / 6.0).min(floor),
@@ -124,7 +132,7 @@ struct Heat {
     levels: Vec<usize>,
     last: i64,
     last_row: usize,
-    months: Vec<(usize, String)>,
+    months: Vec<(usize, Cow<'static, str>)>,
     hovered: Option<usize>,
     present: bool,
     format: fn(f64) -> String,
@@ -193,7 +201,11 @@ impl Heat {
         if y < LABEL_HEIGHT || x < 0.0 {
             return None;
         }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a pointer inside the chart maps to a small cell index"
+        )]
         let (column, row) = ((x / pitch) as usize, ((y - LABEL_HEIGHT) / pitch) as usize);
         if column >= COLUMNS || row >= 7 {
             return None;
@@ -203,32 +215,35 @@ impl Heat {
         Some(index)
     }
 
-    fn caption(&self) -> String {
-        if !self.present {
-            return " ".to_string();
-        }
-        let Some(index) = self.hovered.or_else(|| self.values.len().checked_sub(1)) else {
-            return " ".to_string();
+    fn caption(&self) -> Cow<'static, str> {
+        let hovered = self.hovered.or_else(|| self.values.len().checked_sub(1));
+        let Some((index, value)) =
+            hovered.filter(|_| self.present).and_then(|index| Some((index, *self.values.get(index)?)))
+        else {
+            return Cow::Borrowed(" ");
         };
-        let Some(value) = self.values.get(index).copied() else { return " ".to_string() };
         let back = i64::try_from(self.values.len().saturating_sub(1).saturating_sub(index)).unwrap_or(0);
-        format!("{}: {}", numbers::day(self.last - back, true), (self.format)(value))
+        Cow::Owned(format!("{}: {}", numbers::day(self.last - back, true), (self.format)(value)))
     }
 }
 
 fn pitch(width: f64) -> f64 {
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "the column count is exact in f64")]
     let columns = COLUMNS as f64;
     (width + GAP) / columns
 }
 
 fn height_for(width: f64) -> i32 {
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(clippy::cast_possible_truncation, reason = "a chart height fits i32")]
     let height = (LABEL_HEIGHT + pitch(width) * 7.0 - GAP).ceil() as i32;
     height.max(40)
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a non-negative ratio is clamped to four levels"
+)]
 fn level(value: f64, scale: f64) -> usize {
     if value <= 0.0 {
         return 0;
@@ -356,7 +371,7 @@ fn capsule(cr: &cairo::Context, width: f64, radius: f64) {
     cr.close_path();
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[expect(clippy::cast_precision_loss, reason = "a month column is exact in f64")]
 fn draw_heatmap(area: &gtk::DrawingArea, cr: &cairo::Context, width: f64, heat: &Heat) {
     let pitch = pitch(width);
     let cell = (pitch - GAP).max(2.0);
@@ -398,7 +413,7 @@ fn draw_heatmap(area: &gtk::DrawingArea, cr: &cairo::Context, width: f64, heat: 
 
 fn cell_origin(heat: &Heat, index: usize, pitch: f64) -> Option<(f64, f64)> {
     let (column, row) = heat.slot(index)?;
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a cell position is exact in f64")]
     let origin = (column as f64 * pitch, LABEL_HEIGHT + row as f64 * pitch);
     Some(origin)
 }

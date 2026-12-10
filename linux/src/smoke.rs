@@ -1,4 +1,5 @@
-use std::cell::Cell;
+use std::borrow::Cow;
+use std::cell::{Cell, Ref};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -8,6 +9,7 @@ use gtk::glib;
 use local_studio_core::{Block, Connection, ItemKind, KernelState, ModelKey, ToolState};
 
 use crate::app::App;
+use crate::panels::Surface;
 
 const PROMPT: &str = "Use the bash tool to run exactly this command once: `echo smoke-ok > smoke.txt && cat smoke.txt`. Then reply with only the word done.";
 const MARK: &str = "smoke-ok";
@@ -163,9 +165,9 @@ fn send_kernel_prompt(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
     app.composer.submit(app);
 }
 
-fn turn_done(app: &Rc<App>) -> Option<Vec<local_studio_core::Item>> {
+fn turn_done(app: &Rc<App>) -> Option<Ref<'_, Vec<local_studio_core::Item>>> {
     let busy = app.state.borrow().info.as_ref().is_none_or(|info| info.busy);
-    let items = app.timeline.items().clone();
+    let items = app.timeline.items();
     let answered = items.last().is_some_and(|item| {
         matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
             if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
@@ -173,32 +175,36 @@ fn turn_done(app: &Rc<App>) -> Option<Vec<local_studio_core::Item>> {
     if busy || !answered {
         return None;
     }
-    for item in &items {
+    for item in items.iter() {
         println!("     item {:?}", item.kind);
     }
     Some(items)
 }
 
 fn kernel_reply(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
-    let Some(items) = turn_done(app) else { return };
-    if items.iter().any(|item| format!("{:?}", item.kind).contains("kernel is not installed")) {
-        finish(app, phase, failed, false, "the transcript reports the Python kernel as not installed");
-        return;
+    let outcome = {
+        let Some(items) = turn_done(app) else { return };
+        let python = items.iter().any(
+            |item| matches!(&item.kind, ItemKind::Tool { name, state: ToolState::Succeeded, .. } if name == "python"),
+        );
+        if items.iter().any(|item| format!("{:?}", item.kind).contains("kernel is not installed")) {
+            Err("the transcript reports the Python kernel as not installed")
+        } else if python {
+            Ok(items.len())
+        } else {
+            Err("the turn finished without a succeeded python call")
+        }
+    };
+    match outcome {
+        Ok(count) => finish(
+            app,
+            phase,
+            failed,
+            true,
+            &format!("kernel: a real python call succeeded ({count} transcript items)"),
+        ),
+        Err(problem) => finish(app, phase, failed, false, problem),
     }
-    let python = items
-        .iter()
-        .any(|item| matches!(&item.kind, ItemKind::Tool { name, state: ToolState::Succeeded, .. } if name == "python"));
-    if !python {
-        finish(app, phase, failed, false, "the turn finished without a succeeded python call");
-        return;
-    }
-    finish(
-        app,
-        phase,
-        failed,
-        true,
-        &format!("kernel: a real python call succeeded ({} transcript items)", items.len()),
-    );
 }
 
 fn drive(
@@ -267,35 +273,27 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
             phase.set(Phase::Replying);
         }
         Phase::Replying => {
-            let busy = app.state.borrow().info.as_ref().is_none_or(|info| info.busy);
-            let items = app.timeline.items().clone();
-            let answered = items.last().is_some_and(|item| {
-                matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
-                    if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
-            });
-            if busy || !answered {
-                return;
+            let checked = {
+                let Some(items) = turn_done(app) else { return };
+                verify_turn(app, &items, project).map(|()| items.len())
+            };
+            match checked {
+                Ok(count) => {
+                    println!(
+                        "ok   real bash call wrote smoke.txt and the streamed reply rendered ({count} transcript items)"
+                    );
+                    phase.set(Phase::Undoing);
+                }
+                Err(problem) => finish(app, phase, failed, false, &problem),
             }
-            for item in &items {
-                println!("     item {:?}", item.kind);
-            }
-            if let Err(problem) = verify_turn(app, &items, project) {
-                finish(app, phase, failed, false, &problem);
-                return;
-            }
-            println!(
-                "ok   real bash call wrote smoke.txt and the streamed reply rendered ({} transcript items)",
-                items.len()
-            );
-            phase.set(Phase::Undoing);
         }
         Phase::Undoing | Phase::Undone => undo(app, phase, failed, project),
         Phase::FollowUp | Phase::Rejected | Phase::Ghost | Phase::Accepting => {
             follow_up(app, phase, failed, project);
         }
         Phase::Workspace => {
-            let mention = app.composer.extras.suggestions().iter().any(|item| item == "@notes.md");
-            let file = app.panel.files.names().iter().any(|name| name == "notes.md");
+            let mention = app.composer.extras.has_suggestion("@notes.md");
+            let file = app.panel.files.has_entry("notes.md");
             let hits = app.sidebar.hit_count() > 0;
             if mention && file && hits {
                 println!("ok   @ mention, Files surface and thread search answered through the core");
@@ -304,7 +302,7 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
             }
         }
         Phase::Commands => {
-            if app.composer.extras.suggestions().iter().any(|item| item == "/guide") {
+            if app.composer.extras.has_suggestion("/guide") {
                 println!("ok   the slash menu offers the core's /guide");
                 app.composer.set_text("");
                 phase.set(Phase::Terminal);
@@ -360,7 +358,7 @@ fn undo(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, project
             println!("ok   Undo on the turn that only wrote inside the project asked first, then took smoke.txt off disk and said so");
             app.composer.set_text(FOLLOW_UP);
             app.composer.submit(app);
-            if !app.timeline.local_texts().iter().any(|text| text == FOLLOW_UP) {
+            if !app.timeline.has_local(|text| text == FOLLOW_UP) {
                 finish(app, phase, failed, false, "the follow-up was not drawn when it was sent");
                 return;
             }
@@ -385,7 +383,7 @@ fn start_draft(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) 
     let (chip, daemon, unset) = {
         let state = app.state.borrow();
         (
-            (state.active_model(), state.active_thinking()),
+            (state.active_model().map(Cow::into_owned), state.active_thinking().map(str::to_owned)),
             (state.daemon_model.clone(), state.daemon_thinking.clone()),
             state.settings.default_model.is_none() && state.settings.default_thinking_level.is_none(),
         )
@@ -422,19 +420,21 @@ fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, pr
     match phase.get() {
         Phase::FollowUp => {
             let busy = app.state.borrow().info.as_ref().is_none_or(|info| info.busy);
-            if busy || !app.timeline.local_texts().is_empty() || app.timeline.user_count(FOLLOW_UP) != 1 {
+            if busy || app.timeline.has_local(|_| true) || app.timeline.user_count(FOLLOW_UP) != 1 {
                 return;
             }
-            let items = app.timeline.items().clone();
-            let asked = items
-                .iter()
-                .rposition(|item| matches!(&item.kind, ItemKind::User { text, .. } if text.trim() == FOLLOW_UP));
-            let replied = asked.is_some_and(|asked| {
-                items[asked..].iter().any(|item| {
-                    matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
-                        if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
+            let replied = {
+                let items = app.timeline.items();
+                let asked = items
+                    .iter()
+                    .rposition(|item| matches!(&item.kind, ItemKind::User { text, .. } if text.trim() == FOLLOW_UP));
+                asked.and_then(|asked| items.get(asked..)).is_some_and(|after| {
+                    after.iter().any(|item| {
+                        matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
+                            if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
+                    })
                 })
-            });
+            };
             if !replied {
                 return;
             }
@@ -444,7 +444,7 @@ fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, pr
             app.state.borrow_mut().selected = Some(MISSING.to_string());
             app.composer.set_text(REJECTED);
             app.composer.submit(app);
-            if !app.timeline.local_texts().iter().any(|text| text == REJECTED) {
+            if !app.timeline.has_local(|text| text == REJECTED) {
                 finish(app, phase, failed, false, "the rejected send was not drawn when it was sent");
                 return;
             }
@@ -454,7 +454,7 @@ fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, pr
             if !app.state.borrow().pending.is_empty() {
                 return;
             }
-            let restored = app.composer.text() == REJECTED && app.timeline.local_texts().is_empty();
+            let restored = app.composer.text() == REJECTED && !app.timeline.has_local(|_| true);
             if !restored {
                 finish(app, phase, failed, false, "a rejected send did not remove its bubble and restore the composer");
                 return;
@@ -495,7 +495,7 @@ fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, pr
             }
             phase.set(Phase::Workspace);
             app.composer.type_text(app, "look at @notes");
-            app.panel.show("files");
+            app.panel.show(Surface::Files);
             app.sidebar.search_text("smoke");
         }
         _ => {}
@@ -514,11 +514,11 @@ fn verify_turn(app: &Rc<App>, items: &[local_studio_core::Item], project: &str) 
     if !tool || written.trim() != MARK {
         return Err("the turn finished without a real bash call writing smoke.txt".to_string());
     }
-    let model = state.info.as_ref().and_then(|info| info.model.clone());
+    let model = state.info.as_ref().and_then(|info| info.model.as_ref());
     if !model.as_ref().is_some_and(|model| model.provider == PROVIDER && model.id == MODEL) {
         return Err(format!("the thread ran on {model:?}, not {PROVIDER}/{MODEL} as the composer showed"));
     }
-    let thinking = state.info.as_ref().map(|info| info.thinking_level.clone()).unwrap_or_default();
+    let thinking = state.info.as_ref().map(|info| info.thinking_level.as_str()).unwrap_or_default();
     if thinking != THINKING {
         return Err(format!("the thread runs at thinking {thinking:?}, not {THINKING} as the composer showed"));
     }
@@ -544,7 +544,7 @@ fn terminal(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
             phase.set(Phase::Chat);
             app.drawer.add_focused_to_chat(app);
         }
-        Phase::Chat if app.composer.extras.context_texts().iter().any(|text| text.contains(&expected)) => {
+        Phase::Chat if app.composer.extras.has_context(&expected) => {
             println!("ok   Add to Chat put the recent terminal output in the composer");
             phase.set(Phase::Keys);
         }

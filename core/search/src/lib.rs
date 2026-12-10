@@ -484,6 +484,7 @@ fn fits(term: &str, words: &[Arc<str>]) -> Vec<(u32, Fit)> {
     found
 }
 
+#[expect(clippy::disallowed_methods, reason = "folds case for the search key")]
 fn fold(text: &str) -> Cow<'_, str> {
     if !text.is_ascii() {
         return Cow::Owned(text.to_lowercase());

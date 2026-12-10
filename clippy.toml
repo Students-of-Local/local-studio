@@ -1,0 +1,27 @@
+avoid-breaking-exported-api = false
+disallowed-types = [
+    { path = "serde_json::Value", reason = "deserialize into structs and tagged enums; a schema-free passthrough says so with #[expect]" },
+    { path = "serde_json::Map", reason = "deserialize into structs and tagged enums; a schema-free passthrough says so with #[expect]" },
+]
+disallowed-methods = [
+    { path = "serde_json::Value::get", reason = "deserialize into structs instead of reading fields by name" },
+    { path = "serde_json::Value::get_mut", reason = "deserialize into structs instead of reading fields by name" },
+    { path = "serde_json::Value::pointer", reason = "deserialize into structs instead of reading fields by name" },
+    { path = "serde_json::Value::pointer_mut", reason = "deserialize into structs instead of reading fields by name" },
+    { path = "serde_json::Value::as_str", reason = "deserialize into structs instead of reading fields by name" },
+    { path = "serde_json::Value::as_object", reason = "deserialize into structs instead of reading fields by name" },
+    { path = "serde_json::Value::as_object_mut", reason = "deserialize into structs instead of reading fields by name" },
+    { path = "serde_json::Value::as_array", reason = "deserialize into structs instead of reading fields by name" },
+    { path = "serde_json::Value::as_array_mut", reason = "deserialize into structs instead of reading fields by name" },
+    { path = "serde_json::Value::as_u64", reason = "deserialize into structs instead of reading fields by name" },
+    { path = "serde_json::Value::as_i64", reason = "deserialize into structs instead of reading fields by name" },
+    { path = "serde_json::Value::as_f64", reason = "deserialize into structs instead of reading fields by name" },
+    { path = "serde_json::Value::as_bool", reason = "deserialize into structs instead of reading fields by name" },
+    { path = "str::to_lowercase", reason = "compare with eq_ignore_ascii_case or parse into an enum; fold case only for a search key or display, under #[expect]" },
+    { path = "str::to_uppercase", reason = "compare with eq_ignore_ascii_case or parse into an enum; fold case only for a search key or display, under #[expect]" },
+    { path = "str::to_ascii_lowercase", reason = "compare with eq_ignore_ascii_case or parse into an enum; fold case only for a search key or display, under #[expect]" },
+    { path = "str::to_ascii_uppercase", reason = "compare with eq_ignore_ascii_case or parse into an enum; fold case only for a search key or display, under #[expect]" },
+]
+disallowed-macros = [
+    { path = "serde_json::json", reason = "serialize structs and tagged enums; a schema-free passthrough says so with #[expect]" },
+]

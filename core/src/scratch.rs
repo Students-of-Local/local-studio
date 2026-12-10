@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
+
+use serde::de::IgnoredAny;
 
 pub fn check_scratch_agent(agent: &Path) -> Result<(), String> {
     let auth = agent.join("auth.json");
@@ -29,10 +32,10 @@ pub fn check_scratch_agent(agent: &Path) -> Result<(), String> {
 }
 
 #[must_use]
+#[expect(clippy::zero_sized_map_values, reason = "only whether auth.json holds any key is read")]
 pub fn stored_keys_empty(agent: &Path) -> bool {
     std::fs::read(agent.join("auth.json"))
         .ok()
-        .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
-        .and_then(|value| value.as_object().map(serde_json::Map::is_empty))
-        .unwrap_or(false)
+        .and_then(|data| serde_json::from_slice::<BTreeMap<String, IgnoredAny>>(&data).ok())
+        .is_some_and(|keys| keys.is_empty())
 }

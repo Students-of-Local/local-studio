@@ -8,7 +8,6 @@ use eukhe_client::daemon_build::{relation, Build, Relation};
 use eukhe_client::daemon_client::{is_connect_failure, DaemonClient, DaemonClientEvent};
 use eukhe_client::launcher::{ProcessLauncher, SocketTakeover};
 use eukhe_types::daemon::DaemonCommand;
-use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
@@ -31,17 +30,26 @@ impl DaemonQuery {
         Self { client, session_dir }
     }
 
-    pub(crate) fn session_dir(&self) -> Option<PathBuf> {
-        self.session_dir.clone()
+    pub(crate) fn session_dir(&self) -> Option<&Path> {
+        self.session_dir.as_deref()
     }
 
-    pub(crate) async fn call(&self, command: DaemonCommand) -> Result<Value, String> {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "eukhe-client answers each command with schema-free JSON that the caller reads"
+    )]
+    pub(crate) async fn call(&self, command: DaemonCommand) -> Result<serde_json::Value, String> {
         let client = self.client.borrow().clone();
         let Some(client) = client else {
-            return Err("Not connected to the Eukhe daemon.".to_string());
+            return Err("Not connected to the Eukhe daemon.".to_owned());
         };
         client.request_ok(command).await.map_err(|error| format!("{error:#}"))
     }
+}
+
+#[expect(clippy::disallowed_types, reason = "eukhe-types commands carry a schema-free `rest` map, always empty here")]
+pub(crate) fn no_rest() -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::new()
 }
 
 pub(crate) fn socket_path(explicit: Option<&str>) -> PathBuf {

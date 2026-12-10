@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -176,11 +177,13 @@ fn bulk_delete(app: &Rc<App>) {
     let (heading, body, verb) = if running > 0 {
         (
             format!("Stop and Delete {count} Threads?"),
-            format!("{running} of them are running and will be stopped. Their history will be deleted permanently."),
+            Cow::Owned(format!(
+                "{running} of them are running and will be stopped. Their history will be deleted permanently."
+            )),
             "Stop and Delete",
         )
     } else {
-        (format!("Delete {count} Threads?"), "Their history will be deleted permanently.".to_string(), "Delete")
+        (format!("Delete {count} Threads?"), Cow::Borrowed("Their history will be deleted permanently."), "Delete")
     };
     let dialog = adw::AlertDialog::new(Some(&heading), Some(&body));
     dialog.add_responses(&[("cancel", "Cancel"), ("delete", verb)]);
@@ -196,22 +199,21 @@ fn bulk_delete(app: &Rc<App>) {
 }
 
 fn current(app: &Rc<App>, action: &str) {
-    let selected = app.state.borrow().selected.clone();
-    if let Some(selected) = selected {
-        WidgetExt::activate_action(&app.window, action, Some(&selected.to_variant())).ok();
+    let target = app.state.borrow().selected.as_deref().map(ToVariant::to_variant);
+    if let Some(target) = target {
+        WidgetExt::activate_action(&app.window, action, Some(&target)).ok();
     }
 }
 
 fn step(app: &Rc<App>, delta: isize) {
     let order = app.sidebar.visible_threads();
-    let selected = app.state.borrow().selected.clone();
-    let index = selected.and_then(|selected| order.iter().position(|id| *id == selected));
+    let index = app.state.borrow().selected.as_deref().and_then(|selected| order.iter().position(|id| id == selected));
     let next = match index {
         Some(index) => index.checked_add_signed(delta),
         None => Some(0),
     };
-    if let Some(thread) = next.and_then(|next| order.get(next)) {
-        app.select_thread(Some(thread.clone()));
+    if let Some(thread) = next.and_then(|next| order.into_iter().nth(next)) {
+        app.select_thread(Some(thread));
     }
 }
 
@@ -237,7 +239,7 @@ fn move_by(app: &Rc<App>, id: &str, delta: isize) {
 }
 
 fn git(app: &Rc<App>, progress: &str, call: fn(&local_studio_core::Studio, String, String)) {
-    let Some(dir) = app.state.borrow().workspace_dir() else { return };
+    let Some(dir) = app.state.borrow().workspace_dir().map(str::to_owned) else { return };
     let request = app.core.request();
     app.toast(progress);
     app.core.run(|studio| call(studio, request, dir));
@@ -247,8 +249,7 @@ fn publish(app: &Rc<App>) {
     let (dir, name) = {
         let state = app.state.borrow();
         let dir = state.workspace_dir();
-        let name = dir.as_deref().map(crate::state::short_path).unwrap_or_default();
-        (dir, name)
+        (dir.map(str::to_owned), dir.map(crate::state::short_path).unwrap_or_default().into_owned())
     };
     let Some(dir) = dir else { return };
     let dialog =
@@ -307,8 +308,9 @@ pub fn record_shortcut(app: &Rc<App>, command: String, title: &str) {
     dialog.present(Some(&app.window));
 }
 
+#[expect(clippy::disallowed_methods, reason = "a key name is written lower-case into the keybinding")]
 fn binding_for(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<String> {
-    let name = key.to_lower().name()?.to_string();
+    let name = key.to_lower().name()?;
     if name.contains("Control")
         || name.contains("Shift")
         || name.contains("Alt")
@@ -318,35 +320,34 @@ fn binding_for(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<String> {
         return None;
     }
     let key = match name.as_str() {
-        "Return" | "KP_Enter" => "return".to_string(),
-        "Up" | "Down" | "Left" | "Right" | "Escape" | "Tab" | "Delete" => name.to_lowercase(),
-        "ISO_Left_Tab" => "tab".to_string(),
-        "space" => "space".to_string(),
-        "bracketleft" => "[".to_string(),
-        "bracketright" => "]".to_string(),
-        "equal" => "=".to_string(),
-        "minus" => "-".to_string(),
-        "comma" => ",".to_string(),
-        "period" => ".".to_string(),
-        "slash" => "/".to_string(),
-        "plus" => "+".to_string(),
-        other => other.to_lowercase(),
+        "Return" | "KP_Enter" => Cow::Borrowed("return"),
+        "ISO_Left_Tab" => Cow::Borrowed("tab"),
+        "space" => Cow::Borrowed("space"),
+        "bracketleft" => Cow::Borrowed("["),
+        "bracketright" => Cow::Borrowed("]"),
+        "equal" => Cow::Borrowed("="),
+        "minus" => Cow::Borrowed("-"),
+        "comma" => Cow::Borrowed(","),
+        "period" => Cow::Borrowed("."),
+        "slash" => Cow::Borrowed("/"),
+        "plus" => Cow::Borrowed("+"),
+        other => Cow::Owned(other.to_lowercase()),
     };
-    let mut parts = Vec::new();
-    if modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
-        parts.push("cmd");
+    let mut binding = String::new();
+    for (mask, part) in [
+        (gdk::ModifierType::CONTROL_MASK, "cmd"),
+        (gdk::ModifierType::SUPER_MASK, "ctrl"),
+        (gdk::ModifierType::ALT_MASK, "option"),
+        (gdk::ModifierType::SHIFT_MASK, "shift"),
+    ] {
+        if modifiers.contains(mask) {
+            binding.push_str(part);
+            binding.push('+');
+        }
     }
-    if modifiers.contains(gdk::ModifierType::SUPER_MASK) {
-        parts.push("ctrl");
+    if binding.is_empty() {
+        return crate::format::function_key(&key).then(|| key.into_owned());
     }
-    if modifiers.contains(gdk::ModifierType::ALT_MASK) {
-        parts.push("option");
-    }
-    if modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
-        parts.push("shift");
-    }
-    if parts.is_empty() {
-        return crate::format::function_key(&key).then_some(key);
-    }
-    Some(format!("{}+{key}", parts.join("+")))
+    binding.push_str(&key);
+    Some(binding)
 }

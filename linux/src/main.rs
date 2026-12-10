@@ -63,7 +63,8 @@ mod wizard;
 mod workbench;
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::fmt;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -74,7 +75,6 @@ use crate::app::App;
 const USAGE: &str =
     "usage: local-studio [--version | guide | --smoke | --smoke-kernel [install|installed] | --smoke-providers | --snapshot <dir> [name-filter]]";
 
-#[derive(Clone)]
 enum Mode {
     App,
     Smoke,
@@ -83,30 +83,49 @@ enum Mode {
     Snapshot(PathBuf, Option<String>),
 }
 
+enum ArgError {
+    Kernel(String),
+    Unknown(String),
+    MissingDir,
+}
+
+impl fmt::Display for ArgError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Kernel(other) => write!(formatter, "unknown kernel expectation {other}\n{USAGE}"),
+            Self::Unknown(other) => write!(formatter, "unknown argument {other}\n{USAGE}"),
+            Self::MissingDir => formatter.write_str(USAGE),
+        }
+    }
+}
+
 enum Command {
     Version,
     Guide,
     Run(Mode),
 }
 
-fn parse() -> Result<Command, String> {
+fn parse() -> Result<Command, ArgError> {
     let mut args = std::env::args().skip(1);
     let mode = match args.next().as_deref() {
         Some("--version") => return Ok(Command::Version),
         Some("guide") => return Ok(Command::Guide),
         None => Mode::App,
         Some("--smoke") => Mode::Smoke,
-        Some("--smoke-kernel") => match args.next().as_deref() {
-            None | Some("install") => Mode::SmokeKernel(true),
-            Some("installed") => Mode::SmokeKernel(false),
-            Some(other) => return Err(format!("unknown kernel expectation {other}\n{USAGE}")),
+        Some("--smoke-kernel") => match args.next() {
+            None => Mode::SmokeKernel(true),
+            Some(expectation) => match expectation.as_str() {
+                "install" => Mode::SmokeKernel(true),
+                "installed" => Mode::SmokeKernel(false),
+                _ => return Err(ArgError::Kernel(expectation)),
+            },
         },
         Some("--smoke-providers") => Mode::SmokeProviders,
         Some("--snapshot") => {
-            let dir = args.next().ok_or_else(|| USAGE.to_string())?;
+            let dir = args.next().ok_or(ArgError::MissingDir)?;
             Mode::Snapshot(PathBuf::from(dir), args.next())
         }
-        Some(other) => return Err(format!("unknown argument {other}\n{USAGE}")),
+        Some(other) => return Err(ArgError::Unknown(other.to_owned())),
     };
     Ok(Command::Run(mode))
 }
@@ -129,13 +148,22 @@ fn main() -> glib::ExitCode {
     };
     if matches!(mode, Mode::SmokeProviders) {
         let agent = std::env::var_os("EUKHE_CODING_AGENT_DIR").filter(|dir| !dir.is_empty());
-        let checked = agent.map_or_else(
-            || Err("EUKHE_CODING_AGENT_DIR must name a scratch agent dir holding its own auth.json ({})".to_string()),
-            |agent| local_studio_core::check_scratch_agent(&PathBuf::from(agent)),
-        );
-        if let Err(refusal) = checked {
-            println!("FAIL linux providers smoke: {refusal}");
-            return glib::ExitCode::FAILURE;
+        let checked = match agent {
+            None => Err(None),
+            Some(agent) => local_studio_core::check_scratch_agent(Path::new(&agent)).map_err(Some),
+        };
+        match checked {
+            Ok(()) => {}
+            Err(Some(refusal)) => {
+                println!("FAIL linux providers smoke: {refusal}");
+                return glib::ExitCode::FAILURE;
+            }
+            Err(None) => {
+                println!(
+                    "FAIL linux providers smoke: EUKHE_CODING_AGENT_DIR must name a scratch agent dir holding its own auth.json ({{}})"
+                );
+                return glib::ExitCode::FAILURE;
+            }
         }
     }
     let flags = match mode {
@@ -149,14 +177,16 @@ fn main() -> glib::ExitCode {
     let holder: Rc<RefCell<Option<Rc<App>>>> = Rc::default();
     let activation = Rc::clone(&holder);
     let status = Rc::clone(&failed);
+    let mode = Cell::new(Some(mode));
     application.connect_activate(move |application| {
         if let Some(app) = activation.borrow().as_ref() {
             app.window.present();
             return;
         }
+        let Some(mode) = mode.take() else { return };
         let app = App::build(application);
         activation.replace(Some(Rc::clone(&app)));
-        match &mode {
+        match mode {
             Mode::App => {
                 app.interactive.set(true);
                 app.start_core();
@@ -168,7 +198,7 @@ fn main() -> glib::ExitCode {
                 app.window.present();
             }
             Mode::SmokeKernel(expect_install) => {
-                smoke::start_kernel(&app, Rc::clone(&status), *expect_install);
+                smoke::start_kernel(&app, Rc::clone(&status), expect_install);
                 app.start_core();
                 app.window.present();
             }
@@ -177,7 +207,7 @@ fn main() -> glib::ExitCode {
                 app.start_core();
                 app.window.present();
             }
-            Mode::Snapshot(dir, filter) => snapshot::start(&app, dir.clone(), filter.clone(), Rc::clone(&status)),
+            Mode::Snapshot(dir, filter) => snapshot::start(&app, dir, filter, Rc::clone(&status)),
         }
     });
     let shutdown = Rc::clone(&holder);

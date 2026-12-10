@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -32,11 +33,27 @@ struct Inner {
     filter: gtk::SearchEntry,
     usage: adw::Bin,
     expanded: RefCell<HashSet<String>>,
-    armed: RefCell<Option<String>>,
+    armed: RefCell<Option<(String, u16)>>,
     registry_limit: Cell<usize>,
     scanning: Cell<bool>,
-    #[allow(clippy::option_option)]
-    shown: RefCell<Option<Option<LocalSnapshot>>>,
+    shown: RefCell<Shown>,
+}
+
+#[expect(clippy::large_enum_variant, reason = "one value per page, kept in place")]
+enum Shown {
+    Nothing,
+    Missing,
+    Snapshot(LocalSnapshot),
+}
+
+impl Shown {
+    fn is(&self, snapshot: Option<&LocalSnapshot>) -> bool {
+        match (self, snapshot) {
+            (Self::Missing, None) => true,
+            (Self::Snapshot(shown), Some(snapshot)) => shown == snapshot,
+            _ => false,
+        }
+    }
 }
 
 impl Fleet {
@@ -71,7 +88,7 @@ impl Fleet {
         content.append(&usage);
         content.append(&about_group());
         let inner = Rc::new(Inner {
-            app: app.clone(),
+            app: Weak::clone(app),
             root: content,
             error,
             machines,
@@ -84,7 +101,7 @@ impl Fleet {
             armed: RefCell::new(None),
             registry_limit: Cell::new(REGISTRY_PAGE),
             scanning: Cell::new(false),
-            shown: RefCell::new(None),
+            shown: RefCell::new(Shown::Nothing),
         });
         let weak = Rc::downgrade(&inner);
         inner.filter.connect_search_changed(move |_| {
@@ -150,15 +167,15 @@ impl Inner {
 
     fn render(self: &Rc<Self>, state: &State) {
         let snapshot = state.local.as_ref();
-        let unchanged = self.shown.borrow().as_ref().is_some_and(|shown| shown.as_ref() == snapshot);
+        let unchanged = self.shown.borrow().is(snapshot);
         if unchanged && !self.scanning.get() {
             return;
         }
-        self.shown.replace(Some(snapshot.cloned()));
+        self.shown.replace(snapshot.cloned().map_or(Shown::Missing, Shown::Snapshot));
         self.scanning.set(false);
-        let error = snapshot.and_then(|snapshot| snapshot.error.clone());
+        let error = snapshot.and_then(|snapshot| snapshot.error.as_deref());
         self.error.set_visible(error.is_some());
-        self.error.set_label(error.as_deref().unwrap_or_default());
+        self.error.set_label(error.unwrap_or_default());
         self.machines.set_child(Some(&self.machines_group(snapshot)));
         self.extras.set_child(snapshot.map(|snapshot| self.extras_box(snapshot)).as_ref());
         self.render_registry(snapshot);
@@ -247,7 +264,7 @@ impl Inner {
         let target = controller.target.clone();
         rename.connect_apply(move |entry| {
             if let Some(fleet) = weak.upgrade() {
-                fleet.act(LocalAction::Rename { controller: target.clone(), name: entry.text().to_string() });
+                fleet.act(LocalAction::Rename { controller: target.clone(), name: entry.text().into() });
             }
         });
         row.add_row(&rename);
@@ -262,23 +279,29 @@ impl Inner {
             LocalEngineState::Empty => " · no model loaded",
             LocalEngineState::Unreachable => " · not answering",
         };
-        let place = if endpoint.controller_id.is_empty() { endpoint.address.clone() } else { format!(":{port}") };
-        let mut subtitle = format!("{place}{state}");
+        let mut subtitle = String::new();
+        if endpoint.controller_id.is_empty() {
+            subtitle.push_str(&endpoint.address);
+        } else {
+            write!(subtitle, ":{port}").ok();
+        }
+        subtitle.push_str(state);
         if let Some(error) =
             endpoint.error.as_deref().filter(|_| endpoint.state != LocalEngineState::Loaded || endpoint.stale)
         {
             subtitle.push_str(" · ");
             subtitle.push_str(error);
         }
-        let models =
-            if endpoint.models.is_empty() { "No models listed".to_string() } else { endpoint.models.join(", ") };
-        let endpoint_row =
-            adw::ActionRow::builder().title(format::escape(&models)).subtitle(format::escape(&subtitle)).build();
+        let title = if endpoint.models.is_empty() {
+            format::escape("No models listed")
+        } else {
+            format::escape(&endpoint.models.join(", "))
+        };
+        let endpoint_row = adw::ActionRow::builder().title(title).subtitle(format::escape(&subtitle)).build();
         if endpoint.state != LocalEngineState::Loaded || endpoint.controller_id.is_empty() {
             return endpoint_row;
         }
-        let armed_key = format!("{}:{port}", controller.target);
-        let armed = self.armed.borrow().as_deref() == Some(armed_key.as_str());
+        let armed = self.is_armed(&controller.target, port);
         let unload = gtk::Button::with_label(if armed { "Confirm unload" } else { "Unload" });
         unload.add_css_class("flat");
         if armed {
@@ -289,14 +312,13 @@ impl Inner {
         let target = controller.target.clone();
         unload.connect_clicked(move |button| {
             let Some(fleet) = weak.upgrade() else { return };
-            let armed = fleet.armed.borrow().as_deref() == Some(armed_key.as_str());
-            if armed {
+            if fleet.is_armed(&target, port) {
                 fleet.armed.replace(None);
                 button.set_label("Unloading…");
                 button.set_sensitive(false);
                 fleet.act(LocalAction::StopPort { controller: target.clone(), port });
             } else {
-                fleet.armed.replace(Some(armed_key.clone()));
+                fleet.armed.replace(Some((target.clone(), port)));
                 button.set_label("Confirm unload");
                 button.add_css_class("destructive-action");
             }
@@ -314,6 +336,10 @@ impl Inner {
         });
         endpoint_row.add_suffix(&share);
         endpoint_row
+    }
+
+    fn is_armed(&self, controller: &str, port: u16) -> bool {
+        self.armed.borrow().as_ref().is_some_and(|(target, armed)| target == controller && *armed == port)
     }
 
     fn job_row(self: &Rc<Self>, controller: &LocalController, job: &local_studio_core::LocalJob) -> adw::ActionRow {
@@ -346,9 +372,11 @@ impl Inner {
         if !controller.reachable {
             return None;
         }
-        let names: Vec<String> = ready.iter().map(|recipe| format!("{} · {}", recipe.model, recipe.engine)).collect();
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        let combo = adw::ComboRow::builder().title("Load a model").model(&gtk::StringList::new(&refs)).build();
+        let names = gtk::StringList::new(&[]);
+        for recipe in &ready {
+            names.append(&format!("{} · {}", recipe.model, recipe.engine));
+        }
+        let combo = adw::ComboRow::builder().title("Load a model").model(&names).build();
         combo.set_subtitle(&format::escape(&first.detail));
         let details: Vec<String> = ready.iter().map(|recipe| recipe.detail.clone()).collect();
         combo.connect_selected_notify(move |combo| {
@@ -426,10 +454,10 @@ impl Inner {
             .title("Share to the registry")
             .description(format::escape(&share.title))
             .build();
-        for (title, value) in
-            [("Target", share.target.clone()), ("Branch", share.branch.clone()), ("Files", share.files.join(", "))]
+        let files = share.files.join(", ");
+        for (title, value) in [("Target", share.target.as_str()), ("Branch", share.branch.as_str()), ("Files", &files)]
         {
-            group.add(&adw::ActionRow::builder().title(title).subtitle(format::escape(&value)).build());
+            group.add(&adw::ActionRow::builder().title(title).subtitle(format::escape(value)).build());
         }
         for (title, values) in
             [("Scrubbed", &share.redactions), ("Issues", &share.issues), ("Blockers", &share.blockers)]
@@ -468,37 +496,25 @@ impl Inner {
             self.registry.set_child(Some(&group));
             return;
         };
-        let matched = registry
-            .matches
-            .iter()
-            .map(|entry| format!("{}× {}", entry.count, entry.name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let query = self.filter.text().to_lowercase();
-        let models: Vec<_> = registry
-            .models
-            .iter()
-            .filter(|model| {
-                query.is_empty()
-                    || model.repo.to_lowercase().contains(&query)
-                    || model.variants.iter().any(|variant| {
-                        variant.engine.to_lowercase().contains(&query)
-                            || variant.hardware_id.to_lowercase().contains(&query)
-                    })
-            })
-            .collect();
-        let mut parts = Vec::new();
-        if !matched.is_empty() {
-            parts.push(format!("Matched {matched}"));
+        let models = matching_models(registry, &self.filter.text());
+        let mut status = String::new();
+        for (index, entry) in registry.matches.iter().enumerate() {
+            let lead = if index == 0 { "Matched " } else { ", " };
+            write!(status, "{lead}{}× {}", entry.count, entry.name).ok();
         }
-        parts.push(format!("{} of {} models", models.len(), registry.total));
+        if !status.is_empty() {
+            status.push_str(" · ");
+        }
+        write!(status, "{} of {} models", models.len(), registry.total).ok();
         if let Some(commit) = &registry.commit {
-            parts.push(commit.chars().take(7).collect::<String>());
+            status.push_str(" · ");
+            status.extend(commit.chars().take(7));
         }
         if let Some(error) = &registry.error {
-            parts.push(error.clone());
+            status.push_str(" · ");
+            status.push_str(error);
         }
-        self.registry_status.set_label(&parts.join(" · "));
+        self.registry_status.set_label(&status);
         let limit = self.registry_limit.get();
         for model in models.iter().take(limit) {
             let fits = model.variants.iter().filter(|variant| variant.fits).count();
@@ -534,15 +550,17 @@ impl Inner {
         variant: &local_studio_core::RegistryVariant,
         downloading: bool,
     ) -> adw::ActionRow {
-        let mut detail = vec![format!("{} × {}", variant.hardware_count, variant.hardware_id)];
-        detail.extend(variant.format.clone());
-        detail.extend(variant.precision.clone());
+        let mut detail = format!("{} × {}", variant.hardware_count, variant.hardware_id);
+        for part in [&variant.format, &variant.precision].into_iter().flatten() {
+            detail.push_str(" · ");
+            detail.push_str(part);
+        }
         if let Some(size) = variant.size_gb {
-            detail.push(format!("{size:.0} GB"));
+            write!(detail, " · {size:.0} GB").ok();
         }
         let child = adw::ActionRow::builder()
             .title(format::escape(&format!("{} · {}", variant.engine, variant.status)))
-            .subtitle(format::escape(&detail.join(" · ")))
+            .subtitle(format::escape(&detail))
             .build();
         if variant.recommended {
             child.add_suffix(&pill("Recommended"));
@@ -579,11 +597,31 @@ impl Inner {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "folds case for a search match")]
+fn matching_models<'a>(
+    registry: &'a local_studio_core::LocalRegistry,
+    filter: &str,
+) -> Vec<&'a local_studio_core::RegistryModel> {
+    let query = filter.to_lowercase();
+    registry
+        .models
+        .iter()
+        .filter(|model| {
+            query.is_empty()
+                || model.repo.to_lowercase().contains(&query)
+                || model.variants.iter().any(|variant| {
+                    variant.engine.to_lowercase().contains(&query)
+                        || variant.hardware_id.to_lowercase().contains(&query)
+                })
+        })
+        .collect()
+}
+
 fn memory_meter(controller: &LocalController) -> Option<gtk::Box> {
     let hardware = controller.hardware.as_ref().filter(|hardware| hardware.memory_capacity_bytes > 0)?;
     let meter = gtk::Box::new(gtk::Orientation::Vertical, 2);
     meter.set_valign(gtk::Align::Center);
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a memory fraction needs no exact bytes")]
     let fraction = hardware.memory_used_bytes as f64 / hardware.memory_capacity_bytes as f64;
     let bar = gtk::LevelBar::for_interval(0.0, 1.0);
     bar.set_value(fraction.clamp(0.0, 1.0));
@@ -656,10 +694,10 @@ fn record_group(record: &LocalRecord) -> adw::PreferencesGroup {
         group.add(
             &adw::ActionRow::builder()
                 .title("Weights")
-                .subtitle(format::escape(&format!(
-                    "{repo}{}",
-                    record.weights_revision.as_deref().map(|revision| format!(" @ {revision}")).unwrap_or_default()
-                )))
+                .subtitle(match record.weights_revision.as_deref() {
+                    Some(revision) => format::escape(&format!("{repo} @ {revision}")),
+                    None => format::escape(repo),
+                })
                 .build(),
         );
     }

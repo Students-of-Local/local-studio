@@ -121,7 +121,7 @@ impl Panel {
             label.set_hexpand(true);
             label.set_xalign(0.0);
             row.append(&label);
-            let key = gtk::Label::new(Some(&letter.to_ascii_uppercase().to_string()));
+            let key = gtk::Label::new(Some(letter.to_ascii_uppercase().encode_utf8(&mut [0; 4])));
             key.add_css_class("ls-keycap");
             row.append(&key);
             let button = gtk::Button::builder().child(&row).action_name("win.panel-open").build();

@@ -3,9 +3,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use local_studio_core::{
-    Branch, Device, DevicePlatform, FileContent, FileEntry, ImageAttachment, ItemKind, PrCheck, PrComment, PrEvent,
-    PullRequest, PullRequestDetail, SearchHit, SlashCommand, ThreadSearchHit, ToolKind, ToolState, TranscriptOp,
-    Update,
+    Branch, CommandKind, Device, DevicePlatform, FileContent, FileEntry, ImageAttachment, ItemKind, PrCheck, PrComment,
+    PrEvent, PullRequest, PullRequestDetail, SearchHit, SlashCommand, ThreadSearchHit, ToolKind, ToolState,
+    TranscriptOp, Update,
 };
 
 use crate::app::{App, Dirty};
@@ -255,21 +255,17 @@ pub fn swatch() -> Vec<u8> {
 
 fn commands() -> Vec<SlashCommand> {
     [
-        ("compact", "Summarize the conversation to free context", "Eukhe"),
-        ("commit", "Commit the working tree with a generated message", "Project"),
-        ("code-review", "Review the latest changes for bugs", "Skill"),
-        ("context", "Show what is in the context window", "Eukhe"),
+        ("compact", "Summarize the conversation to free context", "Eukhe", CommandKind::Command),
+        ("commit", "Commit the working tree with a generated message", "Project", CommandKind::Command),
+        ("code-review", "Review the latest changes for bugs", "Skill", CommandKind::Skill),
+        ("context", "Show what is in the context window", "Eukhe", CommandKind::Command),
     ]
     .into_iter()
-    .map(|(name, description, source)| SlashCommand {
+    .map(|(name, description, source, kind)| SlashCommand {
         name: name.to_string(),
         description: description.to_string(),
         source: source.to_string(),
-        kind: if source == "Skill" {
-            local_studio_core::CommandKind::Skill
-        } else {
-            local_studio_core::CommandKind::Command
-        },
+        kind,
     })
     .collect()
 }

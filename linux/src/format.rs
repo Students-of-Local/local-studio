@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gtk::glib;
@@ -32,13 +33,32 @@ pub fn relative(at: i64, now: i64) -> String {
     }
 }
 
-pub fn countdown(until: i64, now: i64) -> String {
+#[derive(Clone, Copy)]
+pub enum Countdown {
+    Soon,
+    Minutes(i64),
+    Hours(i64),
+    Days(i64),
+}
+
+impl fmt::Display for Countdown {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Soon => formatter.write_str("soon"),
+            Self::Minutes(minutes) => write!(formatter, "{minutes}m"),
+            Self::Hours(hours) => write!(formatter, "{hours}h"),
+            Self::Days(days) => write!(formatter, "{days}d"),
+        }
+    }
+}
+
+pub fn countdown(until: i64, now: i64) -> Countdown {
     let seconds = (until - now).max(0) / 1000;
     match seconds {
-        0..60 => "soon".to_string(),
-        60..3_600 => format!("{}m", seconds / 60),
-        3_600..86_400 => format!("{}h", seconds / 3_600),
-        _ => format!("{}d", seconds / 86_400),
+        0..60 => Countdown::Soon,
+        60..3_600 => Countdown::Minutes(seconds / 60),
+        3_600..86_400 => Countdown::Hours(seconds / 3_600),
+        _ => Countdown::Days(seconds / 86_400),
     }
 }
 

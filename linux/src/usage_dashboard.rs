@@ -421,22 +421,30 @@ fn limit_detail(limit: &UsageLimit) -> String {
         (true, Some(resets)) => {
             let clock =
                 gtk::glib::DateTime::from_unix_local(resets / 1000).ok().and_then(|time| time.format("%H:%M").ok());
-            write!(detail, " · parked until {} ({})", clock.as_deref().unwrap_or_default(), until(resets, now)).ok();
+            write!(
+                detail,
+                " · parked until {} ({})",
+                clock.as_deref().unwrap_or_default(),
+                Until(format::countdown(resets, now))
+            )
+            .ok();
         }
         (true, None) => detail.push_str(" · parked"),
         (false, Some(resets)) => {
-            write!(detail, " · resets {}", until(resets, now)).ok();
+            write!(detail, " · resets {}", Until(format::countdown(resets, now))).ok();
         }
         (false, None) => {}
     }
     detail
 }
 
-fn until(at: i64, now: i64) -> String {
-    let left = format::countdown(at, now);
-    if left == "soon" {
-        left
-    } else {
-        format!("in {left}")
+struct Until(format::Countdown);
+
+impl std::fmt::Display for Until {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            format::Countdown::Soon => write!(formatter, "{}", self.0),
+            left => write!(formatter, "in {left}"),
+        }
     }
 }

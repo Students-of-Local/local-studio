@@ -562,7 +562,7 @@ impl Sidebar {
             };
             for row in rows.iter().take(limit) {
                 let when = if row.shelf == Shelf::Snoozed {
-                    row.snoozed_until.map(|until| format::countdown(until, now)).unwrap_or_default()
+                    row.snoozed_until.map(|until| format::countdown(until, now).to_string()).unwrap_or_default()
                 } else {
                     format::relative(row.status_since.unwrap_or(row.updated_at).max(row.updated_at), now)
                 };

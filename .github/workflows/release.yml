@@ -1,15 +1,9 @@
 name: release
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_call:
 
 permissions: {}
-
-concurrency:
-  group: release
-  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -17,11 +11,13 @@ env:
 
 jobs:
   admit:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64]
     permissions:
-      contents: read
+      contents: write
       actions: read
     outputs:
+      go: ${{ steps.admit.outputs.go }}
+      tag: ${{ steps.admit.outputs.tag }}
       version: ${{ steps.admit.outputs.version }}
       commit: ${{ steps.admit.outputs.commit }}
       platforms: ${{ steps.admit.outputs.platforms }}
@@ -30,49 +26,73 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Refuse a tag that is not v<version> on a commit of main the gate passed on every platform
+      - name: Refuse a repository whose settings are not the ones gate.nu states
+        run: nu gate.nu settings --check
+      - name: Tag v<version> on this commit of main, which the gate passed on every platform, unless the version is tagged already
         id: admit
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          RUN: ${{ github.run_id }}
         run: |
           set -euo pipefail
-          version="$(sed -n '/^\[workspace\.package\]/,/^\[workspace\.dependencies\]/s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          version="$(nu --no-config-file -c 'use gate.nu [version-of]; version-of . | print')"
+          tag="v${version}"
           commit="$(git rev-parse 'HEAD^{commit}')"
-          if [[ -z "${version}" || "${TAG}" != "v${version}" ]]; then
-            echo "::error::tag ${TAG} is not v${version}, the version in Cargo.toml"
+          if [[ "${EVENT}" != push || "${REF}" != refs/heads/main || "${commit}" != "${SHA}" ]]; then
+            echo "::error::a release is cut only by the gate's run on a push to main, at the pushed commit; this is ${EVENT} of ${REF} at ${commit}"
             exit 1
           fi
           if ! git merge-base --is-ancestor "${commit}" origin/main; then
             echo "::error::${commit} is not a commit of main"
             exit 1
           fi
-          if ! runs="$(gh api "repos/${GH_REPO}/actions/workflows/gate.yml/runs?head_sha=${commit}&per_page=100" \
-            --jq ".workflow_runs[] | select(.head_sha == \"${commit}\" and .event == \"push\" and .conclusion == \"success\") | .id")"; then
-            echo "::error::no gate result can be read for ${commit}: .github/workflows/gate.yml has no runs to list"
+          run="$(gh api "repos/${GH_REPO}/actions/runs/${RUN}" --jq '[.path, .event, .head_branch, .head_sha] | join(" ")')"
+          if [[ "${run}" != ".github/workflows/gate.yml push main ${commit}" ]]; then
+            echo "::error::run ${RUN} is ${run}, not the gate on a push of ${commit} to main"
             exit 1
           fi
-          passed=""
-          for run in ${runs}; do
-            passed+="$(gh api "repos/${GH_REPO}/actions/runs/${run}/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name')"$'\n'
-          done
-          for system in $(jq -r 'keys[]' assets.json); do
+          passed="$(gh api "repos/${GH_REPO}/actions/runs/${RUN}/jobs?filter=latest&per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name')"
+          for system in $(nu --no-config-file -c 'open assets.json | columns | str join "\n" | print'); do
             if ! grep -qxF "${system}" <<< "${passed}"; then
-              echo "::error::the gate has no passing ${system} job on a push of ${commit}: a release is cut only from a commit gate.yml passed on every platform of assets.json"
+              echo "::error::the gate's ${system} job did not pass on ${commit}: a release is cut only from a commit the gate passed on every platform of assets.json"
               exit 1
             fi
           done
+          held() {
+            gh api "repos/${GH_REPO}/git/matching-refs/tags/${tag}" --jq ".[] | select(.ref == \"refs/tags/${tag}\") | .object.sha"
+          }
+          on="$(held)"
+          if [[ -z "${on}" ]]; then
+            gh api "repos/${GH_REPO}/git/refs" -f ref="refs/tags/${tag}" -f sha="${commit}" > /dev/null || true
+            on="$(held)"
+          fi
+          go=true
+          if [[ -z "${on}" ]]; then
+            echo "::error::${tag} could not be created on ${commit}: the release-tags ruleset lets only GitHub Actions create it (nu gate.nu settings --check)"
+            exit 1
+          elif [[ "${on}" != "${commit}" ]]; then
+            echo "::notice::${tag} is on ${on}, so ${commit} is not released: a release takes a new version in Cargo.toml and controller/package.json"
+            go=false
+          elif gh release view "${tag}" > /dev/null 2>&1; then
+            echo "::notice::${tag} already has a release"
+            go=false
+          fi
           {
+            echo "go=${go}"
+            echo "tag=${tag}"
             echo "version=${version}"
             echo "commit=${commit}"
-            echo "platforms=$(jq -c . assets.json)"
+            echo "platforms=$(nu --no-config-file -c 'open assets.json | to json --raw | print')"
           } >> "${GITHUB_OUTPUT}"
 
   linux-x64:
     needs: admit
+    if: needs.admit.outputs.go == 'true'
     runs-on: [self-hosted, Linux, X64]
-    environment: release
     permissions:
       contents: read
     outputs:
@@ -80,11 +100,16 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: refs/tags/${{ needs.admit.outputs.tag }}
           persist-credentials: false
       - name: Build, bundle and hash
         id: build
+        env:
+          COMMIT: ${{ needs.admit.outputs.commit }}
+          CARGO_TARGET_DIR: ${{ runner.tool_cache }}/local-studio-gate/target
         run: |
           set -euo pipefail
+          test "$(git rev-parse 'HEAD^{commit}')" = "${COMMIT}"
           nix develop ./linux --command nu release.nu
           echo "sha256=$(cut -d' ' -f1 dist/SHA256SUMS)" >> "${GITHUB_OUTPUT}"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
@@ -96,23 +121,26 @@ jobs:
 
   macos-arm64:
     needs: admit
+    if: needs.admit.outputs.go == 'true'
     runs-on: [self-hosted, macOS, ARM64]
-    environment: release
     permissions:
       contents: read
     outputs:
       sha256: ${{ steps.build.outputs.sha256 }}
     env:
+      COMMIT: ${{ needs.admit.outputs.commit }}
       LOCAL_STUDIO_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
       LOCAL_STUDIO_NOTARY_PROFILE: ${{ secrets.MACOS_NOTARY_PROFILE }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: refs/tags/${{ needs.admit.outputs.tag }}
           persist-credentials: false
       - name: Build, sign, notarize and hash
         id: build
         run: |
           set -euo pipefail
+          test "$(git rev-parse 'HEAD^{commit}')" = "${COMMIT}"
           env -u DEVELOPER_DIR nu release.nu
           echo "sha256=$(cut -d' ' -f1 dist/SHA256SUMS)" >> "${GITHUB_OUTPUT}"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
@@ -132,7 +160,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.admit.outputs.tag }}
       VERSION: ${{ needs.admit.outputs.version }}
       COMMIT: ${{ needs.admit.outputs.commit }}
     steps:

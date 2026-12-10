@@ -5,6 +5,20 @@ use eukhe.nu
 const ZERO = "0000000000000000000000000000000000000000"
 const SINCE = "9997e4c1831142a259a258701fb25c42d443af95"
 const CHECKOUT = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
+const ACTIONS = [
+    "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8"
+    "actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d"
+    "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
+    "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c"
+    "actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f"
+]
+const RELEASE_CALL = "./.github/workflows/release.yml"
+const FLOW_EVENTS = [push workflow_dispatch workflow_call]
+const ACTIONS_APP = 15368
+const MACOS_VARIABLE = "MACOS_RUNNER"
+const RUNNER_TOOLS = [nu bun nix cargo gh git]
+const RUNNER_UNIT = "actions-runner"
+const RUNNER_AGENT = "com.github.actions-runner.local-studio"
 const SKIPPABLE = [linux-clippy linux-build macos smokes anneal]
 const BUILDS = [clippy linux-clippy linux-build macos smokes]
 const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
@@ -220,30 +234,37 @@ def check-version [ctx: record]: nothing -> record {
 }
 
 def gate-flow []: nothing -> record {
-    let job = { |labels: list<string>|
-        {
-            runs-on: $labels
-            timeout-minutes: 360
-            permissions: { contents: read }
-            concurrency: { group: gate-real-model, cancel-in-progress: false }
-            steps: [
-                { uses: $CHECKOUT, with: { fetch-depth: 0, persist-credentials: false } }
-                {
-                    env: { LOCAL_STUDIO_GATE_DIR: "${{ runner.tool_cache }}/local-studio-gate", CARGO_TARGET_DIR: "${{ runner.tool_cache }}/local-studio-gate/target" }
-                    run: "nu gate.nu full --runner"
-                }
-            ]
-        }
+    let own = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
+    let checkout = { uses: $CHECKOUT, with: { fetch-depth: 0, persist-credentials: false } }
+    let gate = {
+        env: { LOCAL_STUDIO_GATE_DIR: "${{ runner.tool_cache }}/local-studio-gate", CARGO_TARGET_DIR: "${{ runner.tool_cache }}/local-studio-gate/target" }
+        run: "nu gate.nu full --runner"
     }
+    let job = { |labels: list<string>| { runs-on: $labels, timeout-minutes: 360, permissions: { contents: read } } }
     {
         name: gate
-        on: { push: { branches: ["**"] } }
+        on: { push: { branches: [main] }, pull_request: { branches: [main] }, workflow_dispatch: {} }
         permissions: {}
-        concurrency: { group: "gate-${{ github.ref }}", cancel-in-progress: "${{ github.ref != 'refs/heads/main' }}" }
+        concurrency: { group: "gate-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}", cancel-in-progress: true }
         jobs: {
-            linux-x64: (do $job [self-hosted Linux X64])
-            macos-arm64: ({ needs: linux-x64 } | merge (do $job [self-hosted macOS ARM64]))
+            linux-x64: ({ "if": $own } | merge (do $job [self-hosted Linux X64]) | merge { steps: [$checkout { run: "nu gate.nu settings --check" } $gate] })
+            macos-arm64: ({ needs: linux-x64, "if": $"\(($own)\) && vars.($MACOS_VARIABLE) == 'true'" } | merge (do $job [self-hosted macOS ARM64]) | merge { steps: [$checkout $gate] })
+            release: {
+                needs: [linux-x64 macos-arm64]
+                "if": "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+                permissions: { contents: write, actions: read, id-token: write, attestations: write }
+                uses: $RELEASE_CALL
+                secrets: inherit
+            }
         }
+    }
+}
+
+def events-of [flow: record]: nothing -> list<string> {
+    match ($flow.on | describe --detailed | get type) {
+        "record" => ($flow.on | columns)
+        "list" => $flow.on
+        _ => [$flow.on]
     }
 }
 
@@ -256,19 +277,18 @@ def check-workflows [ctx: record]: nothing -> record {
         [$"  gate.yml is not the workflow gate.nu states \(`gate-flow`), so a passing job would not mean the gate ran; it differs in: ($parts | str join ', ')\n($wanted | to yaml)"]
     }
     let found = (glob ($ctx.tree | path join ".github" "workflows" "*.{yml,yaml}") | sort | each { |file|
+        let name = ($file | path basename)
         let flow = (open --raw $file | from yaml)
-        let events = match ($flow.on | describe --detailed | get type) {
-            "record" => ($flow.on | columns)
-            "list" => $flow.on
-            _ => [$flow.on]
-        }
-        let unpinned = ($flow.jobs | values | each { |job| $job.steps? | default [] | each { |step| $step.uses? } | append $job.uses? } | flatten | compact | where { |action| $action !~ '@[0-9a-f]{40}$' })
+        let events = (events-of $flow)
+        let unlisted = ($flow.jobs | values | each { |job| $job.steps? | default [] | each { |step| $step.uses? } | append $job.uses? } | flatten | compact | where $it not-in ($ACTIONS | append $RELEASE_CALL))
+        let writers = if $name in ["gate.yml" "release.yml"] { [] } else { $flow.jobs | items { |id, job| if ($job.permissions? | to json --raw) =~ 'write' { $id } } | compact }
         [
-            (if $events != [push] { $"runs on ($events | str join ', '): a workflow of this repo runs only on push, never on a pull request event" })
+            (if $name != "gate.yml" and ($events | any { |event| $event not-in $FLOW_EVENTS }) { $"runs on ($events | str join ', '): only gate.yml runs on a pull request, and only for a branch of this repository; every other workflow runs on ($FLOW_EVENTS | str join ', ')" })
             (if ($flow.permissions? | to json --raw) != "{}" { "has no top-level `permissions: {}`" })
-            (if ($unpinned | is-not-empty) { $"uses ($unpinned | str join ', '): pin every action by its full commit SHA, and use no local action or workflow" })
+            (if ($unlisted | is-not-empty) { $"uses ($unlisted | str join ', '): use only the actions in gate.nu's ACTIONS, each pinned by its full commit SHA, which `nu gate.nu settings` allows and nothing else, or ($RELEASE_CALL)" })
+            (if ($writers | is-not-empty) { $"grants write to ($writers | str join ', '): only the release, called by gate.yml on main, writes; a token that writes can push the v* tags the release ruleset lets GitHub Actions create" })
             (if (open --raw $file) =~ '(?i)accept.skip' { "accepts a skip by name: a workflow runs `nu gate.nu full --runner`, which skips only what the other OS builds" })
-        ] | compact | each { |problem| $"  ($file | path basename) ($problem)" }
+        ] | compact | each { |problem| $"  ($name) ($problem)" }
     } | flatten)
     if ($differs | append $found | is-empty) {
         return { status: pass, note: "" }
@@ -335,7 +355,7 @@ def check-comments [ctx: record]: nothing -> record {
 def check-guide [ctx: record]: nothing -> record {
     let text = (open --raw ($ctx.tree | path join $GUIDE) | decode utf-8)
     let exists = { |path| $ctx.tree | path join $path | path exists }
-    let modes = (open --raw ($ctx.tree | path join "gate.nu") | decode utf-8 | parse --regex 'def "main (?<mode>[\w-]+)"' | get mode)
+    let modes = (open --raw ($ctx.tree | path join "gate.nu") | decode utf-8 | parse --regex 'def "main (?<mode>[\w-]+)[ "]' | get mode | uniq)
     let paths = ($text | parse --regex '`(?<path>[\w.-]+/[\w./-]*?)(?::(?<name>[\w-]+))?`' | each { |cite|
         if ".." in ($cite.path | split row "/") {
             $"  `($cite.path)` leaves the tree"
@@ -689,6 +709,290 @@ def repository []: nothing -> path {
     ^git rev-parse --absolute-git-dir | str trim
 }
 
+def github-repo []: nothing -> string {
+    if ($env.GH_REPO? | is-not-empty) {
+        return $env.GH_REPO
+    }
+    let url = (do { ^git remote get-url origin } | complete | get stdout | str trim)
+    let found = ($url | parse --regex 'github\.com[:/](?<repo>[\w.-]+/[\w.-]+?)(?:\.git)?$' | get repo.0? | default "")
+    if ($found | is-empty) {
+        error make { msg: $"origin is ($url | default --empty 'not set'), not a GitHub repository: set GH_REPO=<owner>/<repo>" }
+    }
+    $found
+}
+
+def gh-api [path: string, --method: string = "GET", --body: any]: nothing -> any {
+    let result = if $body == null {
+        do { ^gh api --method $method $path } | complete
+    } else {
+        $body | to json --raw | do { ^gh api --method $method $path --input - } | complete
+    }
+    if $result.exit_code != 0 {
+        error make { msg: $"gh api --method ($method) ($path): ($result.stdout | str trim) ($result.stderr | str trim)" }
+    }
+    if ($result.stdout | str trim | is-empty) { null } else { $result.stdout | from json }
+}
+
+def pick [wanted: any, found: any]: nothing -> any {
+    let kind = { |value| $value | describe --detailed | get type }
+    match [(do $kind $wanted) (do $kind $found)] {
+        ["record" "record"] => ($wanted | columns | reduce --fold {} { |key, picked| $picked | insert $key (pick ($wanted | get $key) ($found | get --optional $key)) })
+        ["list" "list"] => {
+            if ($wanted | is-empty) {
+                $found
+            } else if (do $kind $wanted.0) == "record" {
+                let key = ($wanted.0 | columns | first)
+                let keys = ($wanted | get $key)
+                $wanted | each { |item| pick $item ($found | where { |other| ($other | get --optional $key) == ($item | get $key) } | get 0?) } | append ($found | where { |other| ($other | get --optional $key) not-in $keys })
+            } else {
+                $found | sort
+            }
+        }
+        _ => $found
+    }
+}
+
+def settings-wanted [repo: string]: nothing -> list<record> {
+    let root = $"repos/($repo)"
+    let macos = (gh-api $"($root)/actions/runners?per_page=100" | get runners | any { |runner| ["macOS" "ARM64"] | all { |label| $label in ($runner.labels | get name) } })
+    let checks = ([linux-x64] | append (if $macos { [macos-arm64] } else { [] }) | each { |context| { context: $context, integration_id: $ACTIONS_APP } })
+    let refs = { |include| { ref_name: { include: [$include], exclude: [] } } }
+    [
+        { name: "Actions run only the selected actions, each pinned by its full commit SHA", path: $"($root)/actions/permissions", wanted: { enabled: true, allowed_actions: selected, sha_pinning_required: true } }
+        { name: "the selected actions are exactly gate.nu's ACTIONS", path: $"($root)/actions/permissions/selected-actions", wanted: { github_owned_allowed: false, verified_allowed: false, patterns_allowed: $ACTIONS } }
+        { name: "the default GITHUB_TOKEN only reads and approves no pull request", path: $"($root)/actions/permissions/workflow", wanted: { default_workflow_permissions: read, can_approve_pull_request_reviews: false } }
+        { name: "a workflow run for an outside contributor's pull request waits for an approval", path: $"($root)/actions/permissions/fork-pr-contributor-approval", wanted: { approval_policy: all_external_contributors } }
+        { name: $"($MACOS_VARIABLE) says whether a macOS ARM64 runner is registered, and so whether the macos-arm64 gate job runs", path: $"($root)/actions/variables/($MACOS_VARIABLE)", create: $"($root)/actions/variables", wanted: { name: $MACOS_VARIABLE, value: ($macos | into string) } }
+        {
+            name: $"main changes only through a pull request whose ($checks | get context | str join ' and ') gate jobs passed on its latest commit, is never force-pushed or deleted, and nobody bypasses it"
+            ruleset: $"($root)/rulesets"
+            wanted: {
+                name: main
+                target: branch
+                enforcement: active
+                conditions: (do $refs "refs/heads/main")
+                bypass_actors: []
+                rules: [
+                    { type: deletion }
+                    { type: non_fast_forward }
+                    { type: pull_request, parameters: { required_approving_review_count: 0, dismiss_stale_reviews_on_push: false, require_code_owner_review: false, require_last_push_approval: false, required_review_thread_resolution: false } }
+                    { type: required_status_checks, parameters: { strict_required_status_checks_policy: true, do_not_enforce_on_create: false, required_status_checks: $checks } }
+                ]
+            }
+        }
+        {
+            name: "v* tags are created only by GitHub Actions (the release job of the gate on main), and never moved or deleted"
+            ruleset: $"($root)/rulesets"
+            wanted: {
+                name: release-tags
+                target: tag
+                enforcement: active
+                conditions: (do $refs "refs/tags/v*")
+                bypass_actors: [{ actor_id: $ACTIONS_APP, actor_type: Integration, bypass_mode: always }]
+                rules: [{ type: creation } { type: update } { type: deletion }]
+            }
+        }
+    ]
+}
+
+def read-setting [part: record]: nothing -> record {
+    try {
+        if ($part.ruleset? | is-empty) {
+            { id: null, found: (gh-api $part.path) }
+        } else {
+            let held = (gh-api $"($part.ruleset)?includes_parents=false" | where name == $part.wanted.name)
+            if ($held | is-empty) { { id: null, found: null } } else { { id: $held.0.id, found: (gh-api $"($part.ruleset)/($held.0.id)") } }
+        }
+    } catch { |failure| { id: null, found: { unreadable: $failure.msg } } }
+}
+
+def drifted [parts: list<record>]: nothing -> list<record> {
+    $parts | each { |part|
+        let read = (read-setting $part)
+        let found = if ($read.found | describe) starts-with "record" and "unreadable" in ($read.found | columns) { $read.found } else { pick $part.wanted $read.found }
+        if ($found | to json --raw) != (pick $part.wanted $part.wanted | to json --raw) {
+            $part | merge { id: $read.id, found: $found }
+        }
+    } | compact
+}
+
+def write-setting [part: record] {
+    if ($part.ruleset? | is-not-empty) {
+        if $part.id == null {
+            gh-api $part.ruleset --method POST --body $part.wanted | ignore
+        } else {
+            gh-api $"($part.ruleset)/($part.id)" --method PUT --body $part.wanted | ignore
+        }
+    } else if ($part.create? | is-not-empty) and ($part.found | get --optional name) == null {
+        gh-api $part.create --method POST --body $part.wanted | ignore
+    } else {
+        gh-api $part.path --method (if ($part.create? | is-not-empty) { "PATCH" } else { "PUT" }) --body $part.wanted | ignore
+    }
+}
+
+def "main settings" [--check] {
+    let repo = (github-repo)
+    let parts = (settings-wanted $repo)
+    let found = (drifted $parts)
+    if not $check {
+        for part in $found {
+            print $"SETTING ($part.name)"
+            write-setting $part
+        }
+    }
+    let left = if $check { $found } else { drifted $parts }
+    if ($left | is-empty) {
+        print $"SETTINGS ($repo): all ($parts | length) are as gate.nu states"
+        return
+    }
+    for part in $left {
+        print $"DRIFT ($part.name)\n  wanted ($part.wanted | to json --raw)\n  found  ($part.found | to json --raw)"
+    }
+    print $"SETTINGS ($repo): ($left | length) of ($parts | length) are not as gate.nu states; `nu gate.nu settings` sets them, with a login that administers the repository"
+    exit 1
+}
+
+def runner-kind []: nothing -> record {
+    match [$nu.os-info.name $nu.os-info.arch] {
+        ["linux" "x86_64"] => { labels: [self-hosted Linux X64], archive: "linux-x64" }
+        ["macos" "aarch64"] => { labels: [self-hosted macOS ARM64], archive: "osx-arm64" }
+        [$os $arch] => { error make { msg: $"no gate job runs on ($os) ($arch): a runner is Linux x64 or macOS arm64" } }
+    }
+}
+
+def runner-dir []: nothing -> path {
+    $nu.home-dir | path join "actions-runner"
+}
+
+def runner-service [repo: string, start: path] {
+    if $nu.os-info.name == "linux" {
+        let unit = ($nu.home-dir | path join ".config" "systemd" "user" $"($RUNNER_UNIT).service")
+        mkdir ($unit | path dirname)
+        [
+            "[Unit]" $"Description=GitHub Actions runner for ($repo)" "After=network-online.target" ""
+            "[Service]" $"ExecStart=($start)" "Restart=always" "RestartSec=10" "KillMode=process" ""
+            "[Install]" "WantedBy=default.target" ""
+        ] | str join "\n" | save -f $unit
+        ^systemctl --user daemon-reload
+        ^systemctl --user enable --now $RUNNER_UNIT
+        if (^loginctl show-user $env.USER --property Linger --value | str trim) != "yes" {
+            ^loginctl enable-linger $env.USER
+        }
+        return
+    }
+    let plist = ($nu.home-dir | path join "Library" "LaunchAgents" $"($RUNNER_AGENT).plist")
+    let log = ($start | path dirname | path join "_diag" "launchd.log")
+    mkdir ($plist | path dirname)
+    [
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+        '<plist version="1.0"><dict>'
+        $"<key>Label</key><string>($RUNNER_AGENT)</string>"
+        $"<key>ProgramArguments</key><array><string>($start)</string></array>"
+        "<key>RunAtLoad</key><true/>"
+        "<key>KeepAlive</key><true/>"
+        $"<key>StandardOutPath</key><string>($log)</string>"
+        $"<key>StandardErrorPath</key><string>($log)</string>"
+        "</dict></plist>"
+        ""
+    ] | str join "\n" | save -f $plist
+    ^launchctl bootstrap $"gui/(^id -u | str trim)" $plist
+}
+
+def "main runner install" [--name: string, --agent: path] {
+    let kind = (runner-kind)
+    let dir = (runner-dir)
+    let repo = (github-repo)
+    if ($dir | path join ".runner" | path exists) {
+        error make { msg: $"($dir) holds a registered runner already: `nu gate.nu runner check` says whether it is right; remove it with its own config.sh to install again" }
+    }
+    let missing = ($RUNNER_TOOLS | where { |tool| which $tool | is-empty })
+    if ($missing | is-not-empty) {
+        error make { msg: $"the gate runs ($RUNNER_TOOLS | str join ', '), and ($missing | str join ', ') is not on PATH" }
+    }
+    let agent = ($agent | default ($env.LOCAL_STUDIO_SMOKE_AGENT? | default "") | path expand)
+    if not ($agent | path join "auth.json" | path exists) {
+        error make { msg: $"pass --agent or set LOCAL_STUDIO_SMOKE_AGENT to the logged-in agent dir the smokes run from: ($agent | default --empty 'none') has no auth.json" }
+    }
+    gh-api $"repos/($repo)/actions/permissions" | ignore
+    let release = (gh-api "repos/actions/runner/releases/latest")
+    let file = $"actions-runner-($kind.archive)-($release.tag_name | str replace --regex '^v' '').tar.gz"
+    let digest = ($release.assets | where name == $file | get digest.0? | default "" | str replace "sha256:" "")
+    let notes = ($release.body | parse --regex $"<!-- BEGIN SHA ($kind.archive) -->\(?<sum>[0-9a-f]{64})<!-- END SHA ($kind.archive) -->" | get sum.0? | default "")
+    mkdir $dir
+    let archive = ($dir | path join $file)
+    ^gh release download $release.tag_name --repo actions/runner --pattern $file --dir $dir --clobber
+    let sum = (open --raw $archive | hash sha256)
+    if ($notes | is-empty) or $sum != $notes or $sum != $digest {
+        rm -f $archive
+        error make { msg: $"($file) hashes to ($sum), and actions/runner ($release.tag_name) publishes ($notes | default --empty 'no sha256') in its release notes and ($digest | default --empty 'no digest') as the asset's digest: nothing was installed" }
+    }
+    ^tar -xzf $archive -C $dir
+    rm $archive
+    let token = (gh-api $"repos/($repo)/actions/runners/registration-token" --method POST | get token)
+    let named = ($name | default $"(sys host | get hostname)-($kind.archive)")
+    do { cd $dir; ^./config.sh --unattended --url $"https://github.com/($repo)" --token $token --name $named --work _work }
+    let paths = ($RUNNER_TOOLS | each { |tool| which $tool | get 0.path | path dirname } | append ["/usr/local/bin" "/usr/bin" "/bin" "/usr/sbin" "/sbin"] | uniq)
+    let start = ($dir | path join "start.sh")
+    [
+        "#!/bin/sh"
+        "[ -e /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ] && . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh"
+        $"export PATH='($paths | str join ':')'"
+        $"export LOCAL_STUDIO_SMOKE_AGENT='($agent)'"
+        $"export RUNNER_TOOL_CACHE='($nu.home-dir | path join '.cache' 'rt')'"
+        "for name in $(env | grep -o '^EUKHE_[A-Z_]*'); do unset \"$name\"; done"
+        $"cd '($dir)' && exec ./run.sh"
+        ""
+    ] | str join "\n" | save -f $start
+    ^chmod +x $start
+    runner-service $repo $start
+    sleep 10sec
+    main runner check
+}
+
+def "main runner check" [] {
+    let kind = (runner-kind)
+    let dir = (runner-dir)
+    let registered = ($dir | path join ".runner")
+    if not ($registered | path exists) {
+        error make { msg: $"($dir) holds no registered runner: `nu gate.nu runner install`" }
+    }
+    let runner = (open --raw $registered | decode utf-8 | str replace --regex '^\x{feff}' "" | from json)
+    let repo = ($runner.gitHubUrl | str replace --regex '^https://github\.com/' "")
+    let listed = (gh-api $"repos/($repo)/actions/runners?per_page=100" | get runners | where name == $runner.agentName)
+    let labels = ($listed | get labels.0? | default [] | get name? | default [] | sort)
+    let listener = (ps --long | where { |run| ($run.command? | default "") starts-with ($dir | path join "bin" "Runner.Listener") })
+    let environment = ($listener | get environment.0? | default [] | parse --regex '^(?<key>[^=]+)=(?<value>.*)$' | transpose --header-row --as-record)
+    let path = ($environment.PATH? | default "" | split row (char esep))
+    let unfound = ($RUNNER_TOOLS | where { |tool| not ($path | any { |entry| $entry | path join $tool | path exists }) })
+    let agent = ($environment.LOCAL_STUDIO_SMOKE_AGENT? | default "")
+    let service = if $nu.os-info.name == "linux" {
+        let state = { |verb| do { ^systemctl --user $verb $RUNNER_UNIT } | complete | get stdout | str trim }
+        let linger = (do { ^loginctl show-user $env.USER --property Linger --value } | complete | get stdout | str trim)
+        if (do $state is-enabled) != "enabled" or (do $state is-active) != "active" or $linger != "yes" { $"the systemd user unit ($RUNNER_UNIT) is (do $state is-enabled) and (do $state is-active), linger ($linger): it must be enabled, active and lingering to start at boot" }
+    } else {
+        if (do { ^launchctl print $"gui/(^id -u | str trim)/($RUNNER_AGENT)" } | complete | get exit_code) != 0 { $"the launchd agent ($RUNNER_AGENT) is not loaded" }
+    }
+    let settings = (try { gh-api $"repos/($repo)/actions/permissions" | ignore; null } catch { |failure| $"gh on this machine cannot read the repository settings, and the gate's first step reads them: ($failure.msg)" })
+    let problems = [
+        (if ($listed | is-empty) { $"($runner.agentName) is not a runner of the repository ($repo)" })
+        (if ($listed | is-not-empty) and $listed.0.status != "online" { $"($runner.agentName) is ($listed.0.status)" })
+        (if $labels != ($kind.labels | sort) { $"($runner.agentName) has labels ($labels | str join ', '), and the gate's jobs ask for ($kind.labels | str join ', ')" })
+        (if ($listener | is-empty) { $"no ($dir | path join 'bin' 'Runner.Listener') is running" })
+        $service
+        (if ($listener | is-not-empty) and ($unfound | is-not-empty) { $"the runner's PATH finds no ($unfound | str join ', ')" })
+        (if ($listener | is-not-empty) and not ($agent | path join "auth.json" | path exists) { $"the runner's LOCAL_STUDIO_SMOKE_AGENT \(($agent | default --empty 'unset')) holds no auth.json, so the smokes would skip" })
+        (if ($listener | is-not-empty) and ($environment.RUNNER_TOOL_CACHE? | is-empty) { "the runner has no RUNNER_TOOL_CACHE for the gate dir" })
+        (if ($environment | columns | any { |key| $key starts-with "EUKHE_" }) { "the runner's environment holds EUKHE_ variables" })
+        $settings
+    ] | compact
+    if ($problems | is-not-empty) {
+        print $"RUNNER ($runner.agentName) of ($repo):\n($problems | each { |problem| $'  ($problem)' } | str join "\n")"
+        exit 1
+    }
+    print $"RUNNER ($runner.agentName) of ($repo): online with labels ($labels | str join ', '), started at boot, PATH finds ($RUNNER_TOOLS | str join ' '), LOCAL_STUDIO_SMOKE_AGENT ($agent), RUNNER_TOOL_CACHE ($environment.RUNNER_TOOL_CACHE), gh reads the repository settings"
+}
+
 def "main install" [] {
     ^git config core.hooksPath .githooks
     print "core.hooksPath = .githooks: pre-commit runs `nu gate.nu fast`, pre-push runs `nu gate.nu push`"
@@ -746,7 +1050,7 @@ def gone [path: string]: nothing -> record {
 }
 
 def second-flow []: nothing -> string {
-    $"on:\n  push:\npermissions: {}\njobs:\n  planted:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ($CHECKOUT)\n      - run: nu gate.nu full --runner\n"
+    $"on:\n  push:\n  workflow_dispatch:\npermissions: {}\njobs:\n  planted:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ($CHECKOUT)\n      - run: nu gate.nu full --runner\n"
 }
 
 def flow-plant [name: string, says: string, find: string, put: string]: nothing -> record {
@@ -814,9 +1118,13 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: wrong-hash-read, mode: push, expect: [pin ...$mac smokes], says: 'not the one committed in eukhe\.sha256', needs: [hashes login], plant: $flipped }
         { name: wrong-hash-unread, law: ran, mode: push, expect: [pin ...$mac "smokes:skipped"], says: '--accept-skip smokes is refused', needs: [hashes], plant: $flipped }
         (flow-plant workflow-runs-fork-code "runs on pull_request_target, push" "on:\n  push:\n" "on:\n  pull_request_target:\n  push:\n")
+        (flow-plant workflow-pull-request "runs on pull_request, push" "on:\n  push:\n" "on:\n  pull_request:\n  push:\n")
+        (flow-plant workflow-grants-write "grants write to planted" "    runs-on: ubuntu-24.04\n" "    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n")
+        (flow-plant workflow-unlisted-action "uses actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830" $CHECKOUT "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830")
         (flow-plant workflow-default-token "has no top-level" "permissions: {}\n" "")
         (flow-plant workflow-action-by-tag "uses actions/checkout@v4" $CHECKOUT "actions/checkout@v4")
         (flow-plant workflow-accepts-skip "accepts a skip" "full --runner" "full --accept-skip smokes")
+        { name: gate-runs-fork-code, mode: fast, expect: [workflows], says: 'gate\.yml is not the workflow', plant: [(edit $flow "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository\n" "")] }
         { name: workflow-skips-the-gate, mode: fast, expect: [workflows], says: 'gate\.yml is not the workflow', plant: [(edit $flow "run: nu gate.nu full --runner" "run: \"true\"")] }
         { name: hashes-dropped, mode: fast, expect: [pin], says: 'eukhe\.sha256 is gone', needs: [hashes], plant: [(gone "eukhe.sha256") (edit "eukhe.nu" "export def pins [" "def pins [")] }
         { name: guide-cites-gone, mode: fast, expect: [guide], says: '`core/examples/gone_smoke\.rs` does not exist', plant: [(edit $GUIDE "" "\nRun `core/examples/gone_smoke.rs`.\n")] }
@@ -1046,7 +1354,7 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
 }
 
 def main [] {
-    print "nu gate.nu install | fast | push [--accept-skip a,b] | full [--accept-skip a,b] [--runner] | selftest [plant ...]"
+    print "nu gate.nu install | fast | push [--accept-skip a,b] | full [--accept-skip a,b] [--runner] | selftest [plant ...] | settings [--check] | runner install [--name n] [--agent dir] | runner check"
     for law in ($LAWS | columns) {
         print $"law ($law): ($LAWS | get $law)"
     }

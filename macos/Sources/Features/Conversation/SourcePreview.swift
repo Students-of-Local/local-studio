@@ -69,7 +69,7 @@ struct SourcePreview: View {
         VStack(spacing: 0) {
             GeometryReader { area in
                 if area.size.width < source.minimumWidth || area.size.height < 200 {
-                    Text("Widen the conversation to load this source.")
+                    Text("Not enough room here. Open the original below.")
                         .font(.callout)
                         .padding()
                 } else if case .youtube = source, source.request(bundle: Bundle.main.bundleIdentifier) == nil {

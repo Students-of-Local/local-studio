@@ -531,7 +531,9 @@ final class MarkdownNSTextView: NSTextView {
     private var expanded: Int?
     var canExportSite = false {
         didSet {
-            if oldValue != canExportSite, expanded != nil { syncHeaders() }
+            guard oldValue != canExportSite, let expanded, headers.indices.contains(expanded) else { return }
+            let header = headers[expanded]
+            header.rootView.canSaveSite = canExportSite && header.rootView.language?.lowercased() == "html"
         }
     }
 
@@ -737,7 +739,7 @@ final class MarkdownNSTextView: NSTextView {
             }
             if index < headers.count {
                 let current = headers[index].rootView
-                if current.language != header.language || !current.code.utf8.elementsEqual(header.code.utf8) || current.expanded != open || current.canSaveSite != site {
+                if current.language != header.language || !current.code.utf8.elementsEqual(header.code.utf8) || current.expanded != open {
                     headers[index].rootView = header
                 }
             } else {

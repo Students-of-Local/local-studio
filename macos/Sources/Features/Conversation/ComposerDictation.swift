@@ -1,7 +1,7 @@
 import AVFoundation
-import os
 import Speech
 import SwiftUI
+import Synchronization
 
 struct DictationTarget: Identifiable {
     let id = UUID()
@@ -173,7 +173,8 @@ final class DictationSession {
 private final class DictationInput: @unchecked Sendable {
     let request = SFSpeechAudioBufferRecognitionRequest()
     private let engine = AVAudioEngine()
-    private let active = OSAllocatedUnfairLock(initialState: true)
+    private let active = Atomic(true)
+    private let buffers = NSLock()
 
     func start(_ expired: @escaping @MainActor @Sendable () -> Void) throws {
         let input = engine.inputNode
@@ -184,8 +185,8 @@ private final class DictationInput: @unchecked Sendable {
         let deadline = DispatchTime.now() + .seconds(60)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self else { return }
-            active.withLockUnchecked { recording in
-                if recording && DispatchTime.now() < deadline { self.request.append(buffer) }
+            buffers.withLock {
+                if self.active.load(ordering: .acquiring) && DispatchTime.now() < deadline { self.request.append(buffer) }
             }
         }
         do {
@@ -202,12 +203,11 @@ private final class DictationInput: @unchecked Sendable {
     }
 
     func stop() {
-        guard active.withLock({ recording in
-            defer { recording = false }
-            return recording
-        }) else { return }
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        request.endAudio()
+        guard active.exchange(false, ordering: .acquiringAndReleasing) else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+            buffers.withLock { request.endAudio() }
+        }
     }
 }

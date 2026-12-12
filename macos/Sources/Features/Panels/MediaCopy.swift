@@ -28,7 +28,7 @@ struct MediaCopy {
         return panel.runModal() == .OK ? panel.url : nil
     }
 
-    @concurrent func save(_ source: URL, to destination: URL) async throws {
+    @concurrent func save(_ source: URL, to destination: URL) async throws -> FileHandle {
         let files = FileManager.default
         guard source.pathExtension.caseInsensitiveCompare(destination.pathExtension) == .orderedSame else {
             throw CocoaError(.fileWriteInvalidFileName)
@@ -44,17 +44,31 @@ struct MediaCopy {
             throw CocoaError(.fileReadUnsupportedScheme)
         }
         if type.conforms(to: .image) {
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 128]
             guard let image = CGImageSourceCreateWithURL(staged as CFURL, nil),
-                  CGImageSourceGetType(image) as String? == type.identifier, CGImageSourceGetCount(image) > 0
+                  CGImageSourceGetType(image) as String? == type.identifier,
+                  CGImageSourceCreateThumbnailAtIndex(image, 0, options as CFDictionary) != nil,
+                  CGImageSourceGetStatusAtIndex(image, 0) == .statusComplete
             else { throw CocoaError(.fileReadCorruptFile) }
         } else {
             let asset = AVURLAsset(url: staged)
-            let track: AVMediaType = type.conforms(to: .audio) ? .audio : .video
-            guard try await asset.load(.isPlayable), try await !asset.loadTracks(withMediaType: track).isEmpty else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
+            let tracks = try await asset.load(.tracks)
+            guard try await asset.load(.isPlayable),
+                  tracks.contains(where: { $0.mediaType == .audio || (!type.conforms(to: .audio) && $0.mediaType == .video) })
+            else { throw CocoaError(.fileReadCorruptFile) }
         }
+        let handle = try FileHandle(forReadingFrom: staged)
         try Task.checkCancellation()
-        try files.linkItem(at: staged, to: destination)
+        guard renamex_np(staged.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return handle
+    }
+
+    func check(_ destination: URL, against handle: FileHandle) throws {
+        var saved = stat(), current = stat()
+        guard fstat(handle.fileDescriptor, &saved) == 0, lstat(destination.path, &current) == 0,
+              saved.st_dev == current.st_dev, saved.st_ino == current.st_ino
+        else { throw CocoaError(.fileReadUnknown) }
     }
 }

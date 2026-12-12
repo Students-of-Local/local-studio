@@ -188,8 +188,9 @@ struct FilePreviewView: View {
                     return
                 }
                 do {
-                    try await copy.save(url, to: destination)
+                    let saved = try await copy.save(url, to: destination)
                     guard !Task.isCancelled, request == model.request else { return }
+                    try copy.check(destination, against: saved)
                     _ = try await NSWorkspace.shared.open([destination], withApplicationAt: copy.application, configuration: .init())
                 } catch {
                     guard !Task.isCancelled else { return }

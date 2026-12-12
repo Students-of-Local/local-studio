@@ -22,6 +22,7 @@ struct MoleculePreview: View {
         let axis: [Int]?
 
         struct Invalid: Error { let message: String }
+        let center: Point
         let extent: Double
 
         init(_ code: String) throws(Invalid) {
@@ -46,7 +47,6 @@ struct MoleculePreview: View {
             }
             var labels = Set<String>()
             var poses: [(String, [Point])] = []
-            var radius = 0.0
             for frame in input.frames {
                 let label = frame.label.trimmingCharacters(in: .whitespaces)
                 guard frame.label.utf8.count <= 48, labels.insert(label).inserted,
@@ -63,14 +63,15 @@ struct MoleculePreview: View {
                 guard input.bonds.allSatisfy({ points[$0[0]] != points[$0[1]] }) else {
                     throw Invalid(message: "Move bonded atoms to distinct coordinates.")
                 }
-                let center = points.reduce(Point.zero, +) / Double(points.count)
-                for p in points {
-                    let d = p - center
-                    radius = max(radius, hypot(hypot(d.x, d.y), d.z))
-                }
                 poses.append((label, points))
             }
-            extent = radius
+            let all = poses.flatMap { $0.1 }
+            let midpoint = all.reduce(Point.zero, +) / Double(all.count)
+            center = midpoint
+            extent = all.reduce(0.0) { radius, p in
+                let d = p - midpoint
+                return max(radius, hypot(hypot(d.x, d.y), d.z))
+            }
             atoms = input.atoms
             bonds = input.bonds
             axis = input.axis
@@ -208,9 +209,7 @@ struct MoleculePreview: View {
             let yaw = simd_quatd(angle: 2.5 + (orbit.width + drag.width) / 90, axis: Point(0, 1, 0))
             let pitch = simd_quatd(angle: -0.6 + (orbit.height + drag.height) / 90, axis: Point(1, 0, 0))
             let rotation = pitch * yaw
-            let points = model.frames[frame].points
-            let center = points.reduce(Point.zero, +) / Double(points.count)
-            return points.map { rotation.act(($0 - center) / model.extent) }
+            return model.frames[frame].points.map { rotation.act(($0 - model.center) / model.extent) }
         }
 
         private func draw(_ context: inout GraphicsContext, _ size: CGSize) {
@@ -221,15 +220,36 @@ struct MoleculePreview: View {
             }
             func radius(_ index: Int) -> CGFloat { model.atoms[index] == "H" ? 5 : 11 }
             let order = points.indices.sorted { points[$0].z < points[$1].z }
-            var segments = Array(repeating: [(CGPoint, CGPoint, Color)](), count: points.count)
-            for pair in model.bonds {
+            let axis = model.bonds.firstIndex { pair in
+                model.axis.map { $0 == pair || $0.elementsEqual(pair.reversed()) } == true
+            }
+            var occluders: [Int: Path] = [:]
+            if let axis {
+                let selected = model.bonds[axis]
+                let p = points[selected[0]], u = points[selected[1]] - p
+                func cross(_ a: Point, _ b: Point) -> Double { a.x * b.y - a.y * b.x }
+                for (index, pair) in model.bonds.enumerated() where !pair.contains(where: selected.contains) {
+                    let q = points[pair[0]], v = points[pair[1]] - q
+                    let det = cross(u, v)
+                    guard det != 0 else { continue }
+                    let t = cross(q - p, v) / det, s = cross(q - p, u) / det
+                    let length = hypot(u.x, u.y) * scale, other = hypot(v.x, v.y) * scale
+                    guard t * length > radius(selected[0]), (1 - t) * length > radius(selected[1]),
+                          s * other > radius(pair[0]), (1 - s) * other > radius(pair[1]) else { continue }
+                    let nearer = p.z + t * u.z > q.z + s * v.z
+                    let top = nearer ? selected : pair
+                    let line = Path { $0.move(to: screen(points[top[0]])); $0.addLine(to: screen(points[top[1]])) }
+                    occluders[nearer ? index : axis, default: Path()].addPath(line.strokedPath(StrokeStyle(lineWidth: 4)))
+                }
+            }
+            var segments = Array(repeating: [(CGPoint, CGPoint, Int)](), count: points.count)
+            for (index, pair) in model.bonds.enumerated() {
                 let a = points[pair[0]].z <= points[pair[1]].z ? pair[0] : pair[1]
                 let b = pair[0] == a ? pair[1] : pair[0]
                 let start = screen(points[a]), end = screen(points[b])
                 let dx = end.x - start.x, dy = end.y - start.y
                 let length = hypot(dx, dy)
                 guard length > radius(a) + radius(b) else { continue }
-                let color = model.axis.map { $0 == pair || $0.elementsEqual(pair.reversed()) } == true ? Theme.primary : Theme.secondaryText
                 func at(_ t: Double) -> CGPoint { CGPoint(x: start.x + t * dx, y: start.y + t * dy) }
                 var previous = at(radius(a) / length)
                 let limit = 1 - radius(b) / length
@@ -239,15 +259,18 @@ struct MoleculePreview: View {
                     let fraction = (points[i].z - points[a].z) / (points[b].z - points[a].z)
                     guard fraction > radius(a) / length else { continue }
                     let next = at(min(fraction, limit))
-                    segments[i].append((previous, next, color))
+                    segments[i].append((previous, next, index))
                     previous = next
                     if fraction >= limit { break }
                 }
-                segments[b].append((previous, at(limit), color))
+                segments[b].append((previous, at(limit), index))
             }
             for i in order {
-                for (start, end, color) in segments[i] {
-                    context.stroke(Path { $0.move(to: start); $0.addLine(to: end) }, with: .color(color), lineWidth: 4)
+                for (start, end, index) in segments[i] {
+                    var layer = context
+                    if let path = occluders[index] { layer.clip(to: path, options: .inverse) }
+                    let color = index == axis ? Theme.primary : Theme.secondaryText
+                    layer.stroke(Path { $0.move(to: start); $0.addLine(to: end) }, with: .color(color), lineWidth: 4)
                 }
                 let center = screen(points[i])
                 let atom = model.atoms[i]
@@ -279,7 +302,7 @@ struct MoleculePreview: View {
                     CGPoint(x: center.x + distance * ray.direction.x, y: center.y + distance * ray.direction.y)
                 }
                 let label = model.atoms[ray.atom] == "H" ? "H" : model.name(ray.atom)
-                let distances = ray.front ? [0.59, 1.0, 0.78] : [1.0, 0.59, 0.78]
+                let distances = ray.front ? [0.59, 1.0, 0.78, 0.49] : [1.0, 0.59, 0.78, 0.49]
                 guard let end = distances.map({ $0 * r }).first(where: { distance in
                     let p = point(distance)
                     return !labels.contains { abs($0.0.x - p.x) < halfWidth(label) + halfWidth($0.1) && abs($0.0.y - p.y) < 20 }

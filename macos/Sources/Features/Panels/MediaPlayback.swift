@@ -46,8 +46,10 @@ struct MediaPlayback: View {
             .padding(12)
             if let current {
                 PanelHairline()
-                PlayerSurface(recording: current)
-                    .frame(height: current.video ? nil : 52)
+                if current.video {
+                    PlayerSurface(recording: current)
+                }
+                Transport(recording: current)
                     .onReceive(current.item.publisher(for: \.status)) { status in
                         if status == .failed, self.current?.item === current.item { failed() }
                     }
@@ -64,6 +66,7 @@ struct MediaPlayback: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.hairline))
         .padding(12)
         .onDisappear { close() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in close() }
     }
 
     private var isMovie: Bool {
@@ -73,7 +76,7 @@ struct MediaPlayback: View {
     private var detail: String {
         if opening != nil { return "Preparing playback…" }
         let format = (relative as NSString).pathExtension.uppercased()
-        let bytes = ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)
+        let bytes = ByteCountFormatter.string(fromByteCount: current?.file.bytes ?? Int64(clamping: size), countStyle: .file)
         if let current { return "\(format) · \(bytes) · \(current.duration)" }
         return "\(format) · \(bytes)"
     }
@@ -102,6 +105,10 @@ struct MediaPlayback: View {
                 ])
                 let (duration, playable, tracks) = try await asset.load(.duration, .isPlayable, .tracks)
                 try Task.checkCancellation()
+                for track in tracks {
+                    guard try await track.load(.isSelfContained) else { throw CocoaError(.fileReadCorruptFile) }
+                }
+                try Task.checkCancellation()
                 let video = tracks.contains { $0.mediaType == .video }
                 guard playable, duration.seconds.isFinite, duration.seconds > 0,
                       video || tracks.contains(where: { $0.mediaType == .audio })
@@ -118,13 +125,19 @@ struct MediaPlayback: View {
         let url: URL
         let mime: String
 
-        init(url: URL, mime: String) {
+        let bytes: Int64
+
+        init(url: URL, mime: String, bytes: Int64) {
             self.url = url
             self.mime = mime
+            self.bytes = bytes
         }
 
-        deinit {
+        deinit { remove() }
+
+        func remove() {
             do { try FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+            catch CocoaError.fileNoSuchFile { return }
             catch { NSLog("Could not remove the playback snapshot: %@", error.localizedDescription) }
         }
 
@@ -144,15 +157,25 @@ struct MediaPlayback: View {
             let files = FileManager.default
             let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            let copy = Snapshot(url: folder.appendingPathComponent("recording.\(ext)"), mime: mime)
+            let copy = Snapshot(url: folder.appendingPathComponent("recording.\(ext)"), mime: mime, bytes: info.st_size)
             if fclonefileat(descriptor, AT_FDCWD, copy.url.path, 0) != 0 {
-                let limit = 64 * 1024 * 1024
-                guard info.st_size <= limit, let data = try file.read(upToCount: Int(info.st_size)), data.count == info.st_size
-                else { throw CocoaError(.fileReadTooLarge) }
-                try Task.checkCancellation()
-                try data.write(to: copy.url, options: .withoutOverwriting)
+                guard info.st_size <= 64 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+                try Data().write(to: copy.url, options: .withoutOverwriting)
+                let output = try FileHandle(forWritingTo: copy.url)
+                var remaining = Int(info.st_size)
+                while remaining > 0 {
+                    try Task.checkCancellation()
+                    guard let chunk = try file.read(upToCount: min(remaining, 1_048_576)), !chunk.isEmpty
+                    else { throw CocoaError(.fileReadCorruptFile) }
+                    try output.write(contentsOf: chunk)
+                    remaining -= chunk.count
+                }
+                try output.close()
             }
             try Task.checkCancellation()
+            guard try copy.url.resourceValues(forKeys: [.fileSizeKey]).fileSize == Int(copy.bytes) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
             return copy
         }
     }
@@ -162,12 +185,17 @@ struct MediaPlayback: View {
         let item: AVPlayerItem
         let player: AVPlayer
         let video: Bool
-        let duration: String
+        let seconds: Double
+        var duration: String { time(seconds.rounded()) }
+
+        func time(_ value: Double) -> String {
+            Duration.seconds(value.rounded(.down)).formatted(.time(pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond))
+        }
 
         @MainActor init(file: Snapshot, asset: AVURLAsset, video: Bool, seconds: Double) {
             self.file = file
             self.video = video
-            duration = Duration.seconds(seconds).formatted(.time(pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond))
+            self.seconds = seconds
             item = AVPlayerItem(asset: asset)
             player = AVPlayer(playerItem: item)
             player.allowsExternalPlayback = false
@@ -176,6 +204,59 @@ struct MediaPlayback: View {
         @MainActor func stop() {
             player.pause()
             player.replaceCurrentItem(with: nil)
+            file.remove()
+        }
+    }
+
+    private struct Transport: View {
+        let recording: Recording
+        @State private var seconds = 0.0
+        @State private var dragging = false
+        @State private var playing = false
+        @State private var clock: Any?
+
+        var body: some View {
+            HStack(spacing: 10) {
+                PanelIconButton(playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill") {
+                    if playing {
+                        recording.player.pause()
+                    } else {
+                        if recording.player.currentTime() >= recording.item.duration { seek(0) }
+                        recording.player.play()
+                    }
+                }
+                Slider(value: Binding(get: { seconds }, set: { value in
+                    seconds = value
+                    if !dragging { seek(value) }
+                }), in: 0...recording.seconds, onEditingChanged: { editing in
+                    dragging = editing
+                    if !editing { seek(seconds) }
+                })
+                .accessibilityLabel("Playback position")
+                .accessibilityValue(recording.time(seconds))
+                Text(recording.time(seconds))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .onReceive(recording.player.publisher(for: \.rate)) { playing = $0 != 0 }
+            .onAppear {
+                let step = CMTime(value: 1, timescale: 4)
+                clock = recording.player.addPeriodicTimeObserver(forInterval: step, queue: .main) { time in
+                    MainActor.assumeIsolated {
+                        if !dragging, time.seconds.isFinite { seconds = min(max(0, time.seconds), recording.seconds) }
+                    }
+                }
+            }
+            .onDisappear {
+                if let clock { recording.player.removeTimeObserver(clock) }
+                clock = nil
+            }
+        }
+
+        private func seek(_ target: Double) {
+            recording.player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         }
     }
 
@@ -184,8 +265,7 @@ struct MediaPlayback: View {
 
         func makeNSView(context: Context) -> AVPlayerView {
             let view = AVPlayerView()
-            view.controlsStyle = .inline
-            view.showsFullScreenToggleButton = recording.video
+            view.controlsStyle = .none
             view.allowsPictureInPicturePlayback = false
             return view
         }

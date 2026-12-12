@@ -49,6 +49,9 @@ struct ThemeProposal: View {
 
     static func decode(_ source: String) throws(Invalid) -> ThemeDefinition {
         guard source.utf8.count <= 16384 else { throw Invalid("Use at most 16 KiB for a theme.") }
+        func colorName(_ key: String) -> String {
+            String(key.unicodeScalars.prefix(48).map { (33...126).contains($0.value) ? Character($0) : "?" })
+        }
         let format = Invalid("Copy one JSON theme with a light or dark appearance and a colors object.")
         let file: ThemeFile
         do {
@@ -56,7 +59,7 @@ struct ThemeProposal: View {
         } catch DecodingError.typeMismatch(_, let context), DecodingError.valueNotFound(_, let context) {
             let path = context.codingPath
             guard path.count == 2, path[0].stringValue == "colors" else { throw format }
-            throw Invalid("Give \(path[1].stringValue.prefix(48)) a hex string such as #227766.")
+            throw Invalid("Give \(colorName(path[1].stringValue)) a hex string such as #227766.")
         } catch {
             throw format
         }
@@ -69,7 +72,7 @@ struct ThemeProposal: View {
               label.rangeOfCharacter(from: .alphanumerics.union(.symbols).union(.punctuationCharacters)) != nil else { throw Invalid("Give the theme a visible name up to 48 characters.") }
         let roles = Set(ThemeToken.allCases.compactMap(\.role))
         for (key, value) in file.colors {
-            guard roles.contains(key) else { throw Invalid("Unknown theme color “\(key.prefix(48))”.") }
+            guard roles.contains(key) else { throw Invalid("Unknown theme color “\(colorName(key))”.") }
             guard value.utf8.count == 7, value.first == "#", value.dropFirst().allSatisfy({ $0.isASCII && $0.isHexDigit })
             else { throw Invalid("Give \(key) a six-digit hex color such as #227766.") }
         }

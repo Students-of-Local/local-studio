@@ -6,6 +6,7 @@ struct CanviGallery {
         case design = "Designs"
         case whiteboard = "Whiteboards"
         case doc = "Documents"
+        case slides = "Slides"
 
         var filter: String? {
             switch self {
@@ -13,6 +14,7 @@ struct CanviGallery {
             case .design: "design"
             case .whiteboard: "whiteboard"
             case .doc: "doc"
+            case .slides: "slides"
             }
         }
     }

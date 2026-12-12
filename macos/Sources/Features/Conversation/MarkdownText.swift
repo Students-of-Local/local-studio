@@ -98,7 +98,7 @@ final class MarkdownRendering {
     func previewIndex(_ selection: MarkdownCodeMark?) -> Int? {
         guard let selection, codeBlocks.indices.contains(selection.index) else { return nil }
         let mark = codeBlocks[selection.index].mark
-        return mark.language == selection.language && mark.code == selection.code ? selection.index : nil
+        return mark.language == selection.language && mark.code.utf8.elementsEqual(selection.code.utf8) ? selection.index : nil
     }
 
     init(source: MarkdownSource, string: NSAttributedString, codeBlocks: [MarkdownCodeBlock], pending: [HighlightKey], revision: Int) {
@@ -730,7 +730,7 @@ final class MarkdownNSTextView: NSTextView {
             }
             if index < headers.count {
                 let current = headers[index].rootView
-                if current.language != header.language || current.code != header.code || current.expanded != open {
+                if current.language != header.language || !current.code.utf8.elementsEqual(header.code.utf8) || current.expanded != open {
                     headers[index].rootView = header
                 }
             } else {
@@ -772,6 +772,8 @@ struct CodeBlockHeader: View {
             ("Study", "rectangle.stack", "Study these cards")
         case "chart" where ChartPreview.supports(code):
             ("Chart", "chart.xyaxis.line", "Inspect the samples")
+        case "molecule" where MoleculePreview.supports(code):
+            ("Model", "cube", "Inspect molecule in 3D")
         default:
             ArtifactPreview.supports(language, code: code) ? ("Preview", "eye", "Preview without scripts or external resources") : nil
         }
@@ -805,6 +807,8 @@ struct CodeBlockHeader: View {
                     ChartPreview(code: code)
                 case "study":
                     StudyPreview(code: code)
+                case "molecule":
+                    MoleculePreview(code: code).id(Data(code.utf8))
                 default:
                     ArtifactPreview(code: code, isSVG: language?.lowercased() == "svg")
                         .padding(.horizontal, 1)

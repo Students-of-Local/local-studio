@@ -153,7 +153,9 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     private func finish(_ error: any Error) {
         loading = false
         sync()
-        if !navigationBlocked, (error as NSError).code != NSURLErrorCancelled {
+        let problem = error as NSError
+        if gallery != nil, problem.domain == "WebKitErrorDomain", problem.code == 102 { return }
+        if problem.code != NSURLErrorCancelled {
             failure = error.localizedDescription
         }
     }

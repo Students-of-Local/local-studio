@@ -108,10 +108,12 @@ struct FilePreviewView: View {
     let settings: LocalStudioKit.Settings?
     @State private var opening: Task<Void, Never>?
     @State private var preview: URL?
+    @State private var stl: STLPreview.Source?
     @State private var unavailable = false
 
     private enum Viewer {
         case quickLook
+        case model
         case defaultApp
     }
 
@@ -134,6 +136,9 @@ struct FilePreviewView: View {
                 }
                 if model.phase == .loaded {
                     PanelIconButton("Quick Look", symbol: "eye") { open(.quickLook) }
+                    if (model.relative as NSString).pathExtension.lowercased() == "stl" {
+                        PanelIconButton("Preview in 3D", symbol: "cube") { open(.model) }
+                    }
                     PanelIconButton("Open in Default App", symbol: "arrow.up.right") { open(.defaultApp) }
                 }
                 PanelIconButton("Reload", symbol: "arrow.clockwise") {
@@ -144,6 +149,7 @@ struct FilePreviewView: View {
             content
         }
         .quickLookPreview($preview)
+        .sheet(item: $stl) { STLPreview(url: $0.id) }
         .alert("Can’t open this file.", isPresented: $unavailable) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -156,6 +162,7 @@ struct FilePreviewView: View {
         opening?.cancel()
         opening = nil
         preview = nil
+        stl = nil
         unavailable = false
     }
 
@@ -172,6 +179,7 @@ struct FilePreviewView: View {
             let url = URL(fileURLWithPath: path, isDirectory: false)
             switch viewer {
             case .quickLook: preview = url
+            case .model: stl = STLPreview.Source(id: url)
             case .defaultApp: unavailable = !NSWorkspace.shared.open(url)
             }
         }

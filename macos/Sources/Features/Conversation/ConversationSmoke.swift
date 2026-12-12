@@ -368,11 +368,16 @@ final class ConversationSmoke {
         _ = view.writeSelection(to: pasteboard, types: view.writablePasteboardTypes)
         guard let rtf = pasteboard.data(forType: .rtf), let rich = NSAttributedString(rtf: rtf, documentAttributes: nil), rich.length > 0,
               let font = rich.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, font.fontDescriptor.symbolicTraits.contains(.bold) else { return "the rich copy lost bold text" }
-        let reply = ReplyDocument(parts: ["    indented", source])
-        guard reply.markdown == "    indented\n\n" + source, let data = try? reply.wordData(),
+        let reply = ReplyDocument(parts: ["    indented", "```swift\nlet before = 2", source])
+        guard reply.markdown == "    indented\n\n```swift\nlet before = 2\n\n" + source, let data = try? reply.wordData(),
               let word = try? NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.officeOpenXML], documentAttributes: nil),
-              word.string.contains("first item"), word.string.contains("nested"), word.string.contains("quoted"),
               word.string.contains("A\tB\n1\t2"), !word.string.contains("```"), !word.string.contains("**") else { return "Word export lost the rendered reply" }
+        let lines = word.string.split(whereSeparator: \.isNewline).map { line in
+            line.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        guard lines.starts(with: ["indented", "let before = 2", "Plan", "Run both steps:", "• first item", "• second item", "◦ nested", "1. one", "2. two", "quoted"]) else {
+            return "Word export lost a code block or changed the list order"
+        }
         func wordFont(_ token: String) -> NSFont? {
             let index = (word.string as NSString).range(of: token).location
             guard index != NSNotFound else { return nil }

@@ -32,7 +32,6 @@ extension SnapshotCatalog {
             },
             SnapshotEntry(name: "shell-sidebar-search-messages", size: CGSize(width: 288, height: 560), focus: "t-active-1", updates: ShellFixtures.updates) { store in
                 store.inbox.query = "sidebar"
-                store.inbox.searchMessages()
                 if let request = store.inbox.searchRequest {
                     store.receive([.threadSearch(request: request, hits: ShellFixtures.messageHits)])
                 }

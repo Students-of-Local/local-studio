@@ -128,6 +128,10 @@ struct FilePreviewView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.secondaryText)
                 }
+                if model.phase == .loaded, AdjustColorButton.supports(model.relative) {
+                    AdjustColorButton(project: model.project, relative: model.relative)
+                        .id(model.request)
+                }
                 PanelIconButton("Copy Path", symbol: "doc.on.doc") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(absolute.path, forType: .string)

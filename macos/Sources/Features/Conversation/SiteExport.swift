@@ -23,8 +23,11 @@ struct SiteExport: View {
                 panel.message = "Save just this HTML as index.html. Check the source for private data. Publishing can make it public and allow scripts and external requests blocked in Preview. Nothing uploads here."
             }
             activePanel = panel
-            defer { activePanel = nil }
-            if panel.runModal() == .OK, activePanel === panel { destination = panel.url }
+            panel.begin { [weak panel] response in
+                guard let panel, activePanel === panel else { return }
+                activePanel = nil
+                if response == .OK { destination = panel.url }
+            }
         }
         .controlSize(.small)
         .disabled(destination != nil || activePanel != nil)

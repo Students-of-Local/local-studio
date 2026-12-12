@@ -775,11 +775,6 @@ struct CodeBlockHeader: View {
     var expanded = false
     var toggle: (() -> Void)?
 
-    var exportFormat: SiteExport.Format? {
-        guard canSavePreview, expanded, let language, ArtifactPreview.supports(language, code: code) else { return nil }
-        return SiteExport.Format(rawValue: language.lowercased())
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
@@ -808,5 +803,10 @@ struct CodeBlockHeader: View {
                     .padding(.horizontal, 1)
             }
         }
+    }
+
+    var exportFormat: SiteExport.Format? {
+        guard canSavePreview, expanded, let language, ArtifactPreview.supports(language, code: code) else { return nil }
+        return SiteExport.Format(rawValue: language.lowercased())
     }
 }

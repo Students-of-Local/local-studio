@@ -124,6 +124,7 @@ struct ThemePickerView: View {
                 ThemeGrid(pages: pages, selected: ThemeStore.shared.activeId)
                 HStack {
                     Button("Import Theme…") { _ = pages.importTheme() }
+                    ThemeProposal(pages: pages)
                     Spacer()
                     Button("Edit Theme…") { ThemeEditorWindow.shared.open(pages: pages) }
                 }

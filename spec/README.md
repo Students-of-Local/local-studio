@@ -182,7 +182,6 @@ Checked today, but serving no law. The owner decides: name the law they serve, o
 
 Behavior a law needs and no check enforces. Listed so it is visible; none of it has a row.
 
-- L2: on Mac, the menu beside Copy saves a finished answer as Markdown or Word and opens Print for PDF. The panels and print layout are unchecked.
 - L2: the core or a GUI being killed (`SIGKILL`) mid-turn. `durable_smoke` only covers a clean `shutdown`.
 - L2: a draft typed in the composer, or a queued message, surviving a quit.
 - L2, L5: a known Eukhe issue, to be reported in the eukhe repo and not patched here: a session worker can outlive a daemon that was force-stopped. Seen at v0.10.88 in 2 of about 10 smoke runs on `integration`, after `workspace_smoke` and after `computer_smoke`: an `eukhe worker` process, reparented to the user's systemd, still alive 147 s later. Why is not known. For L5 it means a daemon that is gone does not show the agent stopped; for L2, what such a worker does to its session once a new daemon starts was not looked at. No smoke fails on it: RUN2 and RUN4 ask the daemon, not the process table. The gate's `smokes` check kills such a process and names it in a result that still passes (`gate.md` G5).
@@ -196,6 +195,7 @@ Behavior a law needs and no check enforces. Listed so it is visible; none of it 
 - L1: a second, older view of a turn's changes remains in the core: the diff scopes "Latest turn" and "Turn N" are built from the file lists the core records, beside Eukhe's own snapshot diff ("Since last prompt"). Nothing compares the two.
 - L5: Undo on a turn with no tool call, which has no summary row and so offers none; and Undo for an earlier editing turn once a chat-only prompt follows it (reported by the builder of `run-report`, not checked here). Eukhe's own undo could still reach both.
 - L5: that CNV7's second Undo names `again.txt` depends on the second thread's write landing after the first thread's first prompt began. It held in all four recorded runs; the smoke does not force that order.
+- L2: on Mac, the menu beside Copy saves a finished answer as Markdown or Word and opens Print for PDF. The panels and print layout are unchecked.
 - L5: Undo, Diff and the run report on macOS. All Swift for them is unbuilt.
 - L1: a wildcard arm would hide an unrouted `Update` from GUI1; `clippy::wildcard_enum_match_arm` is not enabled.
 - L1: one known copy of core logic in a GUI: `macos/Sources/App/ProvidersSmoke.swift:refusal` repeats `core/src/scratch.rs:check_scratch_agent`.

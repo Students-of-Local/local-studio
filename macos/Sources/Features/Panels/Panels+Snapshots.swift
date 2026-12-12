@@ -7,6 +7,10 @@ extension SnapshotCatalog {
     @MainActor static var panels: [SnapshotEntry] {
         let size = CGSize(width: 481, height: 760)
         return [
+            SnapshotEntry(
+                name: "panels-canvi", size: CGSize(width: 480, height: 238), updates: [],
+                view: { _ in AnyView(CanviSheet(saved: .constant("https://canvi.example.org:8443/")) { _, _ in }) }
+            ),
             panelEntry("panels-launcher", size: size, focus: PanelFixtures.thread, updates: PanelFixtures.base + PanelFixtures.thread(agents: true)) { _ in },
             panelEntry("panels-launcher-noproject", size: size, updates: []) { _ in },
             panelEntry("panels-tabs", size: size, updates: PanelFixtures.base) { store in

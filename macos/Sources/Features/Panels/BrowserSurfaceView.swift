@@ -18,7 +18,10 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     @ObservationIgnored let webView: WKWebView
     @ObservationIgnored private var titleObservation: NSKeyValueObservation?
 
-    override init() {
+    let gallery: CanviGallery?
+
+    init(gallery: CanviGallery? = nil) {
+        self.gallery = gallery
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         webView = WKWebView(frame: .zero, configuration: configuration)
@@ -102,6 +105,24 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
         }
     }
 
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let gallery, action.targetFrame?.isMainFrame != false else { return .allow }
+        guard gallery.contains(action.request.url) else {
+            failure = "This tab stays on the Canvi server. Open other sites in the browser."
+            return .cancel
+        }
+        return .allow
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        guard let gallery, response.isForMainFrame else { return .allow }
+        guard gallery.contains(response.response.url) else {
+            failure = "The Canvi server redirected to a different site."
+            return .cancel
+        }
+        return .allow
+    }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
         loading = true
         failure = nil
@@ -138,6 +159,8 @@ struct BrowserSurfaceView: View {
     @Bindable var model: BrowserModel
     let panels: PanelState
     @FocusState private var addressFocused: Bool
+    @AppStorage("canviServer") private var canviServer = ""
+    @State private var showingCanvi = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -163,6 +186,7 @@ struct BrowserSurfaceView: View {
                     Button("Actual Size") { model.setZoom(1) }
                         .disabled(model.zoom == 1)
                     Divider()
+                    Button("Open Canvi…") { showingCanvi = true }
                     Button("Focus Address Bar") { addressFocused = true }
                     Button("Float Preview") { panels.float(model) }
                         .disabled(model.current == nil)
@@ -176,6 +200,9 @@ struct BrowserSurfaceView: View {
             if model.current == nil {
                 addressFocused = true
             }
+        }
+        .sheet(isPresented: $showingCanvi) {
+            CanviSheet(saved: $canviServer, open: panels.openCanvi)
         }
         .onChange(of: model.focusRequest) { addressFocused = true }
     }

@@ -467,11 +467,16 @@ final class PanelState {
         if rightPanelOpen, activeContent?.kind == .browser {
             userRevision += 1
             closePanel()
-        } else if let existing = surfaces.first(where: { $0.kind == .browser }) {
-            show(existing.id)
         } else {
             openSurface(.browser)
         }
+    }
+
+    func openCanvi(_ gallery: CanviGallery, kind: CanviGallery.Kind) {
+        let browser = BrowserModel(gallery: gallery)
+        append(PanelSurface(content: .browser(browser)))
+        browser.address = gallery.url(for: kind).absoluteString
+        browser.go()
     }
 
     func refreshPreview() {
@@ -566,7 +571,10 @@ final class PanelState {
 
     private func present(_ kind: PanelSurfaceKind) {
         guard let action = launcherActions().first(where: { $0.kind == kind }), action.available else { return }
-        if kind != .terminal, let existing = surfaces.first(where: { $0.kind == kind }) {
+        if kind != .terminal, let existing = surfaces.first(where: { surface in
+            if case .browser(let model) = surface.content, model.gallery != nil { return false }
+            return surface.kind == kind
+        }) {
             show(existing.id)
             return
         }

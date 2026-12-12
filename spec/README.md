@@ -182,6 +182,7 @@ Checked today, but serving no law. The owner decides: name the law they serve, o
 
 Behavior a law needs and no check enforces. Listed so it is visible; none of it has a row.
 
+- L5: on macOS, Browser Options → Open Canvi opens the chosen gallery in a new browser tab only after you enter an HTTPS server and choose Open. The tab stays on that server. Forget Server removes the saved address for future tabs. Creating, editing and sharing happen in Canvi itself. Local Studio sends no thread content.
 - L2: the core or a GUI being killed (`SIGKILL`) mid-turn. `durable_smoke` only covers a clean `shutdown`.
 - L2: a draft typed in the composer, or a queued message, surviving a quit.
 - L2, L5: a known Eukhe issue, to be reported in the eukhe repo and not patched here: a session worker can outlive a daemon that was force-stopped. Seen at v0.10.88 in 2 of about 10 smoke runs on `integration`, after `workspace_smoke` and after `computer_smoke`: an `eukhe worker` process, reparented to the user's systemd, still alive 147 s later. Why is not known. For L5 it means a daemon that is gone does not show the agent stopped; for L2, what such a worker does to its session once a new daemon starts was not looked at. No smoke fails on it: RUN2 and RUN4 ask the daemon, not the process table. The gate's `smokes` check kills such a process and names it in a result that still passes (`gate.md` G5).

@@ -18,6 +18,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     private(set) var focusRequest = 0
 
     @ObservationIgnored let webView: WKWebView
+    @ObservationIgnored private var pageObservation: NSKeyValueObservation?
     @ObservationIgnored private var titleObservation: NSKeyValueObservation?
 
     override init() {
@@ -28,6 +29,12 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
         webView.navigationDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
+        pageObservation = webView.observe(\.url, options: [.new]) { [weak self] webView, _ in
+            MainActor.assumeIsolated {
+                guard let self, let site = self.shareCandidate, webView.url != site.origin else { return }
+                self.clearSharing()
+            }
+        }
         titleObservation = webView.observe(\.title) { [weak self] webView, _ in
             MainActor.assumeIsolated {
                 let title = webView.title ?? ""
@@ -105,8 +112,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
-        sharing = nil
-        shareCandidate = nil
+        clearSharing()
         loading = true
         failure = nil
         sync()
@@ -130,9 +136,13 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
         finish(error)
     }
 
-    private func finish(_ error: any Error) {
+    private func clearSharing() {
         sharing = nil
         shareCandidate = nil
+    }
+
+    private func finish(_ error: any Error) {
+        clearSharing()
         loading = false
         sync()
         if (error as NSError).code != NSURLErrorCancelled {

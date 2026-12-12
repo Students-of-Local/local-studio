@@ -36,7 +36,7 @@ struct LocalSiteSharing: View {
             Text(site.origin.absoluteString).monospaced().textSelection(.enabled)
             Text("Sharing covers every path on this port. Keep development servers, agents and private files off it.")
                 .foregroundStyle(Theme.secondaryText)
-            Toggle("This server contains only files I want to share.", isOn: $confirmed)
+            Toggle("This is a dedicated static preview. Every route is safe to share. There are no private files or APIs.", isOn: $confirmed)
             if confirmed {
                 Picker("Service", selection: $provider) {
                     Text("Tailscale").tag(Provider.tailscale)

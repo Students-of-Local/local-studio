@@ -48,11 +48,12 @@ def target-root [repo: path]: nothing -> path {
     if ($env.CARGO_TARGET_DIR? | is-not-empty) { $env.CARGO_TARGET_DIR | path expand } else { $repo | path join "target" }
 }
 
-def sign [identity: string, target: path] {
+def sign [identity: string, target: path, --entitlements: path] {
+    let extra = if ($entitlements | is-empty) { [] } else { ["--entitlements" $entitlements] }
     if $identity == "-" {
-        ^/usr/bin/codesign --force --sign - --timestamp=none $target
+        ^/usr/bin/codesign --force --sign - --timestamp=none ...$extra $target
     } else {
-        ^/usr/bin/codesign --force --sign $identity --options runtime --timestamp $target
+        ^/usr/bin/codesign --force --sign $identity --options runtime --timestamp ...$extra $target
     }
 }
 
@@ -134,7 +135,7 @@ def main [
             cp $resource ($contents | path join "Resources")
         }
         bundle-eukhe (eukhe binary $repo ((target-root $repo) | path join "eukhe") --release=($profile == "release")) $contents $identity
-        sign $identity $app
+        sign $identity $app --entitlements ($package | path join "LocalStudio.entitlements")
         match $action {
             "build" => { print $app }
             "run" => { ^$executable }

@@ -9,6 +9,7 @@ struct ComposerControls: View {
     let canSend: Bool
     var compact = false
     let send: () -> Void
+    @State private var dictation: DictationTarget?
 
     var body: some View {
         let conversation = store.conversation
@@ -49,6 +50,14 @@ struct ComposerControls: View {
             }
         }
         .frame(height: 30)
+        .sheet(item: $dictation) { target in
+            ComposerDictation { text in
+                target.append(text, to: conversation.composer(project: project), thread: conversation.thread, project: project)
+            }
+        }
+        .onChange(of: ObjectIdentifier(draft)) { dictation = nil }
+        .onChange(of: conversation.thread) { dictation = nil }
+        .onChange(of: project) { dictation = nil }
         .onChange(of: ComposerProbe(model: title, thinking: levels.first.map { ThinkingMenu.title(level ?? $0) }), initial: true) { _, probe in
             store.shell.probe.composer = probe
         }
@@ -63,6 +72,11 @@ struct ComposerControls: View {
                     conversation.abort()
                 }
                 .keyboardShortcut(".", modifiers: .command)
+            }
+            if !compact {
+                ComposerIconButton(title: "Dictate on this Mac", symbol: "mic") {
+                    dictation = DictationTarget(draft: draft, thread: conversation.thread, project: project)
+                }
             }
             RoundActionButton(
                 title: sendTitle(busy: conversation.busy, steers: steers),

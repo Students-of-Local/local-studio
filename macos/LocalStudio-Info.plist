@@ -26,6 +26,10 @@
 	<string>26.0</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record a short dictation for your message draft on this Mac.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Turn your speech into editable draft text using on-device recognition.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSHighResolutionCapable</key>

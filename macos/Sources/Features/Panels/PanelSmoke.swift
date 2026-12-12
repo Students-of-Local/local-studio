@@ -171,17 +171,17 @@ final class PanelSmoke {
         Task { await checkBrowser(diff) }
     }
 
-    private func testShareOrigin(_ model: BrowserModel) async -> Bool {
-        guard let root = URL(string: "http://127.0.0.1:51012/") else { return false }
-        model.webView.loadHTMLString("<title>preview</title>", baseURL: root)
-        guard await poll(5, { !model.loading && model.title == "preview" && model.shareCandidate?.origin == root }) else { return false }
-        let page = "<script>history.replaceState({}, '', '/')</script><title>rewritten</title>"
-        model.webView.loadHTMLString(page, baseURL: root.appendingPathComponent("private"))
-        guard await poll(5, { !model.loading && model.title == "rewritten" && model.current == root }) else { return false }
-        return model.shareCandidate == nil
-    }
-
     private func checkBrowser(_ diff: DiffModel) async {
+        func testShareOrigin(_ model: BrowserModel) async -> Bool {
+            guard let root = URL(string: "http://127.0.0.1:51012/") else { return false }
+            model.webView.loadHTMLString("<title>preview</title>", baseURL: root)
+            guard await poll(5, { !model.loading && model.title == "preview" && model.shareCandidate?.origin == root }) else { return false }
+            let page = "<script>history.replaceState({}, '', '/')</script><title>rewritten</title>"
+            model.webView.loadHTMLString(page, baseURL: root.appendingPathComponent("private"))
+            guard await poll(5, { !model.loading && model.title == "rewritten" && model.current == root }) else { return false }
+            return model.shareCandidate == nil
+        }
+
         let panels = store.workspace.panels
         guard let model = panels.activeBrowser else { return finish(passed: false, "no browser surface after preview.toggle") }
         guard await testShareOrigin(model) else {

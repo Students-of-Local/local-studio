@@ -1,0 +1,35 @@
+name: Early Rust checks
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - 'core/**'
+      - 'kit/**'
+      - 'decide/**'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+      - 'clippy.toml'
+      - 'rustfmt.toml'
+      - '.github/workflows/tentmaker.yml'
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: tentmaker-rust-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    if: vars.TENTMAKER_RUST == 'true'
+    runs-on: [self-hosted, tentmaker, Linux, X64]
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cargo fmt --all --check
+      - run: CARGO_BUILD_JOBS="${TENTMAKER_JOBS:-4}" cargo clippy --workspace --all-targets --locked -- -D warnings

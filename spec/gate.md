@@ -95,6 +95,8 @@ What those runs do not show:
 
 ## Unchecked
 
+- For early Rust feedback, set the repository variable `TENTMAKER_RUST` to `true` only with a Linux x64 Tentmaker runner ready for this workspace (the pinned Rust toolchain, rustfmt, Clippy and Zig). On pushes to working branches that touch the workspace, or by hand, `tentmaker.yml` checks formatting and runs the workspace Clippy command. It needs no model login. Neither required job waits for it or takes its result. A newer run on the same ref cancels the old one.
+
 - A gate run from inside an Eukhe session: `gate.nu:scrub` now unsets every `EUKHE_*` variable but `EUKHE_BIN` (before, the smokes inherited the session's `EUKHE_INTERNAL_*` variables and their daemon exited at start, `anneal` State row). No plant covers it.
 - The gate is advisory until the owner's runners run `gate.yml` and a ruleset on `main` requires its two jobs: `git commit --no-verify`, `git push --no-verify` and a GitHub merge skip the hooks, and a machine that never ran `nu gate.nu install` has none.
 - A fork's pull request reaching the self-hosted runners. The repository is public and no file in the tree prevents it; only the repository's settings do (G7, below its table). Nothing here reads those settings, so nothing fails when one is undone.

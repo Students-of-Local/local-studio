@@ -7,12 +7,15 @@ struct MarkdownView: View {
     let text: String
     var size: CGFloat = 13.5
     var secondary = false
-    @State private var preview: MarkdownText.Preview?
+    @State private var preview: MarkdownCodeMark?
 
     var body: some View {
-        MarkdownText(preview: $preview, rendering: MarkdownRenderer.rendering(MarkdownSource(text: text, size: size, secondary: secondary)))
+        let rendering = MarkdownRenderer.rendering(MarkdownSource(text: text, size: size, secondary: secondary))
+        MarkdownText(preview: $preview, rendering: rendering)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .onChange(of: text) { preview = nil }
+            .onChange(of: text) {
+                if preview != nil, rendering.previewIndex(preview) == nil { preview = nil }
+            }
     }
 }
 

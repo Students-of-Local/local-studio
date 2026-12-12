@@ -5,6 +5,7 @@ struct ArtifactPreview: View {
     static let height: CGFloat = 280
 
     let code: String
+    let isSVG: Bool
     @State private var page: WebPage?
 
     static func supports(_ language: String?, code: String) -> Bool {
@@ -25,7 +26,7 @@ struct ArtifactPreview: View {
         .onAppear {
             let preview = Self.makePage()
             page = preview
-            preview.load(html: Self.document(code))
+            preview.load(html: Self.document(code, isSVG: isSVG))
         }
         .onDisappear {
             page?.stopLoading()
@@ -40,12 +41,13 @@ struct ArtifactPreview: View {
         return WebPage(configuration: configuration, navigationDecider: Navigation())
     }
 
-    static func document(_ code: String) -> String {
+    static func document(_ code: String, isSVG: Bool) -> String {
         let policy = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+        let fit = isSVG ? "<style>body { margin: 0 } body > svg[viewBox]:only-child:not([width]):not([height]) { display: block; width: 100%; height: 100vh }</style>" : ""
         let content = """
         <!doctype html><html inert><meta http-equiv="Content-Security-Policy" content="\(policy)">
         <meta http-equiv="x-dns-prefetch-control" content="off">
-        <style>body { margin: 0 } body > svg:only-child { display: block; width: 100%; height: 100vh }</style>
+        \(fit)
         \(code)
         """
         let escaped = content.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")

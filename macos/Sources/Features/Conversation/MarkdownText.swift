@@ -95,6 +95,12 @@ final class MarkdownRendering {
     let pending: [HighlightKey]
     let revision: Int
 
+    func previewIndex(_ selection: MarkdownCodeMark?) -> Int? {
+        guard let selection, codeBlocks.indices.contains(selection.index) else { return nil }
+        let mark = codeBlocks[selection.index].mark
+        return mark.language == selection.language && mark.code == selection.code ? selection.index : nil
+    }
+
     init(source: MarkdownSource, string: NSAttributedString, codeBlocks: [MarkdownCodeBlock], pending: [HighlightKey], revision: Int) {
         self.source = source
         self.string = string
@@ -491,20 +497,12 @@ enum MarkdownCopy {
 }
 
 struct MarkdownText: NSViewRepresentable {
-    struct Preview {
-        let source: String
-        let index: Int
-    }
-
-    @Binding var preview: Preview?
-
+    @Binding var preview: MarkdownCodeMark?
     let rendering: MarkdownRendering
 
     private func configure(_ view: MarkdownNSTextView) {
-        view.selectPreview = { [source = rendering.source.text] index in
-            preview = index.map { Preview(source: source, index: $0) }
-        }
-        view.show(rendering, preview: preview?.source == rendering.source.text ? preview?.index : nil)
+        view.selectPreview = { [binding = $preview] in binding.wrappedValue = $0 }
+        view.show(rendering, preview: rendering.previewIndex(preview))
     }
 
     func makeNSView(context: Context) -> MarkdownNSTextView {
@@ -528,7 +526,7 @@ final class MarkdownNSTextView: NSTextView {
     private var offset: CGFloat = 0
     private var headers: [NSHostingView<CodeBlockHeader>] = []
     private var highlighting = false
-    var selectPreview: ((Int?) -> Void)?
+    var selectPreview: ((MarkdownCodeMark?) -> Void)?
     private var expanded: Int?
 
     init() {
@@ -728,7 +726,7 @@ final class MarkdownNSTextView: NSTextView {
         for (index, block) in blocks.enumerated() {
             let open = index == expanded
             let header = CodeBlockHeader(language: block.mark.language, code: block.mark.code, expanded: open) { [weak self] in
-                self?.selectPreview?(open ? nil : index)
+                self?.selectPreview?(open ? nil : block.mark)
             }
             if index < headers.count {
                 let current = headers[index].rootView
@@ -791,7 +789,7 @@ struct CodeBlockHeader: View {
             .padding(.trailing, 4)
             .frame(height: MarkdownMetrics.codeHeader)
             if expanded {
-                ArtifactPreview(code: code)
+                ArtifactPreview(code: code, isSVG: language?.lowercased() == "svg")
                     .padding(.horizontal, 1)
             }
         }

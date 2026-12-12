@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   rust:
-    if: github.ref_type == 'branch' && vars.TENTMAKER_RUST == 'true'
+    if: github.ref_type == 'branch' && vars.TENTMAKER_RUST == github.repository
     runs-on: [self-hosted, tentmaker, Linux, ARM64]
     permissions:
       contents: read

@@ -13,7 +13,8 @@ struct ReplyPresentation: View {
 
         var valid: Bool {
             let visible = title.unicodeScalars.contains {
-                !$0.properties.isWhitespace && !$0.properties.isDefaultIgnorableCodePoint && $0.properties.generalCategory != .control
+                $0.value != 0x2800 && !$0.properties.isDefaultIgnorableCodePoint && !CharacterSet.whitespacesAndNewlines.contains($0)
+                    && !CharacterSet.controlCharacters.contains($0) && !CharacterSet.nonBaseCharacters.contains($0)
             }
             return visible && title.count <= 64 && (value?.count ?? 0) <= 16 && (body?.count ?? 0) <= 160
                 && (notes?.count ?? 0) <= 2000 && [title, value, body].compactMap { $0 }.allSatisfy { $0.rangeOfCharacter(from: .newlines) == nil }
@@ -33,6 +34,16 @@ struct ReplyPresentation: View {
     }
 
     var body: some View {
+        if code.utf8.count > 65536 {
+            Text("Split slides into 64 KiB decks")
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+        } else {
+            action
+        }
+    }
+
+    private var action: some View {
         Button("Present") {
             deck = Deck(code)
             invalid = deck == nil
@@ -42,7 +53,7 @@ struct ReplyPresentation: View {
         .alert("Check the slides", isPresented: $invalid) {
             Button("OK") {}
         } message: {
-            Text("Use a JSON array of 1 to 60 slides under 64 KiB. Give each a title up to 64 characters. Use one line each for title, body (160) and value (16). Notes can use 2,000 characters.")
+            Text("Use a JSON array of 1 to 60 slides up to 64 KiB. Give each a title up to 64 characters. Use one line each for title, body (160) and value (16). Notes can use 2,000 characters.")
         }
         .onChange(of: code) { deck = nil }
         .onDisappear { deck = nil }
@@ -73,8 +84,9 @@ struct ReplyPresentation: View {
                         Text(verbatim: value)
                             .font(.system(size: 124, weight: .bold))
                             .foregroundStyle(Theme.primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.35)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.25)
+                            .frame(maxHeight: 148, alignment: .leading)
                     }
                     if let detail {
                         Text(verbatim: detail)
@@ -121,7 +133,8 @@ struct ReplyPresentation: View {
         var body: some View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text(screen?.localizedName ?? "Rehearsal").font(.headline)
+                    Text(screen.map { displayName($0, screens: NSScreen.screens.filter(eligible)) } ?? "Rehearsal")
+                        .font(.headline).lineLimit(2)
                     Spacer()
                     if screen == nil {
                         Button("Choose Display…") { choosing = true }
@@ -148,9 +161,8 @@ struct ReplyPresentation: View {
                 }
                 .id(index)
                 .frame(height: 84)
-                if index + 1 < deck.slides.count {
-                    Text("Next: \(deck.slides[index + 1].title)").lineLimit(1).foregroundStyle(Theme.secondaryText)
-                }
+                Text(index + 1 < deck.slides.count ? "Next: " + deck.slides[index + 1].title : "Last slide")
+                    .lineLimit(1).foregroundStyle(Theme.secondaryText)
             }
             .padding(20)
             .frame(width: 620)
@@ -172,12 +184,21 @@ struct ReplyPresentation: View {
                     Text("Connect an extended display and turn off mirroring.")
                 }
                 ForEach(screens, id: \.self) { candidate in
-                    Button(candidate.localizedName) {
+                    Button(displayName(candidate, screens: screens)) {
                         choosing = false
                         project(candidate)
                     }
                 }
             }.padding()
+        }
+
+        private func displayName(_ candidate: NSScreen, screens: [NSScreen]) -> String {
+            let matches = screens.filter { $0.localizedName == candidate.localizedName }.sorted {
+                if $0.frame.minX == $1.frame.minX { return $0.frame.maxY > $1.frame.maxY }
+                return $0.frame.minX < $1.frame.minX
+            }
+            guard matches.count > 1, let index = matches.firstIndex(of: candidate) else { return candidate.localizedName }
+            return "\(index + 1) of \(matches.count) · \(candidate.localizedName) (left to right, then top to bottom)"
         }
 
         static func separate(_ target: CGRect, mirrored: Bool, sheet: CGRect, host: CGRect) -> Bool {

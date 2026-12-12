@@ -106,7 +106,7 @@ private struct FileRowView: View {
 struct FilePreviewView: View {
     let model: FilePreviewModel
     let settings: LocalStudioKit.Settings?
-    @State private var viewer: Viewer?
+    @State private var opening: Task<Void, Never>?
     @State private var preview: URL?
     @State private var unavailable = false
 
@@ -133,10 +133,13 @@ struct FilePreviewView: View {
                     NSPasteboard.general.setString(absolute.path, forType: .string)
                 }
                 if model.phase == .loaded {
-                    PanelIconButton("Quick Look", symbol: "eye") { viewer = .quickLook }
-                    PanelIconButton("Open in Default App", symbol: "arrow.up.right") { viewer = .defaultApp }
+                    PanelIconButton("Quick Look", symbol: "eye") { open(.quickLook) }
+                    PanelIconButton("Open in Default App", symbol: "arrow.up.right") { open(.defaultApp) }
                 }
-                PanelIconButton("Reload", symbol: "arrow.clockwise") { model.load() }
+                PanelIconButton("Reload", symbol: "arrow.clockwise") {
+                    dismissViewer()
+                    model.load()
+                }
             }
             content
         }
@@ -146,18 +149,27 @@ struct FilePreviewView: View {
         } message: {
             Text("Check that the file is available inside this project.")
         }
-        .task(id: viewer) {
-            guard let viewer else { return }
-            let request = model.request
+        .onDisappear(perform: dismissViewer)
+    }
+
+    private func dismissViewer() {
+        opening?.cancel()
+        opening = nil
+        preview = nil
+        unavailable = false
+    }
+
+    private func open(_ viewer: Viewer) {
+        opening?.cancel()
+        let request = model.request
+        opening = Task {
             let path = await Self.resolve(project: model.project, relative: model.relative)
-            guard !Task.isCancelled else { return }
-            self.viewer = nil
-            guard request == model.request, model.phase == .loaded else { return }
+            guard !Task.isCancelled, request == model.request, model.phase == .loaded else { return }
             guard let path else {
                 unavailable = true
                 return
             }
-            let url = URL(fileURLWithPath: path)
+            let url = URL(fileURLWithPath: path, isDirectory: false)
             switch viewer {
             case .quickLook: preview = url
             case .defaultApp: unavailable = !NSWorkspace.shared.open(url)
@@ -205,11 +217,11 @@ struct FilePreviewView: View {
                 }
             case .binary(let size):
                 PanelMessage(symbol: "doc", title: "Binary file", detail: "\(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)) · not shown as text.", actionTitle: "Quick Look") {
-                    viewer = .quickLook
+                    open(.quickLook)
                 }
             case .tooLarge(let size):
                 PanelMessage(symbol: "doc", title: "File too large for inline preview", detail: "\(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)) exceeds the 2 MB inline preview limit.", actionTitle: "Quick Look") {
-                    viewer = .quickLook
+                    open(.quickLook)
                 }
             case nil:
                 PanelMessage(symbol: "doc", title: "Empty file")

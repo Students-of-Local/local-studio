@@ -22,7 +22,9 @@ struct StudyPreview: View {
     @State private var scrollID = UUID()
 
     nonisolated private static func nonblank(_ text: String) -> Bool {
-        text.contains { !$0.isWhitespace }
+        text.unicodeScalars.contains {
+            !$0.properties.isWhitespace && !$0.properties.isDefaultIgnorableCodePoint && $0.properties.generalCategory != .control
+        }
     }
 
     static func supports(_ code: String) -> Bool {
@@ -56,7 +58,7 @@ struct StudyPreview: View {
                 .padding(10)
                 .controlSize(.small)
             } else {
-                Text("Use a JSON array of cards with a question and answer. Include the answer exactly once in any choices.")
+                Text("Use a JSON array of 1 to 100 cards with a nonblank question and answer. For multiple choice, include 2 to 8 distinct, nonblank choices with the answer listed once.")
                     .foregroundStyle(Theme.secondaryText)
                     .padding()
             }

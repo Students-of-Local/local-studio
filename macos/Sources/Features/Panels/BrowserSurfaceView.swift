@@ -12,6 +12,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     private(set) var canGoForward = false
     private(set) var loading = false
     private(set) var failure: String?
+    var navigationBlocked = false
     private(set) var zoom: CGFloat = 1
     private(set) var focusRequest = 0
 
@@ -108,7 +109,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let gallery, action.targetFrame?.isMainFrame != false else { return .allow }
         guard gallery.contains(action.request.url) else {
-            failure = "This tab stays on the Canvi server. Open other sites in the browser."
+            navigationBlocked = true
+            sync()
             return .cancel
         }
         return .allow
@@ -117,7 +119,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
         guard let gallery, response.isForMainFrame else { return .allow }
         guard gallery.contains(response.response.url) else {
-            failure = "The Canvi server redirected to a different site."
+            navigationBlocked = true
+            sync()
             return .cancel
         }
         return .allow
@@ -125,6 +128,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
         loading = true
+        navigationBlocked = false
         failure = nil
         sync()
     }
@@ -149,7 +153,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     private func finish(_ error: any Error) {
         loading = false
         sync()
-        if (error as NSError).code != NSURLErrorCancelled {
+        if !navigationBlocked, (error as NSError).code != NSURLErrorCancelled {
             failure = error.localizedDescription
         }
     }
@@ -222,6 +226,18 @@ struct BrowserContent: View {
                 PanelMessage.loading("Loading \(model.address)…")
             } else if model.current == nil {
                 PanelMessage(symbol: "globe", title: "Preview a page", detail: "Enter a URL, such as localhost:3000, to open it here.")
+            }
+        }
+        .overlay(alignment: .top) {
+            if model.navigationBlocked {
+                HStack {
+                    Text("This tab only opens pages on your Canvi server.")
+                        .font(.callout)
+                    Spacer()
+                    CloseIconButton(title: "Dismiss") { model.navigationBlocked = false }
+                }
+                .padding(8)
+                .background(Theme.overlay)
             }
         }
     }

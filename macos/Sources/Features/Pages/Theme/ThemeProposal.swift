@@ -7,12 +7,11 @@ struct ThemeProposal: View {
 
     var body: some View {
         Button("Paste Theme…") {
-            guard let source = NSPasteboard.general.string(forType: .string),
-                  let theme = Self.decode(source) else {
-                failure = "Copy a theme up to 16 KiB with a name, light or dark appearance and colors like #227766. Use one appearance and no ID."
-                return
+            do throws(Invalid) {
+                candidate = try Self.decode(NSPasteboard.general.string(forType: .string) ?? "")
+            } catch {
+                failure = error.message
             }
-            candidate = theme
         }
         .help("Preview a Local Studio theme copied from a reply")
         .sheet(item: $candidate) { theme in
@@ -43,17 +42,31 @@ struct ThemeProposal: View {
         } message: { Text(failure ?? "") }
     }
 
-    static func decode(_ source: String) -> ThemeDefinition? {
-        guard source.utf8.count <= 16384,
-              let file = try? JSONDecoder().decode(ThemeFile.self, from: Data(source.utf8)),
-              file.id == nil, file.variants == nil, file.version == nil || file.version == 1,
-              let label = file.name?.trimmingCharacters(in: .whitespacesAndNewlines),
-              (1...48).contains(label.count), label.rangeOfCharacter(from: .controlCharacters) == nil,
-              let appearance = file.appearance, !file.colors.isEmpty else { return nil }
+    struct Invalid: Error {
+        let message: String
+        init(_ message: String) { self.message = message }
+    }
+
+    static func decode(_ source: String) throws(Invalid) -> ThemeDefinition {
+        guard source.utf8.count <= 16384 else { throw Invalid("Use at most 16 KiB for a theme.") }
+        guard let file = try? JSONDecoder().decode(ThemeFile.self, from: Data(source.utf8)),
+              let appearance = file.appearance, !file.colors.isEmpty else {
+            throw Invalid("Copy one JSON theme with a light or dark appearance and a colors object.")
+        }
+        if let version = file.version, version != 1 { throw Invalid("Use theme version 1 instead of \(version).") }
+        guard file.id == nil, file.variants == nil else { throw Invalid("Remove id and variants from the theme.") }
+        let label = (file.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard label.count <= 48, label.rangeOfCharacter(from: .controlCharacters) == nil,
+              label.unicodeScalars.contains(where: {
+                  !$0.properties.isDefaultIgnorableCodePoint && $0.value != 0x2800
+                      && CharacterSet.alphanumerics.union(.symbols).union(.punctuationCharacters).contains($0)
+              }) else { throw Invalid("Give the theme a visible name up to 48 characters.") }
         let roles = Set(ThemeToken.allCases.compactMap(\.role))
-        guard file.colors.allSatisfy({ key, value in
-            roles.contains(key) && value.utf8.count == 7 && value.first == "#" && value.dropFirst().allSatisfy { $0.isASCII && $0.isHexDigit }
-        }) else { return nil }
+        for (key, value) in file.colors {
+            guard roles.contains(key) else { throw Invalid("Unknown theme color “\(key.prefix(48))”.") }
+            guard value.utf8.count == 7, value.first == "#", value.dropFirst().allSatisfy({ $0.isASCII && $0.isHexDigit })
+            else { throw Invalid("Give \(key) a six-digit hex color such as #227766.") }
+        }
         let id = ThemeLibrary.identifier(for: label, taken: Set(ThemeStore.shared.themes.map(\.id)))
         return ThemeDefinition(id: id, label: label, appearance: appearance, colors: file.colors)
     }

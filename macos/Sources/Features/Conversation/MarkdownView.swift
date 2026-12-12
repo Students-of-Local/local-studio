@@ -3,17 +3,21 @@ import Foundation
 import LocalStudioKit
 import SwiftUI
 
-struct MarkdownView: View {
+struct MarkdownView: View, Equatable {
     let text: String
     var size: CGFloat = 13.5
     var secondary = false
     @State private var preview: MarkdownCodeMark?
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.size == rhs.size && lhs.secondary == rhs.secondary && lhs.text.utf8.elementsEqual(rhs.text.utf8)
+    }
+
     var body: some View {
         let rendering = MarkdownRenderer.rendering(MarkdownSource(text: text, size: size, secondary: secondary))
         MarkdownText(preview: $preview, rendering: rendering)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .onChange(of: text) {
+            .onChange(of: ObjectIdentifier(rendering)) {
                 if preview != nil, rendering.previewIndex(preview) == nil { preview = nil }
             }
     }

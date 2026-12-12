@@ -36,7 +36,9 @@ struct SiteExport: View {
         alert.addButton(withTitle: "Open Workers & Pages")
         if alert.runModal() == .alertSecondButtonReturn,
            let dashboard = URL(string: "https://dash.cloudflare.com/?to=/:account/workers-and-pages") {
-            NSWorkspace.shared.open(dashboard)
+            if !NSWorkspace.shared.open(dashboard) {
+                NSApp.presentError(URLError(.cannotOpenFile, userInfo: [NSLocalizedDescriptionKey: "Could not open Workers & Pages. Visit dash.cloudflare.com to upload the ZIP."]))
+            }
         }
     }
 
@@ -63,7 +65,13 @@ struct SiteExport: View {
             throw error
         }
         try files.removeItem(at: folder)
+        let staging = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
+        defer { try? files.removeItem(at: staging) }
+        let archive = staging.appending(path: "site.zip")
+        guard files.createFile(atPath: archive.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
         try Task.checkCancellation()
-        try data.write(to: destination, options: .atomic)
+        guard rename(archive.path, destination.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 }

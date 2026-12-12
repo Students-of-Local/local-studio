@@ -215,6 +215,10 @@ struct FilePreviewView: View {
                 } else {
                     PanelMessage(symbol: "photo", title: "This image can’t be displayed.", detail: mimeType)
                 }
+            case .binary(let size) where MediaPlayback.supports(model.relative),
+                 .tooLarge(let size) where MediaPlayback.supports(model.relative):
+                MediaPlayback(project: model.project, relative: model.relative, size: size)
+                    .id(model.request)
             case .binary(let size):
                 PanelMessage(symbol: "doc", title: "Binary file", detail: "\(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)) · not shown as text.", actionTitle: "Quick Look") {
                     open(.quickLook)

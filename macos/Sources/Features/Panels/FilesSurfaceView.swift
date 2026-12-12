@@ -1,5 +1,6 @@
 import AppKit
 import LocalStudioKit
+import QuickLook
 import SwiftUI
 
 struct FilesSurfaceView: View {
@@ -105,6 +106,14 @@ private struct FileRowView: View {
 struct FilePreviewView: View {
     let model: FilePreviewModel
     let settings: LocalStudioKit.Settings?
+    @State private var viewer: Viewer?
+    @State private var preview: URL?
+    @State private var unavailable = false
+
+    private enum Viewer {
+        case quickLook
+        case defaultApp
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -123,13 +132,41 @@ struct FilePreviewView: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(absolute.path, forType: .string)
                 }
-                PanelIconButton("Open in Default App", symbol: "arrow.up.right") {
-                    NSWorkspace.shared.open(absolute)
+                if model.phase == .loaded {
+                    PanelIconButton("Quick Look", symbol: "eye") { viewer = .quickLook }
+                    PanelIconButton("Open in Default App", symbol: "arrow.up.right") { viewer = .defaultApp }
                 }
                 PanelIconButton("Reload", symbol: "arrow.clockwise") { model.load() }
             }
             content
         }
+        .quickLookPreview($preview)
+        .alert("Can’t open this file.", isPresented: $unavailable) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Check that the file is available inside this project.")
+        }
+        .task(id: viewer) {
+            guard let viewer else { return }
+            let request = model.request
+            let path = await Self.resolve(project: model.project, relative: model.relative)
+            guard !Task.isCancelled else { return }
+            self.viewer = nil
+            guard request == model.request, model.phase == .loaded else { return }
+            guard let path else {
+                unavailable = true
+                return
+            }
+            let url = URL(fileURLWithPath: path)
+            switch viewer {
+            case .quickLook: preview = url
+            case .defaultApp: unavailable = !NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
+    @concurrent private static func resolve(project: String, relative: String) async -> String? {
+        projectFilePath(project: project, relative: relative)
     }
 
     private var absolute: URL {
@@ -167,12 +204,12 @@ struct FilePreviewView: View {
                     PanelMessage(symbol: "photo", title: "This image can’t be displayed.", detail: mimeType)
                 }
             case .binary(let size):
-                PanelMessage(symbol: "doc", title: "Binary file", detail: "\(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)) · not shown as text.", actionTitle: "Open in Default App") {
-                    NSWorkspace.shared.open(absolute)
+                PanelMessage(symbol: "doc", title: "Binary file", detail: "\(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)) · not shown as text.", actionTitle: "Quick Look") {
+                    viewer = .quickLook
                 }
             case .tooLarge(let size):
-                PanelMessage(symbol: "doc", title: "File too large to preview", detail: "\(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)) exceeds the 2 MB preview limit.", actionTitle: "Open in Default App") {
-                    NSWorkspace.shared.open(absolute)
+                PanelMessage(symbol: "doc", title: "File too large for inline preview", detail: "\(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)) exceeds the 2 MB inline preview limit.", actionTitle: "Quick Look") {
+                    viewer = .quickLook
                 }
             case nil:
                 PanelMessage(symbol: "doc", title: "Empty file")

@@ -766,6 +766,8 @@ struct CodeBlockHeader: View {
     var expanded = false
     var toggle: (() -> Void)?
 
+    private var study: Bool { language?.lowercased() == "study" }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
@@ -773,15 +775,15 @@ struct CodeBlockHeader: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondaryText)
                 Spacer(minLength: 8)
-                if let toggle, ArtifactPreview.supports(language, code: code) {
+                if let toggle, study ? StudyPreview.supports(code) : ArtifactPreview.supports(language, code: code) {
                     Button(action: toggle) {
-                        IconLabel(expanded ? "Close" : "Preview", symbol: expanded ? "xmark" : "eye")
+                        IconLabel(expanded ? "Close" : study ? "Study" : "Preview", symbol: expanded ? "xmark" : study ? "rectangle.stack" : "eye")
                             .font(.system(size: 12))
                             .frame(minHeight: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(expanded ? "Close preview" : "Preview without scripts or external resources")
+                    .help(expanded ? "Close preview" : study ? "Study these cards" : "Preview without scripts or external resources")
                 }
                 CopyButton(text: code)
             }
@@ -789,8 +791,12 @@ struct CodeBlockHeader: View {
             .padding(.trailing, 4)
             .frame(height: MarkdownMetrics.codeHeader)
             if expanded {
-                ArtifactPreview(code: code, isSVG: language?.lowercased() == "svg")
-                    .padding(.horizontal, 1)
+                if study {
+                    StudyPreview(code: code)
+                } else {
+                    ArtifactPreview(code: code, isSVG: language?.lowercased() == "svg")
+                        .padding(.horizontal, 1)
+                }
             }
         }
     }

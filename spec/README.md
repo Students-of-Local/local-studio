@@ -165,6 +165,7 @@ Checked today, but serving no law. The owner decides: name the law they serve, o
 
 | Behavior | Check |
 | --- | --- |
+| Sharing instructions require a committed loopback root. A private path that rewrites the address before page load finishes stays ineligible. | `macos/Sources/Features/Panels/PanelSmoke.swift:testShareOrigin` loads both pages in WebKit and checks the command target. |
 | A terminal is a real PTY: echo, resize and reflow, colour, selection text, Ctrl+C, scrollback, exit on close. | `workspace_smoke.rs:terminal`, `reflow_and_scroll` |
 | Project scripts import from `local-studio.json`, run in a terminal, and project overrides change settings for that project only; the setup script runs before the thread starts. | `workspace_smoke.rs:project_scripts_and_settings`, `worktree_setup` |
 | Commit messages and pull request text come from the text model and follow the writing instructions and template. | `workspace_smoke.rs:text_generation_and_cleanup` |

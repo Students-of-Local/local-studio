@@ -55,6 +55,8 @@ struct LocalSiteSharing: View {
                     guide("1. Set up Cloudflare Access", "https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/")
                     Text("In your account, create a named tunnel to the address above. Require Access on the route. Remove the route before closing the preview or reusing the port.")
                     guide("2. Create a tunnel in your account", "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/")
+                    Text("Use --post-quantum on the connector to prevent fallback. Check each browser separately. Cloudflare terminates TLS.")
+                    guide("Check both connections", "https://developers.cloudflare.com/use-cases/solutions/protect-traffic-post-quantum-encryption/")
                 }
             }
             HStack {

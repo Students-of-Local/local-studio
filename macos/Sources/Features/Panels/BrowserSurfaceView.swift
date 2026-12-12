@@ -18,6 +18,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     private(set) var focusRequest = 0
 
     @ObservationIgnored let webView: WKWebView
+    @ObservationIgnored private var committed: (navigation: WKNavigation, site: LocalSite)?
     @ObservationIgnored private var pageObservation: NSKeyValueObservation?
     @ObservationIgnored private var titleObservation: NSKeyValueObservation?
 
@@ -31,7 +32,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
         webView.allowsMagnification = true
         pageObservation = webView.observe(\.url, options: [.new]) { [weak self] webView, _ in
             MainActor.assumeIsolated {
-                guard let self, let site = self.shareCandidate, webView.url != site.origin else { return }
+                guard let self, let site = self.shareCandidate ?? self.committed?.site, webView.url != site.origin else { return }
                 self.clearSharing()
             }
         }
@@ -120,12 +121,21 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
         sync()
+        committed = nil
+        if let navigation, let site = LocalSite(current) {
+            committed = (navigation, site)
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
         loading = false
         sync()
-        shareCandidate = LocalSite(current)
+        defer { committed = nil }
+        guard let committed, committed.navigation === navigation, current == committed.site.origin, failure == nil else {
+            shareCandidate = nil
+            return
+        }
+        shareCandidate = committed.site
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error) {
@@ -137,6 +147,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     }
 
     private func clearSharing() {
+        committed = nil
         sharing = nil
         shareCandidate = nil
     }
@@ -180,6 +191,11 @@ struct BrowserSurfaceView: View {
                     Button("Actual Size") { model.setZoom(1) }
                         .disabled(model.zoom == 1)
                     Divider()
+                    Button("Focus Address Bar") { addressFocused = true }
+                    Button("Float Preview") { panels.float(model) }
+                        .disabled(model.current == nil)
+                    Button("Open in Default Browser") { model.openExternally() }
+                        .disabled(model.current == nil)
                     if let site = model.shareCandidate {
                         Button("Share Static Preview…") {
                             guard model.shareCandidate?.id == site.id, !model.webView.isLoading,
@@ -187,22 +203,17 @@ struct BrowserSurfaceView: View {
                             model.sharing = site
                         }
                     }
-                    Button("Focus Address Bar") { addressFocused = true }
-                    Button("Float Preview") { panels.float(model) }
-                        .disabled(model.current == nil)
-                    Button("Open in Default Browser") { model.openExternally() }
-                        .disabled(model.current == nil)
                 }
             }
             BrowserContent(model: model)
+        }
+        .sheet(item: $model.sharing) { site in
+            LocalSiteSharing(site: site)
         }
         .onAppear {
             if model.current == nil {
                 addressFocused = true
             }
-        }
-        .sheet(item: $model.sharing) { site in
-            LocalSiteSharing(site: site)
         }
         .onChange(of: model.focusRequest) { addressFocused = true }
     }

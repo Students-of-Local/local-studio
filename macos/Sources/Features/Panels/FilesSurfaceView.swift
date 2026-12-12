@@ -109,10 +109,12 @@ struct FilePreviewView: View {
     @State private var opening: Task<Void, Never>?
     @State private var preview: URL?
     @State private var unavailable = false
+    @State private var copyError: String?
 
     private enum Viewer {
         case quickLook
         case defaultApp
+        case edit(MediaCopy)
     }
 
     var body: some View {
@@ -134,6 +136,9 @@ struct FilePreviewView: View {
                 }
                 if model.phase == .loaded {
                     PanelIconButton("Quick Look", symbol: "eye") { open(.quickLook) }
+                    if let copy = MediaCopy(relative: model.relative) {
+                        PanelIconButton("Edit a Copy in \(copy.editor)", symbol: "square.and.pencil") { open(.edit(copy)) }
+                    }
                     PanelIconButton("Open in Default App", symbol: "arrow.up.right") { open(.defaultApp) }
                 }
                 PanelIconButton("Reload", symbol: "arrow.clockwise") {
@@ -147,7 +152,7 @@ struct FilePreviewView: View {
         .alert("Can’t open this file.", isPresented: $unavailable) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Check that the file is available inside this project.")
+            Text(copyError ?? "Check that the file is available inside this project.")
         }
         .onDisappear(perform: dismissViewer)
     }
@@ -161,6 +166,7 @@ struct FilePreviewView: View {
 
     private func open(_ viewer: Viewer) {
         opening?.cancel()
+        copyError = nil
         let request = model.request
         opening = Task {
             let path = await Self.resolve(project: model.project, relative: model.relative)
@@ -173,6 +179,23 @@ struct FilePreviewView: View {
             switch viewer {
             case .quickLook: preview = url
             case .defaultApp: unavailable = !NSWorkspace.shared.open(url)
+            case .edit(let copy):
+                guard let destination = copy.destination(for: url) else { return }
+                let current = await Self.resolve(project: model.project, relative: model.relative)
+                guard !Task.isCancelled, request == model.request else { return }
+                guard current == path else {
+                    unavailable = true
+                    return
+                }
+                do {
+                    try await copy.save(url, to: destination)
+                    guard !Task.isCancelled, request == model.request else { return }
+                    _ = try await NSWorkspace.shared.open([destination], withApplicationAt: copy.application, configuration: .init())
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    copyError = error.localizedDescription
+                    unavailable = true
+                }
             }
         }
     }

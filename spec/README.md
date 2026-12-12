@@ -176,12 +176,13 @@ Checked today, but serving no law. The owner decides: name the law they serve, o
 | The controller the app started stops when the app quits. | `workspace_smoke.rs:drive`: a connect to its port after `shutdown` must fail |
 | Typing past a ghost is saved as a refusal of that word in `autocomplete.json`, halves its weight (seeded 16, 7 and 2 under one prefix: the 16 shows, after one refusal nothing does), and Tab clears it. | `smoke.rs:feedback`, `smoke.rs:refusal_halves` |
 | A send the core rejects removes its bubble and puts the text back in the composer. | `linux/src/smoke.rs:follow_up`. Linux only |
-| Composer keys (Ctrl+T, vim `dw`/`dd`/`u`), menus and shortcuts, copy as text, RTF and HTML, diff panel rendering. | `linux/src/smoke.rs:keys`, `macos/Sources/App/ShellSmoke.swift`, `macos/Sources/Features/Conversation/ConversationSmoke.swift:copyChecks`, `macos/Sources/Features/Panels/PanelSmoke.swift:verify` |
+| Composer keys (Ctrl+T, vim `dw`/`dd`/`u`), menus and shortcuts, copy as text, RTF and HTML, Word export of a formatted Mac reply, diff panel rendering. | `linux/src/smoke.rs:keys`, `macos/Sources/App/ShellSmoke.swift`, `macos/Sources/Features/Conversation/ConversationSmoke.swift:copyChecks`, `macos/Sources/Features/Panels/PanelSmoke.swift:verify` |
 
 ## Unchecked
 
 Behavior a law needs and no check enforces. Listed so it is visible; none of it has a row.
 
+- L2: on Mac, the menu beside Copy saves a finished answer as Markdown or Word and opens Print for PDF. The panels and print layout are unchecked.
 - L2: the core or a GUI being killed (`SIGKILL`) mid-turn. `durable_smoke` only covers a clean `shutdown`.
 - L2: a draft typed in the composer, or a queued message, surviving a quit.
 - L2, L5: a known Eukhe issue, to be reported in the eukhe repo and not patched here: a session worker can outlive a daemon that was force-stopped. Seen at v0.10.88 in 2 of about 10 smoke runs on `integration`, after `workspace_smoke` and after `computer_smoke`: an `eukhe worker` process, reparented to the user's systemd, still alive 147 s later. Why is not known. For L5 it means a daemon that is gone does not show the agent stopped; for L2, what such a worker does to its session once a new daemon starts was not looked at. No smoke fails on it: RUN2 and RUN4 ask the daemon, not the process table. The gate's `smokes` check kills such a process and names it in a result that still passes (`gate.md` G5).

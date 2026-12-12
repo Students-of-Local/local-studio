@@ -368,6 +368,17 @@ final class ConversationSmoke {
         _ = view.writeSelection(to: pasteboard, types: view.writablePasteboardTypes)
         guard let rtf = pasteboard.data(forType: .rtf), let rich = NSAttributedString(rtf: rtf, documentAttributes: nil), rich.length > 0,
               let font = rich.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, font.fontDescriptor.symbolicTraits.contains(.bold) else { return "the rich copy lost bold text" }
+        guard let data = try? ReplyDocument(answer: source).wordData(),
+              let word = try? NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.officeOpenXML], documentAttributes: nil),
+              word.string.contains("A\tB\n1\t2"), !word.string.contains("```"), !word.string.contains("**") else { return "Word export lost the rendered reply" }
+        func wordFont(_ token: String) -> NSFont? {
+            let index = (word.string as NSString).range(of: token).location
+            guard index != NSNotFound else { return nil }
+            return word.attribute(.font, at: index, effectiveRange: nil) as? NSFont
+        }
+        guard let title = wordFont("Plan"), let body = wordFont("Run"), title.pointSize > body.pointSize,
+              wordFont("both")?.fontDescriptor.symbolicTraits.contains(.bold) == true,
+              wordFont("let x = 1")?.isFixedPitch == true else { return "Word export lost the heading, bold text or code" }
         print("ok   copy puts exactly the visible text on the pasteboard (list markers as shown, no Markdown markers or fences) plus RTF and HTML that keep the formatting")
         return nil
     }

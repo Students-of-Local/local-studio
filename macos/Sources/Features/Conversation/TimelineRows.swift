@@ -298,6 +298,7 @@ private struct AssistantMessage: View {
         .hoverActions(alignment: .bottomLeading, hovering: $hovering) {
             if !streaming, !answer.isEmpty {
                 CopyButton(text: answer)
+                ReplyDocument(answer: answer)
                 if let createdAt {
                     TimestampText(millis: createdAt)
                         .padding(.leading, 4)

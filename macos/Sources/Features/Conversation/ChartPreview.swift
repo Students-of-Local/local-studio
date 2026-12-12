@@ -20,8 +20,11 @@ struct ChartPreview: View {
                   (input.title?.utf8.count ?? 0) <= 80, (2...512).contains(input.values.count),
                   input.values.allSatisfy({ $0.isFinite && abs($0) <= 1e12 }),
                   let min = input.values.min(), let max = input.values.max() else { return nil }
-            let name = input.title?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
-            title = name.isEmpty ? "Samples" : name
+            let name = input.title?.components(separatedBy: .newlines).joined(separator: " ") ?? ""
+            let visible = name.unicodeScalars.contains {
+                !$0.properties.isWhitespace && !$0.properties.isDefaultIgnorableCodePoint && $0.properties.generalCategory != .control
+            }
+            title = visible ? name : "Samples"
             values = input.values
             low = min
             high = max
@@ -42,7 +45,7 @@ struct ChartPreview: View {
     @State private var series: Series?
 
     nonisolated static func supports(_ code: String) -> Bool {
-        code.utf8.count <= 64 * 1024 && code.contains { !$0.isWhitespace }
+        code.utf8.count <= 64 * 1024
     }
 
     var body: some View {
@@ -71,13 +74,14 @@ struct ChartPreview: View {
 
         var body: some View {
             VStack(alignment: .leading, spacing: 8) {
-                Text(verbatim: series.title).font(.headline).lineLimit(1)
                 HStack(alignment: .firstTextBaseline) {
-                    Text(verbatim: value).font(.title2.weight(.semibold)).minimumScaleFactor(0.7)
+                    Text(verbatim: series.title).font(.headline).help(Text(verbatim: series.title))
                     Spacer(minLength: 6)
-                    Text(sample).font(.caption).foregroundStyle(Theme.secondaryText)
+                    Text(sample).font(.caption).foregroundStyle(Theme.secondaryText).fixedSize()
                 }
                 .lineLimit(1)
+                Text(verbatim: value).font(.title2.weight(.semibold))
+                    .lineLimit(2).minimumScaleFactor(0.65).fixedSize(horizontal: false, vertical: true)
                 HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .trailing, spacing: 0) {
                         if series.low == series.high {

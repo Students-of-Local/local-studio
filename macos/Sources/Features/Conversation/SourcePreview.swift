@@ -9,6 +9,7 @@ struct SourcePreview: View {
         init?(_ language: String?, _ code: String) {
             guard code.utf8.count <= 128 else { return nil }
             let text = code.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.utf8.allSatisfy({ $0 < 128 }) else { return nil }
             switch language?.lowercased() {
             case "youtube":
                 guard let match = text.wholeMatch(of: #/https:\/\/www\.youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})/#) else { return nil }
@@ -67,12 +68,16 @@ struct SourcePreview: View {
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { area in
-                if area.size.width >= source.minimumWidth {
-                    Embed(source: source)
-                } else {
+                if area.size.width < source.minimumWidth || area.size.height < 200 {
                     Text("Widen the conversation to load this source.")
                         .font(.callout)
                         .padding()
+                } else if case .youtube = source, source.request(bundle: Bundle.main.bundleIdentifier) == nil {
+                    Text("Player unavailable. Open the video on YouTube.")
+                        .font(.callout)
+                        .padding()
+                } else {
+                    Embed(source: source)
                 }
             }
             if let url = source.original {

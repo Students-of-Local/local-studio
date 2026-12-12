@@ -37,6 +37,9 @@ struct MediaPlayback: View {
                         .monospacedDigit()
                 }
                 Spacer(minLength: 0)
+                if let current, current.video {
+                    MovieColorButton(player: current.player, relative: relative) { [file = current.file] in file.asset() }
+                }
                 if opening != nil || current != nil {
                     PanelIconButton("Close Player", symbol: "xmark") { close() }
                 } else {
@@ -99,10 +102,7 @@ struct MediaPlayback: View {
         opening = Task {
             do {
                 let file = try await Snapshot.make(project: project, relative: relative)
-                let asset = AVURLAsset(url: file.url, options: [
-                    AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue,
-                    AVURLAssetOverrideMIMETypeKey: file.mime,
-                ])
+                let asset = file.asset()
                 let (duration, playable, tracks) = try await asset.load(.duration, .isPlayable, .tracks)
                 try Task.checkCancellation()
                 for track in tracks {
@@ -131,6 +131,13 @@ struct MediaPlayback: View {
             self.url = url
             self.mime = mime
             self.bytes = bytes
+        }
+
+        func asset() -> AVURLAsset {
+            AVURLAsset(url: url, options: [
+                AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue,
+                AVURLAssetOverrideMIMETypeKey: mime,
+            ])
         }
 
         deinit { remove() }

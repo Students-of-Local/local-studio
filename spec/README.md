@@ -198,6 +198,7 @@ Behavior a law needs and no check enforces. Listed so it is visible; none of it 
 - L5: that CNV7's second Undo names `again.txt` depends on the second thread's write landing after the first thread's first prompt began. It held in all four recorded runs; the smoke does not force that order.
 - L5: Undo, Diff and the run report on macOS. All Swift for them is unbuilt.
 - L5: In macOS Files, Open Player prepares a private snapshot of a project MP3, M4A, WAV, MP4, M4V or MOV for inline playback. Leaving the tab or reloading stops playback. When the volume cannot clone the file, the copy limit is 64 MiB. No smoke drives the playback controls or forces a change of file during loading.
+- L5: Adjust Video in Mac Files pauses a local SDR H.264 clip up to five minutes and 1080p. Exposure and saturation preview one frame. Save Copy exports the entire clip to a new MOV with its audio. No smoke checks the frame, sound or cancellation.
 - L1: a wildcard arm would hide an unrouted `Update` from GUI1; `clippy::wildcard_enum_match_arm` is not enabled.
 - L1: one known copy of core logic in a GUI: `macos/Sources/App/ProvidersSmoke.swift:refusal` repeats `core/src/scratch.rs:check_scratch_agent`.
 - L1: macOS smokes cannot run without a Mac.

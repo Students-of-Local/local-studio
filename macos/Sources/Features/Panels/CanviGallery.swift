@@ -83,6 +83,17 @@ struct CanviSheet: View {
                 Text("Create, edit and share in Canvi. Your conversation stays here.")
                     .foregroundStyle(Theme.secondaryText)
             }
+            DisclosureGroup("Share with a team or publish a site") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("In Share, set Everyone on the tailnet to no access. Add each teammate by email. Use comment for feedback or edit for trusted designers.")
+                    Text("Use Open in Default Browser for downloads. In your browser, choose Export > Static site publishing on a document, sheet or page. Inspect the ZIP before uploading. Published copies can be public and do not inherit Canvi permissions.")
+                    if let dashboard = URL(string: "https://dash.cloudflare.com/?to=/:account/workers-and-pages") {
+                        Link("Open Cloudflare Workers & Pages", destination: dashboard)
+                    }
+                }
+                .padding(.top, 6)
+                .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 if let setup = URL(string: "https://canvi.sybilsolutions.ai/#setup") {
                     Link("Set up Canvi", destination: setup)

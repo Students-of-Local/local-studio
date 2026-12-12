@@ -500,9 +500,10 @@ struct MarkdownText: NSViewRepresentable {
     @Binding var preview: MarkdownCodeMark?
     let rendering: MarkdownRendering
 
-    private func configure(_ view: MarkdownNSTextView) {
+    private func configure(_ view: MarkdownNSTextView, context: Context) {
         view.selectPreview = { [binding = $preview] in binding.wrappedValue = $0 }
         view.show(rendering, preview: rendering.previewIndex(preview))
+        view.canExportSite = context.environment.canExportSite
     }
 
     func makeNSView(context: Context) -> MarkdownNSTextView {
@@ -510,11 +511,11 @@ struct MarkdownText: NSViewRepresentable {
     }
 
     func updateNSView(_ view: MarkdownNSTextView, context: Context) {
-        configure(view)
+        configure(view, context: context)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: MarkdownNSTextView, context: Context) -> CGSize? {
-        configure(view)
+        configure(view, context: context)
         let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 680
         return CGSize(width: width, height: view.height(for: width))
     }
@@ -528,6 +529,11 @@ final class MarkdownNSTextView: NSTextView {
     private var highlighting = false
     var selectPreview: ((MarkdownCodeMark?) -> Void)?
     private var expanded: Int?
+    var canExportSite = false {
+        didSet {
+            if oldValue != canExportSite, expanded != nil { syncHeaders() }
+        }
+    }
 
     init() {
         let storage = NSTextStorage()
@@ -725,12 +731,13 @@ final class MarkdownNSTextView: NSTextView {
         }
         for (index, block) in blocks.enumerated() {
             let open = index == expanded
-            let header = CodeBlockHeader(language: block.mark.language, code: block.mark.code, expanded: open) { [weak self] in
+            let site = open && canExportSite && block.mark.language?.lowercased() == "html" && ArtifactPreview.supports("html", code: block.mark.code)
+            let header = CodeBlockHeader(language: block.mark.language, code: block.mark.code, canSaveSite: site, expanded: open) { [weak self] in
                 self?.selectPreview?(open ? nil : block.mark)
             }
             if index < headers.count {
                 let current = headers[index].rootView
-                if current.language != header.language || current.code != header.code || current.expanded != open {
+                if current.language != header.language || current.code != header.code || current.expanded != open || current.canSaveSite != site {
                     headers[index].rootView = header
                 }
             } else {
@@ -763,6 +770,7 @@ struct CodeBlockHeader: View {
     let language: String?
     let code: String
 
+    var canSaveSite = false
     var expanded = false
     var toggle: (() -> Void)?
 
@@ -784,6 +792,7 @@ struct CodeBlockHeader: View {
                     .help(expanded ? "Close preview" : "Preview without scripts or external resources")
                 }
                 CopyButton(text: code)
+                if canSaveSite { SiteExport(code: code).id(code) }
             }
             .padding(.leading, 12)
             .padding(.trailing, 4)

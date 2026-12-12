@@ -135,10 +135,10 @@ struct FilePreviewView: View {
                     NSPasteboard.general.setString(absolute.path, forType: .string)
                 }
                 if model.phase == .loaded {
-                    PanelIconButton("Quick Look", symbol: "eye") { open(.quickLook) }
                     if (model.relative as NSString).pathExtension.lowercased() == "stl" {
                         PanelIconButton("Preview in 3D", symbol: "cube") { open(.model) }
                     }
+                    PanelIconButton("Quick Look", symbol: "eye") { open(.quickLook) }
                     PanelIconButton("Open in Default App", symbol: "arrow.up.right") { open(.defaultApp) }
                 }
                 PanelIconButton("Reload", symbol: "arrow.clockwise") {

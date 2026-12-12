@@ -142,26 +142,22 @@ private struct MovieColor: View {
     }
 
     private func save(_ clip: MovieClip) {
-        guard canSave, let settings = preview?.settings else { return }
+        guard canSave, let preview else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.quickTimeMovie]
         panel.nameFieldStringValue = ((relative as NSString).lastPathComponent as NSString).deletingPathExtension + " adjusted.mov"
         guard panel.runModal() == .OK, let destination = panel.url else { return }
-        guard !FileManager.default.fileExists(atPath: destination.path) else {
-            failure = "Choose a new name. Save Copy keeps existing files."
-            return
-        }
         saving = Task {
             do {
-                try await clip.export(settings, to: destination) {
+                try await clip.export(preview, to: destination) {
                     try Task.checkCancellation()
                     committing = true
                 }
                 dismiss()
+            } catch MovieClip.Failure.nonlocal {
+                if !Task.isCancelled { failure = "Choose a folder on a local drive." }
             } catch {
-                if !Task.isCancelled {
-                    failure = "Couldn’t export a complete movie. Choose a new name in a writable folder."
-                }
+                if !Task.isCancelled { failure = "Couldn’t export a complete movie. Choose a new name in a writable folder." }
             }
             committing = false
             saving = nil
@@ -172,6 +168,7 @@ private struct MovieColor: View {
 private struct MovieFormat {
     let size: CGSize
     let seconds: Double
+    let videoEnd: CMTime
     let frame: Double
     let audio: CMTimeRange?
 
@@ -201,6 +198,7 @@ private struct MovieFormat {
               abs(duration.seconds - range.duration.seconds) <= interval.seconds
         else { throw CocoaError(.fileReadCorruptFile) }
         size = bounds
+        videoEnd = range.end
         seconds = duration.seconds
         frame = interval.seconds
         audio = try await sounds.first?.load(.timeRange)
@@ -219,9 +217,12 @@ private struct MovieFormat {
 }
 
 private actor MovieClip {
+    enum Failure: Error { case nonlocal }
+
     let original: CGImage
     private let asset: AVURLAsset
     private let format: MovieFormat
+    private let position: CMTime
     private let context = CIContext(options: [.cacheIntermediates: false])
 
     init(source: @Sendable () -> AVURLAsset, time: CMTime) async throws {
@@ -229,15 +230,21 @@ private actor MovieClip {
         let asset = source()
         let format = try await MovieFormat(asset)
         try Task.checkCancellation()
+        let last = max(.zero, format.videoEnd - CMTime(seconds: format.frame / 2, preferredTimescale: 60_000))
+        let position = time.isNumeric && time < format.videoEnd ? max(.zero, time) : last
+        original = try await Self.frame(asset, at: position)
+        self.position = position
+        self.asset = asset
+        self.format = format
+    }
+
+    private static func frame(_ asset: AVAsset, at time: CMTime) async throws -> CGImage {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 960, height: 960)
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        let position = min(max(0, time.seconds), max(0, format.seconds - format.frame / 2))
-        original = try await generator.image(at: CMTime(seconds: position, preferredTimescale: 60_000)).image
-        self.asset = asset
-        self.format = format
+        return try await generator.image(at: time).image
     }
 
     func preview(_ settings: MovieTuning) throws -> CGImage {
@@ -248,15 +255,33 @@ private actor MovieClip {
         return output
     }
 
-    func export(_ settings: MovieTuning, to destination: URL, beginCommit: @MainActor @Sendable () throws -> Void) async throws {
+    private func samples(_ image: CGImage) throws -> [UInt8] {
+        var pixels = [UInt8](repeating: 0, count: 32 * 32 * 4)
+        try pixels.withUnsafeMutableBytes { buffer in
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let bitmap = CGContext(data: buffer.baseAddress, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 128,
+                                         space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { throw CocoaError(.fileReadUnknown) }
+            bitmap.interpolationQuality = .high
+            bitmap.draw(image, in: CGRect(x: 0, y: 0, width: 32, height: 32))
+        }
+        return pixels
+    }
+
+    func export(_ approved: (settings: MovieTuning, image: CGImage), to destination: URL,
+                beginCommit: @MainActor @Sendable () throws -> Void) async throws {
         try Task.checkCancellation()
-        guard destination.isFileURL, destination.pathExtension.lowercased() == "mov",
+        guard destination.isFileURL, (destination.host ?? "").isEmpty else { throw Failure.nonlocal }
+        let parent = destination.deletingLastPathComponent().resolvingSymlinksInPath()
+        guard (try? parent.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
+        else { throw Failure.nonlocal }
+        let files = FileManager.default
+        guard destination.pathExtension.lowercased() == "mov", !files.fileExists(atPath: destination.path),
               let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality)
         else { throw CocoaError(.fileWriteUnknown) }
-        session.videoComposition = try await AVVideoComposition(applyingFiltersTo: asset) { frame in
+        session.videoComposition = try await AVVideoComposition(applyingFiltersTo: asset) { [settings = approved.settings] frame in
             AVCIImageFilteringResult(resultImage: settings.apply(frame.sourceImage))
         }
-        let files = FileManager.default
         let folder = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
         defer {
             do { try files.removeItem(at: folder) }
@@ -268,6 +293,11 @@ private actor MovieClip {
         try Task.checkCancellation()
         let output = AVURLAsset(url: staged, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
         guard try await format.matches(MovieFormat(output)) else { throw CocoaError(.fileWriteUnknown) }
+        let expected = try samples(approved.image)
+        let actual = try await samples(Self.frame(output, at: position))
+        let difference = zip(expected, actual).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+        let meanChannelError = Double(difference) / (32 * 32 * 3)
+        guard meanChannelError <= 12 else { throw CocoaError(.fileWriteUnknown) }
         try await beginCommit()
         guard renamex_np(staged.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)

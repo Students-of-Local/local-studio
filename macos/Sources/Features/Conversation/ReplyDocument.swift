@@ -3,7 +3,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ReplyDocument: View {
-    let answer: String
+    let parts: [String]
+
+    var markdown: String { parts.joined(separator: "\n\n") }
 
     var body: some View {
         Menu {
@@ -25,8 +27,13 @@ struct ReplyDocument: View {
     }
 
     private var document: NSAttributedString {
-        let string = MarkdownRenderer.rendering(MarkdownSource(text: answer, size: 13, secondary: false)).string
-        return MarkdownCopy.document(string, ranges: [NSRange(location: 0, length: string.length)])
+        let output = NSMutableAttributedString()
+        for part in parts {
+            let string = MarkdownRenderer.rendering(MarkdownSource(text: part, size: 13, secondary: false)).string
+            if output.length > 0 { output.append(NSAttributedString(string: "\n")) }
+            output.append(MarkdownCopy.document(string, ranges: [NSRange(location: 0, length: string.length)]))
+        }
+        return output
     }
 
     func wordData() throws -> Data {
@@ -45,7 +52,7 @@ struct ReplyDocument: View {
         panel.allowedContentTypes = [UTType(filenameExtension: ext) ?? .data]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let data = try word ? wordData() : Data(answer.utf8)
+            let data = try word ? wordData() : Data(markdown.utf8)
             try data.write(to: url, options: .atomic)
         } catch {
             NSApp.presentError(error)

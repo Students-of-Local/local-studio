@@ -368,8 +368,10 @@ final class ConversationSmoke {
         _ = view.writeSelection(to: pasteboard, types: view.writablePasteboardTypes)
         guard let rtf = pasteboard.data(forType: .rtf), let rich = NSAttributedString(rtf: rtf, documentAttributes: nil), rich.length > 0,
               let font = rich.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, font.fontDescriptor.symbolicTraits.contains(.bold) else { return "the rich copy lost bold text" }
-        guard let data = try? ReplyDocument(answer: source).wordData(),
+        let reply = ReplyDocument(parts: ["    indented", source])
+        guard reply.markdown == "    indented\n\n" + source, let data = try? reply.wordData(),
               let word = try? NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.officeOpenXML], documentAttributes: nil),
+              word.string.contains("first item"), word.string.contains("nested"), word.string.contains("quoted"),
               word.string.contains("A\tB\n1\t2"), !word.string.contains("```"), !word.string.contains("**") else { return "Word export lost the rendered reply" }
         func wordFont(_ token: String) -> NSFont? {
             let index = (word.string as NSString).range(of: token).location

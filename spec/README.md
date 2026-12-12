@@ -183,6 +183,7 @@ Checked today, but serving no law. The owner decides: name the law they serve, o
 Behavior a law needs and no check enforces. Listed so it is visible; none of it has a row.
 
 - L2: the core or a GUI being killed (`SIGKILL`) mid-turn. `durable_smoke` only covers a clean `shutdown`.
+- On Mac, Browser Options offers sharing instructions only after an HTTP loopback page on a dynamic port finishes loading. The owner confirms that every route is safe to share. The app never starts a tunnel.
 - L2: a draft typed in the composer, or a queued message, surviving a quit.
 - L2, L5: a known Eukhe issue, to be reported in the eukhe repo and not patched here: a session worker can outlive a daemon that was force-stopped. Seen at v0.10.88 in 2 of about 10 smoke runs on `integration`, after `workspace_smoke` and after `computer_smoke`: an `eukhe worker` process, reparented to the user's systemd, still alive 147 s later. Why is not known. For L5 it means a daemon that is gone does not show the agent stopped; for L2, what such a worker does to its session once a new daemon starts was not looked at. No smoke fails on it: RUN2 and RUN4 ask the daemon, not the process table. The gate's `smokes` check kills such a process and names it in a result that still passes (`gate.md` G5).
 - L5: WSP1's listing half. For `list_directory` of `..` the smoke requires only that some failure came back, so a build that fails there for another reason passes; and listing through an absolute path or an escaping symlink is not tried at all.

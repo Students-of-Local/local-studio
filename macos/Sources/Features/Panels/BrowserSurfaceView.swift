@@ -6,6 +6,8 @@ import WebKit
 @Observable
 final class BrowserModel: NSObject, WKNavigationDelegate {
     var address = ""
+    private(set) var shareCandidate: LocalSite?
+    var sharing: LocalSite?
     private(set) var title = ""
     private(set) var current: URL?
     private(set) var canGoBack = false
@@ -103,6 +105,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
+        sharing = nil
+        shareCandidate = nil
         loading = true
         failure = nil
         sync()
@@ -115,6 +119,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
         loading = false
         sync()
+        shareCandidate = LocalSite(current)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error) {
@@ -126,6 +131,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     }
 
     private func finish(_ error: any Error) {
+        sharing = nil
+        shareCandidate = nil
         loading = false
         sync()
         if (error as NSError).code != NSURLErrorCancelled {
@@ -163,6 +170,13 @@ struct BrowserSurfaceView: View {
                     Button("Actual Size") { model.setZoom(1) }
                         .disabled(model.zoom == 1)
                     Divider()
+                    if let site = model.shareCandidate {
+                        Button("Share Static Preview…") {
+                            guard model.shareCandidate?.id == site.id, !model.webView.isLoading,
+                                  model.webView.url == site.origin else { return }
+                            model.sharing = site
+                        }
+                    }
                     Button("Focus Address Bar") { addressFocused = true }
                     Button("Float Preview") { panels.float(model) }
                         .disabled(model.current == nil)
@@ -176,6 +190,9 @@ struct BrowserSurfaceView: View {
             if model.current == nil {
                 addressFocused = true
             }
+        }
+        .sheet(item: $model.sharing) { site in
+            LocalSiteSharing(site: site)
         }
         .onChange(of: model.focusRequest) { addressFocused = true }
     }

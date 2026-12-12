@@ -1,9 +1,23 @@
 import SwiftUI
 
 struct ReplyPresentation: View {
-    let code: String
+    private let source: Source
+    private var code: String { source.code }
+
+    init(code: String) {
+        source = Source(code: code)
+    }
+
     @State private var deck: Deck?
     @State private var invalid = false
+
+    private struct Source: Equatable {
+        let code: String
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.code.utf8.elementsEqual(rhs.code.utf8)
+        }
+    }
 
     struct Slide: Decodable {
         let title: String
@@ -55,7 +69,7 @@ struct ReplyPresentation: View {
         } message: {
             Text("Use a JSON array of 1 to 60 slides up to 64 KiB. Give each a title up to 64 characters. Use one line each for title, body (160) and value (16). Notes can use 2,000 characters.")
         }
-        .onChange(of: code) { deck = nil }
+        .onChange(of: source) { deck = nil }
         .onDisappear { deck = nil }
     }
 

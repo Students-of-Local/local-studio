@@ -154,6 +154,8 @@ private struct MovieColor: View {
                     committing = true
                 }
                 dismiss()
+            } catch MovieClip.Failure.orientation {
+                if !Task.isCancelled { failure = "Couldn’t verify the movie’s orientation. Try a frame with more detail." }
             } catch MovieClip.Failure.nonlocal {
                 if !Task.isCancelled { failure = "Choose a folder on a local drive." }
             } catch {
@@ -169,6 +171,7 @@ private struct MovieFormat {
     let size: CGSize
     let seconds: Double
     let videoEnd: CMTime
+    let transformed: Bool
     let frame: Double
     let audio: CMTimeRange?
 
@@ -199,13 +202,15 @@ private struct MovieFormat {
         else { throw CocoaError(.fileReadCorruptFile) }
         size = bounds
         videoEnd = range.end
+        transformed = !transform.isIdentity
         seconds = duration.seconds
         frame = interval.seconds
         audio = try await sounds.first?.load(.timeRange)
     }
 
     func matches(_ copy: MovieFormat) -> Bool {
-        guard size == copy.size, abs(seconds - copy.seconds) <= frame else { return false }
+        guard size == copy.size, abs(seconds - copy.seconds) <= frame,
+              abs(videoEnd.seconds - copy.videoEnd.seconds) <= frame else { return false }
         switch (audio, copy.audio) {
         case (nil, nil): return true
         case let (source?, output?):
@@ -217,15 +222,15 @@ private struct MovieFormat {
 }
 
 private actor MovieClip {
-    enum Failure: Error { case nonlocal }
+    enum Failure: Error { case nonlocal, orientation }
 
     let original: CGImage
-    private let asset: AVURLAsset
+    private let source: @Sendable () -> AVURLAsset
     private let format: MovieFormat
     private let position: CMTime
     private let context = CIContext(options: [.cacheIntermediates: false])
 
-    init(source: @Sendable () -> AVURLAsset, time: CMTime) async throws {
+    init(source: @escaping @Sendable () -> AVURLAsset, time: CMTime) async throws {
         try Task.checkCancellation()
         let asset = source()
         let format = try await MovieFormat(asset)
@@ -234,13 +239,13 @@ private actor MovieClip {
         let position = time.isNumeric && time < format.videoEnd ? max(.zero, time) : last
         original = try await Self.frame(asset, at: position)
         self.position = position
-        self.asset = asset
+        self.source = source
         self.format = format
     }
 
-    private static func frame(_ asset: AVAsset, at time: CMTime) async throws -> CGImage {
+    private static func frame(_ asset: AVAsset, at time: CMTime, oriented: Bool = true) async throws -> CGImage {
         let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
+        generator.appliesPreferredTrackTransform = oriented
         generator.maximumSize = CGSize(width: 960, height: 960)
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
@@ -250,7 +255,11 @@ private actor MovieClip {
     func preview(_ settings: MovieTuning) throws -> CGImage {
         try Task.checkCancellation()
         if settings == MovieTuning() { return original }
-        let image = settings.apply(CIImage(cgImage: original))
+        return try render(original, settings)
+    }
+
+    private func render(_ source: CGImage, _ settings: MovieTuning) throws -> CGImage {
+        let image = settings.apply(CIImage(cgImage: source))
         guard let output = context.createCGImage(image, from: image.extent) else { throw CocoaError(.fileReadUnknown) }
         return output
     }
@@ -268,6 +277,31 @@ private actor MovieClip {
         return pixels
     }
 
+    private func meanChannelError(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        let difference = zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+        return Double(difference) / (32 * 32 * 3)
+    }
+
+    private func verify(_ staged: URL, against approved: (settings: MovieTuning, image: CGImage)) async throws {
+        let output = AVURLAsset(url: staged, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
+        guard try await format.matches(MovieFormat(output)) else { throw CocoaError(.fileWriteUnknown) }
+        let asset = source()
+        let extra = [0.5, 0.25, 0.75].map { CMTime(seconds: format.videoEnd.seconds * $0, preferredTimescale: 60_000) }
+        for time in [position] + extra {
+            try Task.checkCancellation()
+            let image = time == position ? approved.image : try await render(Self.frame(asset, at: time), approved.settings)
+            let expected = try samples(image)
+            let actual = try await samples(Self.frame(output, at: time))
+            let error = meanChannelError(expected, actual)
+            guard error <= 12 else { throw Failure.orientation }
+            if !format.transformed { return }
+            let raw = try await Self.frame(asset, at: time, oriented: false)
+            let unrotated = try samples(render(raw, approved.settings))
+            if meanChannelError(unrotated, actual) > error + 2 { return }
+        }
+        throw Failure.orientation
+    }
+
     func export(_ approved: (settings: MovieTuning, image: CGImage), to destination: URL,
                 beginCommit: @MainActor @Sendable () throws -> Void) async throws {
         try Task.checkCancellation()
@@ -276,6 +310,7 @@ private actor MovieClip {
         guard (try? parent.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
         else { throw Failure.nonlocal }
         let files = FileManager.default
+        let asset = source()
         guard destination.pathExtension.lowercased() == "mov", !files.fileExists(atPath: destination.path),
               let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality)
         else { throw CocoaError(.fileWriteUnknown) }
@@ -291,13 +326,7 @@ private actor MovieClip {
         try Task.checkCancellation()
         try await session.export(to: staged, as: .mov)
         try Task.checkCancellation()
-        let output = AVURLAsset(url: staged, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
-        guard try await format.matches(MovieFormat(output)) else { throw CocoaError(.fileWriteUnknown) }
-        let expected = try samples(approved.image)
-        let actual = try await samples(Self.frame(output, at: position))
-        let difference = zip(expected, actual).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
-        let meanChannelError = Double(difference) / (32 * 32 * 3)
-        guard meanChannelError <= 12 else { throw CocoaError(.fileWriteUnknown) }
+        try await verify(staged, against: approved)
         try await beginCommit()
         guard renamex_np(staged.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)

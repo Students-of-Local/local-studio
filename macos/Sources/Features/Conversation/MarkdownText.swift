@@ -768,6 +768,8 @@ struct CodeBlockHeader: View {
 
     private var action: (title: String, symbol: String, help: String)? {
         switch language?.lowercased() {
+        case "youtube", "x-post":
+            SourcePreview.Source(language, code).map { ("Load from " + $0.provider, "network", "Contact " + $0.provider + " to load this source") }
         case "study" where StudyPreview.supports(code):
             ("Study", "rectangle.stack", "Study these cards")
         case "chart" where ChartPreview.supports(code):
@@ -801,6 +803,10 @@ struct CodeBlockHeader: View {
             .frame(height: MarkdownMetrics.codeHeader)
             if expanded {
                 switch language?.lowercased() {
+                case "youtube", "x-post":
+                    if let source = SourcePreview.Source(language, code) {
+                        SourcePreview(source: source).id(source)
+                    }
                 case "chart":
                     ChartPreview(code: code)
                 case "study":

@@ -32,11 +32,16 @@ private struct PhotoAdjustments: View {
     let relative: String
     @Environment(\.dismiss) private var dismiss
     @State private var renderer: PhotoRender?
-    @State private var preview: CGImage?
+    @State private var preview: (tuning: PhotoTuning, image: CGImage)?
     @State private var tuning = PhotoTuning()
     @State private var comparing = false
     @State private var saving: Task<Void, Never>?
+    @State private var committing = false
     @State private var failure: String?
+
+    private var canSave: Bool {
+        !comparing && saving == nil && tuning != PhotoTuning() && preview?.tuning == tuning
+    }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -48,7 +53,7 @@ private struct PhotoAdjustments: View {
                     .disabled(renderer == nil || saving != nil)
             }
             if let renderer {
-                Image(comparing ? renderer.original : preview ?? renderer.original, scale: 1, label: Text(comparing ? "Original photo" : "Adjusted photo"))
+                Image(comparing ? renderer.original : preview?.image ?? renderer.original, scale: 1, label: Text(comparing ? "Original photo" : "Adjusted photo"))
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -74,14 +79,16 @@ private struct PhotoAdjustments: View {
                 .disabled(tuning == PhotoTuning() || saving != nil)
                 Spacer()
                 Button("Cancel", role: .cancel) {
+                    guard !committing else { return }
                     saving?.cancel()
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
+                .disabled(committing)
                 if let renderer {
                     Button(saving == nil ? "Save Copy…" : "Saving…") { save(renderer) }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(comparing || saving != nil || tuning == PhotoTuning())
+                        .disabled(!canSave)
                 }
             }
         }
@@ -97,7 +104,10 @@ private struct PhotoAdjustments: View {
                 if !Task.isCancelled { failure = "Choose a single JPEG or PNG up to 32 MiB, 16 megapixels and 8192 pixels per side." }
             }
         }
-        .onDisappear { saving?.cancel() }
+        .interactiveDismissDisabled(saving != nil)
+        .onDisappear {
+            if !committing { saving?.cancel() }
+        }
     }
 
     private func adjustment(_ label: String, _ value: Binding<Double>, _ range: ClosedRange<Double>) -> some View {
@@ -113,16 +123,20 @@ private struct PhotoAdjustments: View {
 
     private func update(_ renderer: PhotoRender) async {
         do {
-            let result = try await renderer.preview(tuning)
+            let request = tuning
+            let result = try await renderer.preview(request)
             try Task.checkCancellation()
-            preview = result
+            preview = (request, result)
             failure = nil
         } catch {
-            if !Task.isCancelled { failure = "Couldn’t render the preview. Reset and try again." }
+            guard !Task.isCancelled else { return }
+            preview = nil
+            failure = "Couldn’t render the preview. Reset and try again."
         }
     }
 
     private func save(_ renderer: PhotoRender) {
+        guard canSave, let request = preview?.tuning else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.directoryURL = URL(fileURLWithPath: project, isDirectory: true)
@@ -130,13 +144,17 @@ private struct PhotoAdjustments: View {
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         saving = Task {
             do {
-                try await renderer.save(tuning, to: destination)
+                try await renderer.save(request, to: destination) {
+                    try Task.checkCancellation()
+                    committing = true
+                }
                 if !Task.isCancelled { dismiss() }
             } catch CocoaError.fileReadCorruptFile {
                 if !Task.isCancelled { failure = "The photo is damaged or incomplete. No copy was saved." }
             } catch {
                 if !Task.isCancelled { failure = "Couldn’t save the copy. Choose a new name in a writable folder." }
             }
+            committing = false
             saving = nil
         }
     }
@@ -210,7 +228,7 @@ private actor PhotoRender {
         return output
     }
 
-    func save(_ tuning: PhotoTuning, to destination: URL) throws {
+    func save(_ tuning: PhotoTuning, to destination: URL, beginCommit: @MainActor @Sendable () throws -> Void) async throws {
         try Task.checkCancellation()
         let decode = [kCGImageSourceShouldCacheImmediately: true, kCGImageSourceShouldCache: true] as CFDictionary
         guard destination.isFileURL, destination.pathExtension.lowercased() == "png",
@@ -230,7 +248,7 @@ private actor PhotoRender {
         else { throw CocoaError(.fileWriteUnknown) }
         CGImageDestinationAddImage(output, adjusted, nil)
         guard CGImageDestinationFinalize(output) else { throw CocoaError(.fileWriteUnknown) }
-        try Task.checkCancellation()
+        try await beginCommit()
         guard renamex_np(staged.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }

@@ -216,7 +216,7 @@ extension EnvironmentValues {
     @Entry var timeFormat: TimeFormat = .locale
     @Entry var selectableText = true
     @Entry var timelineLive = true
-    @Entry var canExportSite = false
+    @Entry var canExportPreview = false
 }
 
 private struct TimestampText: View {
@@ -267,7 +267,7 @@ private struct AssistantMessage: View {
                 case .text(let text):
                     if let shown = StreamingText.visible(text, streaming: streaming && index == blocks.count - 1, mode: responseStreaming) {
                         MarkdownView(text: shown)
-                            .environment(\.canExportSite, !streaming && error == nil)
+                            .environment(\.canExportPreview, !streaming && error == nil)
                     }
                 }
             }

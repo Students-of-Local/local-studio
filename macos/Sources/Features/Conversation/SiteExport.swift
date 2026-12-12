@@ -2,26 +2,44 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SiteExport: View {
+    enum Format: String { case html, svg }
+
     let code: String
+    let format: Format
+    @State private var activePanel: NSSavePanel?
     @State private var destination: URL?
 
     var body: some View {
-        Button("Save ZIP…") {
+        Button(format == .svg ? "Save SVG…" : "Save ZIP…") {
             let panel = NSSavePanel()
-            panel.allowedContentTypes = [.zip]
-            panel.nameFieldStringValue = "Site.zip"
-            panel.message = "Save just this HTML as index.html. Check the source for private data. Publishing can make it public and allow scripts and external requests blocked in Preview. Nothing uploads here."
-            if panel.runModal() == .OK { destination = panel.url }
+            switch format {
+            case .svg:
+                panel.allowedContentTypes = [.svg]
+                panel.nameFieldStringValue = "Artwork.svg"
+                panel.message = "Save this SVG source as shown. Opening it outside Preview can run scripts and load external content. Check the source before sharing."
+            case .html:
+                panel.allowedContentTypes = [.zip]
+                panel.nameFieldStringValue = "Site.zip"
+                panel.message = "Save just this HTML as index.html. Check the source for private data. Publishing can make it public and allow scripts and external requests blocked in Preview. Nothing uploads here."
+            }
+            activePanel = panel
+            defer { activePanel = nil }
+            if panel.runModal() == .OK, activePanel === panel { destination = panel.url }
         }
         .controlSize(.small)
-        .disabled(destination != nil)
-        .help("Save this HTML as a site ZIP")
+        .disabled(destination != nil || activePanel != nil)
+        .help(format == .svg ? "Save this SVG source" : "Save this HTML as a site ZIP")
+        .onDisappear {
+            let panel = activePanel
+            activePanel = nil
+            panel?.cancel(nil)
+        }
         .task(id: destination) {
             guard let destination else { return }
             defer { self.destination = nil }
             do {
-                try await Self.save(code, to: destination)
-                if !Task.isCancelled { offerDashboard() }
+                try await Self.save(code, format: format, to: destination)
+                if format == .html, !Task.isCancelled { offerDashboard() }
             } catch {
                 if !Task.isCancelled { NSApp.presentError(error) }
             }
@@ -42,9 +60,31 @@ struct SiteExport: View {
         }
     }
 
-    @concurrent static func save(_ code: String, to destination: URL) async throws {
+    @concurrent static func save(_ code: String, format: Format, to destination: URL) async throws {
         try Task.checkCancellation()
-        guard await ArtifactPreview.supports("html", code: code) else { throw CocoaError(.fileWriteInvalidFileName) }
+        guard destination.isFileURL, await ArtifactPreview.supports(format.rawValue, code: code) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let data: Data
+        switch format {
+        case .svg:
+            guard destination.pathExtension.lowercased() == "svg" else { throw CocoaError(.fileWriteInvalidFileName) }
+            data = Data(code.utf8)
+        case .html:
+            data = try archive(code)
+        }
+        let files = FileManager.default
+        let staging = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
+        defer { try? files.removeItem(at: staging) }
+        let output = staging.appending(path: "export")
+        guard files.createFile(atPath: output.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try Task.checkCancellation()
+        guard rename(output.path, destination.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
+    nonisolated private static func archive(_ code: String) throws -> Data {
         let files = FileManager.default
         let folder = files.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -65,13 +105,6 @@ struct SiteExport: View {
             throw error
         }
         try files.removeItem(at: folder)
-        let staging = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
-        defer { try? files.removeItem(at: staging) }
-        let archive = staging.appending(path: "site.zip")
-        guard files.createFile(atPath: archive.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        try Task.checkCancellation()
-        guard rename(archive.path, destination.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return data
     }
 }

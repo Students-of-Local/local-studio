@@ -503,7 +503,7 @@ struct MarkdownText: NSViewRepresentable {
     private func configure(_ view: MarkdownNSTextView, context: Context) {
         view.selectPreview = { [binding = $preview] in binding.wrappedValue = $0 }
         view.show(rendering, preview: rendering.previewIndex(preview))
-        view.canExportSite = context.environment.canExportSite
+        view.canExportPreview = context.environment.canExportPreview
     }
 
     func makeNSView(context: Context) -> MarkdownNSTextView {
@@ -529,11 +529,11 @@ final class MarkdownNSTextView: NSTextView {
     private var highlighting = false
     var selectPreview: ((MarkdownCodeMark?) -> Void)?
     private var expanded: Int?
-    var canExportSite = false {
+    var canExportPreview = false {
         didSet {
-            guard oldValue != canExportSite, let expanded, headers.indices.contains(expanded) else { return }
+            guard oldValue != canExportPreview, let expanded, headers.indices.contains(expanded) else { return }
             let header = headers[expanded]
-            header.rootView.canSaveSite = canExportSite && header.rootView.language?.lowercased() == "html"
+            header.rootView.canSavePreview = canExportPreview
         }
     }
 
@@ -733,8 +733,7 @@ final class MarkdownNSTextView: NSTextView {
         }
         for (index, block) in blocks.enumerated() {
             let open = index == expanded
-            let site = open && canExportSite && block.mark.language?.lowercased() == "html" && ArtifactPreview.supports("html", code: block.mark.code)
-            let header = CodeBlockHeader(language: block.mark.language, code: block.mark.code, canSaveSite: site, expanded: open) { [weak self] in
+            let header = CodeBlockHeader(language: block.mark.language, code: block.mark.code, canSavePreview: open && canExportPreview, expanded: open) { [weak self] in
                 self?.selectPreview?(open ? nil : block.mark)
             }
             if index < headers.count {
@@ -772,9 +771,14 @@ struct CodeBlockHeader: View {
     let language: String?
     let code: String
 
-    var canSaveSite = false
+    var canSavePreview = false
     var expanded = false
     var toggle: (() -> Void)?
+
+    var exportFormat: SiteExport.Format? {
+        guard canSavePreview, expanded, let language, ArtifactPreview.supports(language, code: code) else { return nil }
+        return SiteExport.Format(rawValue: language.lowercased())
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -794,7 +798,7 @@ struct CodeBlockHeader: View {
                     .help(expanded ? "Close preview" : "Preview without scripts or external resources")
                 }
                 CopyButton(text: code)
-                if canSaveSite { SiteExport(code: code).id(code) }
+                if let exportFormat { SiteExport(code: code, format: exportFormat).id(exportFormat).id(code) }
             }
             .padding(.leading, 12)
             .padding(.trailing, 4)

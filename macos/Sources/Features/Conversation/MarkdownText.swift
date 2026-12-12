@@ -766,7 +766,16 @@ struct CodeBlockHeader: View {
     var expanded = false
     var toggle: (() -> Void)?
 
-    private var study: Bool { language?.lowercased() == "study" }
+    private var action: (title: String, symbol: String, help: String)? {
+        switch language?.lowercased() {
+        case "study" where StudyPreview.supports(code):
+            ("Study", "rectangle.stack", "Study these cards")
+        case "chart" where ChartPreview.supports(code):
+            ("Chart", "chart.xyaxis.line", "Inspect the samples")
+        default:
+            ArtifactPreview.supports(language, code: code) ? ("Preview", "eye", "Preview without scripts or external resources") : nil
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -775,15 +784,15 @@ struct CodeBlockHeader: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondaryText)
                 Spacer(minLength: 8)
-                if let toggle, study ? StudyPreview.supports(code) : ArtifactPreview.supports(language, code: code) {
+                if let toggle, let action {
                     Button(action: toggle) {
-                        IconLabel(expanded ? "Close" : study ? "Study" : "Preview", symbol: expanded ? "xmark" : study ? "rectangle.stack" : "eye")
+                        IconLabel(expanded ? "Close" : action.title, symbol: expanded ? "xmark" : action.symbol)
                             .font(.system(size: 12))
                             .frame(minHeight: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(expanded ? "Close preview" : study ? "Study these cards" : "Preview without scripts or external resources")
+                    .help(expanded ? "Close preview" : action.help)
                 }
                 CopyButton(text: code)
             }
@@ -791,9 +800,12 @@ struct CodeBlockHeader: View {
             .padding(.trailing, 4)
             .frame(height: MarkdownMetrics.codeHeader)
             if expanded {
-                if study {
+                switch language?.lowercased() {
+                case "chart":
+                    ChartPreview(code: code)
+                case "study":
                     StudyPreview(code: code)
-                } else {
+                default:
                     ArtifactPreview(code: code, isSVG: language?.lowercased() == "svg")
                         .padding(.horizontal, 1)
                 }

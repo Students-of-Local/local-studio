@@ -711,6 +711,12 @@ enum ConversationFixtures {
         }
         ```
 
+        ```svg
+        <svg viewBox="0 0 80 40">
+          <circle cx="40" cy="20" r="16" fill="teal"/>
+        </svg>
+        ```
+
         | Row | Height | Expands |
         |-----|--------|---------|
         | Tool | 26pt | Output |

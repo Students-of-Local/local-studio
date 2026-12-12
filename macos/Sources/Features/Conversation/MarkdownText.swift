@@ -491,18 +491,32 @@ enum MarkdownCopy {
 }
 
 struct MarkdownText: NSViewRepresentable {
+    struct Preview {
+        let source: String
+        let index: Int
+    }
+
+    @Binding var preview: Preview?
+
     let rendering: MarkdownRendering
+
+    private func configure(_ view: MarkdownNSTextView) {
+        view.selectPreview = { [source = rendering.source.text] index in
+            preview = index.map { Preview(source: source, index: $0) }
+        }
+        view.show(rendering, preview: preview?.source == rendering.source.text ? preview?.index : nil)
+    }
 
     func makeNSView(context: Context) -> MarkdownNSTextView {
         MarkdownNSTextView()
     }
 
     func updateNSView(_ view: MarkdownNSTextView, context: Context) {
-        view.show(rendering)
+        configure(view)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: MarkdownNSTextView, context: Context) -> CGSize? {
-        view.show(rendering)
+        configure(view)
         let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 680
         return CGSize(width: width, height: view.height(for: width))
     }
@@ -514,6 +528,8 @@ final class MarkdownNSTextView: NSTextView {
     private var offset: CGFloat = 0
     private var headers: [NSHostingView<CodeBlockHeader>] = []
     private var highlighting = false
+    var selectPreview: ((Int?) -> Void)?
+    private var expanded: Int?
 
     init() {
         let storage = NSTextStorage()
@@ -548,12 +564,22 @@ final class MarkdownNSTextView: NSTextView {
         NSPoint(x: 0, y: offset)
     }
 
-    func show(_ next: MarkdownRendering) {
-        guard next !== rendering else { return }
+    func show(_ next: MarkdownRendering, preview: Int? = nil) {
+        guard next !== rendering || expanded != preview else { return }
+        expanded = preview
         let previous = rendering
         rendering = next
         let selection = selectedRanges
         textStorage?.setAttributedString(next.string)
+        if let expanded, next.codeBlocks.indices.contains(expanded) {
+            let start = next.codeBlocks[expanded].range.location
+            var range = NSRange()
+            if let style = next.string.attribute(.paragraphStyle, at: start, effectiveRange: &range) as? NSParagraphStyle,
+               let spaced = style.mutableCopy() as? NSMutableParagraphStyle {
+                spaced.paragraphSpacingBefore += ArtifactPreview.height
+                textStorage?.addAttribute(.paragraphStyle, value: spaced, range: range)
+            }
+        }
         if previous?.string.length == next.string.length {
             selectedRanges = selection
         }
@@ -592,7 +618,7 @@ final class MarkdownNSTextView: NSTextView {
         let boxes = codeBoxes()
         for (index, header) in headers.enumerated() {
             guard index < boxes.count else { break }
-            header.frame = NSRect(x: boxes[index].minX, y: boxes[index].minY, width: boxes[index].width, height: MarkdownMetrics.codeHeader)
+            header.frame = NSRect(x: boxes[index].minX, y: boxes[index].minY, width: boxes[index].width, height: MarkdownMetrics.codeHeader + previewHeight(index))
         }
     }
 
@@ -672,14 +698,19 @@ final class MarkdownNSTextView: NSTextView {
         return result
     }
 
+    private func previewHeight(_ index: Int) -> CGFloat {
+        index == expanded ? ArtifactPreview.height : 0
+    }
+
     private func rawCodeBoxes() -> [NSRect] {
         guard let rendering, let textContainer else { return [] }
         return rendering.codeBlocks.compactMap { block in
             let lines = lineBounds(block.range)
             guard !lines.isNull else { return nil }
+            let top = MarkdownMetrics.codeTop + previewHeight(block.mark.index)
             return NSRect(
-                x: 0, y: lines.minY - MarkdownMetrics.codeTop,
-                width: textContainer.size.width, height: lines.height + MarkdownMetrics.codeTop + MarkdownMetrics.codeBottom
+                x: 0, y: lines.minY - top,
+                width: textContainer.size.width, height: lines.height + top + MarkdownMetrics.codeBottom
             )
         }
     }
@@ -695,9 +726,13 @@ final class MarkdownNSTextView: NSTextView {
             headers.removeLast().removeFromSuperview()
         }
         for (index, block) in blocks.enumerated() {
-            let header = CodeBlockHeader(language: block.mark.language, code: block.mark.code)
+            let open = index == expanded
+            let header = CodeBlockHeader(language: block.mark.language, code: block.mark.code, expanded: open) { [weak self] in
+                self?.selectPreview?(open ? nil : index)
+            }
             if index < headers.count {
-                if headers[index].rootView != header {
+                let current = headers[index].rootView
+                if current.language != header.language || current.code != header.code || current.expanded != open {
                     headers[index].rootView = header
                 }
             } else {
@@ -720,26 +755,45 @@ final class MarkdownNSTextView: NSTextView {
             guard let self else { return }
             highlighting = false
             if let current = self.rendering {
-                show(MarkdownRenderer.rendering(current.source))
+                show(MarkdownRenderer.rendering(current.source), preview: expanded)
             }
         }
     }
 }
 
-struct CodeBlockHeader: View, Equatable {
+struct CodeBlockHeader: View {
     let language: String?
     let code: String
 
+    var expanded = false
+    var toggle: (() -> Void)?
+
     var body: some View {
-        HStack(spacing: 6) {
-            Text(language?.isEmpty == false ? language ?? "" : "text")
-                .font(.system(size: 11.5))
-                .foregroundStyle(Theme.secondaryText)
-            Spacer(minLength: 8)
-            CopyButton(text: code)
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text(language?.isEmpty == false ? language ?? "" : "text")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.secondaryText)
+                Spacer(minLength: 8)
+                if let toggle, ArtifactPreview.supports(language, code: code) {
+                    Button(action: toggle) {
+                        IconLabel(expanded ? "Close" : "Preview", symbol: expanded ? "xmark" : "eye")
+                            .font(.system(size: 12))
+                            .frame(minHeight: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(expanded ? "Close preview" : "Preview without scripts or external resources")
+                }
+                CopyButton(text: code)
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
+            .frame(height: MarkdownMetrics.codeHeader)
+            if expanded {
+                ArtifactPreview(code: code)
+                    .padding(.horizontal, 1)
+            }
         }
-        .padding(.leading, 12)
-        .padding(.trailing, 4)
-        .frame(height: MarkdownMetrics.codeHeader)
     }
 }

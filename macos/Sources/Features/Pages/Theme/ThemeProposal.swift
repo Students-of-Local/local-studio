@@ -49,18 +49,24 @@ struct ThemeProposal: View {
 
     static func decode(_ source: String) throws(Invalid) -> ThemeDefinition {
         guard source.utf8.count <= 16384 else { throw Invalid("Use at most 16 KiB for a theme.") }
-        guard let file = try? JSONDecoder().decode(ThemeFile.self, from: Data(source.utf8)),
-              let appearance = file.appearance, !file.colors.isEmpty else {
-            throw Invalid("Copy one JSON theme with a light or dark appearance and a colors object.")
+        let format = Invalid("Copy one JSON theme with a light or dark appearance and a colors object.")
+        let file: ThemeFile
+        do {
+            file = try JSONDecoder().decode(ThemeFile.self, from: Data(source.utf8))
+        } catch DecodingError.typeMismatch(_, let context), DecodingError.valueNotFound(_, let context) {
+            let path = context.codingPath
+            guard path.count == 2, path[0].stringValue == "colors" else { throw format }
+            throw Invalid("Give \(path[1].stringValue.prefix(48)) a hex string such as #227766.")
+        } catch {
+            throw format
         }
+        guard let appearance = file.appearance, !file.colors.isEmpty else { throw format }
         if let version = file.version, version != 1 { throw Invalid("Use theme version 1 instead of \(version).") }
         guard file.id == nil, file.variants == nil else { throw Invalid("Remove id and variants from the theme.") }
         let label = (file.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard label.count <= 48, label.rangeOfCharacter(from: .controlCharacters) == nil,
-              label.unicodeScalars.contains(where: {
-                  !$0.properties.isDefaultIgnorableCodePoint && $0.value != 0x2800
-                      && CharacterSet.alphanumerics.union(.symbols).union(.punctuationCharacters).contains($0)
-              }) else { throw Invalid("Give the theme a visible name up to 48 characters.") }
+              !label.unicodeScalars.contains(where: { $0.value == 0x2800 || $0.properties.isDefaultIgnorableCodePoint }),
+              label.rangeOfCharacter(from: .alphanumerics.union(.symbols).union(.punctuationCharacters)) != nil else { throw Invalid("Give the theme a visible name up to 48 characters.") }
         let roles = Set(ThemeToken.allCases.compactMap(\.role))
         for (key, value) in file.colors {
             guard roles.contains(key) else { throw Invalid("Unknown theme color “\(key.prefix(48))”.") }

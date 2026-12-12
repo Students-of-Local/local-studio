@@ -769,6 +769,9 @@ struct CodeBlockHeader: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
+                if language?.lowercased() == "slides" {
+                    ReplyPresentation(code: code)
+                }
                 Text(language?.isEmpty == false ? language ?? "" : "text")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondaryText)

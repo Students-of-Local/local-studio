@@ -240,7 +240,7 @@ private struct MarkdownStringBuilder {
 
     private mutating func code(_ code: String, language: String?, spacing: CGFloat) {
         let mark = MarkdownCodeMark(index: codeBlocks.count, language: language, code: code)
-        let lines = (code.isEmpty ? "\u{200B}" : code).components(separatedBy: "\n")
+        let text = (code.isEmpty ? "\u{200B}" : code) as NSString
         let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         let key = HighlightKey(text: code, language: language, path: nil)
         let segments = code.isEmpty ? [] : SyntaxHighlighter.shared.cachedSegments(key)
@@ -248,24 +248,31 @@ private struct MarkdownStringBuilder {
             pending.append(key)
         }
         let start = output.length
-        for (index, line) in lines.enumerated() {
+        func style(first: Bool, last: Bool) -> NSParagraphStyle {
             let style = NSMutableParagraphStyle()
             style.lineSpacing = 2.5
             style.firstLineHeadIndent = MarkdownMetrics.codeInset
             style.headIndent = MarkdownMetrics.codeInset
             style.tailIndent = -MarkdownMetrics.codeInset
             style.lineBreakMode = .byCharWrapping
-            style.paragraphSpacingBefore = index == 0 ? spacing + MarkdownMetrics.codeTop : 0
-            style.paragraphSpacing = index == lines.count - 1 ? MarkdownMetrics.codeBottom : 0
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: NSColor(Theme.syntax(.plain)),
-                .paragraphStyle: style,
-                .markdownGroup: group,
-            ]
-            output.append(NSAttributedString(string: line + "\n", attributes: attributes))
+            style.paragraphSpacingBefore = first ? spacing + MarkdownMetrics.codeTop : 0
+            style.paragraphSpacing = last ? MarkdownMetrics.codeBottom : 0
+            return style
         }
+        let firstBreak = text.range(of: "\n", options: .literal)
+        let single = firstBreak.location == NSNotFound
+        output.append(NSAttributedString(string: (text as String) + "\n", attributes: [
+            .font: font,
+            .foregroundColor: NSColor(Theme.syntax(.plain)),
+            .paragraphStyle: style(first: single, last: single),
+            .markdownGroup: group,
+        ]))
         let range = NSRange(location: start, length: output.length - start)
+        if !single {
+            let tail = start + NSMaxRange(text.range(of: "\n", options: [.literal, .backwards]))
+            output.addAttribute(.paragraphStyle, value: style(first: true, last: false), range: NSRange(location: start, length: NSMaxRange(firstBreak)))
+            output.addAttribute(.paragraphStyle, value: style(first: false, last: true), range: NSRange(location: tail, length: output.length - tail))
+        }
         if let segments {
             var location = start
             for segment in segments {

@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import Speech
 import SwiftUI
 
@@ -35,7 +36,10 @@ struct ComposerDictation: View {
                 Text(error).foregroundStyle(Theme.danger)
             }
             HStack {
-                Button("Cancel", role: .cancel) { dismiss() }
+                Button("Cancel", role: .cancel) {
+                    session.cancel()
+                    dismiss()
+                }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 switch session.phase {
@@ -75,8 +79,7 @@ final class DictationSession {
     private(set) var text = ""
     private(set) var error: String?
     private let locale = Locale.current
-    @ObservationIgnored private var engine: AVAudioEngine?
-    @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
+    @ObservationIgnored private var input: DictationInput?
     @ObservationIgnored private var recognition: SFSpeechRecognitionTask?
     @ObservationIgnored private var timeout: Task<Void, Never>?
 
@@ -87,6 +90,7 @@ final class DictationSession {
         guard phase == .idle else { return }
         phase = .authorizing
         Task { [weak self, locale] in
+            guard self?.phase == .authorizing else { return }
             guard let recognizer = SFSpeechRecognizer(locale: locale),
                   recognizer.locale.language == locale.language, recognizer.supportsOnDeviceRecognition else {
                 self?.finish("On-device dictation is unavailable for this language on this Mac.")
@@ -110,35 +114,20 @@ final class DictationSession {
     }
 
     private func listen(_ recognizer: SFSpeechRecognizer) {
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            finish("No microphone is available.")
-            return
-        }
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.requiresOnDeviceRecognition = true
-        request.shouldReportPartialResults = true
-        self.request = request
-        self.engine = engine
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
+        let input = DictationInput()
         do {
-            try engine.start()
+            try input.start { [weak self] in self?.stop() }
         } catch {
             finish("Could not start the microphone.")
             return
         }
+        self.input = input
         phase = .listening
-        recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
+        recognition = recognizer.recognitionTask(with: input.request) { [weak self] result, error in
             let words = result?.bestTranscription.formattedString ?? ""
             let final = result?.isFinal == true
             let failed = error != nil
             Task { @MainActor in self?.receive(words, final: final, failed: failed) }
-        }
-        timeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(60))
-            if !Task.isCancelled { self?.stop() }
         }
     }
 
@@ -165,11 +154,8 @@ final class DictationSession {
     }
 
     private func releaseInput() {
-        engine?.stop()
-        engine?.inputNode.removeTap(onBus: 0)
-        engine = nil
-        request?.endAudio()
-        request = nil
+        input?.stop()
+        input = nil
     }
 
     private func finish(_ message: String?) {
@@ -181,5 +167,47 @@ final class DictationSession {
         recognition?.cancel()
         recognition = nil
         error = message ?? (text.isEmpty ? "No speech detected." : nil)
+    }
+}
+
+private final class DictationInput: @unchecked Sendable {
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    private let engine = AVAudioEngine()
+    private let active = OSAllocatedUnfairLock(initialState: true)
+
+    func start(_ expired: @escaping @MainActor @Sendable () -> Void) throws {
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw CocoaError(.featureUnsupported) }
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = true
+        let deadline = DispatchTime.now() + .seconds(60)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            guard let self else { return }
+            active.withLockUnchecked { recording in
+                if recording && DispatchTime.now() < deadline { self.request.append(buffer) }
+            }
+        }
+        do {
+            try engine.start()
+        } catch {
+            stop()
+            throw error
+        }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline) { [weak self] in
+            guard let self else { return }
+            stop()
+            Task { @MainActor in expired() }
+        }
+    }
+
+    func stop() {
+        guard active.withLock({ recording in
+            defer { recording = false }
+            return recording
+        }) else { return }
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        request.endAudio()
     }
 }

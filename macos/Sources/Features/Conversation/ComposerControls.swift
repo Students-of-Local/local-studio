@@ -52,7 +52,8 @@ struct ComposerControls: View {
         .frame(height: 30)
         .sheet(item: $dictation) { target in
             ComposerDictation { text in
-                target.append(text, to: conversation.composer(project: project), thread: conversation.thread, project: project)
+                let active = conversation.thread.map { conversation.info?.project ?? store.inbox.thread($0)?.project } ?? store.inbox.currentProject
+                target.append(text, to: conversation.composer(project: active), thread: conversation.thread, project: active)
             }
         }
         .onChange(of: ObjectIdentifier(draft)) { dictation = nil }

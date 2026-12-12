@@ -71,7 +71,7 @@ struct STLPreview: View {
         try Task.checkCancellation()
         let bounds = model.visualBounds(relativeTo: nil)
         let diameter = simd_length(bounds.extents)
-        guard diameter.isFinite, diameter > 0, (1 / diameter).isFinite, simd_length(bounds.center).isFinite else {
+        guard bounds.extents.min() > 0, diameter.isFinite, (1 / diameter).isFinite, simd_length(bounds.center).isFinite else {
             throw CocoaError(.fileReadCorruptFile)
         }
         model.position -= bounds.center

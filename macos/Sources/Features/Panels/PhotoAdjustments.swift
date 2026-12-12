@@ -149,6 +149,8 @@ private struct PhotoAdjustments: View {
                     committing = true
                 }
                 if !Task.isCancelled { dismiss() }
+            } catch PhotoRender.Failure.render {
+                if !Task.isCancelled { failure = "Couldn’t render the full-size photo. No copy was saved." }
             } catch CocoaError.fileReadCorruptFile {
                 if !Task.isCancelled { failure = "The photo is damaged or incomplete. No copy was saved." }
             } catch {
@@ -161,6 +163,8 @@ private struct PhotoAdjustments: View {
 }
 
 private actor PhotoRender {
+    enum Failure: Error { case render }
+
     let original: CGImage
     private let data: Data
     private let orientation: Int32
@@ -224,7 +228,7 @@ private actor PhotoRender {
             ])
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let output = context.createCGImage(result, from: result.extent, format: .RGBA8, colorSpace: space)
-        else { throw CocoaError(.fileReadCorruptFile) }
+        else { throw Failure.render }
         return output
     }
 

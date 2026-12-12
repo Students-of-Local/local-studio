@@ -39,7 +39,10 @@ struct MediaCopy {
         }
         let staged = directory.appendingPathComponent(destination.lastPathComponent)
         try Task.checkCancellation()
-        try files.copyItem(at: source, to: staged)
+        let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_EXCL | COPYFILE_NOFOLLOW_SRC | COPYFILE_CLONE)
+        guard copyfile(source.path, staged.path, nil, flags) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
         guard try staged.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw CocoaError(.fileReadUnsupportedScheme)
         }

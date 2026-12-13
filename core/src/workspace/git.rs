@@ -343,21 +343,16 @@ pub(crate) async fn generated_message(project: &Path, style: WritingStyle) -> Re
     while let Some(status) = fields.next() {
         let kind = status.chars().next().unwrap_or('M');
         statuses.insert(kind);
-        let path = if kind == 'R' || kind == 'C' {
+        if kind == 'R' || kind == 'C' {
             fields.next();
-            fields.next()
-        } else {
-            fields.next()
-        };
-        if let Some(path) = path {
-            paths.push(path);
         }
+        paths.extend(fields.next());
     }
-    let (verb, kind) = match (statuses.len(), statuses.iter().next()) {
-        (1, Some('A')) => ("Add", "feat"),
-        (1, Some('D')) => ("Remove", "chore"),
-        (1, Some('R')) => ("Rename", "chore"),
-        _ => ("Update", "chore"),
+    let (verb, lowercase, kind) = match (statuses.len(), statuses.iter().next()) {
+        (1, Some('A')) => ("Add", "add", "feat"),
+        (1, Some('D')) => ("Remove", "remove", "chore"),
+        (1, Some('R')) => ("Rename", "rename", "chore"),
+        _ => ("Update", "update", "chore"),
     };
     let names: Vec<Cow<'_, str>> = paths
         .iter()
@@ -365,15 +360,15 @@ pub(crate) async fn generated_message(project: &Path, style: WritingStyle) -> Re
         .collect();
     let directories: BTreeSet<&str> =
         paths.iter().map(|path| path.rsplit_once('/').map_or("", |(directory, _)| directory)).collect();
-    let subject = match names.as_slice() {
-        [one] => format!("{verb} {one}"),
-        [first, second] => format!("{verb} {first} and {second}"),
-        [first, second, third] => format!("{verb} {first}, {second} and {third}"),
+    let detail = match names.as_slice() {
+        [one] => one.to_string(),
+        [first, second] => format!("{first} and {second}"),
+        [first, second, third] => format!("{first}, {second} and {third}"),
         [first, second, ..] => match directories.iter().next() {
             Some(directory) if directories.len() == 1 && !directory.is_empty() => {
-                format!("{verb} {directory} ({} files)", names.len())
+                format!("{directory} ({} files)", names.len())
             }
-            _ => format!("{verb} {first}, {second} and {} more files", names.len() - 2),
+            _ => format!("{first}, {second} and {} more files", names.len() - 2),
         },
         [] => return Err("Nothing to commit.".to_string()),
     };
@@ -383,17 +378,9 @@ pub(crate) async fn generated_message(project: &Path, style: WritingStyle) -> Re
         WritingStyle::RepoConventions => uses_conventional_commits(project).await,
     };
     if conventional {
-        let mut message = String::with_capacity(kind.len() + 2 + subject.len());
-        let mut chars = subject.chars();
-        message.push_str(kind);
-        message.push_str(": ");
-        if let Some(first) = chars.next() {
-            message.extend(first.to_lowercase());
-            message.push_str(chars.as_str());
-        }
-        return Ok(message);
+        return Ok(format!("{kind}: {lowercase} {detail}"));
     }
-    Ok(subject)
+    Ok(format!("{verb} {detail}"))
 }
 
 async fn uses_conventional_commits(project: &Path) -> bool {
@@ -515,9 +502,8 @@ fn checks(rollup: &[RollupCheck]) -> &'static str {
     if rollup.is_empty() {
         return "none";
     }
-    let mut pending = false;
-    for check in rollup {
-        let failed = matches!(
+    let failed = rollup.iter().any(|check| {
+        matches!(
             check.conclusion,
             Some(
                 CheckWord::Failure
@@ -526,17 +512,15 @@ fn checks(rollup: &[RollupCheck]) -> &'static str {
                     | CheckWord::ActionRequired
                     | CheckWord::StartupFailure
             )
-        ) || matches!(check.state, Some(CheckWord::Failure | CheckWord::Error));
-        if failed {
-            return "failing";
-        }
-        if !matches!(check.status, None | Some(CheckWord::Blank | CheckWord::Completed))
+        ) || matches!(check.state, Some(CheckWord::Failure | CheckWord::Error))
+    });
+    let pending = rollup.iter().any(|check| {
+        !matches!(check.status, None | Some(CheckWord::Blank | CheckWord::Completed))
             || matches!(check.state, Some(CheckWord::Pending | CheckWord::Expected))
-        {
-            pending = true;
-        }
-    }
-    if pending {
+    });
+    if failed {
+        "failing"
+    } else if pending {
         "pending"
     } else {
         "passing"

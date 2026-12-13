@@ -229,9 +229,6 @@ fn lowered(text: &str) -> String {
 }
 
 fn fuzzy_score(query: &[char], needle: &str, path: &str) -> Option<i64> {
-    if query.is_empty() {
-        return Some(-i64::try_from(path.len()).unwrap_or(i64::MAX));
-    }
     let name_start = path.rfind('/').map_or(0, |index| index + 1);
     let mut score: i64 = 0;
     let mut wanted = query.iter().peekable();

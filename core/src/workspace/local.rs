@@ -1331,21 +1331,7 @@ impl Local {
 
     pub(crate) async fn act(&self, settings: &Settings, action: LocalAction) -> Result<LocalSnapshot, String> {
         let root = self.ensure(settings).await?;
-        match action {
-            LocalAction::Registry { .. }
-            | LocalAction::Inspect { .. }
-            | LocalAction::Download { .. }
-            | LocalAction::PreviewShare { .. }
-            | LocalAction::Share { .. } => self.registry_action(&root, action).await?,
-            LocalAction::ScanTailnet
-            | LocalAction::Deploy { .. }
-            | LocalAction::Connect { .. }
-            | LocalAction::Disconnect { .. }
-            | LocalAction::Rename { .. }
-            | LocalAction::RunRecipe { .. }
-            | LocalAction::StopRun { .. }
-            | LocalAction::StopPort { .. } => self.fleet_action(&root, action).await?,
-        }
+        self.apply(&root, action).await?;
         self.assemble(&root).await
     }
 
@@ -1353,7 +1339,7 @@ impl Local {
         self.request::<IgnoredAny>(endpoint, Method::POST, path, Some(body), ACTION_TIMEOUT).await.map(drop)
     }
 
-    async fn fleet_action(&self, root: &Endpoint, action: LocalAction) -> Result<(), String> {
+    async fn apply(&self, root: &Endpoint, action: LocalAction) -> Result<(), String> {
         match action {
             LocalAction::ScanTailnet => {
                 let value = self.request(root, Method::GET, "/api/tailnet", None, ACTION_TIMEOUT).await?;
@@ -1389,17 +1375,6 @@ impl Local {
                 let path = format!("/api/ports/{port}/stop");
                 self.post(&endpoint, &path, &Body::Empty {}).await?;
             }
-            LocalAction::Registry { .. }
-            | LocalAction::Inspect { .. }
-            | LocalAction::Download { .. }
-            | LocalAction::PreviewShare { .. }
-            | LocalAction::Share { .. } => {}
-        }
-        Ok(())
-    }
-
-    async fn registry_action(&self, root: &Endpoint, action: LocalAction) -> Result<(), String> {
-        match action {
             LocalAction::Registry { controller, all } => {
                 let loaded = self.load_registry(root, &controller, all).await;
                 self.cached.lock().await.registry = Some(loaded);
@@ -1452,14 +1427,6 @@ impl Local {
                     cached.share = Some(created);
                 }
             }
-            LocalAction::ScanTailnet
-            | LocalAction::Deploy { .. }
-            | LocalAction::Connect { .. }
-            | LocalAction::Disconnect { .. }
-            | LocalAction::Rename { .. }
-            | LocalAction::RunRecipe { .. }
-            | LocalAction::StopRun { .. }
-            | LocalAction::StopPort { .. } => {}
         }
         Ok(())
     }

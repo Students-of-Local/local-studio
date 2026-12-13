@@ -263,18 +263,14 @@ pub(crate) async fn diff_against(
     }
     args.push(&base);
     args.push("--");
-    if let Some(paths) = paths {
-        args.extend(paths.iter().map(String::as_str));
-    }
+    args.extend(paths.into_iter().flatten().map(String::as_str));
     let output = git_output(project, &args, SLOW).await?;
     if !output.success() {
         return Err(output.failure());
     }
     let mut files = diff::parse(&output.stdout);
     let mut untracked_args = vec!["ls-files", "--others", "--exclude-standard", "-z", "--"];
-    if let Some(paths) = paths {
-        untracked_args.extend(paths.iter().map(String::as_str));
-    }
+    untracked_args.extend(paths.into_iter().flatten().map(String::as_str));
     let untracked = git(project, &untracked_args, QUICK).await?;
     for relative in untracked.split('\0').filter(|path| !path.is_empty()).take(MAX_UNTRACKED_DIFFS) {
         files.push(untracked_diff(project, relative).await);
@@ -309,19 +305,17 @@ async fn untracked_diff(project: &Path, relative: &str) -> FileDiff {
         "/dev/null",
         relative,
     ];
-    match git_output(project, &args, QUICK).await {
-        Ok(output) => diff::parse(&output.stdout)
-            .into_iter()
-            .next()
-            .map(|mut file| {
-                file.path = relative.to_string();
-                file.old_path = None;
-                file.status = "added".to_string();
-                file
-            })
-            .unwrap_or(placeholder),
-        Err(_) => placeholder,
-    }
+    git_output(project, &args, QUICK)
+        .await
+        .ok()
+        .and_then(|output| diff::parse(&output.stdout).into_iter().next())
+        .map(|mut file| {
+            file.path = relative.to_string();
+            file.old_path = None;
+            file.status = "added".to_string();
+            file
+        })
+        .unwrap_or(placeholder)
 }
 
 pub(crate) async fn merge_base(project: &Path, base: Option<&str>) -> Result<String, String> {

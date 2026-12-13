@@ -251,11 +251,6 @@ struct SearchResultsList: View {
                 }
             }
         }
-        .task(id: store.inbox.query) {
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            store.inbox.searchMessages()
-        }
     }
 }
 

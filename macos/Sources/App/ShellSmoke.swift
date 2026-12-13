@@ -140,7 +140,6 @@ final class ShellSmoke {
             Step(name: "rename", act: { $0.store.inbox.rename($0.thread, to: $0.title) }, done: { $0.row?.title == $0.title }),
             Step(name: "message search", act: { smoke in
                 smoke.store.inbox.query = "smoke-ok"
-                smoke.store.inbox.searchMessages()
             }, done: { smoke in
                 smoke.store.inbox.searchEntries.contains { $0.id == smoke.thread && !($0.snippet ?? "").isEmpty }
             }),

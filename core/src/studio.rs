@@ -3510,11 +3510,15 @@ impl Actor {
     fn report_end(&mut self, id: &str, failed: bool) {
         let Some(thread) = self.threads.get_mut(id) else { return };
         if thread.failed_at.is_none() {
-            if failed {
-                thread.failed_at = Some(now_ms());
-            }
+            thread.failed_at = failed.then(now_ms);
             self.run_finished(id, failed);
-        } else if self.focused.as_deref() != Some(id) {
+        } else {
+            self.mark_done(id);
+        }
+    }
+
+    fn mark_done(&mut self, id: &str) {
+        if self.focused.as_deref() != Some(id) {
             let now = now_ms();
             self.store.update(id, |flags| {
                 flags.unread = true;
@@ -3525,14 +3529,7 @@ impl Actor {
     }
 
     fn run_finished(&mut self, id: &str, failed: bool) {
-        let now = now_ms();
-        if self.focused.as_deref() != Some(id) {
-            self.store.update(id, |flags| {
-                flags.unread = true;
-                flags.done_at = Some(now);
-            });
-            self.save();
-        }
+        self.mark_done(id);
         let title = self.title(id);
         let (kind, body) = if failed {
             (NotificationKind::Failed, "The run failed.".to_string())

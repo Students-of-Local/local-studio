@@ -205,18 +205,16 @@ impl Session {
         let mut pending = true;
         let mut last: Option<Instant> = None;
         loop {
-            let received = if pending {
+            let next = if pending {
                 let wait = last.map_or(Duration::ZERO, |last| (last + FRAME).saturating_duration_since(Instant::now()));
-                match inbox.recv_timeout(wait) {
-                    Ok(message) => Some(message),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
+                inbox.recv_timeout(wait)
             } else {
-                match inbox.recv() {
-                    Ok(message) => Some(message),
-                    Err(_) => break,
-                }
+                inbox.recv().map_err(RecvTimeoutError::from)
+            };
+            let received = match next {
+                Ok(message) => Some(message),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
             };
             let mut exited = None;
             if let Some(message) = received {

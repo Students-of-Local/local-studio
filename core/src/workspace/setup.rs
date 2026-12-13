@@ -17,6 +17,7 @@ const TAIL_LINES: usize = 30;
 const TAIL_CHARS: usize = 4000;
 const PUSH_INTERVAL: Duration = Duration::from_millis(250);
 const KILL_GRACE: Duration = Duration::from_secs(2);
+const CANCELLED: &str = "Worktree setup was cancelled.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PreparedWorktree {
@@ -26,31 +27,38 @@ pub(crate) enum PreparedWorktree {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Signal {
-    Running,
     Cancel,
     Local,
 }
 
+impl Signal {
+    fn prepared(self) -> Result<PreparedWorktree, String> {
+        match self {
+            Signal::Cancel => Err(CANCELLED.to_string()),
+            Signal::Local => Ok(PreparedWorktree::Local),
+        }
+    }
+}
+
 enum Outcome {
     Ready,
-    Cancelled,
-    Local,
+    Interrupted(Signal),
 }
 
 #[derive(Default)]
 pub(crate) struct Setups {
-    controls: Mutex<HashMap<String, watch::Sender<Signal>>>,
+    controls: Mutex<HashMap<String, watch::Sender<Option<Signal>>>>,
     pids: Mutex<HashMap<String, u32>>,
 }
 
 impl Setups {
     pub(crate) fn signal(&self, draft: &str, signal: Signal) -> bool {
         let controls = self.controls.lock().unwrap_or_else(PoisonError::into_inner);
-        controls.get(draft).is_some_and(|control| control.send(signal).is_ok())
+        controls.get(draft).is_some_and(|control| control.send(Some(signal)).is_ok())
     }
 
-    fn register(&self, draft: &str) -> watch::Receiver<Signal> {
-        let (sender, receiver) = watch::channel(Signal::Running);
+    fn register(&self, draft: &str) -> watch::Receiver<Option<Signal>> {
+        let (sender, receiver) = watch::channel(None);
         self.controls.lock().unwrap_or_else(PoisonError::into_inner).insert(draft.to_string(), sender);
         receiver
     }
@@ -196,7 +204,7 @@ async fn run_script(
     script: &ProjectScript,
     project: &Path,
     worktree: &Path,
-    signal: &mut watch::Receiver<Signal>,
+    signal: &mut watch::Receiver<Option<Signal>>,
 ) -> Result<ScriptEnd, String> {
     let mut command = tokio::process::Command::new(shell());
     command
@@ -235,11 +243,10 @@ async fn run_script(
                 break ScriptEnd::Exited(status.ok().and_then(|status| status.code()));
             }
             changed = signal.changed() => {
-                let current = *signal.borrow();
-                if changed.is_err() || current == Signal::Cancel || current == Signal::Local {
+                if let Some(interrupt) = changed.map_or(Some(Signal::Cancel), |()| *signal.borrow()) {
                     stop_script(pid);
                     let _ = child.wait().await;
-                    break ScriptEnd::Interrupted(if changed.is_err() { Signal::Cancel } else { current });
+                    break ScriptEnd::Interrupted(interrupt);
                 }
             }
         }
@@ -304,17 +311,12 @@ impl Workspace {
         };
         progress.set(0, SetupStageState::Done);
         let early = *signal.borrow_and_update();
-        if early != Signal::Running {
+        if let Some(interrupt) = early {
             let _ = git::remove_worktree(project, &worktree).await;
             progress.skip_from(1);
             self.inner.setups.finish(draft);
-            return if early == Signal::Local {
-                progress.push(true, None);
-                Ok(PreparedWorktree::Local)
-            } else {
-                progress.push(true, Some("Worktree setup was cancelled.".to_string()));
-                Err("Worktree setup was cancelled.".to_string())
-            };
+            progress.push(true, interrupt.prepared().err());
+            return interrupt.prepared();
         }
         if scripts.is_empty() {
             progress.push(true, None);
@@ -334,8 +336,7 @@ impl Workspace {
         self.inner.runtime.spawn(run.run(ready));
         match outcome.await {
             Ok(Outcome::Ready) | Err(_) => Ok(PreparedWorktree::Worktree(worktree)),
-            Ok(Outcome::Local) => Ok(PreparedWorktree::Local),
-            Ok(Outcome::Cancelled) => Err("Worktree setup was cancelled.".to_string()),
+            Ok(Outcome::Interrupted(interrupt)) => interrupt.prepared(),
         }
     }
 }
@@ -345,7 +346,7 @@ struct SetupRun {
     scripts: Vec<ProjectScript>,
     last_waiting: Option<usize>,
     progress: Progress,
-    signal: watch::Receiver<Signal>,
+    signal: watch::Receiver<Option<Signal>>,
     project: PathBuf,
     worktree: PathBuf,
 }
@@ -378,13 +379,10 @@ impl SetupRun {
                     self.progress.skip_from(index + 1);
                     if let Some(ready) = ready.take() {
                         let _ = git::remove_worktree(&self.project, &self.worktree).await;
-                        let outcome = if interrupt == Signal::Local { Outcome::Local } else { Outcome::Cancelled };
-                        let message =
-                            (interrupt == Signal::Cancel).then(|| "Worktree setup was cancelled.".to_string());
-                        self.progress.push(true, message);
-                        let _ = ready.send(outcome);
+                        self.progress.push(true, interrupt.prepared().err());
+                        let _ = ready.send(Outcome::Interrupted(interrupt));
                     } else {
-                        self.progress.push(true, Some("Worktree setup was cancelled.".to_string()));
+                        self.progress.push(true, Some(CANCELLED.to_string()));
                     }
                     setups.finish(&self.progress.draft);
                     return;

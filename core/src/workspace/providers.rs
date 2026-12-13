@@ -1028,10 +1028,8 @@ impl Workspace {
                     put_entry(providers, id.clone(), entry);
                     Ok(())
                 })?;
-                match &provider.key {
-                    ProviderKey::Keep => {}
-                    ProviderKey::Set { .. } => store_key(&agent, &id, chosen_key(&provider.key))?,
-                    ProviderKey::Clear => store_key(&agent, &id, None)?,
+                if provider.key != ProviderKey::Keep {
+                    store_key(&agent, &id, chosen_key(&provider.key))?;
                 }
                 Ok(format!("Saved {name}."))
             })

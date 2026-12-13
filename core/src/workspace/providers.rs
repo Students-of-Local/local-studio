@@ -490,9 +490,6 @@ pub(super) fn read_files(agent: Option<&Path>) -> Files {
 }
 
 fn create_private_dir(dir: &Path) -> Result<(), String> {
-    if dir.is_dir() {
-        return Ok(());
-    }
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)

@@ -3086,18 +3086,13 @@ impl Actor {
             self.run_lost(id, "Eukhe no longer has a session for this thread").await;
             return;
         };
-        let retry = attempt < RELINK_ATTEMPTS;
         match self.liveness(&active).await {
             Some(WorkerLiveness::Gone) => {
                 self.run_lost(id, "Eukhe stopped the thread's session worker").await;
                 return;
             }
             Some(WorkerLiveness::Recovering) => {
-                if retry {
-                    self.later(RELINK_DELAY, Command::Verify { thread: id.to_string(), attempt: attempt + 1, relink });
-                } else {
-                    self.run_lost(id, "its session worker did not come back").await;
-                }
+                self.retry_verify(id, attempt, relink, "its session worker did not come back").await;
                 return;
             }
             Some(WorkerLiveness::Live) | None => {}
@@ -3119,19 +3114,20 @@ impl Actor {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    if retry {
-                        self.later(
-                            RELINK_DELAY,
-                            Command::Verify { thread: id.to_string(), attempt: attempt + 1, relink },
-                        );
-                    } else {
-                        self.run_lost(id, &error).await;
-                    }
+                    self.retry_verify(id, attempt, relink, &error).await;
                     return;
                 }
             }
         }
         self.resync(id, &active).await;
+    }
+
+    async fn retry_verify(&mut self, id: &str, attempt: u32, relink: bool, reason: &str) {
+        if attempt < RELINK_ATTEMPTS {
+            self.later(RELINK_DELAY, Command::Verify { thread: id.to_string(), attempt: attempt + 1, relink });
+        } else {
+            self.run_lost(id, reason).await;
+        }
     }
 
     async fn stop_run(&mut self, id: &str) {

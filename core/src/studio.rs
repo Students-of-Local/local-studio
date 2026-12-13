@@ -1440,9 +1440,8 @@ impl Actor {
             if let Some(thread) = self.threads.get_mut(&id) {
                 thread.reopen = false;
             }
-            if let Err(error) = self.ensure_open(&id).await {
-                self.mailbox.notice(NoticeLevel::Error, error);
-            }
+            let opened = self.ensure_open(&id).await;
+            self.report(opened);
         }
         let waiting = std::mem::take(&mut self.models_waiting);
         if waiting.is_empty() {
@@ -1629,14 +1628,12 @@ impl Actor {
                 flags.done_at = unread.then_some(now);
             }),
             Command::EditFromHere { thread, entry } => {
-                if let Err(error) = self.edit_from_here(&thread, entry).await {
-                    self.mailbox.notice(NoticeLevel::Error, error);
-                }
+                let result = self.edit_from_here(&thread, entry).await;
+                self.report(result);
             }
             Command::ForkThread { thread } => {
-                if let Err(error) = self.fork(&thread).await {
-                    self.mailbox.notice(NoticeLevel::Error, error);
-                }
+                let result = self.fork(&thread).await;
+                self.report(result);
             }
             Command::Compact { thread } => match self.ensure_open(&thread).await {
                 Ok(active) => {
@@ -1651,14 +1648,12 @@ impl Actor {
                 Err(error) => self.mailbox.notice(NoticeLevel::Error, error),
             },
             Command::SetModel { thread, provider, model } => {
-                if let Err(error) = self.apply_model(&thread, Some(&provider), Some(&model), None).await {
-                    self.mailbox.notice(NoticeLevel::Error, error);
-                }
+                let result = self.apply_model(&thread, Some(&provider), Some(&model), None).await;
+                self.report(result);
             }
             Command::SetThinkingLevel { thread, level } => {
-                if let Err(error) = self.apply_model(&thread, None, None, Some(level)).await {
-                    self.mailbox.notice(NoticeLevel::Error, error);
-                }
+                let result = self.apply_model(&thread, None, None, Some(level)).await;
+                self.report(result);
             }
             Command::LoadModels { answer } if self.client.is_none() => self.models_waiting.push(answer),
             Command::LoadModels { answer } => self.load_models(answer).await,
@@ -1728,9 +1723,8 @@ impl Actor {
                 }
             },
             Command::SetServiceTier { thread, tier } => {
-                if let Err(error) = self.set_service_tier(&thread, tier.as_deref()).await {
-                    self.mailbox.notice(NoticeLevel::Error, error);
-                }
+                let result = self.set_service_tier(&thread, tier.as_deref()).await;
+                self.report(result);
             }
             Command::SetComputerUse { request, enabled } => {
                 let result = self.set_computer_use(enabled).await;
@@ -3315,9 +3309,8 @@ impl Actor {
         if self.focused.as_deref() != Some(id) || self.client.is_none() {
             return;
         }
-        if let Err(error) = self.ensure_open(id).await {
-            self.mailbox.notice(NoticeLevel::Error, error);
-        }
+        let opened = self.ensure_open(id).await;
+        self.report(opened);
     }
 
     async fn run_lost(&mut self, id: &str, reason: &str) {
@@ -3911,9 +3904,8 @@ impl Actor {
                     self.utility = Some(active_session_id.clone());
                 }
                 if let Some(id) = self.by_active.remove(&previous_active_session_id) {
-                    if let Err(error) = self.attach(&id, &active_session_id).await {
-                        self.mailbox.notice(NoticeLevel::Error, error);
-                    }
+                    let attached = self.attach(&id, &active_session_id).await;
+                    self.report(attached);
                 }
             }
             DaemonClientEvent::RosterUpdate { changed, removed, resync } => {

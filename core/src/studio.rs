@@ -2747,24 +2747,7 @@ impl Actor {
         if let Some(active) = self.roster.values().find_map(|row| row.active_session_id.clone()) {
             return Ok(active);
         }
-        let created = self
-            .call(DaemonCommand::Create {
-                id: None,
-                session_path: None,
-                continue_recent: None,
-                no_session: Some(true),
-                name: None,
-                config: Some(wire(self.session_config(&self.home))?),
-                runtime_metadata: None,
-                lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
-                env: None,
-                launch_env: None,
-                rest: daemon::no_rest(),
-            })
-            .await?;
-        let active = read::<CreatedReply>(&created)
-            .active_session_id
-            .ok_or_else(|| "The daemon opened a session without an id.".to_owned())?;
+        let active = self.scratch_session().await?;
         self.utility = Some(active.clone());
         Ok(active)
     }
@@ -2811,7 +2794,7 @@ impl Actor {
         }
     }
 
-    async fn fresh_session(&self) -> Result<Fresh, String> {
+    async fn scratch_session(&self) -> Result<String, String> {
         let created = self
             .call(DaemonCommand::Create {
                 id: None,
@@ -2827,9 +2810,13 @@ impl Actor {
                 rest: daemon::no_rest(),
             })
             .await?;
-        let active = read::<CreatedReply>(&created)
+        read::<CreatedReply>(&created)
             .active_session_id
-            .ok_or_else(|| "The daemon opened a session without an id.".to_owned())?;
+            .ok_or_else(|| "The daemon opened a session without an id.".to_owned())
+    }
+
+    async fn fresh_session(&self) -> Result<Fresh, String> {
+        let active = self.scratch_session().await?;
         let state = self
             .call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() })
             .await;

@@ -1305,15 +1305,13 @@ impl Local {
     }
 
     async fn load_registry(&self, root: &Endpoint, controller: &str, all: bool) -> LocalRegistry {
-        let endpoint = match self.target(root, controller).await {
-            Ok(endpoint) => endpoint,
-            Err(error) => return registry_error(controller, all, error),
-        };
         let path = if all { "/api/registry?all=1" } else { "/api/registry" };
-        match self.request(&endpoint, Method::GET, path, None, READ_TIMEOUT).await {
-            Ok(value) => registry(controller, all, value),
-            Err(error) => registry_error(controller, all, error),
+        let loaded: Result<Registry, String> = async {
+            let endpoint = self.target(root, controller).await?;
+            self.request(&endpoint, Method::GET, path, None, READ_TIMEOUT).await
         }
+        .await;
+        loaded.map_or_else(|error| registry_error(controller, all, error), |value| registry(controller, all, value))
     }
 
     pub(crate) async fn act(&self, settings: &Settings, action: LocalAction) -> Result<LocalSnapshot, String> {

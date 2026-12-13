@@ -1049,10 +1049,7 @@ impl Local {
 
     async fn healthy(&self, base: &Url) -> bool {
         let Ok(url) = base.join("/api/health") else { return false };
-        match self.client.get(url).timeout(HEALTH_TIMEOUT).send().await {
-            Ok(response) => response.status().is_success(),
-            Err(_) => false,
-        }
+        self.client.get(url).timeout(HEALTH_TIMEOUT).send().await.is_ok_and(|response| response.status().is_success())
     }
 
     fn spawned_alive(&self) -> bool {
@@ -1091,10 +1088,7 @@ impl Local {
     async fn ensure(&self, settings: &Settings) -> Result<Endpoint, String> {
         let base = Self::base_url(settings)?;
         if !self.healthy(&base).await {
-            if !settings.start_controller {
-                return Err(format!("No Local controller answers at {base}."));
-            }
-            if !is_loopback(&base) {
+            if !settings.start_controller || !is_loopback(&base) {
                 return Err(format!("No Local controller answers at {base}."));
             }
             if !self.spawned_alive() {
@@ -1185,14 +1179,7 @@ impl Local {
                 continue;
             }
             let local = link.local.0;
-            let base = if local {
-                root.base.clone()
-            } else {
-                match Url::parse(&link.url.0) {
-                    Ok(base) => base,
-                    Err(_) => continue,
-                }
-            };
+            let Ok(base) = (if local { Ok(root.base.clone()) } else { Url::parse(&link.url.0) }) else { continue };
             let endpoint = Endpoint { base, key: root.key.as_ref().map(Arc::clone) };
             let client = self.client.clone();
             let own = local.then(|| Arc::clone(&graph));

@@ -843,6 +843,14 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
     tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())?
 }
 
+fn custom<'a>(providers: &'a Object, id: &str) -> Result<ProviderView<'a>, String> {
+    providers
+        .get(id)
+        .map(ProviderView::of)
+        .filter(|entry| entry.is_custom(id))
+        .ok_or_else(|| format!("{id} is not a custom endpoint in models.json."))
+}
+
 fn chosen_key(key: &ProviderKey) -> Option<&str> {
     match key {
         ProviderKey::Set { key } => Some(key.trim()).filter(|key| !key.is_empty()),
@@ -999,11 +1007,7 @@ impl Workspace {
             let _guard = workspace.inner.providers_lock.lock().await;
             blocking(move || {
                 edit_models(&agent, |providers| {
-                    let existing = providers
-                        .get(&id)
-                        .map(ProviderView::of)
-                        .filter(|entry| entry.is_custom(&id))
-                        .ok_or_else(|| format!("{id} is not a custom endpoint in models.json."))?;
+                    let existing = custom(providers, &id)?;
                     let models = match provider.models.filter(|models| !models.is_empty()) {
                         Some(models) => models,
                         None => existing.models(),
@@ -1032,10 +1036,7 @@ impl Workspace {
             let _guard = workspace.inner.providers_lock.lock().await;
             blocking(move || {
                 let name = edit_models(&agent, |providers| {
-                    let entry = providers.get(&id).map(ProviderView::of).filter(|entry| entry.is_custom(&id));
-                    let name = entry
-                        .map(|entry| entry.name().unwrap_or(&id).to_string())
-                        .ok_or_else(|| format!("{id} is not a custom endpoint in models.json."))?;
+                    let name = custom(providers, &id)?.name().unwrap_or(&id).to_string();
                     providers.remove(&id);
                     Ok(name)
                 })?;
@@ -1054,12 +1055,7 @@ impl Workspace {
                 let agent = agent.clone();
                 blocking(move || Ok(read_files(Some(&agent)))).await?
             };
-            let entry = files
-                .providers
-                .get(&id)
-                .map(ProviderView::of)
-                .filter(|entry| entry.is_custom(&id))
-                .ok_or_else(|| format!("{id} is not a custom endpoint in models.json."))?;
+            let entry = custom(&files.providers, &id)?;
             let api = entry.api().ok_or_else(|| format!("{id} uses an API Local Studio cannot query."))?;
             let key = stored_key(&files.auth, &id).or_else(|| entry.api_key().and_then(resolve_reference));
             let base = entry.base_url().unwrap_or_default().to_string();

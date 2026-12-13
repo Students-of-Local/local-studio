@@ -269,9 +269,6 @@ enum Command {
         project: String,
         icon: Option<String>,
     },
-    ReorderProjects {
-        projects: Vec<String>,
-    },
     SelectThread {
         thread: Option<String>,
     },
@@ -584,10 +581,6 @@ impl Studio {
 
     pub fn set_project_icon(&self, project: String, icon: Option<String>) {
         self.send_command(Command::SetProjectIcon { project, icon });
-    }
-
-    pub fn reorder_projects(&self, projects: Vec<String>) {
-        self.send_command(Command::ReorderProjects { projects });
     }
 
     pub fn select_thread(&self, thread: Option<String>) {
@@ -1423,17 +1416,6 @@ impl Actor {
             }
             Command::SetProjectIcon { project, icon } => {
                 self.edit_project(&project, |known| known.icon = icon.filter(|icon| !icon.trim().is_empty()));
-            }
-            Command::ReorderProjects { projects } => {
-                let mut ordered = Vec::with_capacity(self.store.projects.len());
-                for path in &projects {
-                    if let Some(index) = self.store.projects.iter().position(|known| &known.path == path) {
-                        ordered.push(self.store.projects.remove(index));
-                    }
-                }
-                ordered.append(&mut self.store.projects);
-                self.store.projects = ordered;
-                self.projects_changed();
             }
             Command::SelectThread { thread } => self.select(thread).await,
             Command::StartThread { draft, project, prompt, settings, learn } => {

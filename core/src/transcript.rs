@@ -1094,23 +1094,20 @@ pub(crate) fn ended_in_error(messages: &[AgentMessage]) -> bool {
 
 fn ordered_for_display(messages: &[AgentMessage]) -> Vec<&AgentMessage> {
     let mut ordered: Vec<&AgentMessage> = messages.iter().collect();
-    let Some(position) = ordered.iter().position(|message| matches!(message, AgentMessage::CompactionSummary(_)))
-    else {
+    let Some((position, compaction)) = messages.iter().enumerate().find_map(|(index, message)| {
+        if let AgentMessage::CompactionSummary(compaction) = message {
+            Some((index, compaction))
+        } else {
+            None
+        }
+    }) else {
         return ordered;
     };
     let summary = ordered.remove(position);
-    let target = match summary {
-        AgentMessage::CompactionSummary(compaction) => compaction.retained_message_count.map_or_else(
-            || ordered.iter().filter(|message| timestamp(message) < compaction.timestamp).count(),
-            |count| usize::try_from(count).unwrap_or(usize::MAX),
-        ),
-        AgentMessage::User(_)
-        | AgentMessage::Assistant(_)
-        | AgentMessage::ToolResult(_)
-        | AgentMessage::BashExecution(_)
-        | AgentMessage::Custom(_)
-        | AgentMessage::BranchSummary(_) => 0,
-    };
+    let target = compaction.retained_message_count.map_or_else(
+        || ordered.iter().filter(|message| timestamp(message) < compaction.timestamp).count(),
+        |count| usize::try_from(count).unwrap_or(usize::MAX),
+    );
     ordered.insert(target.min(ordered.len()), summary);
     ordered
 }

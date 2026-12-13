@@ -101,8 +101,8 @@ pub(crate) struct SettledTurn {
 
 #[derive(Debug, Default)]
 struct OpenTurn {
-    started_at: Option<i64>,
-    last_at: Option<i64>,
+    started_at: i64,
+    last_at: i64,
     files: Vec<FileChange>,
     absolute: Vec<String>,
 }
@@ -532,7 +532,7 @@ impl Transcript {
         let mut ops = self.settle();
         ops.extend(self.retire());
         self.turn += 1;
-        self.open = Some(OpenTurn { started_at: Some(at), last_at: Some(at), ..OpenTurn::default() });
+        self.open = Some(OpenTurn { started_at: at, last_at: at, ..OpenTurn::default() });
         let (text, images) = user_parts(content);
         let thumbnails = user_thumbnails(content);
         ops.push(self.push(ItemKind::User { text, images, entry: None, thumbnails }, Some(at)));
@@ -541,8 +541,8 @@ impl Transcript {
 
     fn touch(&mut self, at: i64) {
         if let Some(open) = self.open.as_mut() {
-            open.started_at = Some(open.started_at.map_or(at, |first| first.min(at)));
-            open.last_at = Some(open.last_at.map_or(at, |last| last.max(at)));
+            open.started_at = open.started_at.min(at);
+            open.last_at = open.last_at.max(at);
         }
     }
 
@@ -757,10 +757,7 @@ impl Transcript {
             self.items.iter().rposition(|item| in_turn(item) && matches!(item.kind, ItemKind::Assistant { .. }))
         });
         if tool_count > 0 {
-            let duration = match (open.started_at, open.last_at) {
-                (Some(start), Some(end)) => u64::try_from(end.saturating_sub(start)).unwrap_or(0),
-                _ => 0,
-            };
+            let duration = u64::try_from(open.last_at.saturating_sub(open.started_at)).unwrap_or(0);
             let position = answer
                 .unwrap_or_else(|| self.items.iter().rposition(in_turn).map_or(self.items.len(), |index| index + 1));
             ops.push(self.insert(
@@ -771,7 +768,7 @@ impl Transcript {
                     tool_count: u32::try_from(tool_count).unwrap_or(u32::MAX),
                     newest: true,
                 },
-                open.last_at,
+                Some(open.last_at),
             ));
             target = target.map(|index| if index >= position { index + 1 } else { index });
         }

@@ -195,7 +195,6 @@ Behavior a law needs and no check enforces. Listed so it is visible; none of it 
 - L1: a second, older view of a turn's changes remains in the core: the diff scopes "Latest turn" and "Turn N" are built from the file lists the core records, beside Eukhe's own snapshot diff ("Since last prompt"). Nothing compares the two.
 - L5: Undo on a turn with no tool call, which has no summary row and so offers none; and Undo for an earlier editing turn once a chat-only prompt follows it (reported by the builder of `run-report`, not checked here). Eukhe's own undo could still reach both.
 - L5: that CNV7's second Undo names `again.txt` depends on the second thread's write landing after the first thread's first prompt began. It held in all four recorded runs; the smoke does not force that order.
-- L2: on Mac, the menu beside Copy saves a finished answer as Markdown or Word and opens Print for PDF. The panels and print layout are unchecked.
 - L5: Undo, Diff and the run report on macOS. All Swift for them is unbuilt.
 - L1: a wildcard arm would hide an unrouted `Update` from GUI1; `clippy::wildcard_enum_match_arm` is not enabled.
 - L1: one known copy of core logic in a GUI: `macos/Sources/App/ProvidersSmoke.swift:refusal` repeats `core/src/scratch.rs:check_scratch_agent`.
@@ -219,6 +218,7 @@ Behavior a law needs and no check enforces. Listed so it is visible; none of it 
 - L1: refusals past the first: the weight halves per refusal up to eight. `smoke.rs:refusal_halves` checks one.
 - L5: AC3's switch is the one in force when the prompt is sent: `Studio::send`, `start_thread` and `start_threads` read it and hand the text to learn with the command only if it was on, so turning it on before the daemon takes the prompt does not learn it. `smoke.rs:round_four_resources` turns it on again only after that turn, so a build that reads the switch later is not failed. Read, not checked.
 - L2: a count stops at `u32::MAX` (`saturating_add` in `core/src/autocomplete.rs`), and a ghost shows only when its weight is more than half of the weight of every word under the typed letters (`weight > total / 2`). `smoke.rs:refusal_halves` checks the gate on one side each (16 of 25 shows, 8 of 17 does not); the saturation is read, not checked.
+- No law: on Mac, the menu beside Copy saves a finished answer as Markdown and opens Print for PDF (its Word export is checked under Outside the laws). The save panel, the Markdown file and the print layout are unchecked.
 - No law: `local-studio guide` (Linux) printing `docs/guide.md`. It prints `local_studio_core::GUIDE`, the same `include_str!` the `/guide` command sends (checked under Outside the laws); it was run by hand and no smoke runs it. What the guide cites is held to the tree by the gate's `guide` check (`gate.md` G11), not what it says.
 
 ## Open owner decisions

@@ -186,7 +186,7 @@ impl Emulator {
         let mut full = std::mem::take(&mut self.full) || force;
         let scrollbar = self.vt.scrollbar()?;
         let mouse_tracking = self.vt.is_mouse_tracking()?;
-        let title = if self.effects.title.take() { Some(self.vt.title()?.to_owned()) } else { None };
+        let title = self.effects.title.take().then(|| self.vt.title().map(str::to_owned)).transpose()?;
         let bell = self.effects.bell.take();
         let snapshot = self.render.update(&self.vt)?;
         let dirty_state = snapshot.dirty()?;
@@ -547,19 +547,16 @@ fn printable(character: char) -> bool {
 }
 
 fn mods(input: TerminalMods) -> Mods {
-    let mut mods = Mods::empty();
-    for (on, flag) in [
+    [
         (input.shift, Mods::SHIFT),
         (input.control, Mods::CTRL),
         (input.alt, Mods::ALT),
         (input.super_key, Mods::SUPER),
         (input.caps_lock, Mods::CAPS_LOCK),
-    ] {
-        if on {
-            mods |= flag;
-        }
-    }
-    mods
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .fold(Mods::empty(), |mods, (_, flag)| mods | flag)
 }
 
 fn button(button: TerminalMouseButton) -> mouse::Button {
@@ -580,7 +577,7 @@ fn cursor(snapshot: &Snapshot<'static, '_>) -> Result<TerminalCursor, Error> {
     };
     let tail = viewport.is_some_and(|cursor| cursor.at_wide_tail);
     Ok(TerminalCursor {
-        column: viewport.map_or(0, |cursor| if tail { cursor.x.saturating_sub(1) } else { cursor.x }),
+        column: viewport.map_or(0, |cursor| cursor.x.saturating_sub(u16::from(tail))),
         row: viewport.map_or(0, |cursor| cursor.y),
         visible: viewport.is_some() && snapshot.cursor_visible()?,
         shape,

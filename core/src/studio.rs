@@ -1169,15 +1169,11 @@ impl Actor {
                 () = wait_until(self.notice_due) => self.notice_due = None,
                 _ = timer.tick() => self.on_timer(),
                 changed = self.settings.changed(), if settings_open => {
-                    if changed.is_err() {
-                        settings_open = false;
-                    }
+                    settings_open = changed.is_ok();
                     self.dirty = true;
                 }
                 changed = self.pull_requests.changed(), if pulls_open => {
-                    if changed.is_err() {
-                        pulls_open = false;
-                    }
+                    pulls_open = changed.is_ok();
                     self.dirty = true;
                 }
             }

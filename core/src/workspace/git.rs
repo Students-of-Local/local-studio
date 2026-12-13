@@ -567,8 +567,7 @@ pub(crate) async fn watch_dirs(project: &Path) -> Option<(PathBuf, PathBuf)> {
     let out = git(project, &["rev-parse", "--absolute-git-dir", "--git-common-dir"], QUICK).await.ok()?;
     let mut lines = out.lines();
     let git_dir = PathBuf::from(lines.next()?.trim());
-    let common = lines.next()?.trim();
-    let common = if Path::new(common).is_absolute() { PathBuf::from(common) } else { project.join(common) };
+    let common = project.join(lines.next()?.trim());
     Some((git_dir, common))
 }
 
@@ -580,12 +579,12 @@ pub(crate) async fn fetch(project: &Path, auto_pull: bool) -> bool {
     if remotes.trim().is_empty() || git(project, &["fetch", "--quiet", "--prune"], NETWORK).await.is_err() {
         return false;
     }
-    if auto_pull {
-        if let Ok(status) = status(project).await {
-            if status.upstream.is_some() && status.behind > 0 && status.ahead == 0 && !status.dirty {
-                let _ = git(project, &["merge", "--ff-only", "--quiet", "@{upstream}"], SLOW).await;
-            }
-        }
+    if auto_pull
+        && status(project)
+            .await
+            .is_ok_and(|status| status.upstream.is_some() && status.behind > 0 && status.ahead == 0 && !status.dirty)
+    {
+        let _ = git(project, &["merge", "--ff-only", "--quiet", "@{upstream}"], SLOW).await;
     }
     true
 }

@@ -131,17 +131,17 @@ impl Mailbox {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn push(&self, update: Update) {
-        let was_empty = {
-            let mut queue = self.lock();
-            let updates = &mut queue.updates;
-            let was_empty = updates.is_empty();
-            updates.push(update);
-            was_empty
-        };
+    fn put(&self, mut queue: MutexGuard<'_, Queue>, change: impl FnOnce(&mut Vec<Update>)) {
+        let was_empty = queue.updates.is_empty();
+        change(&mut queue.updates);
+        drop(queue);
         if was_empty {
             self.waker.wake();
         }
+    }
+
+    pub(crate) fn push(&self, update: Update) {
+        self.put(self.lock(), |updates| updates.push(update));
     }
 
     pub(crate) fn notice(&self, level: NoticeLevel, text: impl Into<String>) {
@@ -152,37 +152,17 @@ impl Mailbox {
         if batch.is_empty() {
             return;
         }
-        let was_empty = {
-            let mut queue = self.lock();
-            let updates = &mut queue.updates;
-            let was_empty = updates.is_empty();
-            updates.extend(batch);
-            was_empty
-        };
-        if was_empty {
-            self.waker.wake();
-        }
+        self.put(self.lock(), |updates| updates.extend(batch));
     }
 
     fn push_threads(&self, threads: Vec<ThreadRow>) {
-        let was_empty = {
-            let mut queue = self.lock();
-            let updates = &mut queue.updates;
-            updates.retain(|update| !matches!(update, Update::Threads { .. }));
-            let was_empty = updates.is_empty();
-            updates.push(Update::Threads { threads });
-            was_empty
-        };
-        if was_empty {
-            self.waker.wake();
-        }
+        let mut queue = self.lock();
+        queue.updates.retain(|update| !matches!(update, Update::Threads { .. }));
+        self.put(queue, |updates| updates.push(Update::Threads { threads }));
     }
 
     pub(crate) fn push_frame(&self, terminal: &str, frame: TerminalFrame) {
-        let was_empty = {
-            let mut queue = self.lock();
-            let updates = &mut queue.updates;
-            let was_empty = updates.is_empty();
+        self.put(self.lock(), |updates| {
             let pending = updates.iter_mut().rev().find_map(|update| match update {
                 Update::TerminalFrame { terminal: id, frame } if id == terminal => Some(frame),
                 _ => None,
@@ -191,11 +171,7 @@ impl Mailbox {
                 Some(pending) => merge_frame(pending, frame),
                 None => updates.push(Update::TerminalFrame { terminal: terminal.to_owned(), frame }),
             }
-            was_empty
-        };
-        if was_empty {
-            self.waker.wake();
-        }
+        });
     }
 
     fn ask_search(&self) -> u64 {
@@ -206,33 +182,17 @@ impl Mailbox {
     }
 
     pub(crate) fn answer_search(&self, asked: u64, request: String, hits: Vec<ThreadSearchHit>) {
-        let was_empty = {
-            let mut queue = self.lock();
-            if queue.asked != asked {
-                return;
-            }
-            let was_empty = queue.updates.is_empty();
-            queue.updates.push(Update::ThreadSearch { request, hits });
-            was_empty
-        };
-        if was_empty {
-            self.waker.wake();
+        let queue = self.lock();
+        if queue.asked != asked {
+            return;
         }
+        self.put(queue, |updates| updates.push(Update::ThreadSearch { request, hits }));
     }
 
     pub(crate) fn push_suggestion(&self, composer: String, suggestion: Option<Suggestion>) {
-        let was_empty = {
-            let mut queue = self.lock();
-            queue
-                .updates
-                .retain(|update| !matches!(update, Update::Suggestion { composer: id, .. } if *id == composer));
-            let was_empty = queue.updates.is_empty();
-            queue.updates.push(Update::Suggestion { composer, suggestion });
-            was_empty
-        };
-        if was_empty {
-            self.waker.wake();
-        }
+        let mut queue = self.lock();
+        queue.updates.retain(|update| !matches!(update, Update::Suggestion { composer: id, .. } if *id == composer));
+        self.put(queue, |updates| updates.push(Update::Suggestion { composer, suggestion }));
     }
 
     fn drain(&self) -> Vec<Update> {

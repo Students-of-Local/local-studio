@@ -418,23 +418,20 @@ impl Ledger {
             let fallback = modified.unwrap_or(now);
             let transcript =
                 storage.and_then(|dir| self.transcripts.get(dir)).filter(|transcript| !transcript.calls.is_empty());
-            tally.touched = false;
+            let (provider, model) = row_model(row);
+            let mut touched = false;
             if let Some(transcript) = transcript {
                 for call in &transcript.calls {
                     let Some((provider, model)) = transcript.models.get(call.model) else { continue };
-                    tally.add(if call.at > 0 { call.at } else { fallback }, provider, model, call.spend);
+                    touched |= tally.add(if call.at > 0 { call.at } else { fallback }, provider, model, call.spend);
                 }
             } else if let Some(spend) = row_spend(&row.usage) {
-                let (provider, model) = row_model(row);
-                tally.add(fallback, provider, model, spend);
+                touched |= tally.add(fallback, provider, model, spend);
             }
             if let Some(spend) = row_spend(&row.deleted_descendant_usage) {
-                let (provider, model) = row_model(row);
-                tally.add(fallback, provider, model, spend);
+                touched |= tally.add(fallback, provider, model, spend);
             }
-            if tally.touched {
-                tally.sessions += 1;
-            }
+            tally.sessions += u64::from(touched);
         }
         tally.finish()
     }
@@ -457,7 +454,6 @@ struct Tally<'a> {
     buckets: Vec<(u64, f64)>,
     total: Spend,
     sessions: u64,
-    touched: bool,
     by_model: BTreeMap<(&'a str, &'a str), Spend>,
     days: BTreeMap<i64, Spend>,
     first_day: Option<i64>,
@@ -474,18 +470,17 @@ impl<'a> Tally<'a> {
             buckets: vec![(0, 0.0); count],
             total: Spend::default(),
             sessions: 0,
-            touched: false,
             by_model: BTreeMap::new(),
             days: BTreeMap::new(),
             first_day: None,
         }
     }
 
-    fn add(&mut self, at: i64, provider: &'a str, model: &'a str, spend: Spend) {
+    fn add(&mut self, at: i64, provider: &'a str, model: &'a str, spend: Spend) -> bool {
         let at = at.min(self.now);
         merge(self.days.entry(days_since_epoch(at)).or_default(), spend);
         if at < self.start {
-            return;
+            return false;
         }
         let index = usize::try_from((at - self.start) / self.step).unwrap_or(0).min(self.buckets.len() - 1);
         if let Some(bucket) = self.buckets.get_mut(index) {
@@ -494,7 +489,7 @@ impl<'a> Tally<'a> {
         }
         merge(&mut self.total, spend);
         merge(self.by_model.entry((provider, model)).or_default(), spend);
-        self.touched = true;
+        true
     }
 
     fn finish(self) -> UsageReport {

@@ -13,6 +13,17 @@ pub fn terminal_preview(cols: u16, rows: u16, data: Vec<u8>) -> Option<TerminalF
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
+#[must_use]
+pub fn project_file_path(project: &str, relative: &str) -> Option<String> {
+    let root = super::files::root(project).ok()?;
+    let path = super::files::resolve(&root, relative).ok()?;
+    if !path.is_file() {
+        return None;
+    }
+    path.into_os_string().into_string().ok()
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
 impl Studio {
     pub fn git_status(&self, project: String) {
         self.workspace.git_status(project);

@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
 use local_studio_core::{
-    Branch, ColorScheme, Connection, DaemonLaunch, Device, DiffLineKind, DiffScope, FileContent, FileDiff, FileEntry,
-    GitStatus, Keybinding, LocalDashboard, LocalSnapshot, MergeMethod, NewThreadWorkspace, ProjectScript,
-    ProjectSettings, PromptDraft, ProviderStatus, PullRequestDetail, SearchHit, SendShortcut, Settings, SetupStage,
-    SetupStageState, Shelf, SnapshotSound, Studio, StudioConfig, TerminalColor, TerminalFrame, TerminalKey,
+    project_file_path, Branch, ColorScheme, Connection, DaemonLaunch, Device, DiffLineKind, DiffScope, FileContent,
+    FileDiff, FileEntry, GitStatus, Keybinding, LocalDashboard, LocalSnapshot, MergeMethod, NewThreadWorkspace,
+    ProjectScript, ProjectSettings, PromptDraft, ProviderStatus, PullRequestDetail, SearchHit, SendShortcut, Settings,
+    SetupStage, SetupStageState, Shelf, SnapshotSound, Studio, StudioConfig, TerminalColor, TerminalFrame, TerminalKey,
     TerminalKeyAction, TerminalMods, TerminalMouse, TerminalMouseAction, TerminalMouseButton, TerminalPoint,
     TerminalRow, TerminalScroll, TerminalSelect, TerminalSize, ThreadRow, ThreadSettings, ThreadStatus, Update,
     UsagePeriod, UsageReport, Waker, WorktreeChoice, WritingStyle,
@@ -946,6 +946,11 @@ fn files(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
             && matches!(content, FileContent::Text { text, language } if text.contains("hello workspace") && language.as_deref() == Some("rust")),
         "text content"
     );
+    ensure!(
+        project_file_path(project, "src/main.rs").is_some_and(|path| path.ends_with("src/main.rs")),
+        "project_file_path resolves a project file"
+    );
+    ensure!(project_file_path(project, "src").is_none(), "project_file_path refuses a folder");
     let request = harness.request();
     harness.studio.read_file(request.clone(), project.to_owned(), "logo.png".to_string());
     harness.answer("read image file", &request)?;
@@ -963,6 +968,7 @@ fn files(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
         harness.pump_until(step, |view| view.answered(&request))?;
         let message = harness.view.failure(&request).context("traversal must fail")?;
         ensure!(message.contains("outside the project"), "unexpected message {message}");
+        ensure!(project_file_path(project, relative).is_none(), "project_file_path must refuse {relative}");
     }
     let request = harness.request();
     harness.studio.list_directory(request.clone(), project.to_owned(), "..".to_string());

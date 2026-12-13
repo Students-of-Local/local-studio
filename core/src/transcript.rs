@@ -131,46 +131,20 @@ impl Transcript {
     pub(crate) fn reset(&mut self, messages: &[AgentMessage], run_open: bool) -> TranscriptOp {
         self.items.clear();
         self.streaming = None;
-        self.run_answered = false;
-        self.run_failure_shown = false;
         self.turn = 0;
         self.open = None;
         let ordered = ordered_for_display(messages);
         for &message in &ordered {
             match message {
-                AgentMessage::User(user) => {
-                    self.user(&user.content, millis(user.timestamp));
+                AgentMessage::User(_) | AgentMessage::Custom(_) => {
+                    self.message_start(message, None);
                 }
                 AgentMessage::Assistant(assistant) => {
-                    let at = millis(assistant.timestamp);
-                    self.touch(at);
-                    self.touch(answered_at(assistant));
-                    let parts = assistant_parts(assistant);
-                    if !parts.blocks.is_empty() || parts.error.is_some() {
-                        self.push(
-                            ItemKind::Assistant {
-                                blocks: parts.blocks,
-                                streaming: false,
-                                error: parts.error,
-                                changed_files: Vec::new(),
-                            },
-                            Some(at),
-                        );
-                    }
-                    for call in parts.calls {
-                        self.upsert_call(call, at);
-                    }
+                    self.assistant(assistant, false);
+                    self.streaming = None;
                 }
                 AgentMessage::ToolResult(result) => {
                     self.tool_result(result);
-                }
-                AgentMessage::Custom(custom) => {
-                    if custom.display {
-                        let (text, _) = user_parts(&custom.content);
-                        if !text.trim().is_empty() {
-                            self.push(ItemKind::Notice { level: custom_level(custom), text }, None);
-                        }
-                    }
                 }
                 AgentMessage::CompactionSummary(summary) => {
                     self.push(
@@ -181,6 +155,8 @@ impl Transcript {
                 AgentMessage::BashExecution(_) | AgentMessage::BranchSummary(_) => {}
             }
         }
+        self.run_answered = false;
+        self.run_failure_shown = false;
         if run_open {
             if let Some(AgentMessage::Assistant(last)) = ordered.last().copied() {
                 self.adopt_partial(last);

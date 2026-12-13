@@ -1087,14 +1087,7 @@ async fn next_event(events: &mut Option<mpsc::UnboundedReceiver<DaemonClientEven
 
 async fn reader_died(dead: &mut Option<watch::Receiver<bool>>) {
     let Some(receiver) = dead else { return std::future::pending().await };
-    loop {
-        if *receiver.borrow() {
-            return;
-        }
-        if receiver.changed().await.is_err() {
-            return;
-        }
-    }
+    receiver.wait_for(|dead| *dead).await.ok();
 }
 
 async fn wait_until(at: Option<Instant>) {

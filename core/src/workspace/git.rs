@@ -686,15 +686,10 @@ pub(crate) async fn merge_pull_request(project: &Path, number: u64, method: Merg
             .await?;
             let allowed: MergeMethods =
                 serde_json::from_str(&out).map_err(|error| format!("unexpected gh output: {error}"))?;
-            if allowed.merge_commit == Some(true) {
-                "--merge"
-            } else if allowed.squash == Some(true) {
-                "--squash"
-            } else if allowed.rebase == Some(true) {
-                "--rebase"
-            } else {
-                return Err("The repository allows no merge method.".to_string());
-            }
+            [(allowed.merge_commit, "--merge"), (allowed.squash, "--squash"), (allowed.rebase, "--rebase")]
+                .into_iter()
+                .find_map(|(on, flag)| (on == Some(true)).then_some(flag))
+                .ok_or("The repository allows no merge method.")?
         }
     };
     let number = number.to_string();

@@ -204,17 +204,7 @@ pub(crate) async fn create_worktree(
     git(project, &["check-ref-format", "--branch", branch], QUICK)
         .await
         .map_err(|_error| format!("`{branch}` is not a valid branch name."))?;
-    let toplevel = git(project, &["rev-parse", "--show-toplevel"], QUICK).await?;
-    let toplevel = PathBuf::from(toplevel.trim());
-    let name = toplevel.file_name().map_or_else(|| "project".to_string(), |name| slug(&name.to_string_lossy()));
-    let parent = root.join(name);
-    std::fs::create_dir_all(&parent).map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-    let mut path = parent.join(slug(branch));
-    let mut suffix = 2;
-    while path.exists() {
-        path = parent.join(format!("{}-{suffix}", slug(branch)));
-        suffix += 1;
-    }
+    let path = fresh_worktree(project, root, &slug(branch)).await?;
     let path_text = path.to_string_lossy().into_owned();
     let reference = format!("refs/heads/{branch}");
     let exists = git(project, &["show-ref", "--verify", "--quiet", &reference], QUICK).await.is_ok();
@@ -228,6 +218,20 @@ pub(crate) async fn create_worktree(
         }
     }
     git(project, &args, SLOW).await?;
+    Ok(path)
+}
+
+async fn fresh_worktree(project: &Path, root: &Path, stem: &str) -> Result<PathBuf, String> {
+    let toplevel = PathBuf::from(git(project, &["rev-parse", "--show-toplevel"], QUICK).await?.trim());
+    let name = toplevel.file_name().map_or_else(|| "project".to_string(), |name| slug(&name.to_string_lossy()));
+    let parent = root.join(name);
+    std::fs::create_dir_all(&parent).map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+    let mut path = parent.join(stem);
+    let mut suffix = 2;
+    while path.exists() {
+        path = parent.join(format!("{stem}-{suffix}"));
+        suffix += 1;
+    }
     Ok(path)
 }
 
@@ -719,17 +723,7 @@ pub(crate) async fn checkout_pull_request(project: &Path, root: &Path, number: u
     let view = run_ok("gh", ["pr", "view", number_text.as_str(), "--json", "headRefName"], project, SLOW).await?;
     let head: HeadRef<'_> = serde_json::from_str(&view).map_err(|error| format!("unexpected gh output: {error}"))?;
     let branch = head.head_ref_name.as_deref().unwrap_or_default();
-    let toplevel = PathBuf::from(git(project, &["rev-parse", "--show-toplevel"], QUICK).await?.trim());
-    let name = toplevel.file_name().map_or_else(|| "project".to_string(), |name| slug(&name.to_string_lossy()));
-    let parent = root.join(name);
-    std::fs::create_dir_all(&parent).map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-    let stem = format!("pr-{number}-{}", slug(branch));
-    let mut path = parent.join(&stem);
-    let mut suffix = 2;
-    while path.exists() {
-        path = parent.join(format!("{stem}-{suffix}"));
-        suffix += 1;
-    }
+    let path = fresh_worktree(project, root, &format!("pr-{number}-{}", slug(branch))).await?;
     let path_text = path.to_string_lossy().into_owned();
     git(project, &["worktree", "add", "--detach", "--", &path_text], SLOW).await?;
     if let Err(error) = run_ok("gh", ["pr", "checkout", number_text.as_str()], &path, NETWORK).await {

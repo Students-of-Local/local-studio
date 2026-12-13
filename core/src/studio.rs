@@ -2556,11 +2556,7 @@ impl Actor {
             .ok_or_else(|| "The daemon did not report the fork's session.".to_owned())?;
         let (cwd, path) = (state.cwd, state.session_file);
         let seen = self.handed_over(id);
-        if let Some(original) = self.threads.get_mut(id) {
-            original.live = None;
-            original.step(seen);
-            original.run_started_at = None;
-        }
+        self.close_live(id, seen);
         self.by_active.remove(&active);
         let project = self.store.threads.get(id).and_then(|flags| flags.project.clone());
         let now = now_ms();
@@ -2927,6 +2923,14 @@ impl Actor {
         }
     }
 
+    fn close_live(&mut self, id: &str, seen: Seen) {
+        if let Some(thread) = self.threads.get_mut(id) {
+            thread.live = None;
+            thread.step(seen);
+            thread.run_started_at = None;
+        }
+    }
+
     fn step(&mut self, id: &str, seen: Seen) -> Report {
         self.threads.get_mut(id).map_or(Report::Nothing, |thread| thread.step(seen))
     }
@@ -3236,11 +3240,7 @@ impl Actor {
         let active = self.daemon_active(id);
         if let Some(active) = active {
             self.by_active.remove(&active);
-            if let Some(thread) = self.threads.get_mut(id) {
-                thread.live = None;
-                thread.step(Seen::Dropped);
-                thread.run_started_at = None;
-            }
+            self.close_live(id, Seen::Dropped);
             self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() }).await?;
         }
         let active = self.ensure_open(id).await?;
@@ -3566,11 +3566,7 @@ impl Actor {
                 }
                 let Some(id) = self.by_active.remove(&active_session_id) else { return };
                 let seen = self.handed_over(&id);
-                if let Some(thread) = self.threads.get_mut(&id) {
-                    thread.live = None;
-                    thread.step(seen);
-                    thread.run_started_at = None;
-                }
+                self.close_live(&id, seen);
                 if self.focused.as_deref() == Some(id.as_str())
                     && !matches!(word(&reason), Some(DaemonSessionClosedReason::Replaced))
                 {

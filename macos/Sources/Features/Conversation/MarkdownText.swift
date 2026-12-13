@@ -98,7 +98,7 @@ final class MarkdownRendering {
     func previewIndex(_ selection: MarkdownCodeMark?) -> Int? {
         guard let selection, codeBlocks.indices.contains(selection.index) else { return nil }
         let mark = codeBlocks[selection.index].mark
-        return mark.language == selection.language && mark.code == selection.code ? selection.index : nil
+        return mark.language == selection.language && mark.code.utf8.elementsEqual(selection.code.utf8) ? selection.index : nil
     }
 
     init(source: MarkdownSource, string: NSAttributedString, codeBlocks: [MarkdownCodeBlock], pending: [HighlightKey], revision: Int) {
@@ -730,7 +730,7 @@ final class MarkdownNSTextView: NSTextView {
             }
             if index < headers.count {
                 let current = headers[index].rootView
-                if current.language != header.language || current.code != header.code || current.expanded != open {
+                if current.language != header.language || !current.code.utf8.elementsEqual(header.code.utf8) || current.expanded != open {
                     headers[index].rootView = header
                 }
             } else {

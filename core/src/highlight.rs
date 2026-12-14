@@ -158,13 +158,12 @@ fn compile(table: &[(&str, SyntaxKind)]) -> Vec<(Scope, SyntaxKind)> {
 }
 
 fn longest_match(table: &[(Scope, SyntaxKind)], scope: Scope) -> Option<SyntaxKind> {
-    let mut best: Option<(u32, SyntaxKind)> = None;
-    for (prefix, kind) in table {
-        if prefix.is_prefix_of(scope) && best.is_none_or(|(len, _)| prefix.len() > len) {
-            best = Some((prefix.len(), *kind));
-        }
-    }
-    best.map(|(_, kind)| kind)
+    table
+        .iter()
+        .rev()
+        .filter(|(prefix, _)| prefix.is_prefix_of(scope))
+        .max_by_key(|(prefix, _)| prefix.len())
+        .map(|(_, kind)| *kind)
 }
 
 #[derive(Default)]
@@ -176,24 +175,20 @@ struct Classifier {
 impl Classifier {
     fn kind(&mut self, stack: &[Scope]) -> SyntaxKind {
         let rules = &*RULES;
-        let mut inner = None;
-        for scope in stack.iter().rev() {
-            let kind = *self.scopes.entry(*scope).or_insert_with(|| longest_match(&rules.scopes, *scope));
-            if kind.is_some() {
-                inner = kind;
-                break;
-            }
-        }
+        let inner = stack
+            .iter()
+            .rev()
+            .find_map(|scope| *self.scopes.entry(*scope).or_insert_with(|| longest_match(&rules.scopes, *scope)));
         if inner == Some(SyntaxKind::Comment) {
             return SyntaxKind::Comment;
         }
-        for scope in stack {
-            let container = *self.containers.entry(*scope).or_insert_with(|| longest_match(&rules.containers, *scope));
-            if let Some(kind) = container {
-                return kind;
-            }
-        }
-        inner.unwrap_or(SyntaxKind::Plain)
+        stack
+            .iter()
+            .find_map(|scope| {
+                *self.containers.entry(*scope).or_insert_with(|| longest_match(&rules.containers, *scope))
+            })
+            .or(inner)
+            .unwrap_or(SyntaxKind::Plain)
     }
 }
 

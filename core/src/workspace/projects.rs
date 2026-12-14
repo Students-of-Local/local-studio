@@ -100,11 +100,8 @@ fn strip_jsonc(text: &str) -> String {
                 out.push(character);
             }
             '/' if chars.peek() == Some(&'/') => {
-                for next in chars.by_ref() {
-                    if next == '\n' {
-                        out.push('\n');
-                        break;
-                    }
+                if chars.by_ref().any(|next| next == '\n') {
+                    out.push('\n');
                 }
             }
             '/' if chars.peek() == Some(&'*') => {
@@ -117,36 +114,13 @@ fn strip_jsonc(text: &str) -> String {
                     previous = next;
                 }
             }
-            _ => out.push(character),
-        }
-    }
-    remove_trailing_commas(&out)
-}
-
-fn remove_trailing_commas(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut in_string = false;
-    let mut characters = text.chars();
-    while let Some(character) = characters.next() {
-        if in_string {
-            out.push(character);
-            if character == '\\' {
-                if let Some(next) = characters.next() {
-                    out.push(next);
+            '}' | ']' => {
+                if let Some(comma) = out.trim_end().strip_suffix(',').map(str::len) {
+                    out.remove(comma);
                 }
-            } else if character == '"' {
-                in_string = false;
-            }
-        } else if character == '"' {
-            in_string = true;
-            out.push(character);
-        } else if character == ',' {
-            let next = characters.clone().find(|next| !next.is_whitespace());
-            if !matches!(next, Some('}' | ']')) {
                 out.push(character);
             }
-        } else {
-            out.push(character);
+            _ => out.push(character),
         }
     }
     out

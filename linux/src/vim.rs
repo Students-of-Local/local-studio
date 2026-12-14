@@ -460,10 +460,7 @@ impl Machine {
         let caret = text.rest(selection(view).0);
         self.column = None;
         if operator == Operator::Change && motion == Motion::WordForward && text.kind(caret) != Kind::Space {
-            let mut end = text.word_tail(caret);
-            for _ in 1..raw.max(1) {
-                end = text.word_end(end);
-            }
+            let end = (1..raw.max(1)).fold(text.word_tail(caret), |end, _| text.word_end(end));
             self.perform(view, operator, caret, text.next(end));
             return;
         }
@@ -501,17 +498,9 @@ impl Machine {
                 })
             }
             Motion::NextLine => text.vertical(line, count, true).map(|below| text.first_non_blank(below)),
-            Motion::WordForward | Motion::WordBackward | Motion::WordEnd => {
-                let mut position = caret;
-                for _ in 0..count {
-                    position = match motion {
-                        Motion::WordForward => text.word_forward(position),
-                        Motion::WordBackward => text.word_backward(position),
-                        _ => text.word_end(position),
-                    };
-                }
-                Some(position)
-            }
+            Motion::WordForward => Some((0..count).fold(caret, |position, _| text.word_forward(position))),
+            Motion::WordBackward => Some((0..count).fold(caret, |position, _| text.word_backward(position))),
+            Motion::WordEnd => Some((0..count).fold(caret, |position, _| text.word_end(position))),
             Motion::LineStart => Some(line.start),
             Motion::FirstNonBlank => Some(text.first_non_blank(line)),
             Motion::LineEnd => Some(text.down(line, count - 1).contents_end),

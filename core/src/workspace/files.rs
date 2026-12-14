@@ -25,19 +25,15 @@ pub(crate) fn root(project: &str) -> Result<PathBuf, String> {
 }
 
 fn escapes_lexically(relative: &Path) -> bool {
-    let mut depth: usize = 0;
-    for component in relative.components() {
-        match component {
-            Component::RootDir | Component::Prefix(_) => return true,
-            Component::CurDir => {}
-            Component::ParentDir => match depth.checked_sub(1) {
-                Some(parent) => depth = parent,
-                None => return true,
-            },
-            Component::Normal(_) => depth += 1,
-        }
-    }
-    false
+    relative
+        .components()
+        .try_fold(0_usize, |depth, component| match component {
+            Component::RootDir | Component::Prefix(_) => None,
+            Component::CurDir => Some(depth),
+            Component::ParentDir => depth.checked_sub(1),
+            Component::Normal(_) => Some(depth + 1),
+        })
+        .is_none()
 }
 
 pub(crate) fn resolve(root: &Path, relative: &str) -> Result<PathBuf, String> {

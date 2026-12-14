@@ -146,14 +146,7 @@ impl Text {
     }
 
     fn line_number(&self, number: usize) -> Line {
-        let mut current = self.line(0);
-        let mut remaining = number.saturating_sub(1);
-        while remaining > 0 {
-            let Some(below) = self.below(current) else { break };
-            current = below;
-            remaining -= 1;
-        }
-        current
+        self.down(self.line(0), number.saturating_sub(1))
     }
 
     fn last_line(&self) -> Line {
@@ -296,6 +289,10 @@ impl Text {
             moved += 1;
         }
         (moved > 0 || count == 0).then_some(current)
+    }
+
+    fn down(&self, line: Line, count: usize) -> Line {
+        self.vertical(line, count, true).unwrap_or(line)
     }
 }
 
@@ -517,7 +514,7 @@ impl Machine {
             }
             Motion::LineStart => Some(line.start),
             Motion::FirstNonBlank => Some(text.first_non_blank(line)),
-            Motion::LineEnd => Some(text.vertical(line, count - 1, true).unwrap_or(line).contents_end),
+            Motion::LineEnd => Some(text.down(line, count - 1).contents_end),
             Motion::DocumentStart => {
                 Some(text.first_non_blank(if raw > 0 { text.line_number(raw) } else { text.line(0) }))
             }
@@ -552,12 +549,7 @@ impl Machine {
     fn linewise(&mut self, view: &gtk::TextView, operator: Operator, count: usize) {
         let text = content(view);
         let first = text.line(text.rest(selection(view).0));
-        let mut last = first;
-        for _ in 1..count.max(1) {
-            let Some(below) = text.below(last) else { break };
-            last = below;
-        }
-        self.lines(view, operator, first, last);
+        self.lines(view, operator, first, text.down(first, count.max(1) - 1));
     }
 
     fn lines(&mut self, view: &gtk::TextView, operator: Operator, first: Line, last: Line) {

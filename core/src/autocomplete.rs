@@ -219,7 +219,7 @@ fn scan(text: &str) -> Scan {
     Scan { tokens, in_code: fence || code }
 }
 
-fn context(tokens: &[Token]) -> Vec<&str> {
+fn walk(tokens: &[Token], mut each: impl FnMut(&[&str], &str)) -> Vec<&str> {
     let mut context = Vec::with_capacity(3);
     for token in tokens {
         match token {
@@ -228,7 +228,10 @@ fn context(tokens: &[Token]) -> Vec<&str> {
                 context.push(START);
             }
             Token::Gap => context.clear(),
-            Token::Word(word) => shift(&mut context, word),
+            Token::Word(word) => {
+                each(&context, word);
+                shift(&mut context, word);
+            }
         }
     }
     context
@@ -339,27 +342,16 @@ impl Engine {
         if !typed_like(prompt) {
             return;
         }
-        let scan = scan(prompt);
-        let mut context: Vec<&str> = Vec::with_capacity(3);
-        for token in &scan.tokens {
-            match token {
-                Token::Start => {
-                    context.clear();
-                    context.push(START);
-                }
-                Token::Gap => context.clear(),
-                Token::Word(word) => {
-                    bump(&mut self.counts.words, word);
-                    if let Some(last) = context.last() {
-                        bump(self.counts.pairs.entry((*last).to_owned()).or_default(), word);
-                    }
-                    if let Some(key) = triple_key(&context) {
-                        bump(self.counts.triples.entry(key).or_default(), word);
-                    }
-                    shift(&mut context, word);
-                }
+        let counts = &mut self.counts;
+        walk(&scan(prompt).tokens, |context, word| {
+            bump(&mut counts.words, word);
+            if let Some(last) = context.last() {
+                bump(counts.pairs.entry((*last).to_owned()).or_default(), word);
             }
-        }
+            if let Some(key) = triple_key(context) {
+                bump(counts.triples.entry(key).or_default(), word);
+            }
+        });
         self.bound();
         self.dirty = true;
     }
@@ -406,7 +398,7 @@ impl Engine {
         if scan.in_code {
             return None;
         }
-        let mut context = context(&scan.tokens);
+        let mut context = walk(&scan.tokens, |_, _| {});
         let key = fold(typed);
         let word = self.counts.complete(&context, &key)?;
         shift(&mut context, word);

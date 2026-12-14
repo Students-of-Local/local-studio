@@ -397,21 +397,17 @@ impl Timeline {
             }
         }
         let id = key & !THINKING_KEY;
-        let position = self.items.borrow().iter().position(|item| item.id == id);
         let summary = self
             .items
             .borrow()
-            .get(position.unwrap_or(usize::MAX))
+            .iter()
+            .find(|item| item.id == id)
             .is_some_and(|item| matches!(item.kind, ItemKind::TurnSummary { .. }));
         if summary {
             self.follow.set(false);
             self.refold(false);
         }
-        let item =
-            position.and_then(|position| self.items.borrow().get(position).cloned().map(|item| (position, item)));
-        if let Some((position, item)) = item {
-            self.store.splice(u32::try_from(position).unwrap_or(u32::MAX), 1, &[glib::BoxedAnyObject::new(item)]);
-        }
+        self.refresh_item(Some(id));
     }
 
     fn refold(&self, quiet: bool) {

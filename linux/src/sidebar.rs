@@ -509,22 +509,19 @@ impl Sidebar {
             .filter(|row| state.filter.is_none() || row.project == state.filter)
             .filter(|row| query.is_empty() || folded(&row.title).contains(&*query))
             .collect();
-        let mut entries = Vec::new();
-        if state.projects.is_empty() && visible.is_empty() {
-            entries.push(Entry::Empty(Cow::Borrowed("No projects yet")));
-            return entries;
-        }
         if visible.is_empty() {
-            let text = if !query.is_empty() {
+            let text = if state.projects.is_empty() {
+                Cow::Borrowed("No projects yet")
+            } else if !query.is_empty() {
                 Cow::Borrowed("No threads found")
             } else if let Some(name) = state.project_name(state.filter.as_deref()) {
                 Cow::Owned(format!("No threads in {name} yet"))
             } else {
                 Cow::Borrowed("No threads yet")
             };
-            entries.push(Entry::Empty(text));
-            return entries;
+            return vec![Entry::Empty(text)];
         }
+        let mut entries = Vec::new();
         let mut hint = 0_u8;
         for (shelf, label) in [
             (Shelf::Pinned, ""),

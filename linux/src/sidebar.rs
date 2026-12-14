@@ -404,16 +404,7 @@ impl Sidebar {
     }
 
     pub fn thread_at(&self, index: usize) -> Option<String> {
-        self.entries
-            .borrow()
-            .iter()
-            .filter_map(|entry| match entry {
-                Entry::Thread(card) => Some(card.row.id.as_str()),
-                Entry::Hit { hit, .. } => Some(hit.thread.as_str()),
-                _ => None,
-            })
-            .nth(index)
-            .map(str::to_owned)
+        self.entries.borrow().iter().filter_map(entry_thread).nth(index).map(str::to_owned)
     }
 
     pub fn visible_threads(&self) -> Vec<String> {

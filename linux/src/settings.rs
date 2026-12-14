@@ -267,19 +267,16 @@ impl SettingsDialog {
                 }
             });
             row.add_suffix(&record);
-            let button = icons::flat(
-                if customized { icons::RESET } else { icons::CLOSE },
-                &if customized {
-                    format!("Reset {} to Default", binding.title)
-                } else {
-                    format!("Remove Shortcut for {}", binding.title)
-                },
-            );
+            let (icon, tooltip, next) = if customized {
+                (icons::RESET, format!("Reset {} to Default", binding.title), binding.default_shortcut.clone())
+            } else {
+                (icons::CLOSE, format!("Remove Shortcut for {}", binding.title), None)
+            };
+            let button = icons::flat(icon, &tooltip);
             button.set_valign(gtk::Align::Center);
             button.set_sensitive(customized || binding.shortcut.is_some());
             let weak = Weak::clone(app);
             let command = binding.command.clone();
-            let next = if customized { binding.default_shortcut.clone() } else { None };
             button.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
                     let (command, next) = (command.clone(), next.clone());

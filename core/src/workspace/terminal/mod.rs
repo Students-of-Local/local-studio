@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
 
 pub(crate) use self::emulator::preview;
 use self::emulator::Emulator;
@@ -63,6 +63,10 @@ fn pty_size(size: TerminalSize) -> PtySize {
     }
 }
 
+fn spawn(name: String, body: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    std::thread::Builder::new().name(name).spawn(body).map(drop).map_err(|error| error.to_string())
+}
+
 fn shell() -> String {
     std::env::var("SHELL").ok().filter(|shell| !shell.is_empty() && Path::new(shell).is_file()).unwrap_or_else(|| {
         if Path::new("/bin/zsh").is_file() {
@@ -89,38 +93,46 @@ impl Terminals {
         if std::env::var_os("LANG").is_none() {
             command.env("LANG", "en_US.UTF-8");
         }
-        let mut child =
-            pair.slave.spawn_command(command).map_err(|error| format!("could not start the shell: {error}"))?;
+        let child = pair.slave.spawn_command(command).map_err(|error| format!("could not start the shell: {error}"))?;
         drop(pair.slave);
         let mut killer = child.clone_killer();
-        let pipes = pair.master.try_clone_reader().and_then(|reader| Ok((reader, pair.master.take_writer()?)));
-        let (mut reader, mut writer) = match pipes {
-            Ok(pipes) => pipes,
-            Err(error) => {
-                let _ = killer.kill();
-                return Err(error.to_string());
-            }
-        };
+        let started = self.start(mailbox, request, launch, size, pair.master, child);
+        let (id, messages) = started.inspect_err(|_| {
+            let _ = killer.kill();
+        })?;
+        self.open.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), Handle { messages, killer });
+        Ok(id)
+    }
+
+    fn start(
+        &self,
+        mailbox: &Arc<Mailbox>,
+        request: String,
+        launch: &Launch<'_>,
+        size: TerminalSize,
+        master: Box<dyn MasterPty + Send>,
+        mut child: Box<dyn Child + Send + Sync>,
+    ) -> Result<(String, Sender<Message>), String> {
+        let (mut reader, mut writer) = master
+            .try_clone_reader()
+            .and_then(|reader| Ok((reader, master.take_writer()?)))
+            .map_err(|error| error.to_string())?;
         let id = {
             let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
             *next += 1;
             format!("terminal-{next}")
         };
         let (input, inputs) = mpsc::channel::<Vec<u8>>();
-        let writer_thread = std::thread::Builder::new().name(format!("{id}-write")).spawn(move || {
+        spawn(format!("{id}-write"), move || {
             while let Ok(data) = inputs.recv() {
                 if writer.write_all(&data).and_then(|()| writer.flush()).is_err() {
                     break;
                 }
             }
-        });
-        if let Err(error) = writer_thread {
-            let _ = killer.kill();
-            return Err(error.to_string());
-        }
+        })?;
         let (messages, inbox) = mpsc::channel();
         let output = messages.clone();
-        let reader_thread = std::thread::Builder::new().name(format!("{id}-read")).spawn(move || {
+        spawn(format!("{id}-read"), move || {
             let mut buffer = vec![0; READ_CHUNK];
             loop {
                 match reader.read(&mut buffer) {
@@ -134,27 +146,18 @@ impl Terminals {
             }
             let code = child.wait().ok().map(|status| i32::try_from(status.exit_code()).unwrap_or(i32::MAX));
             let _ = output.send(Message::Exited(code));
-        });
-        if let Err(error) = reader_thread {
-            let _ = killer.kill();
-            return Err(error.to_string());
-        }
+        })?;
         mailbox.push(Update::TerminalOpened { request, terminal: id.clone() });
         let session = Session {
             id: id.clone(),
             mailbox: Arc::clone(mailbox),
-            master: pair.master,
+            master,
             input,
             scrollback: usize::try_from(launch.scrollback).unwrap_or(usize::MAX),
             size,
         };
-        let terminal_thread = std::thread::Builder::new().name(format!("{id}-vt")).spawn(move || session.run(&inbox));
-        if let Err(error) = terminal_thread {
-            let _ = killer.kill();
-            return Err(error.to_string());
-        }
-        self.open.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), Handle { messages, killer });
-        Ok(id)
+        spawn(format!("{id}-vt"), move || session.run(&inbox))?;
+        Ok((id, messages))
     }
 
     pub(crate) fn send(&self, terminal: &str, message: Message) -> Result<(), (Message, String)> {

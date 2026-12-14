@@ -206,12 +206,9 @@ pub(crate) fn read_file(project: &str, relative: &str) -> Result<(String, FileCo
 }
 
 fn is_boundary(previous: Option<char>, current: char) -> bool {
-    match previous {
-        None => true,
-        Some(previous) => {
-            matches!(previous, '/' | '_' | '-' | '.' | ' ') || (previous.is_lowercase() && current.is_uppercase())
-        }
-    }
+    previous.is_none_or(|previous| {
+        matches!(previous, '/' | '_' | '-' | '.' | ' ') || (previous.is_lowercase() && current.is_uppercase())
+    })
 }
 
 #[expect(clippy::disallowed_methods, reason = "a case-insensitive search key")]

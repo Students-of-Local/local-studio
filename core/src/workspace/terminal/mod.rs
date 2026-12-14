@@ -134,14 +134,9 @@ impl Terminals {
         let output = messages.clone();
         spawn(format!("{id}-read"), move || {
             let mut buffer = vec![0; READ_CHUNK];
-            loop {
-                match reader.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(count) => {
-                        if output.send(Message::Output(buffer.get(..count).unwrap_or_default().to_vec())).is_err() {
-                            break;
-                        }
-                    }
+            while let Ok(count @ 1..) = reader.read(&mut buffer) {
+                if output.send(Message::Output(buffer.get(..count).unwrap_or_default().to_vec())).is_err() {
+                    break;
                 }
             }
             let code = child.wait().ok().map(|status| i32::try_from(status.exit_code()).unwrap_or(i32::MAX));

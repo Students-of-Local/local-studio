@@ -4,6 +4,7 @@ mod keys;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -51,7 +52,7 @@ struct Handle {
 #[derive(Default)]
 pub(crate) struct Terminals {
     open: Mutex<HashMap<String, Handle>>,
-    next: Mutex<u64>,
+    next: AtomicU64,
 }
 
 fn pty_size(size: TerminalSize) -> PtySize {
@@ -117,11 +118,7 @@ impl Terminals {
             .try_clone_reader()
             .and_then(|reader| Ok((reader, master.take_writer()?)))
             .map_err(|error| error.to_string())?;
-        let id = {
-            let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
-            *next += 1;
-            format!("terminal-{next}")
-        };
+        let id = format!("terminal-{}", self.next.fetch_add(1, Ordering::Relaxed) + 1);
         let (input, inputs) = mpsc::channel::<Vec<u8>>();
         spawn(format!("{id}-write"), move || {
             while let Ok(data) = inputs.recv() {

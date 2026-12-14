@@ -308,44 +308,42 @@ impl Counts {
         self.refused.retain(|word, _| words.contains_key(word));
     }
 
-    fn weight(&self, context: &[&str], triple: Option<&str>, word: &str, with_word: bool) -> u64 {
+    fn weight(&self, context: &[&str], triple: Option<&str>, word: &str, alone: u32) -> u64 {
         let pair = context.last().map_or(0, |last| count(self.pairs.get(*last), word));
         let triple = triple.map_or(0, |key| count(self.triples.get(key), word));
-        let alone = if with_word { count(Some(&self.words), word) } else { 0 };
         weight(triple, pair, alone, count(Some(&self.refused), word))
     }
 
     fn complete(&self, context: &[&str], key: &str) -> Option<&str> {
         let triple = triple_key(context);
-        let mut best: Option<(&str, u64)> = None;
-        let mut total = 0u64;
         let from = (Bound::Included(key), Bound::Unbounded);
-        for (word, &seen) in self.words.range::<str, _>(from).take_while(|(word, _)| word.starts_with(key)) {
-            let weight = self.weight(context, triple.as_deref(), word, true);
-            total += weight;
-            if word.len() > key.len() && seen >= SEEN && best.is_none_or(|(_, top)| weight > top) {
-                best = Some((word, weight));
-            }
-        }
-        let (word, weight) = best?;
-        (weight > total / 2).then_some(word)
+        majority(self.words.range::<str, _>(from).take_while(|(word, _)| word.starts_with(key)).map(|(word, &seen)| {
+            (word.as_str(), self.weight(context, triple.as_deref(), word, seen), word.len() > key.len() && seen >= SEEN)
+        }))
     }
 
     fn follow(&self, context: &[&str]) -> Option<&str> {
         let last = context.last()?;
         let triple = triple_key(context);
-        let mut best: Option<(&str, u64)> = None;
-        let mut total = 0u64;
-        for (word, &pair) in self.pairs.get(*last)? {
-            let weight = self.weight(context, triple.as_deref(), word, false);
-            total += weight;
-            if pair >= FOLLOWED && best.is_none_or(|(_, top)| weight > top) {
-                best = Some((word, weight));
-            }
-        }
-        let (word, weight) = best?;
-        (weight > total / 2).then_some(word)
+        majority(
+            self.pairs.get(*last)?.iter().map(|(word, &pair)| {
+                (word.as_str(), self.weight(context, triple.as_deref(), word, 0), pair >= FOLLOWED)
+            }),
+        )
     }
+}
+
+fn majority<'a>(candidates: impl Iterator<Item = (&'a str, u64, bool)>) -> Option<&'a str> {
+    let mut best: Option<(&str, u64)> = None;
+    let mut total = 0u64;
+    for (word, weight, eligible) in candidates {
+        total += weight;
+        if eligible && best.is_none_or(|(_, top)| weight > top) {
+            best = Some((word, weight));
+        }
+    }
+    let (word, weight) = best?;
+    (weight > total / 2).then_some(word)
 }
 
 impl Engine {

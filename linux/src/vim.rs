@@ -162,19 +162,11 @@ impl Text {
     }
 
     fn next(&self, location: usize) -> usize {
-        if location >= self.length() {
-            self.length()
-        } else {
-            location + 1
-        }
+        location.saturating_add(1).min(self.length())
     }
 
     fn previous(&self, location: usize) -> usize {
-        if location == 0 {
-            0
-        } else {
-            location.min(self.length()) - 1
-        }
+        location.min(self.length()).saturating_sub(1)
     }
 
     fn rest(&self, location: usize) -> usize {
@@ -206,26 +198,6 @@ impl Text {
             location = self.next(location);
         }
         location
-    }
-
-    fn advance(&self, location: usize, count: usize, limit: usize) -> usize {
-        let mut position = location;
-        for _ in 0..count {
-            if position < limit {
-                position = self.next(position);
-            }
-        }
-        position.min(limit.max(location))
-    }
-
-    fn retreat(&self, location: usize, count: usize, limit: usize) -> usize {
-        let mut position = location;
-        for _ in 0..count {
-            if position > limit {
-                position = self.previous(position);
-            }
-        }
-        position.max(limit.min(location))
     }
 
     fn word_forward(&self, location: usize) -> usize {
@@ -412,9 +384,9 @@ impl Machine {
                 self.operator = Operator::parse(input);
                 self.operator_count = raw;
             }
-            'x' => self.perform(view, Operator::Delete, caret, text.advance(caret, count, line.contents_end)),
-            'X' => self.perform(view, Operator::Delete, text.retreat(caret, count, line.start), caret),
-            's' => self.perform(view, Operator::Change, caret, text.advance(caret, count, line.contents_end)),
+            'x' => self.perform(view, Operator::Delete, caret, advance(caret, count, line.contents_end)),
+            'X' => self.perform(view, Operator::Delete, retreat(caret, count, line.start), caret),
+            's' => self.perform(view, Operator::Change, caret, advance(caret, count, line.contents_end)),
             'D' => self.perform(view, Operator::Delete, caret, caret.max(line.contents_end)),
             'C' => self.perform(view, Operator::Change, caret, caret.max(line.contents_end)),
             'S' => self.linewise(view, Operator::Change, count),
@@ -485,8 +457,8 @@ impl Machine {
         let count = raw.max(1);
         let line = text.line(caret);
         match motion {
-            Motion::Left => Some(text.retreat(caret, count, line.start)),
-            Motion::Right => Some(text.advance(caret, count, line.contents_end)),
+            Motion::Left => Some(retreat(caret, count, line.start)),
+            Motion::Right => Some(advance(caret, count, line.contents_end)),
             Motion::Down | Motion::Up => {
                 let destination = text.vertical(line, count, motion == Motion::Down)?;
                 let goal = self.column.unwrap_or(caret - line.start);
@@ -754,6 +726,14 @@ fn translate(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<(char, bool)
         gdk::Key::BackSpace => Some((BACKSPACE, false)),
         _ => key.to_unicode().filter(|ch| !ch.is_control()).map(|ch| (ch, false)),
     }
+}
+
+fn advance(location: usize, count: usize, limit: usize) -> usize {
+    location.saturating_add(count).min(limit).max(location)
+}
+
+fn retreat(location: usize, count: usize, limit: usize) -> usize {
+    location.saturating_sub(count).max(limit).min(location)
 }
 
 fn content(view: &gtk::TextView) -> Text {

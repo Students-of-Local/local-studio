@@ -28,21 +28,12 @@ pub(crate) struct ProjectFile {
 }
 
 pub(crate) fn effective(mut settings: Settings, overrides: &ProjectSettings) -> Settings {
-    if overrides.default_provider.is_some() {
-        settings.default_provider.clone_from(&overrides.default_provider);
-    }
-    if overrides.default_model.is_some() {
-        settings.default_model.clone_from(&overrides.default_model);
-    }
-    if overrides.default_thinking_level.is_some() {
-        settings.default_thinking_level.clone_from(&overrides.default_thinking_level);
-    }
-    if let Some(workspace) = overrides.new_thread_workspace {
-        settings.new_thread_workspace = workspace;
-    }
-    if let Some(origin) = overrides.new_worktrees_start_from_origin {
-        settings.new_worktrees_start_from_origin = origin;
-    }
+    settings.default_provider = overrides.default_provider.clone().or(settings.default_provider);
+    settings.default_model = overrides.default_model.clone().or(settings.default_model);
+    settings.default_thinking_level = overrides.default_thinking_level.clone().or(settings.default_thinking_level);
+    settings.new_thread_workspace = overrides.new_thread_workspace.unwrap_or(settings.new_thread_workspace);
+    settings.new_worktrees_start_from_origin =
+        overrides.new_worktrees_start_from_origin.unwrap_or(settings.new_worktrees_start_from_origin);
     settings
 }
 

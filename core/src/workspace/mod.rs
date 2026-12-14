@@ -615,17 +615,21 @@ impl Workspace {
 
     pub(crate) fn open_terminal(&self, request: String, project: String, cols: u16, rows: u16) {
         let workspace = self.clone();
-        let scrollback = self.setting(|settings| settings.terminal_scrollback);
         self.inner.runtime.spawn_blocking(move || {
-            let inner = &workspace.inner;
-            let opened = files::root(&project).and_then(|root| {
-                let launch = Launch { cwd: &root, cols, rows, scrollback };
-                inner.terminals.open(&inner.mailbox, request.clone(), &launch)
-            });
-            if let Err(message) = opened {
+            if let Err(message) = workspace.open_terminal_at(&request, &project, cols, rows) {
                 workspace.push(Update::RequestFailed { request, message });
             }
         });
+    }
+
+    fn open_terminal_at(&self, request: &str, project: &str, cols: u16, rows: u16) -> Result<String, String> {
+        let root = files::root(project)?;
+        let scrollback = self.setting(|settings| settings.terminal_scrollback);
+        self.inner.terminals.open(
+            &self.inner.mailbox,
+            request.to_string(),
+            &Launch { cwd: &root, cols, rows, scrollback },
+        )
     }
 
     pub(crate) fn write_terminal(&self, terminal: &str, data: Vec<u8>) {

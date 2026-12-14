@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use super::git::slug;
 use super::model::{ProjectScript, ProjectSettings, Settings};
-use super::terminal::Launch;
 use super::{files, settings, trimmed, ProjectAdder, Workspace};
 use crate::model::{NoticeLevel, Update};
 use crate::session::{Loose, Text};
@@ -312,26 +311,19 @@ impl Workspace {
 
     pub(crate) fn run_project_script(&self, request: String, project: String, script: String) {
         let workspace = self.clone();
-        let scrollback = self.setting(|settings| settings.terminal_scrollback);
         self.inner.runtime.spawn_blocking(move || {
-            let inner = &workspace.inner;
             let found = workspace.read_project(&project, |entry| {
                 entry?.scripts.iter().find(|candidate| candidate.id == script).map(|found| found.command.clone())
             });
-            let Some(command) = found else {
-                workspace.push(Update::RequestFailed { request, message: format!("Unknown project script {script}.") });
-                return;
-            };
-            let opened = files::root(&project).and_then(|root| {
-                let launch = Launch { cwd: &root, cols: 120, rows: 32, scrollback };
-                inner.terminals.open(&inner.mailbox, request.clone(), &launch)
-            });
+            let opened = found
+                .ok_or_else(|| format!("Unknown project script {script}."))
+                .and_then(|command| Ok((workspace.open_terminal_at(&request, &project, 120, 32)?, command)));
             match opened {
-                Ok(terminal) => {
+                Ok((terminal, command)) => {
                     let mut line = command.into_bytes();
                     line.push(b'\n');
-                    if let Err(message) = inner.terminals.write(&terminal, line) {
-                        inner.mailbox.notice(NoticeLevel::Error, message);
+                    if let Err(message) = workspace.inner.terminals.write(&terminal, line) {
+                        workspace.error(message);
                     }
                 }
                 Err(message) => workspace.push(Update::RequestFailed { request, message }),

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::git::slug;
 use super::model::{ProjectScript, ProjectSettings, Settings};
-use super::{files, settings, trimmed, ProjectAdder, Workspace};
+use super::{files, trimmed, ProjectAdder, Workspace};
 use crate::model::{NoticeLevel, Update};
 use crate::session::{Loose, Text};
 
@@ -263,18 +263,7 @@ impl Workspace {
             file.clone()
         };
         self.push_project(project);
-        let workspace = self.clone();
-        self.inner.runtime.spawn(async move {
-            let _guard = workspace.inner.save_lock.lock().await;
-            let path = workspace.inner.data_dir.join("project-workspace.json");
-            let result = tokio::task::spawn_blocking(move || settings::save_json(&path, &snapshot))
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result);
-            if let Err(message) = result {
-                workspace.error(message);
-            }
-        });
+        self.save("project-workspace.json", snapshot);
     }
 
     pub(crate) fn load_project_settings(&self, project: String) {

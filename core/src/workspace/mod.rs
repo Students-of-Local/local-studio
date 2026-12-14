@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch as channel};
 
@@ -766,11 +767,15 @@ impl Workspace {
             overrides.clone()
         };
         self.push(Update::Keybindings { bindings: settings::keybindings(&overrides) });
+        self.save("keybindings.json", overrides);
+    }
+
+    fn save<T: Serialize + Send + 'static>(&self, file: &'static str, value: T) {
         let workspace = self.clone();
         self.inner.runtime.spawn(async move {
             let _guard = workspace.inner.save_lock.lock().await;
-            let path = workspace.inner.data_dir.join("keybindings.json");
-            let result = tokio::task::spawn_blocking(move || settings::save_json(&path, &overrides))
+            let path = workspace.inner.data_dir.join(file);
+            let result = tokio::task::spawn_blocking(move || settings::save_json(&path, &value))
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|result| result);

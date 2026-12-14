@@ -278,17 +278,16 @@ impl Workspace {
     }
 
     async fn pull_request_for(&self, project: &str, branch: &str) -> Option<PullRequest> {
-        if let Some((at, cached)) = self
+        if let Some((_, cached)) = self
             .inner
             .pull_requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(project)
             .and_then(|branches| branches.get(branch))
+            .filter(|(at, _)| at.elapsed() < PULL_REQUEST_TTL)
         {
-            if at.elapsed() < PULL_REQUEST_TTL {
-                return cached.clone();
-            }
+            return cached.clone();
         }
         let found = git::branch_pull_request(Path::new(project), branch).await;
         self.inner

@@ -197,22 +197,18 @@ fn scan(text: &str) -> Scan {
         code = false;
         for piece in line.split_whitespace() {
             let ticks = piece.matches('`').count();
-            if code || ticks > 0 {
+            if code || ticks > 0 || !prose(piece) {
                 code ^= ticks % 2 == 1;
                 tokens.push(Token::Gap);
                 continue;
             }
-            if !prose(piece) {
-                tokens.push(Token::Gap);
-                continue;
-            }
-            for word in piece.split(|character: char| !word_char(character)) {
-                let word = word.trim_matches('\'');
-                if word.is_empty() {
-                    continue;
-                }
-                tokens.push(if word.chars().count() > LONGEST { Token::Gap } else { Token::Word(fold(word)) });
-            }
+            tokens.extend(
+                piece
+                    .split(|character: char| !word_char(character))
+                    .map(|word| word.trim_matches('\''))
+                    .filter(|word| !word.is_empty())
+                    .map(|word| if word.chars().count() > LONGEST { Token::Gap } else { Token::Word(fold(word)) }),
+            );
             if piece.ends_with(['.', '!', '?', ':', ';']) {
                 tokens.push(Token::Start);
             }

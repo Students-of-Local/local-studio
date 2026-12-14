@@ -387,10 +387,7 @@ impl Machine {
         let caret = text.rest(selection(view).0);
         self.column = None;
         if operator == Operator::Change && motion == Motion::WordForward && text.kind(caret) != Kind::Space {
-            let mut end = text.word_tail(caret);
-            for _ in 1..raw.max(1) {
-                end = text.word_end(end);
-            }
+            let end = (1..raw.max(1)).fold(text.word_tail(caret), |end, _| text.word_end(end));
             self.perform(view, operator, caret, text.next(end));
             return;
         }

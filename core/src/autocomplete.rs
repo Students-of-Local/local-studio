@@ -175,17 +175,9 @@ fn prose(piece: &str) -> bool {
     let core = piece
         .trim_start_matches(['(', '[', '"', '\''])
         .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '"', '\'']);
-    if core.contains("://") || core.starts_with("www.") || core.chars().count() > 32 {
-        return false;
-    }
-    let mut lower = false;
-    for character in core.chars() {
-        if !(word_char(character) || character == '-') || (lower && character.is_uppercase()) {
-            return false;
-        }
-        lower = character.is_lowercase();
-    }
-    true
+    core.chars().count() <= 32
+        && core.chars().all(|character| word_char(character) || character == '-')
+        && !core.chars().zip(core.chars().skip(1)).any(|(left, right)| left.is_lowercase() && right.is_uppercase())
 }
 
 fn scan(text: &str) -> Scan {

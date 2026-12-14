@@ -387,9 +387,9 @@ pub(crate) fn row(
     } else {
         (ThreadStatus::Idle, None)
     };
+    let busy = matches!(status, ThreadStatus::Working | ThreadStatus::Monitoring);
     let snoozed = flags.snoozed_until.filter(|until| *until > now);
     let auto_settled_at = (prefs.auto_settle_inactive
-        && !facts.working
         && status == ThreadStatus::Idle
         && !flags.auto_settle_disabled
         && flags.unsettled_at.is_none_or(|at| at < facts.activity_at))
@@ -397,7 +397,7 @@ pub(crate) fn row(
     .filter(|at| *at <= now);
     let merged_at = (prefs.auto_settle_merged
         && !flags.auto_settle_disabled
-        && !matches!(status, ThreadStatus::Working | ThreadStatus::Monitoring)
+        && !busy
         && flags.unsettled_at.is_none()
         && facts.pull_request.as_ref().is_some_and(|pull| pull.state.eq_ignore_ascii_case("merged")))
     .then_some(facts.activity_at);
@@ -406,11 +406,9 @@ pub(crate) fn row(
         (Shelf::Pinned, facts.activity_at, -order)
     } else if let Some(until) = snoozed {
         (Shelf::Snoozed, facts.activity_at, -until)
-    } else if let Some(settled_at) =
-        settled_at.filter(|_| !matches!(status, ThreadStatus::Working | ThreadStatus::Monitoring))
-    {
+    } else if let Some(settled_at) = settled_at.filter(|_| !busy) {
         (Shelf::Settled, settled_at, settled_at)
-    } else if prefs.working_section && matches!(status, ThreadStatus::Working | ThreadStatus::Monitoring) {
+    } else if prefs.working_section && busy {
         (Shelf::Working, facts.activity_at, facts.run_started_at.unwrap_or(facts.activity_at))
     } else {
         (Shelf::Active, facts.activity_at, facts.activity_at)

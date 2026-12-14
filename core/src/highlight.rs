@@ -316,21 +316,23 @@ impl<'a> LineParser<'a> {
     }
 }
 
+fn plain(text: &str) -> Vec<CodeSegment> {
+    let mut segments = Vec::new();
+    push(&mut segments, text, SyntaxKind::Plain);
+    segments
+}
+
 fn first_line(code: &str) -> &str {
     code.lines().next().unwrap_or_default()
 }
 
 pub(crate) fn highlight_code(code: &str, language: Option<&str>, path: Option<&str>) -> Vec<CodeSegment> {
-    let plain = || vec![CodeSegment { text: code.to_string(), kind: SyntaxKind::Plain }];
-    if code.is_empty() {
-        return Vec::new();
-    }
-    if code.len() > MAX_BYTES || code.lines().nth(MAX_LINES).is_some() {
-        return plain();
+    if code.is_empty() || code.len() > MAX_BYTES || code.lines().nth(MAX_LINES).is_some() {
+        return plain(code);
     }
     let set = &*SYNTAXES;
     let Some(syntax) = resolve(set, language, path, first_line(code)) else {
-        return plain();
+        return plain(code);
     };
     let mut parser = LineParser::new(set, syntax);
     let mut segments = Vec::new();
@@ -345,25 +347,14 @@ pub(crate) fn highlight_code_lines(
     language: Option<&str>,
     path: Option<&str>,
 ) -> Vec<Vec<CodeSegment>> {
-    let plain = || {
-        lines
-            .iter()
-            .map(|line| {
-                if line.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![CodeSegment { text: line.clone(), kind: SyntaxKind::Plain }]
-                }
-            })
-            .collect()
-    };
+    let each_plain = || lines.iter().map(|line| plain(line)).collect();
     let bytes = lines.iter().map(String::len).sum::<usize>();
     if lines.len() > MAX_LINES || bytes > MAX_BYTES {
-        return plain();
+        return each_plain();
     }
     let set = &*SYNTAXES;
     let Some(syntax) = resolve(set, language, path, lines.first().map_or("", String::as_str)) else {
-        return plain();
+        return each_plain();
     };
     let mut parser = LineParser::new(set, syntax);
     let mut buffer = String::new();

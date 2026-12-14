@@ -184,47 +184,42 @@ impl Resources {
     }
 
     pub(crate) fn expand(&self, text: &str) -> String {
-        if let Some((name, args)) = parse_slash_command(text) {
-            let mut out = String::new();
-            match AppCommand::parse(&name) {
-                Some(AppCommand::Guide) if write_guide(&mut out) => return with_args(out, &args),
-                Some(AppCommand::Guide | AppCommand::Model) | None => {}
-            }
-            if let Some(skill_name) = name.strip_prefix("skill:") {
-                if self
-                    .skills
-                    .iter()
-                    .find(|skill| skill.name == skill_name)
-                    .is_some_and(|skill| write_skill(&mut out, skill))
-                {
-                    return with_args(out, &args);
-                }
-                return text.to_owned();
-            }
-            if let Some(template) = self.templates.iter().find(|template| template.name == name) {
-                if let Ok(content) = std::fs::read_to_string(&template.file_path) {
-                    return substitute_args(&strip_frontmatter(&content), &words(&args));
-                }
-            }
-            return text.to_owned();
+        parse_slash_command(text)
+            .map_or_else(|| self.mentions(text), |(name, args)| self.command(&name, &args))
+            .unwrap_or_else(|| text.to_owned())
+    }
+
+    fn command(&self, name: &str, args: &str) -> Option<String> {
+        let mut out = String::new();
+        if matches!(AppCommand::parse(name), Some(AppCommand::Guide)) && write_guide(&mut out) {
+            return Some(with_args(out, args));
         }
+        if let Some(skill_name) = name.strip_prefix("skill:") {
+            return self.write_named(&mut out, skill_name).then(|| with_args(out, args));
+        }
+        let template = self.templates.iter().find(|template| template.name == name)?;
+        let content = std::fs::read_to_string(&template.file_path).ok()?;
+        Some(substitute_args(&strip_frontmatter(&content), &words(args)))
+    }
+
+    fn mentions(&self, text: &str) -> Option<String> {
         let mut out = String::new();
         let mut used: Vec<&str> = Vec::new();
         for token in text.split(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '(' | ')')) {
             let Some(name) = token.strip_prefix('$') else { continue };
-            if used.contains(&name) {
-                continue;
-            }
-            if self.skills.iter().find(|skill| skill.name == name).is_some_and(|skill| write_skill(&mut out, skill)) {
+            if !used.contains(&name) && self.write_named(&mut out, name) {
                 used.push(name);
                 out.push_str("\n\n");
             }
         }
-        if out.is_empty() {
-            return text.to_owned();
-        }
-        out.push_str(text);
-        out
+        (!out.is_empty()).then(|| {
+            out.push_str(text);
+            out
+        })
+    }
+
+    fn write_named(&self, out: &mut String, name: &str) -> bool {
+        self.skills.iter().find(|skill| skill.name == name).is_some_and(|skill| write_skill(out, skill))
     }
 }
 

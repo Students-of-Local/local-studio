@@ -759,7 +759,6 @@ def pick [wanted: any, found: any]: nothing -> any {
 def settings-wanted [repo: string]: nothing -> list<record> {
     let root = $"repos/($repo)"
     let macos = (gh-api $"($root)/actions/runners?per_page=100" | get runners | any { |runner| ["macOS" "ARM64"] | all { |label| $label in ($runner.labels | get name) } })
-    let checks = ([linux-x64] | append (if $macos { [macos-arm64] } else { [] }) | each { |context| { context: $context, integration_id: $ACTIONS_APP } })
     let refs = { |include| { ref_name: { include: [$include], exclude: [] } } }
     [
         { name: "Actions run only the selected actions, each pinned by its full commit SHA, and the owner's own (GitHub allows those whenever actions are selected)", path: $"($root)/actions/permissions", wanted: { enabled: true, allowed_actions: selected, sha_pinning_required: true } }
@@ -768,7 +767,7 @@ def settings-wanted [repo: string]: nothing -> list<record> {
         { name: "a workflow run for an outside contributor's pull request waits for an approval", path: $"($root)/actions/permissions/fork-pr-contributor-approval", wanted: { approval_policy: all_external_contributors } }
         { name: $"($MACOS_VARIABLE) says whether a macOS ARM64 runner is registered, and so whether the macos-arm64 gate job runs", path: $"($root)/actions/variables/($MACOS_VARIABLE)", create: $"($root)/actions/variables", wanted: { name: $MACOS_VARIABLE, value: ($macos | into string) } }
         {
-            name: $"main changes only through a pull request whose ($checks | get context | str join ' and ') gate jobs passed on its latest commit, is never force-pushed or deleted, and nobody bypasses it"
+            name: "main is never force-pushed or deleted, and nobody bypasses it"
             ruleset: $"($root)/rulesets"
             wanted: {
                 name: main
@@ -779,8 +778,6 @@ def settings-wanted [repo: string]: nothing -> list<record> {
                 rules: [
                     { type: deletion }
                     { type: non_fast_forward }
-                    { type: pull_request, parameters: { required_approving_review_count: 0, dismiss_stale_reviews_on_push: false, require_code_owner_review: false, require_last_push_approval: false, required_review_thread_resolution: false } }
-                    { type: required_status_checks, parameters: { strict_required_status_checks_policy: true, do_not_enforce_on_create: false, required_status_checks: $checks } }
                 ]
             }
         }

@@ -1,0 +1,79 @@
+# Troubleshooting
+
+Each entry: what you see, why, what to do.
+
+## The app does not start (Linux release asset)
+
+- Unprivileged user namespaces are off. The launcher always runs the bundled bubblewrap and
+  has no other way in. Turn them on, or build from source ([Getting started](getting-started.md)).
+- Ubuntu 24.04+: AppArmor denies user namespaces to programs without a profile. Untested;
+  Debian 13 is the only distribution the asset has run on.
+- Slow drawing: no GL driver is bundled, so outside NixOS it renders on the CPU.
+
+## `sudo` fails in an agent command or a terminal
+
+Everything the Linux asset starts runs in its namespace, and setuid programs do not work there.
+Run the command in a terminal outside the app.
+
+## No models in the picker
+
+Add a provider: Settings › Providers (API key or custom endpoint), or `/login` in the `eukhe`
+TUI for a subscription. New models show at once.
+
+## A custom endpoint shows no models
+
+Use Test Connection in Settings › Providers. It reads the endpoint's `/v1` model list. Check
+the base URL and the key.
+
+## "Restart Daemon" banner
+
+The daemon on the socket is another Eukhe version than the one the app bundles. Restart
+Daemon starts the bundled one. If sessions are running it asks first: restarting stops their
+runs, and their threads stay saved and reopen on the new daemon.
+
+## Python kernel banner
+
+Eukhe fetches its Python kernel at first launch. If that failed, press Retry, or use
+Settings › General › Diagnostics › Install.
+
+## A thread stays Working
+
+Press Stop. It leaves Working within 20 s, even if its session worker hangs. Delete removes a
+running thread the same way.
+
+## Undo did more than I expected
+
+Undo is Eukhe's. It puts the whole project back to the start of the newest prompt not yet
+undone, so it also takes back your own edits and other threads' files since then. Diff on the
+same row shows exactly what Undo will take back. Undo is refused while a run is going.
+
+## A run report appeared
+
+The run touched files outside the project. The report lists those steps; Undo cannot take them
+back and names them.
+
+## Computer use does nothing or is refused
+
+- It applies only to threads opened after you turned it on (Settings › General).
+- The app must be listed in `computer.apps` in Eukhe's global `settings.json`.
+- Linux needs X11 or XWayland; pure Wayland is refused.
+- macOS needs Screen Recording, Accessibility and Input Monitoring. The macOS path is not
+  verified yet.
+
+## Image shows "Image not loaded · Load"
+
+After a restart screenshots are not loaded until you press Load.
+
+## Autocomplete suggests nothing
+
+- Check Settings › General › Autocomplete.
+- It learns only from prompts you sent, never from slash commands, code or long pastes.
+- A word you typed past is refused and no longer offered.
+- "Autocomplete is off": `autocomplete.json` was written by a newer Local Studio; the app
+  leaves it as is. "Autocomplete starts over": the file was unreadable, so learning restarts.
+
+## Local page shows stale or unreachable
+
+Stale means the engine is slow or silent; unreachable means it does not answer. The page also
+says when an engine is up with no model loaded. Check the engine and the controller (port 18091,
+needs `bun`). See [docs/controller.md](../controller.md).

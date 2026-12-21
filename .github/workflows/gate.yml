@@ -12,7 +12,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: gate-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: gate-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

@@ -249,7 +249,7 @@ def gate-flow []: nothing -> record {
         name: gate
         on: { push: { branches: [main] }, pull_request: { branches: [main] }, workflow_dispatch: {} }
         permissions: {}
-        concurrency: { group: "gate-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}", cancel-in-progress: true }
+        concurrency: { group: "gate-${{ github.ref }}", cancel-in-progress: true }
         jobs: {
             linux-x64: ({ "if": $own } | merge (do $job [self-hosted Linux X64]) | merge { steps: [$checkout { run: "nu gate.nu settings --check" } $gate] })
             macos-arm64: ({ needs: linux-x64, "if": $"\(($own)\) && vars.($MACOS_VARIABLE) == 'true'" } | merge (do $job [self-hosted macOS ARM64]) | merge { steps: [$checkout $gate] })

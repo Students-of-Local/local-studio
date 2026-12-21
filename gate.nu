@@ -1322,7 +1322,10 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
     ^git -C $clone checkout -q --detach $base
     let hooks = ($env.CURRENT_FILE | path dirname | path join ".githooks")
     mut results = []
-    for plant in ($all | where { |plant| ($only | is-empty) or $plant.name in $only }) {
+    let chosen = ($all | where { |plant| ($only | is-empty) or $plant.name in $only })
+    let costly = { |plant| "login" in ($plant.needs? | default []) }
+    let ordered = ($chosen | where mode == fast | append ($chosen | where { |plant| $plant.mode != fast and not (do $costly $plant) }) | append ($chosen | where { |plant| $plant.mode != fast and (do $costly $plant) }))
+    for plant in $ordered {
         let law = ($plant.law? | default sound)
         let needs = ($plant.needs? | default [])
         let missing = ($needs | each { |need|

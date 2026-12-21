@@ -74,13 +74,12 @@ fn private_host(url: &Url) -> bool {
 }
 
 fn machine_name(host: &str) -> String {
-    if host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
-        return "localhost".to_string();
+    match host.parse::<IpAddr>() {
+        Ok(ip) if ip.is_loopback() => "localhost",
+        Ok(_) => host,
+        Err(_) => host.split('.').next().unwrap_or(host),
     }
-    if host.parse::<IpAddr>().is_ok() {
-        return host.to_string();
-    }
-    host.split('.').next().unwrap_or(host).to_string()
+    .to_string()
 }
 
 impl Engines {
@@ -250,15 +249,22 @@ impl Engines {
             return vec![ip];
         }
         let now = now_ms();
-        if let Some((at, ips)) = self.resolved.lock().await.get(host) {
-            if now - at < RESOLVE_EVERY_MS {
-                return ips.clone();
-            }
+        let cached = self
+            .resolved
+            .lock()
+            .await
+            .get(host)
+            .filter(|(at, _)| now - at < RESOLVE_EVERY_MS)
+            .map(|(_, ips)| ips.clone());
+        if let Some(ips) = cached {
+            return ips;
         }
-        let ips = match tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((host, 0))).await {
-            Ok(Ok(found)) => found.map(|address| address.ip()).collect(),
-            _ => Vec::new(),
-        };
+        let ips: Vec<IpAddr> = tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((host, 0)))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|found| found.map(|address| address.ip()).collect())
+            .unwrap_or_default();
         self.resolved.lock().await.insert(host.to_string(), (now, ips.clone()));
         ips
     }
@@ -338,7 +344,7 @@ impl Engines {
             machine.endpoints.push(found);
             machine.reachable = machine.endpoints.iter().any(|ep| ep.state != LocalEngineState::Unreachable);
             machine.error =
-                if machine.reachable { None } else { machine.endpoints.iter().find_map(|ep| ep.error.clone()) };
+                (!machine.reachable).then(|| machine.endpoints.iter().find_map(|ep| ep.error.clone())).flatten();
         }
     }
 }

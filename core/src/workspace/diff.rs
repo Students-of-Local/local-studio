@@ -1,24 +1,15 @@
 use super::model::{DiffHunk, DiffLine, DiffLineKind, FileDiff};
 
 pub(crate) fn parse(text: &str) -> Vec<FileDiff> {
-    let mut files = Vec::new();
-    let mut current: Option<Builder> = None;
+    let mut files: Vec<Builder> = Vec::new();
     for line in text.split('\n') {
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            if let Some(builder) = current.take() {
-                files.push(builder.finish());
-            }
-            current = Some(Builder::new(rest));
-            continue;
-        }
-        if let Some(builder) = current.as_mut() {
-            builder.line(line);
+        match (line.strip_prefix("diff --git "), files.last_mut()) {
+            (Some(header), _) => files.push(Builder::new(header)),
+            (None, Some(builder)) => builder.line(line),
+            (None, None) => {}
         }
     }
-    if let Some(builder) = current {
-        files.push(builder.finish());
-    }
-    files
+    files.into_iter().map(Builder::finish).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -41,6 +32,19 @@ impl Status {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+enum Side {
+    Old,
+    New,
+}
+
+const MOVES: [(&str, Status, Side); 4] = [
+    ("rename from ", Status::Renamed, Side::Old),
+    ("rename to ", Status::Renamed, Side::New),
+    ("copy from ", Status::Copied, Side::Old),
+    ("copy to ", Status::Copied, Side::New),
+];
 
 struct Builder {
     old_path: Option<String>,
@@ -73,47 +77,10 @@ impl Builder {
     }
 
     fn line(&mut self, line: &str) {
-        if self.in_hunk {
-            if let Some(hunk) = self.hunks.last_mut() {
-                if let Some(text) = line.strip_prefix('+') {
-                    hunk.lines.push(DiffLine {
-                        kind: DiffLineKind::Added,
-                        old_line: None,
-                        new_line: Some(self.new_line),
-                        text: text.to_string(),
-                    });
-                    self.new_line += 1;
-                    self.additions += 1;
-                    return;
-                }
-                if let Some(text) = line.strip_prefix('-') {
-                    hunk.lines.push(DiffLine {
-                        kind: DiffLineKind::Removed,
-                        old_line: Some(self.old_line),
-                        new_line: None,
-                        text: text.to_string(),
-                    });
-                    self.old_line += 1;
-                    self.deletions += 1;
-                    return;
-                }
-                if let Some(text) = line.strip_prefix(' ') {
-                    hunk.lines.push(DiffLine {
-                        kind: DiffLineKind::Context,
-                        old_line: Some(self.old_line),
-                        new_line: Some(self.new_line),
-                        text: text.to_string(),
-                    });
-                    self.old_line += 1;
-                    self.new_line += 1;
-                    return;
-                }
-                if line.starts_with('\\') {
-                    return;
-                }
-            }
-            self.in_hunk = false;
+        if self.in_hunk && self.hunk_line(line) {
+            return;
         }
+        self.in_hunk = false;
         if let Some(header) = line.strip_prefix("@@ ") {
             let (old_start, new_start) = hunk_starts(header);
             self.old_line = old_start;
@@ -124,28 +91,42 @@ impl Builder {
             self.status = Status::Added;
         } else if line.starts_with("deleted file mode") {
             self.status = Status::Deleted;
-        } else if let Some(path) = line.strip_prefix("rename from ") {
-            self.status = Status::Renamed;
-            self.old_path = Some(unquote(path));
-        } else if let Some(path) = line.strip_prefix("rename to ") {
-            self.status = Status::Renamed;
-            self.new_path = Some(unquote(path));
-        } else if let Some(path) = line.strip_prefix("copy from ") {
-            self.status = Status::Copied;
-            self.old_path = Some(unquote(path));
-        } else if let Some(path) = line.strip_prefix("copy to ") {
-            self.status = Status::Copied;
-            self.new_path = Some(unquote(path));
-        } else if let Some(path) = line.strip_prefix("--- ") {
-            if let Some(path) = strip_side(path, "a/") {
-                self.old_path = Some(path);
-            }
-        } else if let Some(path) = line.strip_prefix("+++ ") {
-            if let Some(path) = strip_side(path, "b/") {
-                self.new_path = Some(path);
-            }
+        } else if let Some((status, side, path)) =
+            MOVES.iter().find_map(|&(prefix, status, side)| Some((status, side, line.strip_prefix(prefix)?)))
+        {
+            self.status = status;
+            *self.path(side) = Some(unquote(path));
+        } else if let Some(path) = line.strip_prefix("--- ").and_then(|path| strip_side(path, "a/")) {
+            self.old_path = Some(path);
+        } else if let Some(path) = line.strip_prefix("+++ ").and_then(|path| strip_side(path, "b/")) {
+            self.new_path = Some(path);
         } else if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") {
             self.binary = true;
+        }
+    }
+
+    fn hunk_line(&mut self, line: &str) -> bool {
+        let kind = match line.as_bytes().first() {
+            Some(b'+') => DiffLineKind::Added,
+            Some(b'-') => DiffLineKind::Removed,
+            Some(b' ') => DiffLineKind::Context,
+            Some(b'\\') => return true,
+            _ => return false,
+        };
+        let old_line = (kind != DiffLineKind::Added).then_some(self.old_line);
+        let new_line = (kind != DiffLineKind::Removed).then_some(self.new_line);
+        self.old_line += u32::from(old_line.is_some());
+        self.new_line += u32::from(new_line.is_some());
+        self.additions += u32::from(old_line.is_none());
+        self.deletions += u32::from(new_line.is_none());
+        let text = line.get(1..).unwrap_or_default().to_string();
+        self.hunks.last_mut().map(|hunk| hunk.lines.push(DiffLine { kind, old_line, new_line, text })).is_some()
+    }
+
+    fn path(&mut self, side: Side) -> &mut Option<String> {
+        match side {
+            Side::Old => &mut self.old_path,
+            Side::New => &mut self.new_path,
         }
     }
 
@@ -187,71 +168,58 @@ fn strip_side(path: &str, prefix: &str) -> Option<String> {
 fn split_header(header: &str) -> (Option<String>, Option<String>) {
     if header.starts_with('"') {
         let (first, rest) = take_quoted(header);
-        let second = rest.trim_start();
-        let second = if second.starts_with('"') { take_quoted(second).0 } else { second.to_string() };
+        let second = unquote(rest.trim_start());
         return (first.strip_prefix("a/").map(str::to_string), second.strip_prefix("b/").map(str::to_string));
     }
-    if let Some(rest) = header.strip_prefix("a/") {
-        if rest.len() % 2 == 1 {
-            let half = rest.len() / 2;
-            if rest.get(half..half + 3) == Some(" b/") {
-                if let (Some(old), Some(new)) = (rest.get(..half), rest.get(half + 3..)) {
-                    if old == new {
-                        return (Some(old.to_string()), Some(new.to_string()));
-                    }
-                }
-            }
-        }
-        if let Some((old, new)) = rest.split_once(" b/") {
-            return (Some(old.to_string()), Some(new.to_string()));
-        }
-    }
-    (None, None)
+    let Some(rest) = header.strip_prefix("a/") else { return (None, None) };
+    let half = rest.len() / 2;
+    let same = rest
+        .get(..half)
+        .zip(rest.get(half + 3..))
+        .filter(|(old, new)| old == new && rest.get(half..half + 3) == Some(" b/"));
+    same.or_else(|| rest.split_once(" b/"))
+        .map_or((None, None), |(old, new)| (Some(old.to_string()), Some(new.to_string())))
 }
 
 fn take_quoted(text: &str) -> (String, &str) {
     let mut bytes = Vec::new();
-    let mut chars = text.char_indices().skip(1);
+    let mut chars = text.char_indices().skip(1).peekable();
     while let Some((index, character)) = chars.next() {
-        match character {
-            '"' => return (String::from_utf8_lossy(&bytes).into_owned(), text.get(index + 1..).unwrap_or_default()),
-            '\\' => {
-                let Some((_, escaped)) = chars.next() else { break };
-                match escaped {
-                    'n' => bytes.push(b'\n'),
-                    't' => bytes.push(b'\t'),
-                    'r' => bytes.push(b'\r'),
-                    'a' => bytes.push(0x07),
-                    'b' => bytes.push(0x08),
-                    'f' => bytes.push(0x0c),
-                    'v' => bytes.push(0x0b),
-                    '0'..='7' => {
-                        let mut value = escaped.to_digit(8).unwrap_or(0);
-                        for _ in 0..2 {
-                            let mut lookahead = chars.clone();
-                            match lookahead.next() {
-                                Some((_, digit @ '0'..='7')) => {
-                                    value = value * 8 + digit.to_digit(8).unwrap_or(0);
-                                    chars = lookahead;
-                                }
-                                _ => break,
-                            }
-                        }
-                        bytes.push(u8::try_from(value & 0xff).unwrap_or(b'?'));
-                    }
-                    other => {
-                        let mut buffer = [0; 4];
-                        bytes.extend_from_slice(other.encode_utf8(&mut buffer).as_bytes());
-                    }
+        let character = match (character, character == '\\') {
+            ('"', _) => {
+                return (String::from_utf8_lossy(&bytes).into_owned(), text.get(index + 1..).unwrap_or_default())
+            }
+            (_, false) => character,
+            (_, true) => match chars.next() {
+                None => break,
+                Some((_, digit @ '0'..='7')) => {
+                    let digits = std::iter::once(digit).chain(
+                        std::iter::from_fn(|| chars.next_if(|&(_, next)| next.is_digit(8)).map(|(_, next)| next))
+                            .take(2),
+                    );
+                    let value = digits.fold(0, |value, digit| value * 8 + digit.to_digit(8).unwrap_or(0));
+                    bytes.push(u8::try_from(value & 0xff).unwrap_or(b'?'));
+                    continue;
                 }
-            }
-            other => {
-                let mut buffer = [0; 4];
-                bytes.extend_from_slice(other.encode_utf8(&mut buffer).as_bytes());
-            }
-        }
+                Some((_, escaped)) => unescape(escaped),
+            },
+        };
+        bytes.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
     }
     (String::from_utf8_lossy(&bytes).into_owned(), "")
+}
+
+fn unescape(escaped: char) -> char {
+    match escaped {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        'a' => '\x07',
+        'b' => '\x08',
+        'f' => '\x0c',
+        'v' => '\x0b',
+        other => other,
+    }
 }
 
 fn unquote(text: &str) -> String {
@@ -263,16 +231,13 @@ fn unquote(text: &str) -> String {
 }
 
 fn hunk_starts(header: &str) -> (u32, u32) {
-    let mut old = 0;
-    let mut new = 0;
-    for part in header.split(' ') {
-        if let Some(range) = part.strip_prefix('-') {
-            old = range.split(',').next().and_then(|start| start.parse().ok()).unwrap_or(0);
-        } else if let Some(range) = part.strip_prefix('+') {
-            new = range.split(',').next().and_then(|start| start.parse().ok()).unwrap_or(0);
-        } else if part == "@@" {
-            break;
-        }
-    }
-    (old, new)
+    let start = |sign| {
+        header
+            .split(' ')
+            .take_while(|part| *part != "@@")
+            .find_map(|part| part.strip_prefix(sign))
+            .and_then(|range| range.split(',').next()?.parse().ok())
+            .unwrap_or(0)
+    };
+    (start('-'), start('+'))
 }

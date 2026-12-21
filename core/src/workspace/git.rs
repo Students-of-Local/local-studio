@@ -105,13 +105,11 @@ pub(crate) async fn default_branch(project: &Path) -> Option<String> {
         }
     }
     for candidate in ["main", "master", "trunk", "develop"] {
-        let reference = format!("refs/heads/{candidate}");
-        if git(project, &["show-ref", "--verify", "--quiet", &reference], QUICK).await.is_ok() {
-            return Some(candidate.to_string());
-        }
-        let remote = format!("refs/remotes/origin/{candidate}");
-        if git(project, &["show-ref", "--verify", "--quiet", &remote], QUICK).await.is_ok() {
-            return Some(candidate.to_string());
+        for prefix in ["refs/heads", "refs/remotes/origin"] {
+            let reference = format!("{prefix}/{candidate}");
+            if git(project, &["show-ref", "--verify", "--quiet", &reference], QUICK).await.is_ok() {
+                return Some(candidate.to_string());
+            }
         }
     }
     None
@@ -139,15 +137,10 @@ pub(crate) async fn branches(project: &Path, query: &str, limit: u32) -> Result<
         let reference = fields.next().unwrap_or_default();
         let current = fields.next() == Some("*");
         let worktree = fields.next().filter(|path| !path.is_empty()).map(str::to_string);
-        let (name, is_remote) = if let Some(name) = reference.strip_prefix("refs/heads/") {
-            (name, false)
-        } else if let Some(name) = reference.strip_prefix("refs/remotes/") {
-            if name.ends_with("/HEAD") {
-                continue;
-            }
-            (name, true)
-        } else {
-            continue;
+        let (name, is_remote) = match (reference.strip_prefix("refs/heads/"), reference.strip_prefix("refs/remotes/")) {
+            (Some(name), _) => (name, false),
+            (None, Some(name)) if !name.ends_with("/HEAD") => (name, true),
+            _ => continue,
         };
         #[expect(clippy::disallowed_methods, reason = "a case-insensitive search key")]
         let hit = needle.is_empty() || name.to_lowercase().contains(&needle);
@@ -172,23 +165,20 @@ pub(crate) async fn branches(project: &Path, query: &str, limit: u32) -> Result<
 }
 
 pub(crate) fn slug(branch: &str) -> String {
-    let slug: String =
-        branch
-            .chars()
-            .map(|character| {
-                if character.is_ascii_alphanumeric() || character == '.' || character == '_' {
+    let slug: String = branch
+        .chars()
+        .map(
+            |character| {
+                if matches!(character, '.' | '_') || character.is_ascii_alphanumeric() {
                     character
                 } else {
                     '-'
                 }
-            })
-            .collect();
-    let slug = slug.trim_matches(|character| character == '-' || character == '.').to_string();
-    if slug.is_empty() {
-        "worktree".to_string()
-    } else {
-        slug
-    }
+            },
+        )
+        .collect();
+    let slug = slug.trim_matches(['-', '.']);
+    if slug.is_empty() { "worktree" } else { slug }.to_string()
 }
 
 pub(crate) async fn create_worktree(

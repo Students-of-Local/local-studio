@@ -286,7 +286,7 @@ tags `v<version>` on that commit and drafts the release for a person; bump the v
   copy that refreshes rotates the token and logs the account out. Copy `models.json` and
   `settings.json` mode 0600; remove only the link. The providers smokes need their own
   `auth.json` holding `{}` (`core/src/scratch.rs:check_scratch_agent`).
-- One cargo target for all worktrees (`CARGO_TARGET_DIR`); the gate locks it while it builds.
+- One cargo target for all worktrees (`CARGO_TARGET_DIR`); gate builds run one per machine.
 - In the `linux/` dev shell: `dbus-run-session --config-file=$(dirname $(readlink -f $(which
   dbus-daemon)))/../share/dbus-1/session.conf`; headless GTK with `GDK_BACKEND=x11
   GSK_RENDERER=cairo xvfb-run -a -s '-screen 0 1600x1000x24'`.

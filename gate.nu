@@ -69,6 +69,10 @@ def home []: nothing -> path {
     $env.XDG_CACHE_HOME? | default ($nu.home-dir | path join ".cache") | path join "local-studio-gate"
 }
 
+def builder []: nothing -> path {
+    $env.XDG_CACHE_HOME? | default ($nu.home-dir | path join ".cache") | path join "local-studio-gate-builds"
+}
+
 def target []: nothing -> path {
     if ($env.CARGO_TARGET_DIR? | is-not-empty) { $env.CARGO_TARGET_DIR | path expand } else { home | path join "target" }
 }
@@ -656,12 +660,12 @@ def judge [mode: string, label: string, repo: path, rev: string, base: string, s
         let start = (date now)
         let builds = $entry.name in $BUILDS
         if $builds {
-            lock --wait $ctx.target
+            lock --wait (builder)
         }
         ^find $ctx.tree -type f -not -path "*/node_modules/*" -exec touch "{}" +
         let result = (try { check $entry.name $ctx } catch { |failure| { status: fail, note: $failure.msg } })
         if $builds {
-            rm -f ($ctx.target | path join "lock")
+            rm -f (builder | path join "lock")
         }
         let took = (((date now) - $start) / 1sec | math round)
         match $result.status {

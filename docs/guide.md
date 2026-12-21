@@ -209,7 +209,8 @@ rejected).
   MISJUDGED). A check with no plant stops it; a plant that cannot run here prints UNPROVEN.
 
 A check that cannot run prints `SKIPPED` and rejects unless named:
-`LOCAL_STUDIO_GATE_ACCEPT_SKIP=macos,smokes git push`, or `--accept-skip` (`gate.nu:SKIPPABLE`).
+`LOCAL_STUDIO_GATE_ACCEPT_SKIP=smokes git push`, or `--accept-skip` (`gate.nu:SKIPPABLE`).
+A push accepts the other OS's builds by itself (`gate.nu:ELSEWHERE`).
 A push that changes `eukhe.sha256` refuses the `smokes` skip; `full --runner` accepts only the
 other OS's checks (`gate.nu:ELSEWHERE`). `smokes` runs `computer_smoke` first on Linux, then
 `gate.nu:SMOKES`, each on its own scratch dir, stopping the daemon and killing leftovers after.

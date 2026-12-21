@@ -1030,7 +1030,7 @@ def "main push" [remote?: string, url?: string, --accept-skip: string = ""] {
     let pushed = ($in | default "" | lines | where $it != "")
     let repo = (repository)
     scrub
-    let accept = (accepted $accept_skip)
+    let accept = (accepted $accept_skip) | append ($ELSEWHERE | get $nu.os-info.name)
     let refs = if $remote == null and ($pushed | is-empty) {
         [{ commit: (git $repo ["rev-parse" "HEAD"]), remote: $ZERO }]
     } else {

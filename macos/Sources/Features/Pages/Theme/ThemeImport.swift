@@ -67,13 +67,10 @@ enum ThemeImport {
 
     private static func vsCode(_ object: [String: Any], taken: Set<String>) throws -> ThemeDefinition {
         let raw = object["colors"] as? [String: Any] ?? [:]
-        func pick(_ keys: String...) -> RGBA? {
-            for key in keys {
-                if let text = raw[key] as? String, let color = ThemeColorParser.parse(text) { return color }
-            }
-            return nil
+        func pick(_ keys: [String]) -> RGBA? {
+            keys.lazy.compactMap { (raw[$0] as? String).flatMap(ThemeColorParser.parse) }.first
         }
-        guard let canvasColor = pick("editor.background", "editorPane.background") else { throw ThemeImportError.noCanvas }
+        guard let canvasColor = pick(["editor.background", "editorPane.background"]) else { throw ThemeImportError.noCanvas }
         let canvas = canvasColor.flattened(over: RGBA(red: 0, green: 0, blue: 0))
         let type = (object["type"] as? String)?.lowercased()
         let appearance: ThemeAppearance = switch type {
@@ -93,10 +90,7 @@ enum ThemeImport {
             return surface.luminance < 0.179 ? RGBA(red: 1, green: 1, blue: 1) : RGBA(red: 0, green: 0, blue: 0)
         }
         func solid(_ base: RGBA, _ keys: String...) -> RGBA? {
-            for key in keys {
-                if let text = raw[key] as? String, let color = ThemeColorParser.parse(text) { return color.flattened(over: base) }
-            }
-            return nil
+            pick(keys)?.flattened(over: base)
         }
         let text = readable(canvas, canvas.mixed(with: ink, amount: 0.9), "editor.foreground", "foreground")
         let muted = readable(canvas, text.mixed(with: canvas, amount: 0.42), "descriptionForeground", "disabledForeground")

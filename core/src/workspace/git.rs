@@ -41,6 +41,10 @@ pub(crate) async fn is_repo(project: &Path) -> bool {
     git(project, &["rev-parse", "--is-inside-work-tree"], QUICK).await.is_ok_and(|out| out.trim() == "true")
 }
 
+async fn any_remote(project: &Path) -> bool {
+    git(project, &["remote"], QUICK).await.is_ok_and(|remotes| !remotes.trim().is_empty())
+}
+
 pub(crate) async fn status(project: &Path) -> Result<GitStatus, String> {
     if !project.is_dir() {
         return Err(format!("{} is not a directory.", project.display()));
@@ -77,7 +81,7 @@ pub(crate) async fn status(project: &Path) -> Result<GitStatus, String> {
             changed = changed.saturating_add(1);
         }
     }
-    let has_remote = git(project, &["remote"], QUICK).await.is_ok_and(|remotes| !remotes.trim().is_empty());
+    let has_remote = any_remote(project).await;
     Ok(GitStatus {
         branch,
         upstream,
@@ -100,7 +104,7 @@ pub(crate) async fn default_branch(project: &Path) -> Option<String> {
     for candidate in ["main", "master", "trunk", "develop"] {
         for prefix in ["refs/heads", "refs/remotes/origin"] {
             let reference = format!("{prefix}/{candidate}");
-            if git(project, &["show-ref", "--verify", "--quiet", &reference], QUICK).await.is_ok() {
+            if has_ref(project, &reference).await {
                 return Some(candidate.to_string());
             }
         }
@@ -196,7 +200,7 @@ pub(crate) async fn create_worktree(
     let path = worktree_path(project, root, &slug(branch)).await?;
     let path_text = path.to_string_lossy().into_owned();
     let reference = format!("refs/heads/{branch}");
-    let exists = git(project, &["show-ref", "--verify", "--quiet", &reference], QUICK).await.is_ok();
+    let exists = has_ref(project, &reference).await;
     let mut args = vec!["worktree", "add"];
     if exists {
         args.extend(["--", path_text.as_str(), branch]);
@@ -212,6 +216,10 @@ pub(crate) async fn create_worktree(
 
 async fn has_head(project: &Path) -> bool {
     git(project, &["rev-parse", "--verify", "--quiet", "HEAD"], QUICK).await.is_ok()
+}
+
+async fn has_ref(project: &Path, reference: &str) -> bool {
+    git(project, &["show-ref", "--verify", "--quiet", reference], QUICK).await.is_ok()
 }
 
 pub(crate) async fn diff_against(
@@ -292,7 +300,7 @@ async fn untracked_diff(project: &Path, relative: &str) -> FileDiff {
 
 async fn origin_ref(project: &Path, name: &str) -> Option<String> {
     let remote = format!("refs/remotes/origin/{name}");
-    git(project, &["show-ref", "--verify", "--quiet", &remote], QUICK).await.is_ok().then(|| format!("origin/{name}"))
+    has_ref(project, &remote).await.then(|| format!("origin/{name}"))
 }
 
 pub(crate) async fn merge_base(project: &Path, base: Option<&str>) -> Result<String, String> {
@@ -382,7 +390,7 @@ async fn uses_conventional_commits(project: &Path) -> bool {
 }
 
 pub(crate) async fn commit(project: &Path, message: Option<&str>, style: WritingStyle) -> Result<String, String> {
-    git(project, &["add", "-A"], SLOW).await?;
+    stage_all(project).await?;
     let staged = git_output(project, &["diff", "--cached", "--quiet"], QUICK).await?;
     if staged.success() {
         return Err("Nothing to commit.".to_string());
@@ -397,13 +405,18 @@ pub(crate) async fn commit(project: &Path, message: Option<&str>, style: Writing
     Ok(format!("Committed {} {subject}", sha.trim()))
 }
 
-pub(crate) async fn push(project: &Path) -> Result<String, String> {
+async fn branch_status(project: &Path, verb: &str) -> Result<(String, Option<String>), String> {
     let status = status(project).await?;
     if !status.is_repo {
         return Err("This project is not a git repository.".to_string());
     }
-    let branch = status.branch.ok_or("HEAD is detached; check out a branch to push.")?;
-    if let Some(upstream) = status.upstream {
+    let branch = status.branch.ok_or_else(|| format!("HEAD is detached; check out a branch to {verb}."))?;
+    Ok((branch, status.upstream))
+}
+
+pub(crate) async fn push(project: &Path) -> Result<String, String> {
+    let (branch, upstream) = branch_status(project, "push").await?;
+    if let Some(upstream) = upstream {
         git(project, &["push"], NETWORK).await?;
         return Ok(format!("Pushed {branch} to {upstream}"));
     }
@@ -562,8 +575,7 @@ pub(crate) async fn fetch(project: &Path, auto_pull: bool) -> bool {
     if !is_repo(project).await {
         return false;
     }
-    let Ok(remotes) = git(project, &["remote"], QUICK).await else { return false };
-    if remotes.trim().is_empty() || git(project, &["fetch", "--quiet", "--prune"], NETWORK).await.is_err() {
+    if !any_remote(project).await || git(project, &["fetch", "--quiet", "--prune"], NETWORK).await.is_err() {
         return false;
     }
     if auto_pull && status(project).await.as_ref().is_ok_and(fast_forwardable) {
@@ -577,12 +589,8 @@ fn fast_forwardable(status: &GitStatus) -> bool {
 }
 
 pub(crate) async fn pull(project: &Path) -> Result<String, String> {
-    let before = status(project).await?;
-    if !before.is_repo {
-        return Err("This project is not a git repository.".to_string());
-    }
-    let branch = before.branch.ok_or("HEAD is detached; check out a branch to pull.")?;
-    let upstream = before.upstream.ok_or_else(|| format!("{branch} has no upstream branch; push it first."))?;
+    let (branch, upstream) = branch_status(project, "pull").await?;
+    let upstream = upstream.ok_or_else(|| format!("{branch} has no upstream branch; push it first."))?;
     git(project, &["fetch", "--quiet"], NETWORK).await?;
     let after = status(project).await?;
     if after.behind == 0 {

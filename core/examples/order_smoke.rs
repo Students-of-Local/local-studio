@@ -279,8 +279,7 @@ fn main() -> anyhow::Result<()> {
         .and_then(|names| second_run(config(), names))
         .and_then(|names| third_run(config(), names));
     let stopped = stop_daemon(&socket);
-    outcome?;
-    stopped?;
+    outcome.and(stopped)?;
     println!("PASS order smoke");
     Ok(())
 }

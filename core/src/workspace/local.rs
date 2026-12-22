@@ -736,19 +736,6 @@ fn registry(controller: &str, all: bool, value: Registry) -> LocalRegistry {
     }
 }
 
-fn registry_error(controller: &str, all: bool, error: String) -> LocalRegistry {
-    LocalRegistry {
-        controller: controller.to_string(),
-        all,
-        commit: None,
-        error: Some(error),
-        matches: Vec::new(),
-        total: 0,
-        models: Vec::new(),
-        downloads: Vec::new(),
-    }
-}
-
 fn usage(root: &Snapshot) -> LocalUsage {
     let rows = root.usage.0.as_slice();
     let now = time_of(&root.generated_at).unwrap_or_else(now_ms);
@@ -801,7 +788,8 @@ fn controller(
     let host = host_of(&url);
     let usage_rows = link.usage.0.as_slice();
     let gone = matches!(memory, Memory::Gone);
-    let hardware = snapshot.filter(|_| !gone).and_then(|snapshot| snapshot.hardware.get()).map(hardware);
+    let current = snapshot.filter(|_| !gone);
+    let hardware = current.and_then(|snapshot| snapshot.hardware.get()).map(hardware);
     let rig = hardware.as_ref().map_or(0, |hardware| hardware.gpus.len());
     let endpoints = snapshot
         .map(|snapshot| {
@@ -816,10 +804,8 @@ fn controller(
                 .collect()
         })
         .unwrap_or_default();
-    let jobs = snapshot
-        .filter(|_| !gone)
-        .map(|snapshot| snapshot.jobs.0.iter().filter_map(|value| job(&value.0)).collect())
-        .unwrap_or_default();
+    let jobs =
+        current.map(|snapshot| snapshot.jobs.0.iter().filter_map(|value| job(&value.0)).collect()).unwrap_or_default();
     let error = match memory {
         Memory::Silent { error, .. } => Some(format!("No fresh state from this machine: {error}")),
         Memory::Fresh | Memory::Gone => link.error.get().cloned(),
@@ -850,10 +836,7 @@ fn controller(
         note: None,
         elsewhere: None,
         error,
-        version: snapshot
-            .filter(|_| !gone)
-            .and_then(|snapshot| snapshot.controller.get())
-            .and_then(|info| info.version.get().cloned()),
+        version: current.and_then(|snapshot| snapshot.controller.get()).and_then(|info| info.version.get().cloned()),
         hardware,
         endpoints,
         jobs,
@@ -1301,9 +1284,11 @@ impl Local {
     }
 
     async fn load_registry(&self, root: &Endpoint, controller: &str, all: bool) -> LocalRegistry {
-        self.fetch_registry(root, controller, all)
+        let value = self
+            .fetch_registry(root, controller, all)
             .await
-            .map_or_else(|error| registry_error(controller, all, error), |value| registry(controller, all, value))
+            .unwrap_or_else(|error| Registry { error: Loose::Is(error), ..Registry::default() });
+        registry(controller, all, value)
     }
 
     pub(crate) async fn act(&self, settings: &Settings, action: LocalAction) -> Result<LocalSnapshot, String> {

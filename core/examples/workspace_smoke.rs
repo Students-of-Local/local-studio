@@ -203,6 +203,12 @@ impl Harness {
         self.view.failure(request).map_or(Ok(()), |message| Err(anyhow::anyhow!("{step} failed: {message}")))
     }
 
+    fn refused(&mut self, step: &str, request: &str, needle: &str, what: &str) -> anyhow::Result<()> {
+        self.pump_until(step, |view| view.answered(request))?;
+        ensure!(self.view.failure(request).is_some_and(|message| message.contains(needle)), "{what}");
+        Ok(())
+    }
+
     fn answer_with<'a, T>(
         &'a mut self,
         step: &str,
@@ -584,8 +590,7 @@ fn project_scripts_and_settings(harness: &mut Harness, project: &str) -> anyhow:
                     && !effective.new_worktrees_start_from_origin
             },
         ) && view.settings.as_ref().is_some_and(|global| global.new_thread_workspace == NewThreadWorkspace::Local)
-    })?;
-    Ok(())
+    })
 }
 
 fn thread_settings(worktree: WorktreeChoice) -> ThreadSettings {
@@ -706,8 +711,7 @@ fn thread_links_and_forge(harness: &mut Harness, project: &str, fixtures: &Path)
     let (_, checkout) =
         harness.answer_with("clone a repository into a new project", &request, "clone path", |view| view.done.pop())?;
     ensure!(Path::new(&checkout).join(".git").is_dir(), "cloned");
-    harness.pump_until("cloned folder added as a project", |view| view.projects.contains(&checkout))?;
-    Ok(())
+    harness.pump_until("cloned folder added as a project", |view| view.projects.contains(&checkout))
 }
 
 fn text_generation_and_cleanup(harness: &mut Harness, project: &str, fixtures: &Path) -> anyhow::Result<()> {
@@ -770,8 +774,7 @@ fn forge(harness: &mut Harness, project: &str, fixtures: &Path) -> anyhow::Resul
     })?;
     let request = harness.request();
     harness.studio.publish_repository(request.clone(), project.to_owned(), "smoke-repo".to_string(), true);
-    harness.pump_until("second publish refused", |view| view.answered(&request))?;
-    ensure!(harness.view.failure(&request).is_some_and(|message| message.contains("origin")), "refused");
+    harness.refused("second publish refused", &request, "origin", "refused")?;
 
     let clone = fixtures.join("clone");
     git(fixtures, &["clone", "--quiet", "--branch", "watched", "remote.git", "clone"])?;
@@ -796,8 +799,7 @@ fn forge(harness: &mut Harness, project: &str, fixtures: &Path) -> anyhow::Resul
     git_each(Path::new(project), &[&["add", "LOCAL.md"], &["commit", "--quiet", "-m", "Local change"]])?;
     let request = harness.request();
     harness.studio.pull(request.clone(), project.to_owned());
-    harness.pump_until("diverged pull refused", |view| view.answered(&request))?;
-    ensure!(harness.view.failure(&request).is_some_and(|message| message.contains("diverged")), "divergence reported");
+    harness.refused("diverged pull refused", &request, "diverged", "divergence reported")?;
 
     let request = harness.request();
     harness.studio.load_pull_request(request.clone(), project.to_owned(), 7);
@@ -848,9 +850,7 @@ fn devices(harness: &mut Harness) -> anyhow::Result<()> {
     );
     let request = harness.request();
     harness.studio.boot_device(request.clone(), "not-a-device".to_string());
-    harness.pump_until("unknown device refused", |view| view.answered(&request))?;
-    ensure!(harness.view.failure(&request).is_some_and(|message| message.contains("Unknown device")), "unknown");
-    Ok(())
+    harness.refused("unknown device refused", &request, "Unknown device", "unknown")
 }
 
 fn git_basics(harness: &mut Harness, repo: &Path) -> anyhow::Result<String> {
@@ -940,8 +940,7 @@ fn diffs_and_worktree(harness: &mut Harness, project: &str) -> anyhow::Result<()
     ensure!(Path::new(&worktree).join("README.md").is_file(), "worktree checked out");
     harness.pump_until("worktree status", |view| {
         view.status(&worktree).is_some_and(|status| status.branch.as_deref() == Some("smoke/worktree"))
-    })?;
-    Ok(())
+    })
 }
 
 fn files(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
@@ -1089,9 +1088,7 @@ fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     ensure!(recent.contains("hi-from-42") && recent.contains("red"), "recent output was {recent:?}");
     reflow_and_scroll(harness, &terminal)?;
     harness.studio.close_terminal(&terminal);
-    harness
-        .pump_until("terminal exited after close", |view| view.exited.iter().any(|(exited, _)| *exited == terminal))?;
-    Ok(())
+    harness.pump_until("terminal exited after close", |view| view.exited.iter().any(|(exited, _)| *exited == terminal))
 }
 
 fn reflow_and_scroll(harness: &mut Harness, terminal: &str) -> anyhow::Result<()> {
@@ -1143,9 +1140,7 @@ fn reflow_and_scroll(harness: &mut Harness, terminal: &str) -> anyhow::Result<()
         view.screen(terminal).is_some_and(|screen| {
             screen.viewport_offset + 10 == screen.scrollback_len && screen.row_of("300").is_none()
         })
-    })?;
-
-    Ok(())
+    })
 }
 
 fn terminal_and_commit(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
@@ -1165,9 +1160,7 @@ fn terminal_and_commit(harness: &mut Harness, project: &str) -> anyhow::Result<(
 
     let request = harness.request();
     harness.studio.push(request.clone(), project.to_owned());
-    harness.pump_until("push without a remote answers", |view| view.answered(&request))?;
-    ensure!(harness.view.failure(&request).is_some_and(|message| message.contains("no remote")), "push must fail");
-    Ok(())
+    harness.refused("push without a remote answers", &request, "no remote", "push must fail")
 }
 
 fn settings_providers_usage(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
@@ -1248,8 +1241,7 @@ fn settings_providers_usage(harness: &mut Harness, project: &str) -> anyhow::Res
 
     let request = harness.request();
     harness.studio.load_diff(request.clone(), project.to_owned(), DiffScope::LatestTurn { thread });
-    harness.answer("latest-turn diff after a turn", &request)?;
-    Ok(())
+    harness.answer("latest-turn diff after a turn", &request)
 }
 
 fn usage_consistent(report: &UsageReport) -> anyhow::Result<()> {
@@ -1322,11 +1314,11 @@ fn local(harness: &mut Harness, port: u16) -> anyhow::Result<()> {
                 .any(|controller| controller.name == "smoke-box")),
             "rename reflected"
         );
-        local_dashboard(harness)?;
+        local_dashboard(harness)
     } else {
         println!("skip Local snapshot: bun is not installed");
+        Ok(())
     }
-    Ok(())
 }
 
 fn local_dashboard(harness: &mut Harness) -> anyhow::Result<()> {

@@ -410,7 +410,7 @@ fn civil(days: i64) -> (i64, i64, i64) {
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let month = (mp + 2) % 12 + 1;
     let year = yoe + era * 400 + i64::from(month <= 2);
     (year, month, day)
 }
@@ -439,8 +439,8 @@ enum Line<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Link<'a> {
-    id: &'a str,
-    parent_id: Option<&'a str>,
+    id: String,
+    parent_id: Option<String>,
     timestamp: &'a str,
 }
 
@@ -523,22 +523,19 @@ fn write_session(
         Ok(())
     };
     push(&Line::Session { version: 3, id: &id, timestamp: &stamp, cwd: &cwd })?;
-    let count = usize::from(named) + 1 + text.matches("\n\n").count() + 1;
-    let ids: Vec<String> = (1..=count).map(|index| format!("{index:08x}")).collect();
-    let link = |at: usize| -> anyhow::Result<Link<'_>> {
-        ids.get(at).context("a line past the planned ids").map(|id| Link {
-            id,
-            parent_id: at.checked_sub(1).and_then(|before| ids.get(before)).map(String::as_str),
-            timestamp: &stamp,
-        })
-    };
     let mut written = 0;
-    if named {
-        push(&Line::SessionInfo { link: link(written)?, name: title })?;
+    let mut link = || {
         written += 1;
+        Link {
+            id: format!("{written:08x}"),
+            parent_id: (written > 1).then(|| format!("{:08x}", written - 1)),
+            timestamp: &stamp,
+        }
+    };
+    if named {
+        push(&Line::SessionInfo { link: link(), name: title })?;
     }
-    push(&Line::Message { link: link(written)?, message: Message::User { content: title, timestamp: at } })?;
-    written += 1;
+    push(&Line::Message { link: link(), message: Message::User { content: title, timestamp: at } })?;
     let mut last = at;
     for (turn, chunk) in text.split("\n\n").enumerate() {
         last += 30_000;
@@ -547,8 +544,7 @@ fn write_session(
         } else {
             Message::User { content: chunk, timestamp: last }
         };
-        push(&Line::Message { link: link(written)?, message })?;
-        written += 1;
+        push(&Line::Message { link: link(), message })?;
     }
     let path = dir.join(format!("{id}.jsonl"));
     std::fs::File::create(&path)?.write_all(&body)?;

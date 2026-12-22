@@ -83,7 +83,7 @@ pub fn endpoint_presets() -> Vec<EndpointPreset> {
 
 #[derive(Default)]
 pub(super) struct ProviderState {
-    catalog: Option<Vec<ModelOption>>,
+    catalog: Vec<ModelOption>,
     errors: Vec<String>,
     fleet: Vec<LocalController>,
 }
@@ -304,7 +304,7 @@ fn stored_key(auth: &Object, id: &str) -> Option<String> {
 
 fn statuses(state: &ProviderState, files: &Files) -> Vec<ProviderStatus> {
     let mut counts: BTreeMap<&str, (u32, bool)> = BTreeMap::new();
-    for model in state.catalog.as_deref().unwrap_or_default() {
+    for model in &state.catalog {
         let entry = counts.entry(model.provider.as_str()).or_insert((0, false));
         entry.0 = entry.0.saturating_add(1);
         entry.1 |= model.configured;
@@ -401,11 +401,10 @@ fn slug(name: &str) -> String {
 fn unique_id(name: &str, providers: &Object, taken: &BTreeSet<String>) -> String {
     let base = slug(name);
     let free = |id: &str| !providers.contains_key(id) && !taken.contains(id) && !is_built_in(id);
-    if free(&base) {
-        return base;
-    }
-    let found = std::iter::successors(Some(2_u32), |index| Some(index.saturating_add(1)))
-        .map(|index| format!("{base}-{index}"))
+    let numbered = std::iter::successors(Some(2_u32), |index| Some(index.saturating_add(1)));
+    let found = std::iter::once(String::new())
+        .chain(numbered.map(|index| format!("-{index}")))
+        .map(|suffix| format!("{base}{suffix}"))
         .find(|candidate| free(candidate));
     found.unwrap_or(base)
 }
@@ -568,10 +567,10 @@ fn edit_auth(agent: &Path, edit: impl FnOnce(&mut Object) -> bool) -> Result<(),
     let path = agent.join("auth.json");
     let _lock = AuthLock::acquire(agent, &path)?;
     let mut auth = read_object(&path)?;
-    if edit(&mut auth) {
-        write_private(&path, &auth)?;
+    if !edit(&mut auth) {
+        return Ok(());
     }
-    Ok(())
+    write_private(&path, &auth)
 }
 
 #[expect(clippy::disallowed_types, reason = "auth.json accounts other than API keys pass through unread")]
@@ -625,7 +624,7 @@ fn fill_entry(entry: &mut Object, name: &str, base_url: &str, api: ProviderApi, 
     entry.insert("baseUrl".to_string(), json!(base_url));
     entry.insert("api".to_string(), json!(api_name(api)));
     if !matches!(entry.get("apiKey"), Some(Value::String(key)) if !key.is_empty()) {
-        entry.insert("apiKey".to_string(), json!(NO_KEY));
+        clear_api_key(entry);
     }
     let models = models
         .iter()
@@ -887,7 +886,7 @@ impl Workspace {
     pub(crate) fn models_loaded(&self, models: &[ModelOption], errors: Vec<String>) {
         {
             let mut state = self.inner.providers.lock().unwrap_or_else(PoisonError::into_inner);
-            state.catalog = Some(models.to_vec());
+            state.catalog = models.to_vec();
             state.errors = errors;
         }
         self.publish_providers();
@@ -928,7 +927,7 @@ impl Workspace {
 
     fn taken_ids(&self) -> BTreeSet<String> {
         let state = self.inner.providers.lock().unwrap_or_else(PoisonError::into_inner);
-        state.catalog.iter().flatten().map(|model| model.provider.clone()).collect()
+        state.catalog.iter().map(|model| model.provider.clone()).collect()
     }
 
     pub(crate) fn discover_provider_models(

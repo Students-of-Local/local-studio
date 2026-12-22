@@ -342,22 +342,10 @@ impl Transcript {
                 self.tool_started(tool_call_id, tool_name, args)
             }
             SessionEvent::ToolExecutionUpdate { tool_call_id, partial_result, .. } => {
-                let output = output_text(&partial_result.content);
-                self.change_live(tool_call_id, |kind| {
-                    if let ItemKind::Tool { output: slot, .. } = kind {
-                        *slot = output;
-                    }
-                })
+                self.live_output(tool_call_id, None, &partial_result.content)
             }
             SessionEvent::ToolExecutionEnd { tool_call_id, result, is_error, .. } => {
-                let state = finished(*is_error);
-                let output = output_text(&result.content);
-                self.change_live(tool_call_id, |kind| {
-                    if let ItemKind::Tool { state: slot, output: text, .. } = kind {
-                        *slot = state;
-                        *text = output;
-                    }
-                })
+                self.live_output(tool_call_id, Some(finished(*is_error)), &result.content)
             }
             SessionEvent::TurnEnd { error, .. } => {
                 let mut ops: Vec<TranscriptOp> = self.close_streaming().into_iter().collect();
@@ -426,6 +414,16 @@ impl Transcript {
         self.live_card(call_id).and_then(|index| self.modify(index, change)).into_iter().collect()
     }
 
+    fn live_output(&mut self, id: &str, state: Option<ToolState>, content: &[UserContentBlock]) -> Vec<TranscriptOp> {
+        let output = output_text(content);
+        self.change_live(id, |kind| {
+            if let ItemKind::Tool { state: slot, output: text, .. } = kind {
+                *slot = state.unwrap_or(*slot);
+                *text = output;
+            }
+        })
+    }
+
     fn message_start(&mut self, message: &AgentMessage, stream: Option<&StreamUpdate>) -> Vec<TranscriptOp> {
         match message {
             AgentMessage::User(user) => self.user(&user.content, millis(user.timestamp)),
@@ -480,8 +478,10 @@ impl Transcript {
         ops.extend(self.retire());
         self.turn += 1;
         self.open = Some(OpenTurn { started_at: at, last_at: at, ..OpenTurn::default() });
-        let (text, images) = user_parts(content);
-        let thumbnails = user_thumbnails(content);
+        let (text, blocks) = user_parts(content);
+        let thumbnails =
+            images_in(blocks).filter_map(|image| images::thumbnail(&image.mime_type, &image.data)).collect();
+        let images = u32::try_from(images_in(blocks).count()).unwrap_or(u32::MAX);
         ops.push(self.push(ItemKind::User { text, images, entry: None, thumbnails }, Some(at)));
         ops
     }
@@ -518,19 +518,7 @@ impl Transcript {
                 .collect();
         }
         vec![self.push(
-            ItemKind::Tool {
-                call_id: call_id.to_string(),
-                name: name.to_string(),
-                kind: classify(name, &parsed),
-                summary: summarize(name, &parsed),
-                arguments,
-                state: ToolState::Running,
-                output: String::new(),
-                images: Vec::new(),
-                file_change: None,
-                started_at: Some(now),
-                ended_at: None,
-            },
+            Self::call_card(call_id.to_string(), name.to_string(), &parsed, arguments, ToolState::Running, now),
             None,
         )]
     }
@@ -747,21 +735,32 @@ impl Transcript {
             });
         }
         Some(self.push(
-            ItemKind::Tool {
-                call_id: call.id.clone(),
-                name: call.name.clone(),
-                kind: classify(&call.name, &parsed),
-                summary: summarize(&call.name, &parsed),
-                arguments,
-                state: ToolState::Pending,
-                output: String::new(),
-                images: Vec::new(),
-                file_change: None,
-                started_at: Some(at),
-                ended_at: None,
-            },
+            Self::call_card(call.id.clone(), call.name.clone(), &parsed, arguments, ToolState::Pending, at),
             Some(at),
         ))
+    }
+
+    fn call_card(
+        call_id: String,
+        name: String,
+        parsed: &Args<'_>,
+        arguments: String,
+        state: ToolState,
+        started_at: i64,
+    ) -> ItemKind {
+        ItemKind::Tool {
+            kind: classify(&name, parsed),
+            summary: summarize(&name, parsed),
+            call_id,
+            name,
+            arguments,
+            state,
+            output: String::new(),
+            images: Vec::new(),
+            file_change: None,
+            started_at: Some(started_at),
+            ended_at: None,
+        }
     }
 
     fn abort_pending_cards(&mut self) -> Vec<TranscriptOp> {
@@ -1041,14 +1040,13 @@ fn assistant_parts(assistant: &AssistantMessage) -> AssistantParts<'_> {
     let mut calls = Vec::new();
     for block in &assistant.content {
         match block {
-            AssistantContentBlock::Text(text) if !text.text.trim().is_empty() => {
-                blocks.push(Block::Text { text: text.text.to_string() });
+            AssistantContentBlock::Text(text) => {
+                blocks.extend(nonblank(&text.text).map(|text| Block::Text { text }));
             }
-            AssistantContentBlock::Thinking(thinking) if !thinking.thinking.trim().is_empty() => {
-                blocks.push(Block::Thinking { text: thinking.thinking.to_string() });
+            AssistantContentBlock::Thinking(thinking) => {
+                blocks.extend(nonblank(&thinking.thinking).map(|text| Block::Thinking { text }));
             }
             AssistantContentBlock::ToolCall(call) => calls.push(call),
-            AssistantContentBlock::Text(_) | AssistantContentBlock::Thinking(_) => {}
         }
     }
     let error = match assistant.stop_reason {
@@ -1061,22 +1059,14 @@ fn assistant_parts(assistant: &AssistantMessage) -> AssistantParts<'_> {
     AssistantParts { blocks, calls, error }
 }
 
-fn user_thumbnails(content: &UserContent) -> Vec<ImageThumbnail> {
-    match content {
-        UserContent::Text(_) => Vec::new(),
-        UserContent::Blocks(blocks) => {
-            images_in(blocks).filter_map(|image| images::thumbnail(&image.mime_type, &image.data)).collect()
-        }
-    }
+fn nonblank(text: &str) -> Option<String> {
+    Some(text).filter(|text| !text.trim().is_empty()).map(str::to_owned)
 }
 
-pub(crate) fn user_parts(content: &UserContent) -> (String, u32) {
+pub(crate) fn user_parts(content: &UserContent) -> (String, &[UserContentBlock]) {
     match content {
-        UserContent::Text(text) => (text.clone(), 0),
-        UserContent::Blocks(blocks) => {
-            let images = images_in(blocks).count();
-            (output_text(blocks), u32::try_from(images).unwrap_or(u32::MAX))
-        }
+        UserContent::Text(text) => (text.clone(), &[]),
+        UserContent::Blocks(blocks) => (output_text(blocks), blocks),
     }
 }
 

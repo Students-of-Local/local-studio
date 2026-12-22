@@ -49,8 +49,12 @@ pub(super) struct Engines {
     commands: Mutex<HashMap<String, String>>,
 }
 
+fn unbracket(host: &str) -> &str {
+    host.trim_start_matches('[').trim_end_matches(']')
+}
+
 fn bare_host(url: &Url) -> &str {
-    url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']')
+    unbracket(url.host_str().unwrap_or_default())
 }
 
 fn private_host(url: &Url) -> bool {
@@ -271,7 +275,7 @@ impl Engines {
         let host = bare_host(&target.url);
         let ips = self.addresses(host).await;
         for (index, controller) in controllers.iter().enumerate().filter(|(_, controller)| controller.has_controller) {
-            let other = controller.host.trim_start_matches('[').trim_end_matches(']');
+            let other = unbracket(&controller.host);
             if other.eq_ignore_ascii_case(host) || self.addresses(other).await.iter().any(|ip| ips.contains(ip)) {
                 return Some(index);
             }

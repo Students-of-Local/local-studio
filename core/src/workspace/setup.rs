@@ -25,13 +25,7 @@ pub(crate) enum PreparedWorktree {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Signal {
-    Running,
-    Cancel,
-    Local,
-}
-
-enum Outcome {
+pub(crate) enum Outcome {
     Ready,
     Cancelled,
     Local,
@@ -39,18 +33,18 @@ enum Outcome {
 
 #[derive(Default)]
 pub(crate) struct Setups {
-    controls: Mutex<HashMap<String, watch::Sender<Signal>>>,
+    controls: Mutex<HashMap<String, watch::Sender<Outcome>>>,
     pids: Mutex<HashMap<String, u32>>,
 }
 
 impl Setups {
-    pub(crate) fn signal(&self, draft: &str, signal: Signal) -> bool {
+    pub(crate) fn signal(&self, draft: &str, signal: Outcome) -> bool {
         let controls = self.controls.lock().unwrap_or_else(PoisonError::into_inner);
         controls.get(draft).is_some_and(|control| control.send(signal).is_ok())
     }
 
-    fn register(&self, draft: &str) -> watch::Receiver<Signal> {
-        let (sender, receiver) = watch::channel(Signal::Running);
+    fn register(&self, draft: &str) -> watch::Receiver<Outcome> {
+        let (sender, receiver) = watch::channel(Outcome::Ready);
         self.controls.lock().unwrap_or_else(PoisonError::into_inner).insert(draft.to_string(), sender);
         receiver
     }
@@ -160,18 +154,20 @@ impl Progress {
 
 enum ScriptEnd {
     Exited(Option<i32>),
-    Interrupted(Signal),
+    Interrupted(Outcome),
 }
 
-fn forward_lines<R: AsyncRead + Unpin + Send + 'static>(reader: R, lines: mpsc::UnboundedSender<String>) {
-    tokio::spawn(async move {
-        let mut reader = BufReader::new(reader).lines();
-        while let Ok(Some(line)) = reader.next_line().await {
-            if lines.send(line).is_err() {
-                break;
+fn forward_lines<R: AsyncRead + Unpin + Send + 'static>(reader: Option<R>, lines: mpsc::UnboundedSender<String>) {
+    if let Some(reader) = reader {
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(reader).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                if lines.send(line).is_err() {
+                    break;
+                }
             }
-        }
-    });
+        });
+    }
 }
 
 fn shell() -> String {
@@ -194,7 +190,7 @@ async fn run_script(
     script: &ProjectScript,
     project: &Path,
     worktree: &Path,
-    signal: &mut watch::Receiver<Signal>,
+    signal: &mut watch::Receiver<Outcome>,
 ) -> Result<ScriptEnd, String> {
     let mut command = tokio::process::Command::new(shell());
     command
@@ -217,12 +213,8 @@ async fn run_script(
         setups.track(&progress.draft, pid);
     }
     let (lines, mut received) = mpsc::unbounded_channel();
-    if let Some(stdout) = child.stdout.take() {
-        forward_lines(stdout, lines.clone());
-    }
-    if let Some(stderr) = child.stderr.take() {
-        forward_lines(stderr, lines);
-    }
+    forward_lines(child.stdout.take(), lines.clone());
+    forward_lines(child.stderr.take(), lines);
     let mut flush = tokio::time::interval(PUSH_INTERVAL);
     let end = loop {
         tokio::select! {
@@ -235,8 +227,8 @@ async fn run_script(
                 break ScriptEnd::Exited(status.ok().and_then(|status| status.code()));
             }
             changed = signal.changed() => {
-                let current = changed.map_or(Signal::Cancel, |()| *signal.borrow());
-                if current != Signal::Running {
+                let current = changed.map_or(Outcome::Cancelled, |()| *signal.borrow());
+                if current != Outcome::Ready {
                     stop_script(pid);
                     let _ = child.wait().await;
                     break ScriptEnd::Interrupted(current);
@@ -250,14 +242,14 @@ async fn run_script(
 
 impl Workspace {
     pub(crate) fn cancel_worktree_setup(&self, thread: &str) {
-        self.signal_setup(thread, Signal::Cancel);
+        self.signal_setup(thread, Outcome::Cancelled);
     }
 
     pub(crate) fn skip_worktree_setup(&self, thread: &str) {
-        self.signal_setup(thread, Signal::Local);
+        self.signal_setup(thread, Outcome::Local);
     }
 
-    fn signal_setup(&self, thread: &str, signal: Signal) {
+    fn signal_setup(&self, thread: &str, signal: Outcome) {
         if !self.inner.setups.signal(thread, signal) {
             self.inner.mailbox.notice(NoticeLevel::Info, format!("{thread} has no worktree setup running."));
         }
@@ -292,25 +284,20 @@ impl Workspace {
         };
         let created =
             git::create_worktree(project, &self.inner.data_dir.join("worktrees"), branch, base.as_deref()).await;
-        let worktree = match created {
-            Ok(path) => path,
-            Err(error) => {
-                progress.set(0, SetupStageState::Failed);
-                progress.skip_from(1);
-                progress.push(true, Some(error.clone()));
-                self.inner.setups.finish(draft);
-                return Err(error);
-            }
-        };
+        let worktree = created.inspect_err(|error| {
+            progress.set(0, SetupStageState::Failed);
+            progress.skip_from(1);
+            progress.push(true, Some(error.clone()));
+            self.inner.setups.finish(draft);
+        })?;
         progress.set(0, SetupStageState::Done);
         let early = *signal.borrow_and_update();
-        if early != Signal::Running {
+        if early != Outcome::Ready {
             let _ = git::remove_worktree(project, &worktree).await;
             progress.skip_from(1);
             self.inner.setups.finish(draft);
-            let outcome = Outcome::stopped(early);
-            progress.push(true, outcome.notice());
-            return outcome.prepared(worktree);
+            progress.push(true, early.notice());
+            return early.prepared(worktree);
         }
         if scripts.is_empty() {
             progress.push(true, None);
@@ -335,15 +322,7 @@ impl Workspace {
 const CANCELLED: &str = "Worktree setup was cancelled.";
 
 impl Outcome {
-    fn stopped(signal: Signal) -> Self {
-        if signal == Signal::Local {
-            Self::Local
-        } else {
-            Self::Cancelled
-        }
-    }
-
-    fn notice(&self) -> Option<String> {
+    fn notice(self) -> Option<String> {
         matches!(self, Self::Cancelled).then(|| CANCELLED.to_string())
     }
 
@@ -361,7 +340,7 @@ struct SetupRun {
     scripts: Vec<ProjectScript>,
     last_waiting: Option<usize>,
     progress: Progress,
-    signal: watch::Receiver<Signal>,
+    signal: watch::Receiver<Outcome>,
     project: PathBuf,
     worktree: PathBuf,
 }
@@ -387,12 +366,11 @@ impl SetupRun {
                     let status = code.map_or_else(|| "a signal".to_string(), |code| format!("status {code}"));
                     error = Some(format!("{} exited with {status}.", script.name));
                 }
-                Ok(ScriptEnd::Interrupted(interrupt)) => {
+                Ok(ScriptEnd::Interrupted(outcome)) => {
                     self.progress.set(index, SetupStageState::Skipped);
                     self.progress.skip_from(index + 1);
                     if let Some(ready) = ready.take() {
                         let _ = git::remove_worktree(&self.project, &self.worktree).await;
-                        let outcome = Outcome::stopped(interrupt);
                         self.progress.push(true, outcome.notice());
                         let _ = ready.send(outcome);
                     } else {

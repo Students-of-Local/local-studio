@@ -348,10 +348,11 @@ fn main() -> anyhow::Result<()> {
     let agent_dir = root.join("agent");
     let work = root.join("work");
     let data = root.join("data");
-    std::fs::create_dir_all(&work)?;
-    std::fs::create_dir_all(agent_dir.join("skills").join("smoke-skill"))?;
+    let temp = std::path::absolute(root.join("tmp"))?;
+    for dir in [&work, &agent_dir.join("skills").join("smoke-skill"), &agent_dir.join("prompts"), &data, &temp] {
+        std::fs::create_dir_all(dir)?;
+    }
     let _credentials = real_model::install(&agent_dir)?;
-    std::fs::create_dir_all(agent_dir.join("prompts"))?;
     for (path, text) in [
         (
             agent_dir.join("skills").join("smoke-skill").join("SKILL.md"),
@@ -370,10 +371,7 @@ fn main() -> anyhow::Result<()> {
         &["-c", "user.name=Smoke", "-c", "user.email=smoke@example.com", "commit", "-q", "--allow-empty", "-m", "init"],
     )?;
     std::env::set_var("LOCAL_STUDIO_DATA_DIR", &data);
-    std::fs::create_dir_all(&data)?;
     std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent_dir);
-    let temp = std::path::absolute(root.join("tmp"))?;
-    std::fs::create_dir_all(&temp)?;
     std::env::set_var("TMPDIR", &temp);
     let socket = root.join("d.sock");
     let config = StudioConfig {
@@ -785,8 +783,7 @@ fn round_two(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
         view.row(first).is_some_and(|row| !row.auto_settle) && view.row(second).is_some_and(|row| row.auto_settle)
     })?;
     studio.set_hidden_model(ids.hidden.provider.clone(), ids.hidden.model.clone(), true);
-    harness.pump_until("hidden model listed", |view| view.hidden.contains(&ids.hidden))?;
-    Ok(())
+    harness.pump_until("hidden model listed", |view| view.hidden.contains(&ids.hidden))
 }
 
 fn pinned(view: &View) -> impl Iterator<Item = &str> + '_ {
@@ -949,8 +946,7 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
         .map(str::to_owned)
         .context("the image message has no entry")?;
     studio.load_message_image("image-1".to_owned(), first.to_owned(), entry, 0);
-    harness.pump_until("full image loaded on demand", |view| view.image.as_ref() == Some(&png))?;
-    Ok(())
+    harness.pump_until("full image loaded on demand", |view| view.image.as_ref() == Some(&png))
 }
 
 fn round_four_settings(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
@@ -1020,8 +1016,7 @@ fn round_four_sessions(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
             && left.branch != right.branch
             && view.done_by_thread.get(&left.id) == Some(&1)
             && view.done_by_thread.get(&right.id) == Some(&1)
-    })?;
-    Ok(())
+    })
 }
 
 fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {

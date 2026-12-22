@@ -272,6 +272,10 @@ impl Watch {
     fn answered(&self) -> bool {
         self.replied() && self.items.iter().any(|item| matches!(item.kind, ItemKind::TurnSummary { .. }))
     }
+
+    fn notes(&self, thread: &str) -> usize {
+        self.in_use_notes.get(thread).copied().unwrap_or(0)
+    }
 }
 
 fn apply(watch: &mut Watch, update: Update) {
@@ -421,13 +425,17 @@ impl Session {
         Ok(session)
     }
 
+    fn drain(&mut self) {
+        for update in self.studio.tick() {
+            apply(&mut self.watch, update);
+        }
+        check_computer(&mut self.watch);
+    }
+
     fn pump(&mut self, step: &str, done: impl Fn(&Watch) -> bool) -> anyhow::Result<()> {
         let deadline = Instant::now() + STEP_TIMEOUT;
         loop {
-            for update in self.studio.tick() {
-                apply(&mut self.watch, update);
-            }
-            check_computer(&mut self.watch);
+            self.drain();
             if let Some(violation) = &self.watch.violation {
                 bail!("{violation}");
             }
@@ -445,12 +453,15 @@ impl Session {
     fn settle(&mut self, wait: Duration) {
         let deadline = Instant::now() + wait;
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            for update in self.studio.tick() {
-                apply(&mut self.watch, update);
-            }
-            check_computer(&mut self.watch);
+            self.drain();
             self.signal.wait(left.min(Duration::from_millis(100)));
         }
+    }
+
+    fn add_work(&mut self, work: &Path) -> anyhow::Result<()> {
+        self.studio.add_project(work.to_string_lossy().into_owned());
+        self.pump("project added", |watch| watch.projects.len() == 1)?;
+        self.pump("the switch shows its state", |watch| watch.switch.is_some())
     }
 
     fn observe(&mut self, draft: &str) -> anyhow::Result<String> {
@@ -464,7 +475,7 @@ impl Session {
             PromptDraft { text, images: Vec::new(), files: Vec::new() },
             real_model::thread_settings(WorktreeChoice::Local),
         );
-        self.pump(step, |watch| thread_of(watch, draft).is_some())?;
+        self.pump(step, |watch| watch.started.iter().any(|(known, _)| known == draft))?;
         take_thread(&mut self.watch, draft).context("thread id")
     }
 
@@ -567,10 +578,6 @@ fn session_images(sessions: &Path) -> anyhow::Result<usize> {
     Ok(count)
 }
 
-fn allow(agent_dir: &Path, apps: &[&str]) -> anyhow::Result<()> {
-    write_computer(agent_dir, true, apps)
-}
-
 fn write_computer(agent_dir: &Path, enabled: bool, apps: &[&str]) -> anyhow::Result<()> {
     let path = agent_dir.join("settings.json");
     let read: AgentSettings<Option<IgnoredAny>> = serde_json::from_slice(&std::fs::read(&path)?)?;
@@ -644,9 +651,7 @@ fn flip(session: &mut Session, request: &str, on: bool) -> anyhow::Result<()> {
 fn switched(config: StudioConfig, socket: &Path, agent_dir: &Path, work: &Path) -> anyhow::Result<()> {
     write_computer(agent_dir, false, &[APP])?;
     with_session(config, |session| {
-        session.studio.add_project(work.to_string_lossy().into_owned());
-        session.pump("project added", |watch| watch.projects.len() == 1)?;
-        session.pump("the switch shows its state", |watch| watch.switch.is_some())?;
+        session.add_work(work)?;
         ensure!(
             session.watch.switch == Some(false) && !daemon_switch(socket, work)?,
             "with computer use off in settings.json the switch shows {:?}",
@@ -733,9 +738,7 @@ fn with_session<T>(config: StudioConfig, body: impl FnOnce(&mut Session) -> anyh
 
 fn refused(config: StudioConfig, work: &Path, sessions: &Path) -> anyhow::Result<(String, String)> {
     with_session(config, |session| {
-        session.studio.add_project(work.to_string_lossy().into_owned());
-        session.pump("project added", |watch| watch.projects.len() == 1)?;
-        session.pump("the switch shows its state", |watch| watch.switch.is_some())?;
+        session.add_work(work)?;
         ensure!(session.watch.switch == Some(true), "with computer use on in settings.json the switch shows off");
         let thread = session.observe("draft-refused")?;
         let seen = session.watch.observes().next().context("the model made no computer_observe call")?;
@@ -746,7 +749,7 @@ fn refused(config: StudioConfig, work: &Path, sessions: &Path) -> anyhow::Result
             ensure!(!seen.output.trim().is_empty(), "the refusal has no text");
         }
         let call = seen.call.to_owned();
-        let notes = session.watch.in_use_notes.get(&thread).copied().unwrap_or(0);
+        let notes = session.watch.notes(&thread);
         ensure!(
             notes == 0,
             "a run whose computer calls were all refused raised {notes} computer-in-use notification(s)"
@@ -862,7 +865,7 @@ fn driving_followed(watch: &Watch, thread: &str) -> anyhow::Result<()> {
         "the run ended but the thread still shows computer use: {:?}",
         watch.computer.get(thread).map(|state| matches!(state, ComputerUse::Driving { .. }))
     );
-    let notes = watch.in_use_notes.get(thread).copied().unwrap_or(0);
+    let notes = watch.notes(thread);
     ensure!(notes == 1, "one run that used the computer raised {notes} computer-in-use notification(s), not 1");
     println!(
         "ok   computer use was shown exactly while a computer call ran ({} call(s)), with one notification, and ended Idle",
@@ -910,10 +913,6 @@ fn daemon_streaming(socket: &Path, thread: &str) -> anyhow::Result<bool> {
         rest: daemon::no_rest(),
     })?;
     SessionState::deserialize(&state)?.is_streaming.context("the daemon state has no isStreaming")
-}
-
-fn thread_of<'a>(watch: &'a Watch, draft: &str) -> Option<&'a str> {
-    watch.started.iter().find(|(known, _)| known == draft).map(|(_, thread)| thread.as_str())
 }
 
 fn take_thread(watch: &mut Watch, draft: &str) -> Option<String> {
@@ -1163,9 +1162,9 @@ fn main() -> anyhow::Result<()> {
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
     };
     let outcome = (|| {
-        allow(&agent_dir, &[])?;
+        write_computer(&agent_dir, true, &[])?;
         let other = refused(config(), &work, &sessions)?;
-        allow(&agent_dir, &[APP])?;
+        write_computer(&agent_dir, true, &[APP])?;
         let (thread, shots) = allowed(config(), &sessions, &other)?;
         reopened(config(), &thread, &shots)?;
         switched(config(), &socket, &agent_dir, &work)?;

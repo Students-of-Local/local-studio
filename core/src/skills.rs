@@ -108,14 +108,11 @@ enum Scope {
 
 impl SourceInfo {
     fn source(&self) -> SkillSource {
-        if matches!(self.origin.value(), Some(Origin::Package)) {
-            return SkillSource::System;
-        }
-        match self.scope.value() {
-            Some(Scope::User) => SkillSource::Personal,
-            Some(Scope::Project) => SkillSource::Repo,
-            Some(Scope::Temporary) => SkillSource::App,
-            Some(Scope::Other) | None => SkillSource::System,
+        match (self.origin.value(), self.scope.value()) {
+            (Some(Origin::Package), _) | (_, Some(Scope::Other) | None) => SkillSource::System,
+            (_, Some(Scope::User)) => SkillSource::Personal,
+            (_, Some(Scope::Project)) => SkillSource::Repo,
+            (_, Some(Scope::Temporary)) => SkillSource::App,
         }
     }
 }

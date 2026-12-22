@@ -8,21 +8,12 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::model::{ComputerAccess, ContextUsage, ModelOption, ModelRef, QueuedMessage, ThreadInfo};
 
 #[derive(Default, Deserialize)]
-#[serde(untagged)]
-pub(crate) enum Text<'a> {
-    Str(#[serde(borrow)] Cow<'a, str>),
-    Other(IgnoredAny),
-    #[default]
-    #[serde(skip)]
-    Absent,
-}
+#[serde(transparent)]
+pub(crate) struct Text<'a>(#[serde(borrow)] Loose<Cow<'a, str>>);
 
 impl Text<'_> {
     pub(crate) fn get(&self) -> Option<&str> {
-        match self {
-            Self::Str(text) => Some(text),
-            Self::Other(_) | Self::Absent => None,
-        }
+        self.0.get().map(AsRef::as_ref)
     }
 
     pub(crate) fn filled(&self) -> Option<&str> {
@@ -34,7 +25,7 @@ impl Text<'_> {
     }
 
     pub(crate) fn present(&self) -> bool {
-        !matches!(self, Self::Absent)
+        self.0.present()
     }
 }
 

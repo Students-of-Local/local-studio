@@ -150,7 +150,6 @@ pub struct Found<'a> {
 #[derive(Default)]
 pub struct Index {
     docs: Vec<Option<Doc>>,
-    live: usize,
     by_thread: HashMap<Arc<str>, Slot>,
     vocabulary: Vec<Arc<str>>,
     words: HashMap<Arc<str>, Word>,
@@ -279,7 +278,6 @@ impl Index {
             },
             mark: self.mark,
         }));
-        self.live += 1;
     }
 
     pub fn sweep(&mut self) {
@@ -293,10 +291,8 @@ impl Index {
 
     pub fn remove(&mut self, thread: &str) {
         let Some(slot) = self.by_thread.remove(thread) else { return };
-        if self.docs.get_mut(slot.at()).and_then(Option::take).is_some() {
-            self.live -= 1;
-        }
-        if self.docs.len() > COMPACT_ABOVE && self.live * 2 < self.docs.len() {
+        drop(self.docs.get_mut(slot.at()).and_then(Option::take));
+        if self.docs.len() > COMPACT_ABOVE && self.by_thread.len() * 2 < self.docs.len() {
             self.compact();
         }
     }
@@ -503,11 +499,8 @@ fn fits(term: &str, words: &[Arc<str>]) -> Vec<(u32, Fit)> {
 
 #[expect(clippy::disallowed_methods, reason = "folds case for the search key")]
 fn fold(text: &str) -> Cow<'_, str> {
-    if !text.is_ascii() {
+    if text.bytes().any(|byte| !byte.is_ascii() || byte.is_ascii_uppercase()) {
         return Cow::Owned(text.to_lowercase());
-    }
-    if text.bytes().any(|byte| byte.is_ascii_uppercase()) {
-        return Cow::Owned(text.to_ascii_lowercase());
     }
     Cow::Borrowed(text)
 }

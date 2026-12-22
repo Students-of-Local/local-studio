@@ -268,6 +268,19 @@ struct AnchorView: NSViewRepresentable {
 }
 
 struct CoreShortcut {
+    private struct Modifier {
+        let names: [String]
+        let flag: EventModifiers
+        let glyph: String
+    }
+
+    private static let modifiers = [
+        Modifier(names: ["ctrl"], flag: .control, glyph: "⌃"),
+        Modifier(names: ["option", "alt"], flag: .option, glyph: "⌥"),
+        Modifier(names: ["shift"], flag: .shift, glyph: "⇧"),
+        Modifier(names: ["cmd"], flag: .command, glyph: "⌘"),
+    ]
+
     static func parse(_ value: String?) -> KeyboardShortcut? {
         guard let value, !value.isEmpty else { return nil }
         var parts = value.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
@@ -276,28 +289,19 @@ struct CoreShortcut {
             parts.append("+")
         }
         guard let keyName = parts.popLast(), !keyName.isEmpty else { return nil }
-        var modifiers: EventModifiers = []
+        var flags: EventModifiers = []
         for part in parts {
-            switch part {
-            case "cmd": modifiers.insert(.command)
-            case "ctrl": modifiers.insert(.control)
-            case "option", "alt": modifiers.insert(.option)
-            case "shift": modifiers.insert(.shift)
-            default: return nil
-            }
+            guard let modifier = modifiers.first(where: { $0.names.contains(part) }) else { return nil }
+            flags.insert(modifier.flag)
         }
         guard let key = key(keyName) else { return nil }
-        return KeyboardShortcut(key, modifiers: modifiers)
+        return KeyboardShortcut(key, modifiers: flags)
     }
 
     static func display(_ value: String?) -> String? {
         guard let shortcut = parse(value) else { return nil }
-        var text = ""
-        if shortcut.modifiers.contains(.control) { text += "⌃" }
-        if shortcut.modifiers.contains(.option) { text += "⌥" }
-        if shortcut.modifiers.contains(.shift) { text += "⇧" }
-        if shortcut.modifiers.contains(.command) { text += "⌘" }
-        return text + glyph(shortcut.key)
+        let glyphs = modifiers.filter { shortcut.modifiers.contains($0.flag) }.map(\.glyph).joined()
+        return glyphs + glyph(shortcut.key)
     }
 
     private static func key(_ name: String) -> KeyEquivalent? {

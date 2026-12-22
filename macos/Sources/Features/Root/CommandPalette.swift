@@ -64,9 +64,10 @@ struct CommandPalette: View {
 
     var body: some View {
         let items = items
+        let heading = heading
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                if let pageTitle {
+                if let pageTitle = heading.title {
                     Button {
                         go(.root)
                     } label: {
@@ -84,7 +85,7 @@ struct CommandPalette: View {
                         .icon(.control, .secondary)
                         .accessibilityHidden(true)
                 }
-                PaletteField(placeholder: placeholder, text: query) { text in
+                PaletteField(placeholder: heading.placeholder, text: query) { text in
                     query = text
                     selection.reset()
                 } command: { command in
@@ -137,23 +138,13 @@ struct CommandPalette: View {
         return true
     }
 
-    private var pageTitle: String? {
+    private var heading: (title: String?, placeholder: String) {
         switch page {
-        case .root: nil
-        case .newThread: "New thread in"
-        case .goToFile: "Go to file"
-        case .searchProject: "Search project"
-        case .appearance: "Appearance"
-        }
-    }
-
-    private var placeholder: String {
-        switch page {
-        case .root: "Search commands, threads and projects"
-        case .newThread: "Search projects…"
-        case .goToFile: "Search files by name…"
-        case .searchProject: "Search text in \(store.inbox.project(store.focusedProject)?.name ?? "the project")…"
-        case .appearance: "Choose appearance"
+        case .root: (nil, "Search commands, threads and projects")
+        case .newThread: ("New thread in", "Search projects…")
+        case .goToFile: ("Go to file", "Search files by name…")
+        case .searchProject: ("Search project", "Search text in \(store.inbox.project(store.focusedProject)?.name ?? "the project")…")
+        case .appearance: ("Appearance", "Choose appearance")
         }
     }
 

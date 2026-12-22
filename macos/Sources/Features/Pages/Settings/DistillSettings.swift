@@ -140,7 +140,7 @@ struct DistillSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button(submit == .starting ? "Starting…" : "Distill", action: start)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(teacher == nil || trimmed.isEmpty || submit == .starting)
+                    .disabled(request == nil)
             }
         }
         .padding(20)
@@ -161,10 +161,14 @@ struct DistillSheet: View {
         task.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var request: DistillRequest? {
+        guard let teacher, !trimmed.isEmpty, submit != .starting else { return nil }
+        return DistillRequest(student: student.modelKey, teacher: teacher, task: trimmed)
+    }
+
     private func start() {
-        guard let teacher, !trimmed.isEmpty, submit != .starting else { return }
+        guard let request else { return }
         submit = .starting
-        let request = DistillRequest(student: student.modelKey, teacher: teacher, task: trimmed)
         pages.distillSkill(request) { outcome in
             switch outcome {
             case .done:

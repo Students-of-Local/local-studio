@@ -125,14 +125,14 @@ final class ConversationStore {
 
     func startFailed(draft: String, message: String) {
         guard let index = pendings.firstIndex(where: { $0.draft == draft }), pendings[index].thread == nil else { return }
-        pendings[index].failure = message
+        pendings[index].phase = .failed(message)
         pendings[index].info.busy = false
         publishPending(pendings[index])
     }
 
     func retryPending(_ draft: String) {
-        guard let index = pendings.firstIndex(where: { $0.draft == draft }), pendings[index].failure != nil else { return }
-        pendings[index].failure = nil
+        guard let index = pendings.firstIndex(where: { $0.draft == draft }), case .failed = pendings[index].phase else { return }
+        pendings[index].phase = .launching
         pendings[index].info.busy = true
         pendings[index].info.runStartedAt = Int64(Date.now.timeIntervalSince1970 * 1000)
         let start = pendings[index]
@@ -378,8 +378,7 @@ final class ConversationStore {
         }
         requests.settle(draft)
         guard let index = pendings.firstIndex(where: { $0.draft == draft }) else { return false }
-        pendings[index].thread = thread
-        pendings[index].failure = nil
+        pendings[index].phase = .started(thread: thread)
         let start = pendings[index]
         pendings[index].queued = []
         var info = start.info
@@ -1009,6 +1008,12 @@ struct ThreadScroll: Equatable {
 }
 
 struct PendingStart {
+    enum Phase {
+        case launching
+        case failed(String)
+        case started(thread: String)
+    }
+
     let draft: String
     let project: String?
     let prompt: StashedPrompt
@@ -1018,9 +1023,18 @@ struct PendingStart {
     let entries: [TimelineEntry]
     var info: ThreadInfo
     var queued: [QueuedMessage] = []
-    var thread: String?
-    var failure: String?
+    var phase = Phase.launching
     let at = Date.now
+
+    var thread: String? {
+        guard case .started(let thread) = phase else { return nil }
+        return thread
+    }
+
+    var failure: String? {
+        guard case .failed(let message) = phase else { return nil }
+        return message
+    }
 }
 
 struct OutgoingShape {

@@ -258,13 +258,14 @@ private struct AssistantMessage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(blocks.indices, id: \.self) { index in
+                let live = streaming && index == blocks.count - 1
                 switch blocks[index] {
                 case .thinking(let text):
                     if !hidesThinking {
-                        ThinkingBlock(text: text, live: streaming && index == blocks.count - 1)
+                        ThinkingBlock(text: text, live: live)
                     }
                 case .text(let text):
-                    if let shown = StreamingText.visible(text, streaming: streaming && index == blocks.count - 1, mode: responseStreaming) {
+                    if let shown = StreamingText.visible(text, streaming: live, mode: responseStreaming) {
                         MarkdownView(text: shown)
                     }
                 }

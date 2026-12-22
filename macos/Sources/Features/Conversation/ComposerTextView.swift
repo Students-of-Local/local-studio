@@ -252,17 +252,14 @@ final class ComposerNSTextView: NSTextView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard markdownShortcuts, window?.firstResponder === self, flags == .command,
-              let key = event.charactersIgnoringModifiers?.lowercased() else {
+              let key = event.charactersIgnoringModifiers?.lowercased(), let marker = Self.markdownMarkers[key] else {
             return super.performKeyEquivalent(with: event)
         }
-        switch key {
-        case "b": wrapSelection(in: "**")
-        case "i": wrapSelection(in: "_")
-        case "e": wrapSelection(in: "`")
-        default: return super.performKeyEquivalent(with: event)
-        }
+        wrapSelection(in: marker)
         return true
     }
+
+    private static let markdownMarkers = ["b": "**", "i": "_", "e": "`"]
 
     private func wrapSelection(in marker: String) {
         let range = selectedRange()

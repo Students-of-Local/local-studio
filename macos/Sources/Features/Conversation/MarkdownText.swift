@@ -198,11 +198,12 @@ private struct MarkdownStringBuilder {
         let font = NSFont.systemFont(ofSize: size)
         var attributes: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: quote > 0 ? secondaryColor : textColor,
+            .foregroundColor: textColor,
             .paragraphStyle: style,
             .markdownGroup: group,
         ]
         if quote > 0 {
+            attributes[.foregroundColor] = secondaryColor
             attributes[.markdownQuote] = quote
         }
         if depth > 0, let marker {

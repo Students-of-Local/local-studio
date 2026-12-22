@@ -151,13 +151,16 @@ struct MachineDot: View {
                 .icon(.inline, .primary)
                 .accessibilityHidden(true)
         } else {
-            switch status {
-            case .serving: Circle().fill(Theme.success).frame(width: 7, height: 7)
-            case .loading: Circle().fill(Theme.warning).frame(width: 7, height: 7)
-            case .engineUnreachable: Circle().strokeBorder(Theme.warning, lineWidth: 1.5).frame(width: 7, height: 7)
-            case .noModel: Circle().fill(Theme.tertiaryText).frame(width: 7, height: 7)
-            case .offline: Circle().strokeBorder(Theme.secondaryText, lineWidth: 1.5).frame(width: 7, height: 7)
+            Group {
+                switch status {
+                case .serving: Circle().fill(Theme.success)
+                case .loading: Circle().fill(Theme.warning)
+                case .engineUnreachable: Circle().strokeBorder(Theme.warning, lineWidth: 1.5)
+                case .noModel: Circle().fill(Theme.tertiaryText)
+                case .offline: Circle().strokeBorder(Theme.secondaryText, lineWidth: 1.5)
+                }
             }
+            .frame(width: 7, height: 7)
         }
     }
 

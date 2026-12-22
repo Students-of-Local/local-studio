@@ -26,8 +26,7 @@ final class ConversationSmoke {
     private var phase = Phase.connecting
     private var subscription: AnyCancellable?
     private var thread: String?
-    private var anchor: String?
-    private var imageRequest: String?
+    private var imageLoad: (request: String, anchor: String)?
     private var before: Set<String> = []
     private var repository: String?
 
@@ -130,18 +129,17 @@ final class ConversationSmoke {
                 finish(passed: false, "the attached image has no thumbnail in the transcript")
                 return
             }
-            self.anchor = anchor
-            imageRequest = conversation.loadMessageImage(entry: anchor, index: 0)
+            imageLoad = conversation.loadMessageImage(entry: anchor, index: 0).map { (request: $0, anchor: anchor) }
             move(to: .image, "follow-up from the queue landed; the attached image shows a \(thumbnail.width)×\(thumbnail.height) thumbnail")
         case .image:
-            guard let imageRequest else { return }
-            if let error = conversation.messageImageErrors[imageRequest] {
+            guard let imageLoad else { return }
+            if let error = conversation.messageImageErrors[imageLoad.request] {
                 finish(passed: false, "loadMessageImage failed: \(error)")
                 return
             }
-            guard let image = conversation.messageImages[imageRequest], let anchor else { return }
+            guard let image = conversation.messageImages[imageLoad.request] else { return }
             conversation.composer(project: nil).text = ""
-            conversation.editFromHere(entry: anchor)
+            conversation.editFromHere(entry: imageLoad.anchor)
             move(to: .editing, "loadMessageImage returned the full \(image.mimeType) (\(image.data.count) bytes); editing from the first prompt")
         case .editing:
             let rewound = !conversation.items.contains { if case .user(Self.followUp, _, _, _) = $0.kind { true } else { false } }

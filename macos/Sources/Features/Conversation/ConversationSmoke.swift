@@ -53,7 +53,7 @@ final class ConversationSmoke {
         case .connecting:
             guard store.connection == .ready else { return }
             move(to: .project, "connected")
-            store.inbox.addProject(path: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory())
+            store.inbox.addProject(path: Self.home)
             conversation.loadModels()
             conversation.loadCommands(project: nil)
         case .project:
@@ -117,8 +117,7 @@ final class ConversationSmoke {
                 finish(passed: false, "the transcript order of the prompt and the queued follow-up is wrong: \(users)")
                 return
             }
-            let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-            let written = (try? String(contentsOfFile: (home as NSString).appendingPathComponent("smoke.txt"), encoding: .utf8)) ?? ""
+            let written = (try? String(contentsOfFile: (Self.home as NSString).appendingPathComponent("smoke.txt"), encoding: .utf8)) ?? ""
             guard written.trimmingCharacters(in: .whitespacesAndNewlines) == "smoke-ok" else {
                 finish(passed: false, "the bash call did not write smoke.txt (found “\(written)”)")
                 return
@@ -215,8 +214,7 @@ final class ConversationSmoke {
     }
 
     private static func makeRepository() -> String? {
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-        let path = (home as NSString).appendingPathComponent("repo")
+        let path = (Self.home as NSString).appendingPathComponent("repo")
         try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
         let steps = [["init", "-q"], ["-c", "user.name=Smoke", "-c", "user.email=smoke@local", "commit", "-q", "--allow-empty", "-m", "init"]]
         for arguments in steps {
@@ -229,6 +227,10 @@ final class ConversationSmoke {
             guard process.terminationStatus == 0 else { return nil }
         }
         return path
+    }
+
+    private static var home: String {
+        ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
     }
 
     private static var png: Data {

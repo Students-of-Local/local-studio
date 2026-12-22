@@ -299,7 +299,7 @@ private struct TimelineScroll: View {
             tracker.distance = distance
             return distance
         } action: { _, _ in
-            guard current, store.conversation.selectedID == thread else { return }
+            guard focused else { return }
             let distance = tracker.distance
             let previous = store.shell.probe.scroll
             store.shell.probe.scroll = ScrollProbe(thread: thread, distance: distance, top: previous?.thread == thread ? previous?.top : nil)
@@ -314,14 +314,10 @@ private struct TimelineScroll: View {
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom - geometry.containerSize.height
         } action: { _, _ in
-            if current, conversation.followsEnd, !tracker.userDriven {
-                position.scrollTo(edge: .bottom)
-            }
+            keepAtEnd()
         }
         .onChange(of: current ? ColumnLayout(store: store) : nil) { _, _ in
-            if current, conversation.followsEnd, !tracker.userDriven {
-                position.scrollTo(edge: .bottom)
-            }
+            keepAtEnd()
         }
         .onChange(of: Gated(live: current, value: current ? conversation.endRequest : nil)) { old, new in
             guard old.live, new.live else { return }
@@ -408,7 +404,7 @@ private struct TimelineScroll: View {
     }
 
     private func updateCurrentAnchor(visible ids: [UInt64]) {
-        guard current, store.conversation.selectedID == thread else { return }
+        guard focused else { return }
         let order = Dictionary(store.conversation.rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         guard let top = ids.filter({ order[$0] != nil }).min(by: { order[$0, default: .max] < order[$1, default: .max] }) else { return }
         tracker.top = top
@@ -427,9 +423,19 @@ private struct TimelineScroll: View {
         }
     }
 
+    private var focused: Bool {
+        current && store.conversation.selectedID == thread
+    }
+
     private func follow(_ value: Bool) {
-        if current, store.conversation.selectedID == thread, store.conversation.followsEnd != value {
+        if focused, store.conversation.followsEnd != value {
             store.conversation.followsEnd = value
+        }
+    }
+
+    private func keepAtEnd() {
+        if current, store.conversation.followsEnd, !tracker.userDriven {
+            position.scrollTo(edge: .bottom)
         }
     }
 }

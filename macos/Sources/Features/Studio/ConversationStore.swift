@@ -717,7 +717,7 @@ final class ConversationStore {
 
     func selectModel(_ model: ModelOption) {
         guard let thread else {
-            newThread.model = ModelKey(provider: model.provider, model: model.id)
+            newThread.model = model.modelKey
             if let level = newThread.thinkingLevel, !model.thinkingLevels.contains(level) {
                 newThread.thinkingLevel = nil
             }
@@ -739,7 +739,7 @@ final class ConversationStore {
     }
 
     func isFavorite(_ model: ModelOption) -> Bool {
-        favorites.contains { $0.provider == model.provider && $0.model == model.id }
+        favorites.contains(model.modelKey)
     }
 
     func setHidden(_ model: ModelOption, _ hidden: Bool) {
@@ -747,7 +747,7 @@ final class ConversationStore {
     }
 
     func isHidden(_ model: ModelOption) -> Bool {
-        hiddenModels.contains { $0.provider == model.provider && $0.model == model.id }
+        hiddenModels.contains(model.modelKey)
     }
 
     var providerUnavailable: Bool {
@@ -791,7 +791,7 @@ final class ConversationStore {
             settings.defaultProvider.flatMap { provider in settings.defaultModel.map { ModelKey(provider: provider, model: $0) } }
         }
         for key in [newThread.model, settingsModel, daemonModel].compactMap(\.self) {
-            if let model = selectable.first(where: { $0.provider == key.provider && $0.id == key.model }) {
+            if let model = selectable.first(where: { $0.modelKey == key }) {
                 return model
             }
         }
@@ -1175,6 +1175,12 @@ enum TimelineLayout {
     }
 }
 
+extension ModelOption {
+    var modelKey: ModelKey {
+        ModelKey(provider: provider, model: id)
+    }
+}
+
 extension ItemKind {
     static let assistantShape = 1
 
@@ -1224,11 +1230,11 @@ final class NewThreadOptions {
     }
 
     func isFanOut(_ model: ModelOption) -> Bool {
-        fanOut.contains { $0.provider == model.provider && $0.model == model.id }
+        fanOut.contains(model.modelKey)
     }
 
     func toggleFanOut(_ model: ModelOption) {
-        let key = ModelKey(provider: model.provider, model: model.id)
+        let key = model.modelKey
         if let index = fanOut.firstIndex(of: key) {
             fanOut.remove(at: index)
         } else {
@@ -1238,7 +1244,7 @@ final class NewThreadOptions {
 
     func fanOutModels(available: [ModelOption]) -> [ModelKey] {
         guard multiModel else { return [] }
-        return fanOut.filter { key in available.contains { $0.provider == key.provider && $0.id == key.model && $0.configured } }
+        return fanOut.filter { key in available.contains { $0.modelKey == key && $0.configured } }
     }
 
     func chooseWorkspace(worktree: Bool) {

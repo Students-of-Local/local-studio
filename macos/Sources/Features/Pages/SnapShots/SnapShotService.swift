@@ -69,10 +69,7 @@ final class SnapShotService {
 
     private struct Shot {
         let png: Data
-        let frame: CGRect?
-        let app: String?
-        let title: String?
-        let pid: pid_t?
+        let window: SCWindow?
     }
 
     private func windowShot() async throws -> Shot? {
@@ -96,7 +93,7 @@ final class SnapShotService {
         configuration.ignoreShadowsSingleWindow = true
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
         guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return nil }
-        return Shot(png: png, frame: window.frame, app: window.owningApplication?.applicationName, title: window.title, pid: window.owningApplication?.processID)
+        return Shot(png: png, window: window)
     }
 
     private func regionShot() async throws -> Shot? {
@@ -110,7 +107,7 @@ final class SnapShotService {
         }
         defer { try? FileManager.default.removeItem(at: url) }
         guard let png = try? Data(contentsOf: url), !png.isEmpty else { return nil }
-        return Shot(png: png, frame: nil, app: nil, title: nil, pid: nil)
+        return Shot(png: png, window: nil)
     }
 
     private func deliver(_ shot: Shot) {
@@ -119,7 +116,7 @@ final class SnapShotService {
         if settings?.snapshotPlaySound ?? true {
             sound(settings?.snapshotSound ?? .softPop)?.play()
         }
-        if settings?.snapshotFlash ?? true, let frame = shot.frame {
+        if settings?.snapshotFlash ?? true, let frame = shot.window?.frame {
             flashOver(frame, animated: settings?.snapshotAnimations ?? true)
         }
         let conversation = studio.conversation
@@ -135,10 +132,10 @@ final class SnapShotService {
     }
 
     private func context(for shot: Shot) -> String? {
-        guard let app = shot.app else { return nil }
-        var lines = ["SnapShot of \(app)" + (shot.title.map { $0.isEmpty ? "" : " — \($0)" } ?? "")]
-        if let pid = shot.pid, AXIsProcessTrusted() {
-            let text = Self.accessibilityText(pid: pid)
+        guard let window = shot.window, let app = window.owningApplication else { return nil }
+        var lines = ["SnapShot of \(app.applicationName)" + (window.title.map { $0.isEmpty ? "" : " — \($0)" } ?? "")]
+        if AXIsProcessTrusted() {
+            let text = Self.accessibilityText(pid: app.processID)
             if !text.isEmpty {
                 lines.append("Visible text:\n```\n\(text)\n```")
             }

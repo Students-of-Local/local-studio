@@ -118,7 +118,7 @@ extension StudioStore {
     }
 
     private func timelineKey(_ input: NavInput) -> Bool {
-        if input.command, !input.control, !input.option, input.key == .text("c") {
+        if input == NavInput(.text("c"), command: true) {
             return copyTimelineMessage()
         }
         guard input.plain else { return false }

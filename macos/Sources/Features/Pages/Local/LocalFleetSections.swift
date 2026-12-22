@@ -569,7 +569,7 @@ struct LocalUsageSection: View {
                         Text("Daily processed tokens")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.secondaryText)
-                        DailyBars(days: usage.daily, metric: .tokens, label: "Local models")
+                        DailyBars(days: usage.daily, label: "Local models")
                             .frame(height: 120)
                     }
                     .padding(.vertical, 4)
@@ -635,14 +635,13 @@ enum UsageMetric: String, CaseIterable {
 
 struct DailyBars: View {
     let days: [UsageDay]
-    let metric: UsageMetric
     let label: String
 
     var body: some View {
         Chart(points, id: \.date) { point in
             BarMark(
                 x: .value("Day", point.date, unit: .day),
-                y: .value(metric.title, point.value)
+                y: .value(UsageMetric.tokens.title, point.value)
             )
             .foregroundStyle(Theme.primary)
             .cornerRadius(2)
@@ -658,7 +657,7 @@ struct DailyBars: View {
                 AxisGridLine().foregroundStyle(Theme.hairline)
                 AxisValueLabel {
                     if let number = value.as(Double.self) {
-                        Text(metric == .cost ? PageFormat.cost(number) : PageFormat.tokens(UInt64(max(0, number))))
+                        Text(PageFormat.tokens(UInt64(max(0, number))))
                             .foregroundStyle(Theme.secondaryText)
                     }
                 }
@@ -671,7 +670,7 @@ struct DailyBars: View {
     private var points: [(date: Date, value: Double)] {
         days.compactMap { day in
             guard let date = LocalFormat.date(day.day) else { return nil }
-            return (date, metric == .cost ? day.costUsd : Double(day.tokens))
+            return (date, Double(day.tokens))
         }
     }
 }

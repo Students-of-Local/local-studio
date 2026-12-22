@@ -17,6 +17,7 @@ use crate::model::{
     Block, FileChange, ImageThumbnail, Item, ItemKind, NoticeLevel, ReportLine, ToolImage, ToolKind, ToolState,
     TranscriptOp,
 };
+use crate::workspace::time::now_ms;
 
 const NO_REPLY: &str = "The turn ended without a reply.";
 const ABORTED: &str = "Operation aborted";
@@ -496,16 +497,21 @@ impl Transcript {
     fn tool_started(&mut self, call_id: &str, name: &str, args: &serde_json::Value) -> Vec<TranscriptOp> {
         let arguments = arguments_text(args);
         let parsed = Args::read(args);
+        let now = now_ms();
         if let Some(index) = self.live_card(call_id) {
             return self
                 .modify(index, |kind| {
-                    if let ItemKind::Tool { arguments: slot, summary, kind: tool_kind, name, state, .. } = kind {
+                    if let ItemKind::Tool {
+                        arguments: slot, summary, kind: tool_kind, name, state, started_at, ..
+                    } = kind
+                    {
                         if !args.is_null() {
                             *slot = arguments;
                             *tool_kind = classify(name, &parsed);
                             *summary = summarize(name, &parsed);
                         }
                         *state = ToolState::Running;
+                        *started_at = Some(now);
                     }
                 })
                 .into_iter()
@@ -522,7 +528,7 @@ impl Transcript {
                 output: String::new(),
                 images: Vec::new(),
                 file_change: None,
-                started_at: None,
+                started_at: Some(now),
                 ended_at: None,
             },
             None,

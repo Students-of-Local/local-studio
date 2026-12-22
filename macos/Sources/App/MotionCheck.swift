@@ -68,7 +68,7 @@ enum MotionCheck {
             if !passed { failures += 1 }
         }
         Motion.reducedOverride = false
-        let played = record(scene, interrupt: false)
+        let played = record(scene, interrupting: nil)
         let steps = intermediates(played)
         let changed = difference(played.end, played.start) > 0
         let gap = Int(gap(played) * 1000)
@@ -85,8 +85,8 @@ enum MotionCheck {
         let looped = difference(played.later, rest)
         report("no loop", looped == 0, looped == 0 ? "a second later it rests at the \(scene.restsAtStart ? "start" : "end") state" : "a second later \(looped) pixels differ from the \(scene.restsAtStart ? "start" : "end") state")
         write(played, scene: scene, suffix: "play", into: directory)
-        if let kind = scene.interrupt?.0 {
-            let cut = record(scene, interrupt: true)
+        if case let (kind, action)? = scene.interrupt {
+            let cut = record(scene, interrupting: action)
             let after = cut.interruptedAt.map { Array(cut.frames[$0...]) } ?? []
             let reachedEnd = after.contains { difference($0, played.end) == 0 }
             let restarted = after.contains { difference($0, cut.start) == 0 }
@@ -111,7 +111,7 @@ enum MotionCheck {
         }
         if scene.animates {
             Motion.reducedOverride = true
-            let reduced = record(scene, interrupt: false)
+            let reduced = record(scene, interrupting: nil)
             let reducedSteps = intermediates(reduced)
             report("reduce motion", reducedSteps == 0 && difference(reduced.end, reduced.start) > 0, "\(reducedSteps) in-between frames")
             write(reduced, scene: scene, suffix: "reduced", into: directory)
@@ -149,18 +149,18 @@ enum MotionCheck {
         return Stage(store: store, window: window, host: host)
     }
 
-    private static func record(_ scene: Scene, interrupt: Bool) -> Run {
+    private static func record(_ scene: Scene, interrupting: (@MainActor (Stage) -> Void)?) -> Run {
         let stage = stage(scene)
         var run = Run()
         run.start = capture(stage.host, crop: scene.crop)
         scene.forward(stage)
         let began = Date.now
-        var interrupted = false
+        var pending = interrupting
         while Date.now.timeIntervalSince(began) < scene.duration {
             settle(interval)
-            if interrupt, !interrupted, Date.now.timeIntervalSince(began) >= scene.interruptAfter, let action = scene.interrupt?.1 {
+            if let action = pending, Date.now.timeIntervalSince(began) >= scene.interruptAfter {
                 action(stage)
-                interrupted = true
+                pending = nil
                 run.interruptedAt = run.frames.count
             }
             if let image = capture(stage.host, crop: scene.crop) {
@@ -170,7 +170,7 @@ enum MotionCheck {
         }
         settle(0.5)
         run.end = capture(stage.host, crop: scene.crop)
-        if !interrupt {
+        if interrupting == nil {
             settle(1.2)
             run.later = capture(stage.host, crop: scene.crop)
         }

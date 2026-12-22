@@ -143,8 +143,7 @@ enum KeyDriver {
         if !modifiers.isEmpty {
             flags(modifiers, in: window)
         }
-        send(.keyDown, chord, in: window)
-        send(.keyUp, chord, in: window)
+        tap(chord, in: window)
         if !modifiers.isEmpty, !hold {
             flags([], in: window)
         }
@@ -157,19 +156,12 @@ enum KeyDriver {
     static func type(_ text: String, in window: NSWindow) {
         for character in text {
             guard let chord = KeyChord.character(character) else { continue }
-            send(.keyDown, chord, in: window)
-            send(.keyUp, chord, in: window)
+            tap(chord, in: window)
         }
     }
 
     static func flags(_ flags: NSEvent.ModifierFlags, in window: NSWindow) {
-        let target = window.attachedSheet ?? window
-        guard let event = NSEvent.keyEvent(
-            with: .flagsChanged, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: target.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
-            keyCode: flags.contains(.control) ? 59 : flags.contains(.command) ? 55 : 0
-        ) else { return }
-        deliver(event, in: target)
+        post(.flagsChanged, flags: flags, characters: "", keyCode: flags.contains(.control) ? 59 : flags.contains(.command) ? 55 : 0, in: window)
     }
 
     static func scroll(_ delta: CGFloat, at point: NSPoint, in window: NSWindow) {
@@ -199,12 +191,18 @@ enum KeyDriver {
         events.forEach { NSApp.postEvent($0, atStart: false) }
     }
 
-    private static func send(_ type: NSEvent.EventType, _ chord: KeyChord, in window: NSWindow) {
+    private static func tap(_ chord: KeyChord, in window: NSWindow) {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            post(type, flags: chord.flags, characters: chord.characters, keyCode: chord.keyCode, in: window)
+        }
+    }
+
+    private static func post(_ type: NSEvent.EventType, flags: NSEvent.ModifierFlags, characters: String, keyCode: UInt16, in window: NSWindow) {
         let target = window.attachedSheet ?? window
         guard let event = NSEvent.keyEvent(
-            with: type, location: .zero, modifierFlags: chord.flags, timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: target.windowNumber, context: nil, characters: chord.characters,
-            charactersIgnoringModifiers: chord.characters, isARepeat: false, keyCode: chord.keyCode
+            with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: target.windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
         ) else { return }
         deliver(event, in: target)
     }

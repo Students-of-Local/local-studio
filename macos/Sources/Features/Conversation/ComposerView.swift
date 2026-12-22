@@ -241,18 +241,11 @@ struct ComposerView: View {
             submit(alternate: conversation.busy)
             return true
         }
-        let intent = SubmitIntent.resolve(
+        guard let intent = SubmitIntent.resolve(
             shift: shift, command: command, running: conversation.busy,
             shortcut: store.pages.settings?.sendShortcut ?? .enter, text: draft.text
-        )
-        switch intent {
-        case nil:
-            return false
-        case .send?:
-            submit(alternate: false)
-        case .alternate?:
-            submit(alternate: true)
-        }
+        ) else { return false }
+        submit(alternate: intent == .alternate)
         return true
     }
 

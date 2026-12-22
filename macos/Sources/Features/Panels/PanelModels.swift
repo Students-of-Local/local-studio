@@ -597,13 +597,9 @@ final class FilesModel {
     func activate(_ entry: FileEntry) {
         selection = entry.relative
         if entry.directory {
-            if expanded.contains(entry.relative) {
-                expanded.remove(entry.relative)
-            } else {
-                expanded.insert(entry.relative)
-                if children[entry.relative] == nil {
-                    load(entry.relative)
-                }
+            expanded.formSymmetricDifference([entry.relative])
+            if expanded.contains(entry.relative), children[entry.relative] == nil {
+                load(entry.relative)
             }
             rebuild()
         } else {

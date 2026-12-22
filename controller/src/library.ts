@@ -92,8 +92,8 @@ export const browse = (lib: Library, matches: LocalRegistryMatch[], all: boolean
   const variants = lib.rows
     .map((r): [string, LocalRegistryVariant] => {
       const i = lib.instances.get(r.model_instance_id);
-      const w = i?.weights;
-      const v = { id: r.id, status: r.status, engine: r.engine, hardwareId: r.hardware_id, hardwareCount: r.hardware_count, format: w?.format ?? null, precision: w?.precision ?? null, sizeGb: w?.size_gb ?? null, launchKind: r.launch_kind, evidence: r.has_evidence, recommended: lib.recommended.has(r.id), fits: (have.get(r.hardware_id) ?? 0) >= r.hardware_count };
+      const w = i?.weights ?? { format: null, precision: null, size_gb: null };
+      const v = { id: r.id, status: r.status, engine: r.engine, hardwareId: r.hardware_id, hardwareCount: r.hardware_count, format: w.format, precision: w.precision, sizeGb: w.size_gb, launchKind: r.launch_kind, evidence: r.has_evidence, recommended: lib.recommended.has(r.id), fits: (have.get(r.hardware_id) ?? 0) >= r.hardware_count };
       return [i?.repository ?? r.model_instance_id, v];
     })
     .sort((a, b) => byRank(a[1], b[1]));
@@ -109,6 +109,11 @@ export const browse = (lib: Library, matches: LocalRegistryMatch[], all: boolean
   return { commit: lib.commit, error: null, matches, total: models.length, models: all ? models : models.flatMap((m) => (m.variants[0]?.fits ? [{ ...m, variants: m.variants.filter((v) => v.fits) }] : [])), downloads: Object.fromEntries(downloads) };
 };
 
+const ggufInclude = (i: Instance) => {
+  const precision = /gguf/i.test(`${i.weights.format} ${i.repository}`) && i.weights.precision;
+  return precision ? `*${precision}*` : null;
+};
+
 export const record = (lib: Library, id: string) =>
   Effect.gen(function* () {
     if (!/^[a-z0-9][a-z0-9.-]*$/.test(id)) return yield* fail(400, "BAD_ID", "invalid recipe id");
@@ -118,14 +123,13 @@ export const record = (lib: Library, id: string) =>
     const i = lib.instances.get(r.value.model_instance_id);
     const l = r.value.launch;
     const image = l.container?.image ? [l.container.image, l.container.digest].filter(Boolean).join("@") : null;
-    const gguf = /gguf/i.test(`${i?.weights.format} ${i?.repository}`) && i?.weights.precision;
     return {
       recipe,
       modelInstance: yield* show(lib, `data/registry/model-instance/${r.value.model_instance_id}.json`),
       model: i ? yield* show(lib, `data/registry/model/${i.model_id}.json`) : null,
       hardware: yield* show(lib, `data/registry/hardware/${r.value.hardware_id}.json`),
       command: l.observed_command ?? (l.arguments ? [image, ...l.arguments].filter(Boolean).join(" ") : null),
-      weights: i && /^[^/\s]+\/[^/\s]+$/.test(i.repository) ? { repo: i.repository, revision: i.revision, include: gguf ? `*${gguf}*` : null } : null,
+      weights: i && /^[^/\s]+\/[^/\s]+$/.test(i.repository) ? { repo: i.repository, revision: i.revision, include: ggufInclude(i) } : null,
     } satisfies LocalRegistryRecord;
   });
 

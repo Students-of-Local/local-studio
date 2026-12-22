@@ -3,8 +3,9 @@ import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { LocalJob, LocalTelemetry } from "./contracts.ts";
-import { exec, home, now, readJson, writeJson } from "./core.ts";
+import { exec, home, now, readJson } from "./core.ts";
 import { bearer, type Endpoint, engineKey } from "./discovery.ts";
+import { saveJson } from "./graph.ts";
 import type { RawGpu } from "./hardware.ts";
 
 const MINUTE = 60_000;
@@ -59,13 +60,14 @@ const pick = (m: Map<string, number>, names: readonly string[]): number | null =
   names.map((n) => m.get(n)).find((v) => v !== undefined) ?? null;
 
 const reading = (m: Map<string, number>): Reading => {
-  const generation = pick(m, NAMES.generation);
   const name = NAMES.generation.find((n) => m.has(n));
   const kv = pick(m, NAMES.kv);
   const count = (names: readonly string[]) => pick(m, names) ?? 0;
+  const engine = name
+    ? { kind: name.split(":")[0] as Kind, counters: { generation: count(NAMES.generation), prompt: count(NAMES.prompt), ttftSum: count(NAMES.ttftSum), ttftCount: count(NAMES.ttftCount) } }
+    : { kind: null, counters: null };
   return {
-    kind: name ? (name.split(":")[0] as Kind) : null,
-    counters: generation === null ? null : { generation, prompt: count(NAMES.prompt), ttftSum: count(NAMES.ttftSum), ttftCount: count(NAMES.ttftCount) },
+    ...engine,
     running: pick(m, NAMES.running),
     waiting: pick(m, NAMES.waiting),
     kv: kv === null ? null : kv * 100,
@@ -101,14 +103,7 @@ export const makeTelemetry = () => {
   let current: Minute | null = null;
   let live: { engines: { ep: Endpoint; reading: Reading | null }[]; decode: number | null } = { engines: [], decode: null };
 
-  const persist = () => {
-    try {
-      const sorted = sortedDays().slice(-DAY_LIMIT);
-      writeJson(storePath, { minutes, days: Object.fromEntries(sorted), counters: Object.fromEntries(counters) });
-    } catch (error) {
-      console.error("Telemetry persistence failed", String(error));
-    }
-  };
+  const persist = () => saveJson(storePath, { minutes, days: Object.fromEntries(sortedDays().slice(-DAY_LIMIT)), counters: Object.fromEntries(counters) }, "Telemetry");
 
   const roll = (at: number) => {
     const t = Math.floor(at / MINUTE) * MINUTE;

@@ -135,7 +135,7 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
         [repo, revision, precision] = [`${cache[1]}/${cache[2]}`, revision ?? cache[3] ?? null, PRECISION.exec(candidate.replace(/\.gguf$/i, ""))?.[1] ?? null];
         break;
       }
-      if (/^[\w.-]+\/[\w.-]+$/.test(name) && !name.startsWith(".")) {
+      if (/^[\w-][\w.-]*\/[\w.-]+$/.test(name)) {
         [repo, precision] = [name, quant ?? null];
         break;
       }

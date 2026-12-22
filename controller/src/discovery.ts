@@ -68,7 +68,7 @@ export const engineKey = (e: { port: number; pid: number | null }): string => `$
 
 export const makeScanner = (controllerId: string, jobPort: (port: number) => string | null) => {
   const negative = new Map<string, number>();
-  const known = new Map<number, Endpoint>();
+  const known = new Map<number, Endpoint & { failures: number; lastSeenAt: string }>();
   const current = () => [...known.values()].sort((a, b) => a.port - b.port);
 
   const ask = (l: Listener, key: string | undefined, timeout: number): Effect.Effect<Outcome> =>
@@ -108,7 +108,7 @@ export const makeScanner = (controllerId: string, jobPort: (port: number) => str
         return;
       }
       const { error } = outcome;
-      const failures = (prev.failures ?? 0) + 1;
+      const failures = prev.failures + 1;
       const loaded = prev.state === "loaded" && failures < MISSES;
       known.set(l.port, { ...prev, ...base, live: loaded, state: loaded ? "loaded" : "unreachable", failures, error });
     });
@@ -124,7 +124,7 @@ export const makeScanner = (controllerId: string, jobPort: (port: number) => str
         yield* Effect.forEach(ls, (l) => probe(l, keys), { concurrency: 24, discard: true });
         for (const [p, ep] of known) {
           if (!listening.has(p)) known.delete(p);
-          else if (ep.state === "unreachable" && Date.now() - Date.parse(ep.lastSeenAt ?? "0") > FORGET_MS) known.delete(p);
+          else if (ep.state === "unreachable" && Date.now() - Date.parse(ep.lastSeenAt) > FORGET_MS) known.delete(p);
         }
       }),
   };

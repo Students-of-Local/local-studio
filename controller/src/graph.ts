@@ -20,6 +20,14 @@ export interface Graph {
 const usagePath = join(home, "usage.json");
 const { model: _model, ...usageFields } = LocalUsage.fields;
 
+export const saveJson = (path: string, value: unknown, label: string): void => {
+  try {
+    writeJson(path, value);
+  } catch (error) {
+    console.error(`${label} persistence failed`, String(error));
+  }
+};
+
 export const makeUsage = () => {
   const counts = new Map(Object.entries(readJson(usagePath, Schema.Record(Schema.String, Schema.Struct(usageFields)), {})));
   return {
@@ -31,9 +39,7 @@ export const makeUsage = () => {
         measuredRequests: (c.measuredRequests ?? 0) + Number(tokens !== null),
         tokens: { ...c.tokens, ...(tokens === null ? {} : { [day]: (c.tokens?.[day] ?? 0) + tokens }) },
       });
-      try {
-        writeJson(usagePath, Object.fromEntries(counts));
-      } catch (error) { console.error("Usage persistence failed", String(error)); }
+      saveJson(usagePath, Object.fromEntries(counts), "Usage");
     },
     list: (): LocalUsage[] => [...counts].map(([model, c]) => ({ model, ...c })).sort((a, b) => b.requests - a.requests || a.model.localeCompare(b.model)),
   };
@@ -122,14 +128,14 @@ export const liveModels = (local: (LocalEndpoint & { base: string })[], g: Graph
 };
 
 export const graphUsage = (local: LocalUsage[], g: Graph): Map<string, LocalUsage> => {
-  const total = new Map<string, LocalUsage>();
+  const total = new Map<string, Required<LocalUsage>>();
   for (const u of [local, ...g.nodes.map((n) => n.node.usage)].flat()) {
-    const previous: LocalUsage = total.get(u.model) ?? { model: u.model, requests: 0, lastAt: null };
+    const previous: Required<LocalUsage> = total.get(u.model) ?? { model: u.model, requests: 0, lastAt: null, measuredRequests: 0, tokens: {} };
     const tokens = { ...previous.tokens };
     for (const [day, count] of Object.entries(u.tokens ?? {})) tokens[day] = (tokens[day] ?? 0) + count;
     total.set(u.model, { model: u.model, requests: previous.requests + u.requests,
       lastAt: [previous.lastAt, u.lastAt].filter((at): at is string => !!at).sort().at(-1) ?? null,
-      measuredRequests: (previous.measuredRequests ?? 0) + (u.measuredRequests ?? 0), tokens,
+      measuredRequests: previous.measuredRequests + (u.measuredRequests ?? 0), tokens,
     });
   }
   return total;

@@ -1,5 +1,7 @@
 use std::rc::Rc;
 
+use adw::prelude::*;
+
 use local_studio_core::{
     DistillPhase, DistillState, LocalEngine, ModelKey, ProviderApi, ProviderCredential, ProviderKind, ProviderModel,
     ProviderStatus, Update,
@@ -68,6 +70,14 @@ fn distills() -> Vec<DistillState> {
     ]
 }
 
+fn to_end(widget: &gtk::Widget) {
+    if let Some(scrolled) = widget.downcast_ref::<gtk::ScrolledWindow>() {
+        let adjustment = scrolled.vadjustment();
+        adjustment.set_value(adjustment.upper());
+    }
+    std::iter::successors(widget.first_child(), gtk::prelude::WidgetExt::next_sibling).for_each(|child| to_end(&child));
+}
+
 fn updates() -> Vec<Update> {
     let mut all = providers();
     all.push(endpoint());
@@ -124,6 +134,9 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             app.apply(updates());
             app.apply(vec![Update::Distills { distills: distills() }]);
             app.open_settings(Some("providers"));
+            if let Some(settings) = app.settings.borrow().as_ref().map(crate::settings::SettingsDialog::widget) {
+                gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || to_end(&settings));
+            }
         }
         _ => crate::scenes_pickers::stage(app, scene),
     }

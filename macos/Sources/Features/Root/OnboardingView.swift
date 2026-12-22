@@ -60,7 +60,7 @@ struct OnboardingView: View {
             OnboardingPage(symbol: "cpu", title: "Model providers", detail: providerDetail) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(onboardingProviders, id: \.id) { provider in
-                        StatusLine(tint: provider.configured ? Theme.success : Theme.tertiaryText, symbol: provider.configured ? "checkmark" : "minus", text: "\(provider.name) · \(provider.modelCount) model\(provider.modelCount == 1 ? "" : "s")")
+                        StatusLine(tint: provider.configured ? Theme.success : Theme.tertiaryText, symbol: provider.configured ? "checkmark" : "minus", text: "\(provider.name) · \(provider.modelCount.counted("model"))")
                     }
                     if configuredProviders == 0 {
                         Text("Paste an API key or add an OpenAI-compatible endpoint in Settings → Providers, or run `eukhe` in Terminal and use `/login` for a subscription, then check again.")
@@ -154,7 +154,7 @@ struct OnboardingView: View {
         if configuredProviders == 0 {
             return "No provider is signed in yet, so threads can't run."
         }
-        return "\(configuredProviders) provider\(configuredProviders == 1 ? "" : "s") configured with \(models) model\(models == 1 ? "" : "s")."
+        return "\(configuredProviders.counted("provider")) configured with \(models.counted("model"))."
     }
 
     private var daemonTint: Color {

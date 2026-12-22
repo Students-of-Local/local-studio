@@ -103,6 +103,12 @@ enum RelativeAge {
     }
 }
 
+extension BinaryInteger {
+    func counted(_ noun: String) -> String {
+        "\(self) \(noun)\(self == 1 ? "" : "s")"
+    }
+}
+
 struct TitlebarDragArea: View {
     var body: some View {
         Color.clear

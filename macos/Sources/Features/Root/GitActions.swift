@@ -62,11 +62,11 @@ enum GitPrimaryAction: Equatable {
 
     static func hint(_ status: GitStatus) -> String {
         switch resolve(status) {
-        case .commit: "Commit \(status.changedFiles) changed file\(status.changedFiles == 1 ? "" : "s")"
-        case .pull: "Pull \(status.behind) commit\(status.behind == 1 ? "" : "s") from \(status.upstream ?? "upstream")"
-        case .sync: "Pull \(status.behind) and push \(status.ahead) commit\(status.ahead == 1 ? "" : "s")"
+        case .commit: "Commit \(status.changedFiles.counted("changed file"))"
+        case .pull: "Pull \(status.behind.counted("commit")) from \(status.upstream ?? "upstream")"
+        case .sync: "Pull \(status.behind) and push \(status.ahead.counted("commit"))"
         case .publish: "Publish this repository to GitHub"
-        case .push: status.upstream == nil ? "Publish \(status.branch ?? "branch") to origin" : "Push \(status.ahead) commit\(status.ahead == 1 ? "" : "s")"
+        case .push: status.upstream == nil ? "Publish \(status.branch ?? "branch") to origin" : "Push \(status.ahead.counted("commit"))"
         case .createPullRequest: "Create a pull request for \(status.branch ?? "this branch")"
         case .viewPullRequest: "Open the pull request in the browser"
         case .upToDate: "Branch is up to date. No action needed."
@@ -228,7 +228,7 @@ struct CommitSheet: View {
 
     private func caption(_ status: GitStatus?) -> String {
         guard let status else { return (project as NSString).lastPathComponent }
-        let files = "\(status.changedFiles) changed file\(status.changedFiles == 1 ? "" : "s")"
+        let files = status.changedFiles.counted("changed file")
         return status.branch.map { "\(files) on \($0)" } ?? files
     }
 

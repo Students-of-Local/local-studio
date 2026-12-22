@@ -131,10 +131,6 @@ struct PanelSurface: Identifiable {
         }
     }
 
-    var symbol: String {
-        kind.symbol
-    }
-
     var copyablePath: String? {
         if case .file(let model) = content {
             return (model.project as NSString).appendingPathComponent(model.relative)

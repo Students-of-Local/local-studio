@@ -152,7 +152,7 @@ private struct PanelTab: View {
                 panels.show(surface.id)
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: surface.symbol)
+                    Image(systemName: surface.kind.symbol)
                         .icon(.inline)
                         .accessibilityHidden(true)
                     Text(Self.clip(surface.title))

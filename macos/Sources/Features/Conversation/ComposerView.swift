@@ -253,17 +253,9 @@ struct ComposerView: View {
         let history = store.conversation.promptHistory()
         let length = (draft.text as NSString).length
         guard !history.isEmpty, caret == 0 || (recall != nil && caret == length) else { return false }
-        let index: Int
-        let stash: String
-        if let recall {
-            guard recall.index > 0 else { return true }
-            index = recall.index - 1
-            stash = recall.stash
-        } else {
-            index = history.count - 1
-            stash = draft.text
-        }
-        recall = PromptRecall(index: index, stash: stash, text: history[index])
+        let index = recall.map { $0.index - 1 } ?? history.count - 1
+        guard index >= 0 else { return true }
+        recall = PromptRecall(index: index, stash: recall?.stash ?? draft.text, text: history[index])
         draft.text = history[index]
         return true
     }

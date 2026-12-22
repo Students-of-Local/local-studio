@@ -245,12 +245,8 @@ final class InboxStore {
         self.threads = threads
         index = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         selection.formIntersection(index.keys)
-        var groups: [String: [ThreadRow]] = [:]
-        for row in threads {
-            if let group = row.fanOut { groups[group, default: []].append(row) }
-        }
         var positions: [String: FanOutPosition] = [:]
-        for members in groups.values where members.count > 1 {
+        for (group, members) in Dictionary(grouping: threads, by: \.fanOut) where group != nil && members.count > 1 {
             for (offset, row) in members.sorted(by: { $0.id < $1.id }).enumerated() {
                 positions[row.id] = FanOutPosition(index: offset + 1, count: members.count)
             }

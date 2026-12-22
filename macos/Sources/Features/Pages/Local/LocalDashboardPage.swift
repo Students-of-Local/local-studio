@@ -124,6 +124,7 @@ extension LocalEndpoint {
 extension LocalController {
     var ready: [LocalRecipe] { recipes.filter(\.fits) }
     var serving: [LocalEndpoint] { endpoints.filter(\.isServing) }
+    var servingModels: String { serving.flatMap(\.models).joined(separator: ", ") }
     var warns: Bool { status == .engineUnreachable || endpoints.contains(where: \.stale) }
     var controllerAnswers: Bool { hasController && reachable }
 }
@@ -509,7 +510,7 @@ private struct LocalSwitchModelSheet: View {
                 .labelsHidden()
             }
             if replacing {
-                Text("Switching stops \(controller.serving.flatMap(\.models).joined(separator: ", ")) first; its requests in flight end.")
+                Text("Switching stops \(controller.servingModels) first; its requests in flight end.")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.secondaryText)
             }

@@ -487,7 +487,7 @@ private struct ModelLoader: View {
         var text = picked.map { "Recipe \($0.id) · \($0.detail)" }
             ?? "None of the \(reference.count) registry recipes for this hardware can load automatically yet. See the supported hardware below."
         if ui.armed == .load, let picked {
-            text += " Loading \(picked.model) unloads \(controller.serving.flatMap(\.models).joined(separator: ", ")) first."
+            text += " Loading \(picked.model) unloads \(controller.servingModels) first."
         }
         return text
     }

@@ -140,20 +140,12 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
     const models = yield* fetchJson(`${ep.base}/v1/models`, 5_000, bearer(key)).pipe(Effect.map((r) => r.body), Effect.orElseSucceed(() => null));
     const ctx = Number(flag(argv, ["--max-model-len", "--context-length", "--ctx-size", "-c", "--max-kv-size", "--max-seq-len"]) ?? decodeJson(Schema.Struct({ data: Schema.Array(Schema.Struct({ max_model_len: Schema.Number })) }), JSON.stringify(models))?.data[0]?.max_model_len ?? 0) || null;
     const measured = served ? yield* probe(ep, served, key) : null;
-    const required: [unknown, string][] = [
-      [repo, "could not identify the Hugging Face repository from the launch command or served model name"],
-      [engine, "could not identify the inference engine"],
-      [match, "this machine's hardware does not match a registry hardware record"],
-      [measured, "the server did not answer the validation probe"],
-    ];
-    const blockers = required.flatMap(([known, reason]) => (known ? [] : [reason]));
     const repoName = repo?.split("/")[1] ?? "model";
     precision ??= PRECISION.exec(repoName)?.[1]?.toLowerCase() ?? flag(argv, ["--quantization", "-q"]);
     const existing = [...lib.instances.values()].find((i) => i.repository.toLowerCase() === repo?.toLowerCase() && (!precision || i.weights.precision?.toLowerCase() === precision.toLowerCase()));
     const modelId = existing?.model_id ?? slug(repoName.replace(/[-_.](gguf|mlx|awq|gptq|fp8|nvfp4|int4|int8|w4a16|bf16|fp16|exl3|\d+bit|\d(\.\d+)?bpw)\b.*$/i, ""));
     const instanceId = existing?.id ?? `${slug(repo ?? "")}--${slug(precision ?? "unknown")}`;
     const recipeId = [modelId, precision ? slug(precision) : null, match?.hardwareId, slug(engine ?? ""), `tp${count}`].filter(Boolean).join("-");
-    if (lib.rows.some((r) => r.id === recipeId)) blockers.push(`the registry already has recipe ${recipeId}`);
     const url = `https://huggingface.co/${repo}`;
     const hf = { repository: repo, url, status: "unknown", link_type: "repository", reason: "not-verified-by-local-studio", provenance: prov };
     const command = [o.image && o.digest ? `${o.image}@${o.digest}` : o.image, ...argv].filter(Boolean).join(" ");
@@ -178,7 +170,9 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
       metadata: {
         validation: {
           date: at.slice(0, 10),
-          evidence: { eval_count: measured?.completion ?? null, prompt_eval_count: measured?.prompt ?? null, total_duration_ns: measured?.ns ?? null, response_excerpt: measured?.excerpt ?? null },
+          evidence: measured
+            ? { eval_count: measured.completion, prompt_eval_count: measured.prompt, total_duration_ns: measured.ns, response_excerpt: measured.excerpt }
+            : { eval_count: null, prompt_eval_count: null, total_duration_ns: null, response_excerpt: null },
           probe: "Exact 'validation-ok' chat completion probe at temperature 0 against the running server, sent by the Local Studio controller.",
         },
       },
@@ -226,7 +220,15 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
       ...(existing ? [] : [{ name: "model-instance", path: `data/registry/model-instance/${instanceId}.json`, record: instance }]),
       { name: "recipe", path: `data/registry/recipe/${recipeId}.json`, record: recipe },
     ].map((f) => ({ ...f, record: scrub(f.record, secrets, found) }));
-    if (newModel && !(params > 0)) blockers.push(`could not read a parameter count from ${repoName} for a new model record`);
+    const required: [unknown, string][] = [
+      [repo, "could not identify the Hugging Face repository from the launch command or served model name"],
+      [engine, "could not identify the inference engine"],
+      [match, "this machine's hardware does not match a registry hardware record"],
+      [measured, "the server did not answer the validation probe"],
+      [!lib.rows.some((r) => r.id === recipeId), `the registry already has recipe ${recipeId}`],
+      [!newModel || params > 0, `could not read a parameter count from ${repoName} for a new model record`],
+    ];
+    const blockers = required.flatMap(([ok, reason]) => (ok ? [] : [reason]));
     const branch = `local-studio/${recipeId}`.slice(0, 120);
     return {
       target: `https://github.com/${TARGET}`,

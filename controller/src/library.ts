@@ -129,6 +129,8 @@ export const record = (lib: Library, id: string) =>
     } satisfies LocalRegistryRecord;
   });
 
+const flagArgs = (name: string, value: string | null) => (value ? [name, value] : []);
+
 export const download = (lib: Library, id: string) =>
   Effect.gen(function* () {
     const w = (yield* record(lib, id)).weights;
@@ -136,7 +138,7 @@ export const download = (lib: Library, id: string) =>
     if (!Bun.which("hf")) return yield* fail(409, "HF_MISSING", "the hf CLI is not installed on this machine");
     if (downloads.get(w.repo) !== "downloading") {
       downloads.set(w.repo, "downloading");
-      const argv = ["hf", "download", w.repo, ...(w.include ? ["--include", w.include] : []), ...(w.revision ? ["--revision", w.revision] : [])];
+      const argv = ["hf", "download", w.repo, ...flagArgs("--include", w.include), ...flagArgs("--revision", w.revision)];
       yield* Effect.forkDetach(exec(argv, 24 * 3600_000).pipe(Effect.map((r) => downloads.set(w.repo, r.code === 0 ? "downloaded" : `failed: ${lastLine(r)}`))));
     }
     return { repo: w.repo, state: downloads.get(w.repo) ?? "downloading" };

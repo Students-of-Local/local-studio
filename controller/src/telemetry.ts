@@ -95,6 +95,7 @@ export const makeTelemetry = () => {
   const minutes: Minute[] = stored.minutes.map((m) => ({ ...m }));
   const days = new Map<string, [number, number]>(Object.entries(stored.days).map(([d, v]) => [d, [v[0], v[1]]]));
   const counters = new Map<string, Counters>(Object.entries(stored.counters));
+  const sortedDays = () => [...days].sort(([a], [b]) => a.localeCompare(b));
   const recent = new Map<string, { at: number; generation: number }[]>();
   const loaded = new Map<string, string | null>();
   let current: Minute | null = null;
@@ -102,7 +103,7 @@ export const makeTelemetry = () => {
 
   const persist = () => {
     try {
-      const sorted = [...days].sort(([a], [b]) => a.localeCompare(b)).slice(-DAY_LIMIT);
+      const sorted = sortedDays().slice(-DAY_LIMIT);
       writeJson(storePath, { minutes, days: Object.fromEntries(sorted), counters: Object.fromEntries(counters) });
     } catch (error) {
       console.error("Telemetry persistence failed", String(error));
@@ -218,13 +219,14 @@ export const makeTelemetry = () => {
       const values = Array.from({ length: BUCKETS }, () => 0);
       for (const m of window) {
         const i = Math.floor((m.t - start) / step);
-        if (i >= 0 && i < BUCKETS) values[i] = (values[i] ?? 0) + m.generation / (step / 1000);
+        const v = values[i];
+        if (v !== undefined) values[i] = v + m.generation / (step / 1000);
       }
       return {
         ...out,
         history: {
           decode: { start: new Date(start).toISOString(), stepSeconds: step / 1000, values },
-          days: [...days].sort(([a], [b]) => a.localeCompare(b)).map(([day, [prompt, generation]]) => ({ day, prompt, generation })),
+          days: sortedDays().map(([day, [prompt, generation]]) => ({ day, prompt, generation })),
         },
       };
     });

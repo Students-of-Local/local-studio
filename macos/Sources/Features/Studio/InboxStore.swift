@@ -521,10 +521,11 @@ final class InboxStore {
     }
 
     private func rebuildOrder() {
-        var order = sections.pinned.map(\.id) + sections.active.map(\.id)
-            + InboxShelf.allCases.filter { !collapsed.contains($0) }.flatMap { expandedRows($0).map(\.id) }
-        if !trimmedQuery.isEmpty {
-            order = searchEntries.map(\.id)
+        let order: [String] = if trimmedQuery.isEmpty {
+            sections.pinned.map(\.id) + sections.active.map(\.id)
+                + InboxShelf.allCases.filter { !collapsed.contains($0) }.flatMap { expandedRows($0).map(\.id) }
+        } else {
+            searchEntries.map(\.id)
         }
         if order != visibleOrder {
             visibleOrder = order

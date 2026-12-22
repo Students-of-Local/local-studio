@@ -638,14 +638,6 @@ struct DailyBars: View {
     let metric: UsageMetric
     let label: String
 
-    private static let parser: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        return formatter
-    }()
-
     var body: some View {
         Chart(points, id: \.date) { point in
             BarMark(
@@ -678,7 +670,7 @@ struct DailyBars: View {
 
     private var points: [(date: Date, value: Double)] {
         days.compactMap { day in
-            guard let date = Self.parser.date(from: day.day) else { return nil }
+            guard let date = LocalFormat.date(day.day) else { return nil }
             return (date, metric == .cost ? day.costUsd : Double(day.tokens))
         }
     }

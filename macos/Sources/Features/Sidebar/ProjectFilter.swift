@@ -119,7 +119,7 @@ private struct ProjectFilterRow: View {
                         .font(.system(size: 13))
                 }
                 Spacer(minLength: 4)
-                if checked || (project == nil && store.inbox.projectFilter == nil) {
+                if checked {
                     Image(systemName: "checkmark")
                         .icon(.inline)
                         .foregroundStyle(Theme.primary)

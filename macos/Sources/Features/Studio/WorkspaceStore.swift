@@ -668,7 +668,7 @@ final class PanelState {
             wasBusy = false
             return
         }
-        let busy = conversation.info?.thread == thread ? conversation.info?.busy ?? false : false
+        let busy = conversation.info?.thread == thread && conversation.info?.busy == true
         if busy, !wasBusy {
             turnRevision = userRevision
         }

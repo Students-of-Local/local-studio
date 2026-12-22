@@ -18,45 +18,21 @@ enum PanelSurfaceKind: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var label: String {
-        switch self {
-        case .browser: "Browser"
-        case .terminal: "Terminal"
-        case .files: "Files"
-        case .diff: "Diff"
-        case .pullRequest: "Pull request"
-        case .pullRequests: "Linked pull requests"
-        case .agents: "Agents"
-        case .device: "Device"
-        case .file: "File"
-        }
-    }
+    var label: String { traits.label }
+    var shortcut: Character { traits.shortcut }
+    var symbol: String { traits.symbol }
 
-    var shortcut: Character {
+    private var traits: (label: String, shortcut: Character, symbol: String) {
         switch self {
-        case .browser: "b"
-        case .terminal: "t"
-        case .files: "f"
-        case .diff: "d"
-        case .pullRequest: "p"
-        case .pullRequests: "l"
-        case .agents: "a"
-        case .device: "m"
-        case .file: "o"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .browser: "globe"
-        case .terminal: "terminal"
-        case .files: "folder"
-        case .diff: "plusminus"
-        case .pullRequest: "arrow.triangle.pull"
-        case .pullRequests: "arrow.triangle.branch"
-        case .agents: "person.2.fill"
-        case .device: "iphone"
-        case .file: "doc"
+        case .browser: ("Browser", "b", "globe")
+        case .terminal: ("Terminal", "t", "terminal")
+        case .files: ("Files", "f", "folder")
+        case .diff: ("Diff", "d", "plusminus")
+        case .pullRequest: ("Pull request", "p", "arrow.triangle.pull")
+        case .pullRequests: ("Linked pull requests", "l", "arrow.triangle.branch")
+        case .agents: ("Agents", "a", "person.2.fill")
+        case .device: ("Device", "m", "iphone")
+        case .file: ("File", "o", "doc")
         }
     }
 

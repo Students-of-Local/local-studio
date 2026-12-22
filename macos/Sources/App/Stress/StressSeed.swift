@@ -187,9 +187,7 @@ func launchedMainWindow(_ store: StudioStore) async throws -> NSWindow {
         let windows = NSApp.windows.map { "\($0.identifier?.rawValue ?? "-") “\($0.title)” visible=\($0.isVisible) \(Int($0.frame.width))×\(Int($0.frame.height))" }
         throw StressFailure("no main window at launch (active=\(NSApp.isActive), windows: \(windows.joined(separator: "; ")))")
     }
-    guard let window = visibleMainWindow(store) else { throw StressFailure("no main window at launch") }
-    window.orderFront(nil)
-    return window
+    return try frontMainWindow(store, missing: "no main window at launch")
 }
 
 @MainActor
@@ -212,7 +210,12 @@ func reopenMainWindow(_ store: StudioStore) async throws -> NSWindow {
         _ = try? reopen.sendEvent(options: [.noReply], timeout: 2)
     }
     try await until("the main window to reopen", 20) { visibleMainWindow(store) != nil }
-    guard let window = visibleMainWindow(store) else { throw StressFailure("no main window after reopen") }
+    return try frontMainWindow(store, missing: "no main window after reopen")
+}
+
+@MainActor
+private func frontMainWindow(_ store: StudioStore, missing: String) throws -> NSWindow {
+    guard let window = visibleMainWindow(store) else { throw StressFailure(missing) }
     window.orderFront(nil)
     return window
 }

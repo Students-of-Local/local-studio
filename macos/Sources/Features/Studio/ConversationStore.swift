@@ -120,17 +120,7 @@ final class ConversationStore {
 
     func showPending(_ draft: String) {
         guard let start = pendingStart(draft), focusedPending != draft || thread != nil else { return }
-        park()
-        thread = nil
-        entries = start.entries
-        rebuildRows()
-        info = start.info
-        queued = start.queued
-        expandedFolds = []
-        followsEnd = true
-        scrollTop = nil
-        focusedPending = draft
-        keepTimeline(draft)
+        show(start)
     }
 
     func startFailed(draft: String, message: String) {
@@ -233,28 +223,26 @@ final class ConversationStore {
 
     func loadMessageImage(entry: String, index: Int) -> String? {
         guard let thread else { return nil }
-        var request = ""
-        request = requests.issue { [weak self] outcome in
-            if case .failed(let message) = outcome {
-                self?.messageImageErrors[request] = message
-            }
-        }
-        let id = request
-        core.run { $0.loadMessageImage(request: id, thread: thread, entry: entry, index: UInt32(index)) }
-        return id
+        let request = imageRequest()
+        core.run { $0.loadMessageImage(request: request, thread: thread, entry: entry, index: UInt32(index)) }
+        return request
     }
 
     func loadToolImage(call: String, index: Int) -> String? {
         guard let thread else { return nil }
+        let request = imageRequest()
+        core.run { $0.loadToolImage(request: request, thread: thread, call: call, index: UInt32(index)) }
+        return request
+    }
+
+    private func imageRequest() -> String {
         var request = ""
         request = requests.issue { [weak self] outcome in
             if case .failed(let message) = outcome {
                 self?.messageImageErrors[request] = message
             }
         }
-        let id = request
-        core.run { $0.loadToolImage(request: id, thread: thread, call: call, index: UInt32(index)) }
-        return id
+        return request
     }
 
     func openGallery(entry: String, thumbnails: [ImageThumbnail], index: Int) {
@@ -366,7 +354,7 @@ final class ConversationStore {
         guard let thread, !entries.isEmpty else { return }
         transcripts[thread] = CachedTranscript(
             entries: entries, rows: rows, anchors: anchors, expandedFolds: expandedFolds, queued: queued,
-            scroll: ThreadScroll(followsEnd: followsEnd, top: scrollTop)
+            scroll: restoredScroll
         )
         recency.removeAll { $0 == thread }
         recency.insert(thread, at: 0)
@@ -601,7 +589,7 @@ final class ConversationStore {
     }
 
     func composer(project: String?) -> ComposerDraft {
-        composer(key: thread ?? focusedPending ?? Self.draftKey(project))
+        composer(key: selectedID ?? Self.draftKey(project))
     }
 
     private static func draftKey(_ project: String?) -> String {
@@ -962,19 +950,23 @@ final class ConversationStore {
     }
 
     private func begin(_ start: PendingStart) {
-        park()
         pendings.insert(start, at: 0)
+        show(start)
+        pendingsChanged?()
+    }
+
+    private func show(_ start: PendingStart) {
+        park()
         thread = nil
         entries = start.entries
         rebuildRows()
         info = start.info
-        queued = []
+        queued = start.queued
         expandedFolds = []
         followsEnd = true
         scrollTop = nil
         focusedPending = start.draft
         keepTimeline(start.draft)
-        pendingsChanged?()
     }
 
     private func launch(_ start: PendingStart) {

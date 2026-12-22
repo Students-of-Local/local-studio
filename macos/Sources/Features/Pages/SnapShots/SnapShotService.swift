@@ -16,8 +16,7 @@ final class SnapShotService {
 
     weak var studio: StudioStore?
     private var settings: LocalStudioKit.Settings?
-    private var registered: String?
-    private var hotKey: EventHotKeyRef?
+    private var registered: (shortcut: String, hotKey: EventHotKeyRef?)?
     private var handler: EventHandlerRef?
     private var flash: NSWindow?
     private var capturing = false
@@ -27,11 +26,9 @@ final class SnapShotService {
     func update(settings: LocalStudioKit.Settings?, keybindings: [Keybinding]) {
         self.settings = settings
         let shortcut = settings?.snapshotEnabled == true ? Self.shortcut(in: keybindings) : nil
-        guard shortcut != registered else { return }
+        guard shortcut != registered?.shortcut else { return }
         unregister()
-        if let shortcut, register(shortcut) {
-            registered = shortcut
-        }
+        registered = shortcut.flatMap(register)
     }
 
     static func shortcut(in keybindings: [Keybinding]) -> String? {
@@ -216,14 +213,13 @@ final class SnapShotService {
     }
 
     private func unregister() {
-        if let hotKey { UnregisterEventHotKey(hotKey) }
-        hotKey = nil
+        if let hotKey = registered?.hotKey { UnregisterEventHotKey(hotKey) }
         registered = nil
     }
 
-    private func register(_ shortcut: String) -> Bool {
+    private func register(_ shortcut: String) -> (shortcut: String, hotKey: EventHotKeyRef?)? {
         let (modifiers, key) = ShortcutFormat.parse(shortcut)
-        guard let code = Self.keyCodes[key] else { return false }
+        guard let code = Self.keyCodes[key] else { return nil }
         let flags = Self.modifierFlags.filter { modifiers.contains($0.key) }.values.reduce(0, |)
         if handler == nil {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -235,7 +231,9 @@ final class SnapShotService {
             }, 1, &spec, nil, &handler)
         }
         let identifier = EventHotKeyID(signature: OSType(0x4C53_5348), id: 1)
-        return RegisterEventHotKey(UInt32(code), flags, identifier, GetApplicationEventTarget(), 0, &hotKey) == noErr
+        var hotKey: EventHotKeyRef?
+        guard RegisterEventHotKey(UInt32(code), flags, identifier, GetApplicationEventTarget(), 0, &hotKey) == noErr else { return nil }
+        return (shortcut, hotKey)
     }
 
     private static let modifierFlags: [String: UInt32] = [

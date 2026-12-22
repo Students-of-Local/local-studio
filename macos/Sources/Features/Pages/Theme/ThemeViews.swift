@@ -16,11 +16,12 @@ struct ThemeGrid: View {
                     pages.selectTheme(theme.id)
                 }
                 .contextMenu {
-                    Button(ThemeStore.shared.isCustom(theme.id) ? "Edit…" : "Duplicate and Edit…") {
+                    let custom = ThemeStore.shared.isCustom(theme.id)
+                    Button(custom ? "Edit…" : "Duplicate and Edit…") {
                         ThemeEditorWindow.shared.open(pages: pages, source: theme)
                     }
                     Button("Export…") { pages.exportTheme(theme) }
-                    if ThemeStore.shared.isCustom(theme.id) {
+                    if custom {
                         Divider()
                         Button("Delete Theme", role: .destructive) { pages.removeTheme(theme.id) }
                     }

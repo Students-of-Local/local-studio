@@ -40,7 +40,7 @@ struct SettingsView: View {
             detail
                 .themeRoot()
                 .environment(\.settingsQuery, detailQuery)
-                .environment(\.settingsPane, selection ?? .general)
+                .environment(\.settingsPane, pane)
                 .scrollEdgeEffectHidden(true, for: .top)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.canvas)
@@ -98,7 +98,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var detail: some View {
-        switch selection ?? .general {
+        switch pane {
         case .project: ProjectSettingsPane(store: store)
         case .general: GeneralSettings(store: store)
         case .appearance: AppearanceSettings(pages: store.pages)
@@ -111,6 +111,10 @@ struct SettingsView: View {
         case .connections: ConnectionsSettings(store: store, open: { selection = $0 })
         case .archive: ArchivePage(store: store, embedded: true)
         }
+    }
+
+    private var pane: SettingsPane {
+        selection ?? .general
     }
 
     private var visiblePanes: [SettingsPane] {

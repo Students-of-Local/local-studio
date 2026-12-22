@@ -137,17 +137,21 @@ private struct PercentSlider: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Slider(value: Binding(get: { draft ?? Double(value) }, set: { draft = $0 }), in: range, step: step) { editing in
+            Slider(value: Binding(get: { shown }, set: { draft = $0 }), in: range, step: step) { editing in
                 guard !editing, let committed = draft else { return }
                 draft = nil
                 commit(UInt32(committed))
             }
             .frame(width: 180)
-            Text("\(Int(draft ?? Double(value)))%")
+            Text("\(Int(shown))%")
                 .monospacedDigit()
                 .foregroundStyle(Theme.secondaryText)
                 .frame(width: 44, alignment: .trailing)
         }
+    }
+
+    private var shown: Double {
+        draft ?? Double(value)
     }
 }
 

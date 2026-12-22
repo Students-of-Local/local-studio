@@ -13,7 +13,7 @@ extension DistillPhase {
         switch self {
         case .writing(let round): "The teacher is writing the skill · round \(round)"
         case .trying(let round, let task, let tasks): "The student is trying task \(task) of \(tasks) · round \(round)"
-        case .capable(let confirmed): confirmed.checks == 1 ? "Capable · 1 check confirmed" : "Capable · \(confirmed.checks) checks confirmed"
+        case .capable(let confirmed): "Capable · \(confirmed.checks.counted("check")) confirmed"
         case .notCapable: "Not capable"
         case .failed(let message): "Failed: \(message)"
         case .cancelled: "Cancelled"
@@ -140,7 +140,7 @@ struct DistillSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button(submit == .starting ? "Starting…" : "Distill", action: start)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(teacher == nil || trimmed.isEmpty || submit == .starting)
+                    .disabled(request == nil)
             }
         }
         .padding(20)
@@ -161,10 +161,14 @@ struct DistillSheet: View {
         task.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var request: DistillRequest? {
+        guard let teacher, !trimmed.isEmpty, submit != .starting else { return nil }
+        return DistillRequest(student: student.modelKey, teacher: teacher, task: trimmed)
+    }
+
     private func start() {
-        guard let teacher, !trimmed.isEmpty, submit != .starting else { return }
+        guard let request else { return }
         submit = .starting
-        let request = DistillRequest(student: student.modelKey, teacher: teacher, task: trimmed)
         pages.distillSkill(request) { outcome in
             switch outcome {
             case .done:

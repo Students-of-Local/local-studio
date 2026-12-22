@@ -534,7 +534,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
     }
 
     func insertText(_ string: Any, replacementRange: NSRange) {
-        let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        let text = Self.attributed(string).string
         unmarkText()
         guard !text.isEmpty else { return }
         if keyTexts != nil {
@@ -545,12 +545,12 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
     }
 
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        if let attributed = string as? NSAttributedString {
-            marked = NSMutableAttributedString(attributedString: attributed)
-        } else {
-            marked = NSMutableAttributedString(string: (string as? String) ?? "")
-        }
+        marked = NSMutableAttributedString(attributedString: Self.attributed(string))
         invalidateCursorRow()
+    }
+
+    private static func attributed(_ string: Any) -> NSAttributedString {
+        (string as? NSAttributedString) ?? NSAttributedString(string: (string as? String) ?? "")
     }
 
     func unmarkText() {

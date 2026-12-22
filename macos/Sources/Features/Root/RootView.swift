@@ -131,7 +131,7 @@ struct RootView: View {
     }
 
     private var onboardingShown: Binding<Bool> {
-        Binding { store.needsOnboarding } set: { if !$0 { store.shell.onboardingDismissed = true } }
+        Binding { store.needsOnboarding } set: { if !$0 { store.shell.dismissOnboarding() } }
     }
 
     private struct ConfirmationPrompt {

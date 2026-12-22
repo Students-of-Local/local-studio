@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         if ["+smoke", "+smoke-conversation", "+smoke-panels", "+smoke-providers", "+smoke-kernel"].contains(where: arguments.contains) {
-            store.shell.onboardingDismissed = true
+            store.shell.dismissOnboarding()
         }
         if arguments.contains("+smoke") {
             let smoke = Smoke(store: store)

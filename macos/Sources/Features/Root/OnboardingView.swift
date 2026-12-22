@@ -12,14 +12,17 @@ enum OnboardingStep: Int, CaseIterable {
 
 extension StudioStore {
     var needsOnboarding: Bool {
-        if shell.onboardingActive { return true }
-        guard let settings = pages.settings, inbox.receivedProjects else { return false }
-        return !settings.onboardingCompleted && inbox.projects.isEmpty && !shell.onboardingDismissed
+        switch shell.onboarding {
+        case .shown: return true
+        case .dismissed: return false
+        case .pending:
+            guard let settings = pages.settings, inbox.receivedProjects else { return false }
+            return !settings.onboardingCompleted && inbox.projects.isEmpty
+        }
     }
 
     func completeOnboarding() {
-        shell.onboardingActive = false
-        shell.onboardingDismissed = true
+        shell.onboarding = .dismissed
         guard var settings = pages.settings, !settings.onboardingCompleted else { return }
         settings.onboardingCompleted = true
         core.run { $0.updateSettings(settings: settings) }
@@ -43,7 +46,7 @@ struct OnboardingView: View {
         .frame(width: 560, height: 440)
         .background(Theme.canvas)
         .task { store.core.run { $0.loadProviders() } }
-        .onAppear { if !store.shell.onboardingDismissed { store.shell.onboardingActive = true } }
+        .onAppear { if store.shell.onboarding == .pending { store.shell.onboarding = .shown } }
     }
 
     @ViewBuilder private var content: some View {

@@ -33,6 +33,12 @@ enum GitSheet: Hashable, Identifiable {
     var id: Self { self }
 }
 
+enum OnboardingPhase {
+    case pending
+    case shown
+    case dismissed
+}
+
 enum FocusRegion: CaseIterable {
     case sidebar
     case timeline
@@ -54,8 +60,7 @@ final class ShellState {
     var headerRenaming = false
     var snoozeTargets: [String] = []
     var gitSheet: GitSheet?
-    var onboardingDismissed = false
-    var onboardingActive = false
+    var onboarding = OnboardingPhase.pending
     var cloneShown = false
     var settingsRequest: SettingsPane?
     var settingsProject: String?
@@ -66,6 +71,10 @@ final class ShellState {
     @ObservationIgnored let keys = KeyState()
     @ObservationIgnored let probe = RenderProbe()
     @ObservationIgnored private(set) var recent: [String] = []
+
+    func dismissOnboarding() {
+        if onboarding == .pending { onboarding = .dismissed }
+    }
 
     func touchRecent(_ thread: String?) {
         guard let thread, keys.recentCycle == nil else { return }

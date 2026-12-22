@@ -81,7 +81,7 @@ private struct PullRequestRow: View {
                 .foregroundStyle(Theme.secondaryText)
             }
             Spacer(minLength: 6)
-            ChecksGlyph(checks: pull.checks)
+            ChecksGlyph(summary: pull.checksSummary)
         }
         .padding(.horizontal, 10)
         .frame(height: Theme.Metrics.cardRowHeight - 6)
@@ -92,7 +92,7 @@ private struct PullRequestRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityLabel(pull.title)
-        .accessibilityValue("#\(pull.number), \(PullStateStyle(pull.state).label), \(ChecksStyle(pull.checks).label), \(pull.head)")
+        .accessibilityValue("#\(pull.number), \(PullStateStyle(pull.state).label), \(ChecksStyle(pull.checksSummary).label), \(pull.head)")
         .accessibilityAction { select() }
         .contextMenu {
             Button("Open in Browser") { open(pull.url) }
@@ -221,8 +221,8 @@ private struct PullRequestSummary: View {
                     GridRow {
                         label("Checks")
                         HStack(spacing: 5) {
-                            ChecksGlyph(checks: detail.pull.checks)
-                            Text(ChecksStyle(detail.pull.checks).label)
+                            ChecksGlyph(summary: detail.pull.checksSummary)
+                            Text(ChecksStyle(detail.pull.checksSummary).label)
                         }
                     }
                     if let created = detail.createdAt {
@@ -461,6 +461,25 @@ enum CheckOutcome {
     }
 }
 
+enum ChecksSummary: String {
+    case passing, failing, pending, absent
+
+    init(_ outcome: CheckOutcome) {
+        switch outcome {
+        case .passing: self = .passing
+        case .failing: self = .failing
+        case .pending: self = .pending
+        case .skipped, .unknown: self = .absent
+        }
+    }
+}
+
+extension PullRequest {
+    var checksSummary: ChecksSummary {
+        ChecksSummary(rawValue: checks) ?? .absent
+    }
+}
+
 enum PullState {
     case open, merged, closed
 
@@ -497,10 +516,10 @@ struct PullStateGlyph: View {
 }
 
 struct ChecksGlyph: View {
-    let checks: String
+    let summary: ChecksSummary
 
     var body: some View {
-        let style = ChecksStyle(checks)
+        let style = ChecksStyle(summary)
         if let glyph = style.glyph {
             Image(systemName: glyph.symbol)
                 .icon(.inline)
@@ -531,18 +550,18 @@ private struct ChecksStyle {
     let glyph: (symbol: String, tint: Color)?
     let label: String
 
-    init(_ checks: String) {
-        switch checks {
-        case "passing":
+    init(_ summary: ChecksSummary) {
+        switch summary {
+        case .passing:
             glyph = ("checkmark", Theme.diffAdded)
             label = "All checks passed"
-        case "failing":
+        case .failing:
             glyph = ("xmark", Theme.diffRemoved)
             label = "Some checks failed"
-        case "pending":
+        case .pending:
             glyph = ("clock", Theme.secondaryText)
             label = "Checks running"
-        default:
+        case .absent:
             glyph = nil
             label = "No checks"
         }

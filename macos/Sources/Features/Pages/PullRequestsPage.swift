@@ -168,7 +168,7 @@ private struct PullRow: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: 4)
-                        ChecksGlyph(checks: pull.checks)
+                        ChecksGlyph(summary: pull.checksSummary)
                     }
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondaryText)
@@ -326,7 +326,7 @@ private struct PullSummary: View {
                         GridRow {
                             Text("Checks").foregroundStyle(Theme.secondaryText)
                             HStack(spacing: 5) {
-                                ChecksGlyph(checks: detail.checks.isEmpty ? detail.pull.checks : PullChecks.aggregate(detail.checks))
+                                ChecksGlyph(summary: detail.checks.isEmpty ? detail.pull.checksSummary : PullChecks.aggregate(detail.checks))
                                 Text(PullChecks.summary(detail.checks))
                             }
                         }
@@ -461,22 +461,17 @@ private struct PullTimeline: View {
 private struct PullChecks: View {
     let checks: [PrCheck]
 
-    static func outcome(_ state: String) -> String {
-        switch CheckOutcome(state) {
-        case .passing: "passing"
-        case .failing: "failing"
-        case .pending: "pending"
-        case .skipped, .unknown: "none"
-        }
+    static func outcome(_ state: String) -> ChecksSummary {
+        ChecksSummary(CheckOutcome(state))
     }
 
-    private static let summaryLabels: [(outcome: String, label: String)] = [
-        ("failing", "failing"), ("pending", "running"), ("passing", "passed"), ("none", "skipped"),
+    private static let summaryLabels: [(outcome: ChecksSummary, label: String)] = [
+        (.failing, "failing"), (.pending, "running"), (.passing, "passed"), (.absent, "skipped"),
     ]
 
-    static func aggregate(_ checks: [PrCheck]) -> String {
+    static func aggregate(_ checks: [PrCheck]) -> ChecksSummary {
         let outcomes = Set(checks.map { outcome($0.state) })
-        return ["failing", "pending", "passing"].first { outcomes.contains($0) } ?? "none"
+        return [ChecksSummary.failing, .pending, .passing].first { outcomes.contains($0) } ?? .absent
     }
 
     static func summary(_ checks: [PrCheck]) -> String {
@@ -501,7 +496,7 @@ private struct PullChecks: View {
                             ForEach(Array(checks.enumerated()), id: \.offset) { index, check in
                                 if index > 0 { Divider().padding(.leading, 40) }
                                 HStack(spacing: 10) {
-                                    ChecksGlyph(checks: Self.outcome(check.state))
+                                    ChecksGlyph(summary: Self.outcome(check.state))
                                         .frame(width: 18)
                                     Text(check.name)
                                         .font(.system(size: 12.5))

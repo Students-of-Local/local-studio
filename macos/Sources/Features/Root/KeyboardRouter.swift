@@ -189,7 +189,7 @@ extension StudioStore {
     }
 
     func archiveSidebarCursor() {
-        guard let cursor = shell.sidebarCursor, let row = inbox.thread(cursor), row.status != .working else { return }
+        guard let cursor = shell.sidebarCursor, let row = inbox.thread(cursor), row.archivable else { return }
         shell.confirmation = .archive([row.id])
     }
 

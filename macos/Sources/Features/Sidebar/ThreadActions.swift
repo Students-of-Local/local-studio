@@ -102,7 +102,7 @@ enum ThreadActions {
             nodes.append(.action("Project Settings…", symbol: "folder") { store.openProjectSettings(project) })
         }
         nodes.append(.divider("danger"))
-        nodes.append(.action("Archive Thread", symbol: "archivebox", enabled: row.status != .working) { store.archive([id]) })
+        nodes.append(.action("Archive Thread", symbol: "archivebox", enabled: row.archivable) { store.archive([id]) })
         nodes.append(.action("Delete Thread…", symbol: "trash", destructive: true) { store.requestDelete([id]) })
         return nodes
     }

@@ -259,7 +259,7 @@ struct StudioCommands: Commands {
         rowButton("Restart Agent Session", row) { store.inbox.restart($0.id) }
         rowButton(row?.readToggleTitle ?? "Mark as Unread", row) { store.inbox.markUnread([$0.id], !$0.unread) }
         rowButton("Archive", row) { store.archive([$0.id]) }
-            .disabled(row?.status == .working)
+            .disabled(row?.archivable == false)
         rowButton("Delete…", row) { store.requestDelete([$0.id]) }
         Divider()
         button("Previous Thread", "thread.previous")

@@ -753,7 +753,7 @@ final class PullRequestsModel {
         guard request == self.request else { return }
         self.pulls = pulls
         details = details.filter { number, _ in pulls.contains { $0.number == number } }
-        if selection == nil || !pulls.contains(where: { $0.number == selection }) {
+        if !pulls.contains(where: { $0.number == selection }) {
             selection = pulls.first?.number
         }
         if selectedDetail == nil {

@@ -89,11 +89,13 @@ enum MotionCheck {
             let restarted = after.contains { difference($0, cut.start) == 0 }
             let backSteps = after.filter { difference($0, cut.start) > 0 && difference($0, played.end) > 0 }.count
             let home = difference(cut.end, cut.start) == 0
+            let endState = reachedEnd ? "reached" : "never reached"
+            let homeState = home ? "back at the start" : "not back at the start"
             switch kind {
             case .reverse:
-                report("reverses mid-way", !reachedEnd && backSteps >= 2 && home, "\(backSteps) in-between frames after the reversal, end state \(reachedEnd ? "reached" : "never reached"), \(home ? "back at the start" : "not back at the start")")
+                report("reverses mid-way", !reachedEnd && backSteps >= 2 && home, "\(backSteps) in-between frames after the reversal, end state \(endState), \(homeState)")
             case .cancel:
-                report("cancels mid-way", !reachedEnd && home, "end state \(reachedEnd ? "reached" : "never reached") after the cancel, \(home ? "back at the start" : "not back at the start")")
+                report("cancels mid-way", !reachedEnd && home, "end state \(endState) after the cancel, \(homeState)")
             case .retrigger:
                 let atEnd = difference(cut.end, played.end) == 0
                 report("repeats mid-way", !restarted && atEnd, "\(restarted ? "restarted from the start" : "carried on") after the second action, \(atEnd ? "ends at the end state" : "does not end at the end state")")

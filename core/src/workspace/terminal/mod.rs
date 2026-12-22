@@ -93,10 +93,7 @@ impl Terminals {
         drop(pair.slave);
         let mut killer = child.clone_killer();
         let pipes = pair.master.try_clone_reader().and_then(|reader| Ok((reader, pair.master.take_writer()?)));
-        let (mut reader, mut writer) = pipes.map_err(|error| {
-            let _ = killer.kill();
-            error.to_string()
-        })?;
+        let (mut reader, mut writer) = or_kill(&mut *killer, pipes)?;
         let id = {
             let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
             *next += 1;
@@ -110,10 +107,7 @@ impl Terminals {
                 }
             }
         });
-        if let Err(error) = writer_thread {
-            let _ = killer.kill();
-            return Err(error.to_string());
-        }
+        or_kill(&mut *killer, writer_thread)?;
         let (messages, inbox) = mpsc::channel();
         let output = messages.clone();
         let reader_thread = std::thread::Builder::new().name(format!("{id}-read")).spawn(move || {
@@ -126,10 +120,7 @@ impl Terminals {
             let code = child.wait().ok().map(|status| i32::try_from(status.exit_code()).unwrap_or(i32::MAX));
             let _ = output.send(Message::Exited(code));
         });
-        if let Err(error) = reader_thread {
-            let _ = killer.kill();
-            return Err(error.to_string());
-        }
+        or_kill(&mut *killer, reader_thread)?;
         mailbox.push(Update::TerminalOpened { request, terminal: id.clone() });
         let session = Session {
             id: id.clone(),
@@ -140,10 +131,7 @@ impl Terminals {
             size,
         };
         let terminal_thread = std::thread::Builder::new().name(format!("{id}-vt")).spawn(move || session.run(&inbox));
-        if let Err(error) = terminal_thread {
-            let _ = killer.kill();
-            return Err(error.to_string());
-        }
+        or_kill(&mut *killer, terminal_thread)?;
         self.open.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), Handle { messages, killer });
         Ok(id)
     }
@@ -185,13 +173,12 @@ struct Session {
 
 impl Session {
     fn run(self, inbox: &Receiver<Message>) {
-        let mut emulator = match Emulator::new(self.size, self.scrollback) {
-            Ok(emulator) => emulator,
-            Err(error) => {
-                self.mailbox.notice(NoticeLevel::Error, format!("The terminal could not start: {error}"));
-                self.mailbox.push(Update::TerminalExited { terminal: self.id, code: None });
-                return;
-            }
+        let emulator = Emulator::new(self.size, self.scrollback).inspect_err(|error| {
+            self.mailbox.notice(NoticeLevel::Error, format!("The terminal could not start: {error}"));
+        });
+        let Ok(mut emulator) = emulator else {
+            self.mailbox.push(Update::TerminalExited { terminal: self.id, code: None });
+            return;
         };
         let mut pending = true;
         let mut last: Option<Instant> = None;
@@ -282,4 +269,11 @@ enum Outcome {
 
 fn unknown(terminal: &str) -> String {
     format!("Unknown terminal {terminal}.")
+}
+
+fn or_kill<T, E: std::fmt::Display>(killer: &mut dyn ChildKiller, result: Result<T, E>) -> Result<T, String> {
+    result.map_err(|error| {
+        let _ = killer.kill();
+        error.to_string()
+    })
 }

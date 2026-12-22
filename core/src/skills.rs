@@ -285,32 +285,20 @@ fn strip_frontmatter(content: &str) -> String {
 
 fn words(args: &str) -> Vec<String> {
     let mut words = Vec::new();
-    let mut current = String::new();
+    let mut current: Option<String> = None;
     let mut quote: Option<char> = None;
-    let mut started = false;
     for c in args.chars() {
         match quote {
             Some(open) if c == open => quote = None,
-            Some(_) => current.push(c),
             None if c == '"' || c == '\'' => {
                 quote = Some(c);
-                started = true;
+                current.get_or_insert_default();
             }
-            None if c.is_whitespace() => {
-                if started {
-                    words.push(std::mem::take(&mut current));
-                    started = false;
-                }
-            }
-            None => {
-                current.push(c);
-                started = true;
-            }
+            None if c.is_whitespace() => words.extend(current.take()),
+            Some(_) | None => current.get_or_insert_default().push(c),
         }
     }
-    if started {
-        words.push(current);
-    }
+    words.extend(current);
     words
 }
 

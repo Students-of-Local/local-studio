@@ -35,13 +35,7 @@ fn android_tool(name: &str, subdir: &str) -> Option<PathBuf> {
 
 fn runtime_name(key: &str) -> String {
     let short = key.rsplit('.').next().unwrap_or(key);
-    let mut parts = short.split('-');
-    let mut name = parts.next().unwrap_or_default().to_string();
-    for (index, part) in parts.enumerate() {
-        name.push(if index == 0 { ' ' } else { '.' });
-        name.push_str(part);
-    }
-    name
+    short.replacen('-', " ", 1).replace('-', ".")
 }
 
 #[derive(Deserialize, Default)]

@@ -77,26 +77,23 @@ impl Workspace {
         }
         if on_merge {
             if let Some(branch) = git::current_branch(worktree).await {
-                let merged = match self.inner.links.merged(&worktree.to_string_lossy(), &branch) {
-                    Some(merged) => merged,
-                    None => git::branch_pull_request_list(worktree, &branch)
+                let merged = if let Some(merged) = self.inner.links.merged(&worktree.to_string_lossy(), &branch) {
+                    merged
+                } else {
+                    git::branch_pull_request_list(worktree, &branch)
                         .await
                         .ok()
                         .flatten()
-                        .is_some_and(|pull| pull.state.eq_ignore_ascii_case("MERGED")),
+                        .is_some_and(|pull| pull.state.eq_ignore_ascii_case("MERGED"))
                 };
                 if merged {
                     return true;
                 }
             }
         }
-        if let Some(days) = after_days {
-            let age_limit = i64::from(days) * DAY_MS;
-            if git::last_activity_ms(worktree).await.is_some_and(|last| now_ms() - last > age_limit) {
-                return true;
-            }
-        }
-        false
+        let Some(days) = after_days else { return false };
+        let age_limit = i64::from(days) * DAY_MS;
+        git::last_activity_ms(worktree).await.is_some_and(|last| now_ms() - last > age_limit)
     }
 
     async fn sweep(&self) -> Vec<PathBuf> {

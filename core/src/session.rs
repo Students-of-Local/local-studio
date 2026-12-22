@@ -155,10 +155,6 @@ impl Lane {
             Self::FollowUp => "followUp",
         }
     }
-
-    fn parse(name: &str) -> Option<Self> {
-        [Self::Steering, Self::FollowUp].into_iter().find(|lane| lane.name() == name)
-    }
 }
 
 #[derive(Deserialize)]
@@ -223,9 +219,13 @@ impl Queue {
         u32::try_from(self.steering.len() + self.follow_ups.len()).unwrap_or(u32::MAX)
     }
 
+    fn lanes(&self) -> [(Lane, &[String]); 2] {
+        [(Lane::Steering, self.steering.as_slice()), (Lane::FollowUp, self.follow_ups.as_slice())]
+    }
+
     pub(crate) fn messages(&self, sending: &[String]) -> Vec<QueuedMessage> {
         let mut messages = Vec::with_capacity(self.steering.len() + self.follow_ups.len());
-        for (lane, texts) in [(Lane::Steering, &self.steering), (Lane::FollowUp, &self.follow_ups)] {
+        for (lane, texts) in self.lanes() {
             messages.extend(texts.iter().enumerate().map(|(index, text)| {
                 let id = format!("{}:{index}", lane.name());
                 QueuedMessage {
@@ -240,13 +240,9 @@ impl Queue {
     }
 
     pub(crate) fn find(&self, id: &str) -> Option<(Lane, u64, &str)> {
-        let (lane, index) = id.split_once(':')?;
+        let (name, index) = id.split_once(':')?;
         let index: usize = index.parse().ok()?;
-        let lane = Lane::parse(lane)?;
-        let texts = match lane {
-            Lane::Steering => &self.steering,
-            Lane::FollowUp => &self.follow_ups,
-        };
+        let (lane, texts) = self.lanes().into_iter().find(|(lane, _)| lane.name() == name)?;
         Some((lane, u64::try_from(index).ok()?, texts.get(index)?.as_str()))
     }
 }

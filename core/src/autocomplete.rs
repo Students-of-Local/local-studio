@@ -369,24 +369,12 @@ impl Engine {
     }
 
     fn complete(&self, before: &str, after: &str) -> Option<(Suggestion, String, Vec<String>)> {
-        if !after.is_empty() {
-            return None;
-        }
-        let start = before
-            .char_indices()
-            .rev()
-            .find(|(_, character)| !word_char(*character))
-            .map_or(0, |(at, c)| at + c.len_utf8());
-        let (head, typed) = before.split_at(start);
-        if typed.chars().count() < PREFIX || typed.chars().count() > LONGEST {
-            return None;
-        }
-        let token = head
-            .char_indices()
-            .rev()
-            .find(|(_, character)| character.is_whitespace())
-            .map_or(0, |(at, c)| at + c.len_utf8());
-        if !head.split_at(token).1.chars().all(|character| matches!(character, '(' | '[' | '"' | '-')) {
+        let (head, typed) = before.split_at(before.trim_end_matches(word_char).len());
+        let opener = head.split_at(head.trim_end_matches(|character: char| !character.is_whitespace()).len()).1;
+        if !after.is_empty()
+            || !(PREFIX..=LONGEST).contains(&typed.chars().count())
+            || !opener.chars().all(|character| matches!(character, '(' | '[' | '"' | '-'))
+        {
             return None;
         }
         let scan = scan(head);
@@ -413,7 +401,7 @@ impl Engine {
     fn judge(&mut self, composer: &str, before: &str) {
         let Some(shown) = self.shown.remove(composer) else { return };
         let Some(typed) = before.strip_prefix(shown.before.as_str()) else { return };
-        let end = typed.char_indices().find(|(_, character)| !word_char(*character)).map_or(typed.len(), |(at, _)| at);
+        let end = typed.find(|character: char| !word_char(character)).unwrap_or(typed.len());
         let letters = typed.split_at(end).0;
         let mut current = shown.typed;
         current.push_str(&fold(letters));

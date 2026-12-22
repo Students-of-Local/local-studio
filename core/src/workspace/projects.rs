@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::iter::Peekable;
 use std::path::Path;
+use std::str::Chars;
 use std::sync::PoisonError;
 
 use serde::{Deserialize, Serialize};
@@ -63,7 +65,7 @@ pub(crate) fn sanitize_scripts(scripts: Vec<ProjectScript>) -> Vec<ProjectScript
         }
         script.icon = script.icon.map(trimmed).filter(|icon| !icon.is_empty());
         script.keybinding = script.keybinding.as_deref().map(binding_key).filter(|key| !key.is_empty());
-        let source = if script.id.trim().is_empty() { script.name.as_str() } else { script.id.trim() };
+        let source = Some(script.id.trim()).filter(|id| !id.is_empty()).unwrap_or(script.name.as_str());
         let mut base = slug(source);
         base.make_ascii_lowercase();
         let mut id = None;
@@ -87,57 +89,47 @@ fn string_char(character: char, rest: &mut impl Iterator<Item = char>, out: &mut
     character != '"'
 }
 
-fn strip_jsonc(text: &str) -> String {
+fn outside_strings(text: &str, mut outside: impl FnMut(char, &mut Peekable<Chars<'_>>, &mut String)) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut in_string = false;
     while let Some(character) = chars.next() {
         if in_string {
             in_string = string_char(character, &mut chars, &mut out);
-            continue;
-        }
-        match character {
-            '"' => {
-                in_string = true;
-                out.push(character);
-            }
-            '/' if chars.peek() == Some(&'/') => out.extend(chars.find(|next| *next == '\n')),
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut previous = ' ';
-                for next in chars.by_ref() {
-                    if previous == '*' && next == '/' {
-                        break;
-                    }
-                    previous = next;
-                }
-            }
-            _ => out.push(character),
-        }
-    }
-    remove_trailing_commas(&out)
-}
-
-fn remove_trailing_commas(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut in_string = false;
-    let mut characters = text.chars();
-    while let Some(character) = characters.next() {
-        if in_string {
-            in_string = string_char(character, &mut characters, &mut out);
         } else if character == '"' {
             in_string = true;
             out.push(character);
-        } else if character == ',' {
-            let next = characters.clone().find(|next| !next.is_whitespace());
-            if !matches!(next, Some('}' | ']')) {
-                out.push(character);
-            }
         } else {
-            out.push(character);
+            outside(character, &mut chars, &mut out);
         }
     }
     out
+}
+
+fn strip_jsonc(text: &str) -> String {
+    let stripped = outside_strings(text, |character, chars, out| match character {
+        '/' if chars.peek() == Some(&'/') => out.extend(chars.find(|next| *next == '\n')),
+        '/' if chars.peek() == Some(&'*') => {
+            chars.next();
+            let mut previous = ' ';
+            for next in chars.by_ref() {
+                if previous == '*' && next == '/' {
+                    break;
+                }
+                previous = next;
+            }
+        }
+        _ => out.push(character),
+    });
+    remove_trailing_commas(&stripped)
+}
+
+fn remove_trailing_commas(text: &str) -> String {
+    outside_strings(text, |character, chars, out| {
+        if character != ',' || !matches!(chars.clone().find(|next| !next.is_whitespace()), Some('}' | ']')) {
+            out.push(character);
+        }
+    })
 }
 
 #[derive(Deserialize)]
@@ -208,13 +200,13 @@ pub(crate) fn import(root: &Path) -> Result<Vec<ProjectScript>, String> {
 
 pub(crate) fn merge_imported(mut merged: Vec<ProjectScript>, imported: Vec<ProjectScript>) -> Vec<ProjectScript> {
     for mut script in imported {
-        match merged.iter_mut().find(|current| current.name.eq_ignore_ascii_case(script.name.trim())) {
-            Some(current) => {
-                let id = std::mem::take(&mut current.id);
-                let keybinding = script.keybinding.take().or_else(|| current.keybinding.take());
-                *current = ProjectScript { id, keybinding, ..script };
-            }
-            None => merged.push(script),
+        let found = merged.iter_mut().find(|current| current.name.eq_ignore_ascii_case(script.name.trim()));
+        if let Some(current) = found {
+            let id = std::mem::take(&mut current.id);
+            let keybinding = script.keybinding.take().or_else(|| current.keybinding.take());
+            *current = ProjectScript { id, keybinding, ..script };
+        } else {
+            merged.push(script);
         }
     }
     sanitize_scripts(merged)
@@ -232,9 +224,8 @@ impl Workspace {
     pub(crate) fn effective_settings(&self, project: Option<&str>) -> Settings {
         let global = self.current_settings();
         let Some(project) = project else { return global };
-        self.read_project(project, |entry| match entry {
-            Some(entry) => effective(global, &entry.settings),
-            None => global,
+        self.read_project(project, |entry| {
+            effective(global, entry.map_or(&ProjectSettings::default(), |entry| &entry.settings))
         })
     }
 
@@ -338,24 +329,25 @@ impl Workspace {
                 let launch = Launch { cwd: &root, cols: 120, rows: 32, scrollback };
                 inner.terminals.open(&inner.mailbox, request.clone(), &launch)
             });
-            match opened {
-                Ok(terminal) => {
+            opened.map_or_else(
+                |message| workspace.push(Update::RequestFailed { request, message }),
+                |terminal| {
                     let mut line = command.into_bytes();
                     line.push(b'\n');
                     if let Err(message) = inner.terminals.write(&terminal, line) {
                         inner.mailbox.notice(NoticeLevel::Error, message);
                     }
-                }
-                Err(message) => workspace.push(Update::RequestFailed { request, message }),
-            }
+                },
+            );
         });
     }
 
     pub(crate) fn add_project_path(&self, path: String) {
         let adder = self.inner.project_adder.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        match adder {
-            Some(adder) => adder(path),
-            None => self.inner.mailbox.notice(NoticeLevel::Warning, "Add the cloned folder as a project manually."),
+        if let Some(adder) = adder {
+            adder(path);
+        } else {
+            self.inner.mailbox.notice(NoticeLevel::Warning, "Add the cloned folder as a project manually.");
         }
     }
 }

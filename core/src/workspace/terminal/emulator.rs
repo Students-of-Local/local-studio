@@ -318,17 +318,16 @@ impl Emulator {
         }
         let mods = mods(input.mods);
         let count = input.lines.unsigned_abs().min(MAX_WHEEL_LINES);
-        let up = input.lines < 0;
+        let (button, key) =
+            if input.lines < 0 { (mouse::Button::Four, Key::ArrowUp) } else { (mouse::Button::Five, Key::ArrowDown) };
         let mut out = Vec::new();
         if self.vt.is_mouse_tracking()? && !mods.contains(Mods::SHIFT) {
-            let button = if up { mouse::Button::Four } else { mouse::Button::Five };
             for _ in 0..count {
                 out.extend(self.report(mouse::Action::Press, Some(button), input.x, input.y, mods, false)?);
             }
             return Ok(out);
         }
         if self.vt.active_screen()? == Screen::Alternate && self.vt.mode(Mode::ALT_SCROLL)? {
-            let key = if up { Key::ArrowUp } else { Key::ArrowDown };
             self.key_event
                 .set_action(key::Action::Press)
                 .set_key(key)
@@ -569,7 +568,7 @@ fn cursor(snapshot: &Snapshot<'static, '_>) -> Result<TerminalCursor, Error> {
     };
     let tail = viewport.is_some_and(|cursor| cursor.at_wide_tail);
     Ok(TerminalCursor {
-        column: viewport.map_or(0, |cursor| if tail { cursor.x.saturating_sub(1) } else { cursor.x }),
+        column: viewport.map_or(0, |cursor| cursor.x.saturating_sub(u16::from(cursor.at_wide_tail))),
         row: viewport.map_or(0, |cursor| cursor.y),
         visible: viewport.is_some() && snapshot.cursor_visible()?,
         shape,
@@ -593,11 +592,12 @@ fn row_record(
         let at = column;
         column = column.saturating_add(1);
         let raw = cell.raw_cell()?;
-        let wide = match raw.wide()? {
-            CellWide::Narrow => false,
-            CellWide::Wide => true,
+        let width = match raw.wide()? {
+            CellWide::Narrow => 1,
+            CellWide::Wide => 2,
             CellWide::SpacerTail | CellWide::SpacerHead => continue,
         };
+        let wide = width == 2;
         let mut style = if cell.has_styling()? { style(cell.style()?) } else { PLAIN };
         let count = cell.graphemes_len()?;
         let cluster: &[char] = if count == 0 {
@@ -614,7 +614,6 @@ fn row_record(
             cell.graphemes_buf(graphemes.get_mut(..count).unwrap_or_default())?;
             graphemes.get(..count).unwrap_or_default()
         };
-        let width = if wide { 2 } else { 1 };
         let single = cluster.len() == 1;
         let extended = runs.last_mut().filter(|run| {
             extendable && single && run.style == style && run.wide == wide && run.column.saturating_add(run.cells) == at

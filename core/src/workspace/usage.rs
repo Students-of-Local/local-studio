@@ -93,7 +93,7 @@ enum LiveEntry<'a> {
         #[serde(borrow)]
         summary: Loose<QuotaState<'a>>,
     },
-    Plain(#[serde(borrow)] QuotaState<'a>),
+    Plain(#[serde(borrow)] Loose<QuotaState<'a>>),
 }
 
 #[derive(Deserialize)]
@@ -170,11 +170,8 @@ pub(crate) async fn load(
 fn limits(summaries: &[Loose<LiveEntry<'_>>]) -> Vec<UsageLimit> {
     let mut parked: BTreeMap<&str, Option<i64>> = BTreeMap::new();
     for entry in summaries.iter().filter_map(Loose::get) {
-        let summary = match entry {
-            LiveEntry::Wrapped { summary } => summary.get(),
-            LiveEntry::Plain(summary) => Some(summary),
-        };
-        let Some(summary) = summary else { continue };
+        let (LiveEntry::Wrapped { summary } | LiveEntry::Plain(summary)) = entry;
+        let Some(summary) = summary.get() else { continue };
         let park = summary.quota_park.get();
         if park.is_none() && summary.is_quota_parked.value() != Some(true) {
             continue;

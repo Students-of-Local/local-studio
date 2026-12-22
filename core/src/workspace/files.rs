@@ -214,6 +214,14 @@ fn lowered(text: &str) -> String {
     text.to_lowercase()
 }
 
+fn search_key(text: &str, case_sensitive: bool) -> Cow<'_, str> {
+    if case_sensitive {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(lowered(text))
+    }
+}
+
 fn fuzzy_score(query: &[char], needle: &str, path: &str) -> Option<i64> {
     let name_start = path.rfind('/').map_or(0, |index| index + 1);
     let mut score: i64 = 0;
@@ -263,11 +271,13 @@ pub(crate) fn search_files(project: &str, query: &str, limit: u32) -> Result<Vec
     let needle = lowered(&query.iter().collect::<String>());
     let mut best: BinaryHeap<Reverse<(i64, Reverse<String>, bool)>> = BinaryHeap::new();
     let started = Instant::now();
-    let walk = walker(&root).build().take(MAX_WALK_ENTRIES).filter_map(Result::ok).filter(|entry| entry.depth() > 0);
+    let walk = walker(&root)
+        .build()
+        .take(MAX_WALK_ENTRIES)
+        .filter_map(Result::ok)
+        .filter(|entry| entry.depth() > 0)
+        .take_while(|_| started.elapsed() <= SEARCH_BUDGET);
     for entry in walk {
-        if started.elapsed() > SEARCH_BUDGET {
-            break;
-        }
         let relative = relative_of(&root, entry.path());
         let directory = entry.file_type().is_some_and(|kind| kind.is_dir());
         let Some(score) = fuzzy_score(&query, &needle, &relative) else { continue };
@@ -306,7 +316,7 @@ pub(crate) fn search_text(project: &str, query: &str, limit: u32) -> Result<Vec<
         return Ok(Vec::new());
     }
     let case_sensitive = query.chars().any(char::is_uppercase);
-    let needle = if case_sensitive { Cow::Borrowed(query) } else { Cow::Owned(lowered(query)) };
+    let needle = search_key(query, case_sensitive);
     let started = Instant::now();
     let mut hits = Vec::new();
     let files = walker(&root)
@@ -330,13 +340,8 @@ pub(crate) fn search_text(project: &str, query: &str, limit: u32) -> Result<Vec<
         }
         let text = String::from_utf8_lossy(&bytes);
         let relative = relative_of(&root, entry.path());
-        let found = text.lines().enumerate().filter(|(_, line)| {
-            if case_sensitive {
-                line.contains(needle.as_ref())
-            } else {
-                lowered(line).contains(needle.as_ref())
-            }
-        });
+        let found =
+            text.lines().enumerate().filter(|(_, line)| search_key(line, case_sensitive).contains(needle.as_ref()));
         for (index, line) in found.take(limit - hits.len()) {
             hits.push(SearchHit {
                 relative: relative.clone(),

@@ -50,12 +50,16 @@ extension StudioStore {
         guard let clause = ChordClause(rawValue: name) else { return true }
         switch clause {
         case .terminalFocus: return responder is TerminalSurfaceView
-        case .previewFocus: return shell.route == .thread && shell.region == .rightPanel && responder?.capturesKeys != true
+        case .previewFocus: return regionFocused(.rightPanel, responder: responder)
         case .modelPickerOpen: return conversation.modelPickerPresented
         case .usagePageOpen: return shell.route == .usage
-        case .timelineFocus: return shell.route == .thread && shell.region == .timeline && responder?.capturesKeys != true
+        case .timelineFocus: return regionFocused(.timeline, responder: responder)
         case .editableFocus: return responder?.capturesKeys == true
         }
+    }
+
+    private func regionFocused(_ region: FocusRegion, responder: NSResponder?) -> Bool {
+        shell.route == .thread && shell.region == region && responder?.capturesKeys != true
     }
 
     private static func specificity(_ when: String?) -> Int {

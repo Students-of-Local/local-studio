@@ -78,8 +78,7 @@ final class InboxStore {
     var query = "" {
         didSet {
             guard query != oldValue else { return }
-            searchRequest = nil
-            searchedQuery = nil
+            search = nil
             threadSearch = []
             searchingMessages = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             rebuild()
@@ -106,8 +105,7 @@ final class InboxStore {
     @ObservationIgnored private let requests: RequestCenter
     @ObservationIgnored private var projectChosen = false
     @ObservationIgnored private var index: [String: ThreadRow] = [:]
-    @ObservationIgnored private(set) var searchRequest: String?
-    @ObservationIgnored private var searchedQuery: String?
+    @ObservationIgnored private var search: (request: String, query: String)?
     @ObservationIgnored private(set) var threadsRevision = 0
     @ObservationIgnored private var pendingRows: [ThreadRow] = []
     @ObservationIgnored private var pendingIndex: [String: ThreadRow] = [:]
@@ -147,6 +145,10 @@ final class InboxStore {
     private(set) var computerBar: String?
     private(set) var computerSwitch: Bool?
 
+    var searchRequest: String? {
+        search?.request
+    }
+
     func setProjectScripts(project: String, scripts: [ProjectScript]) {
         projectScripts[project] = scripts
     }
@@ -165,19 +167,18 @@ final class InboxStore {
     func searchMessages() {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else {
-            searchRequest = nil
+            search = nil
             searchingMessages = false
             return
         }
-        guard needle != searchedQuery || searchRequest == nil else { return }
-        if let replaced = searchRequest {
+        guard search?.query != needle else { return }
+        if let replaced = search?.request {
             requests.settle(replaced)
         }
         let request = requests.issue { [weak self] outcome in
             if case .failed = outcome { self?.searchingMessages = false }
         }
-        searchRequest = request
-        searchedQuery = needle
+        search = (request, needle)
         searchingMessages = true
         core.run { $0.searchThreads(request: request, query: needle, limit: 40) }
     }

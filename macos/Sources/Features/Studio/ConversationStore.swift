@@ -119,7 +119,7 @@ final class ConversationStore {
     }
 
     func showPending(_ draft: String) {
-        guard let start = pendingStart(draft), focusedPending != draft || thread != nil else { return }
+        guard let start = pendingStart(draft), focusedPending != draft else { return }
         show(start)
     }
 

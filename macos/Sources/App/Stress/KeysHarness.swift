@@ -10,12 +10,19 @@ final class KeysHarness {
         case disabled(String)
     }
 
+    private enum Verdict {
+        case ran
+        case disabled
+        case live
+        case dead
+    }
+
     private struct Outcome {
         let command: String
         let chord: String
         let when: String
         let result: String
-        let passed: Bool
+        let verdict: Verdict
     }
 
     private let store: StudioStore
@@ -55,20 +62,21 @@ final class KeysHarness {
     private func check(_ binding: Keybinding, _ window: NSWindow) async throws -> Outcome {
         let when = binding.when ?? "always"
         guard let shortcut = binding.shortcut, let chord = KeyChord.parse(shortcut) else {
-            return Outcome(command: binding.command, chord: "—", when: when, result: "unbound", passed: true)
+            return Outcome(command: binding.command, chord: "—", when: when, result: "unbound", verdict: .live)
         }
         let display = chord.description
         try await reset(window)
         let plan = try await prepare(binding.command, window)
         let resolved = store.chordCommand(shortcut, responder: window.firstResponder)
-        let outcome = { (result: String, passed: Bool) in
-            Outcome(command: binding.command, chord: display, when: when, result: result, passed: passed)
+        let outcome = { (verdict: Verdict, result: String) in
+            Outcome(command: binding.command, chord: display, when: when, result: result, verdict: verdict)
         }
         let checked: Outcome
         switch plan {
         case .resolveOnly(let reason):
-            let live = resolved == binding.command
-            checked = outcome(live ? "live, not invoked (\(reason))" : "DEAD: resolves to \(resolved ?? "nothing") (\(reason))", live)
+            checked = resolved == binding.command
+                ? outcome(.live, "live, not invoked (\(reason))")
+                : outcome(.dead, "DEAD: resolves to \(resolved ?? "nothing") (\(reason))")
         case .run(let context), .disabled(let context):
             let before = store.shell.probe.dispatches
             KeyDriver.press(chord, in: window)
@@ -76,12 +84,12 @@ final class KeysHarness {
             let probe = store.shell.probe
             let ran = probe.dispatched.suffix(min(probe.dispatches - before, probe.dispatched.count)).compactMap(\.self)
             if ran.contains(binding.command) {
-                checked = outcome("ran (\(context))", true)
+                checked = outcome(.ran, "ran (\(context))")
             } else if case .disabled = plan, resolved != binding.command {
-                checked = outcome("disabled: \(context)", true)
+                checked = outcome(.disabled, "disabled: \(context)")
             } else {
                 let detail = ran.isEmpty ? "no handler ran" : "ran \(ran.joined(separator: ", ")) instead"
-                checked = outcome("DEAD: \(detail), resolved \(resolved ?? "nothing") (\(context))", false)
+                checked = outcome(.dead, "DEAD: \(detail), resolved \(resolved ?? "nothing") (\(context))")
             }
         }
         try await cleanup(binding.command, window)
@@ -208,10 +216,11 @@ final class KeysHarness {
         for outcome in outcomes {
             print("| \(outcome.command.padding(toLength: width, withPad: " ", startingAt: 0)) | \(outcome.chord) | \(outcome.when) | \(outcome.result) |")
         }
-        let failed = outcomes.filter { !$0.passed }
-        let ran = outcomes.filter { $0.result.hasPrefix("ran") }.count
-        let disabled = outcomes.filter { $0.result.hasPrefix("disabled") }.count
-        print("keys: \(outcomes.count) bindings, \(ran) ran, \(disabled) disabled with a reason, \(outcomes.count - ran - disabled - failed.count) live but not invoked, \(failed.count) dead")
+        let failed = outcomes.filter { $0.verdict == .dead }
+        func count(_ verdict: Verdict) -> Int {
+            outcomes.filter { $0.verdict == verdict }.count
+        }
+        print("keys: \(outcomes.count) bindings, \(count(.ran)) ran, \(count(.disabled)) disabled with a reason, \(count(.live)) live but not invoked, \(failed.count) dead")
         if failed.isEmpty {
             print("PASS macOS keys")
             NSApp.terminate(nil)

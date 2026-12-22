@@ -39,6 +39,8 @@ enum Side {
     New,
 }
 
+const MODES: [(&str, Status); 2] = [("new file mode", Status::Added), ("deleted file mode", Status::Deleted)];
+
 const MOVES: [(&str, Status, Side); 4] = [
     ("rename from ", Status::Renamed, Side::Old),
     ("rename to ", Status::Renamed, Side::New),
@@ -87,10 +89,8 @@ impl Builder {
             self.new_line = new_start;
             self.in_hunk = true;
             self.hunks.push(DiffHunk { header: line.to_string(), lines: Vec::new() });
-        } else if line.starts_with("new file mode") {
-            self.status = Status::Added;
-        } else if line.starts_with("deleted file mode") {
-            self.status = Status::Deleted;
+        } else if let Some(&(_, status)) = MODES.iter().find(|&&(prefix, _)| line.starts_with(prefix)) {
+            self.status = status;
         } else if let Some((status, side, path)) =
             MOVES.iter().find_map(|&(prefix, status, side)| Some((status, side, line.strip_prefix(prefix)?)))
         {
@@ -133,12 +133,11 @@ impl Builder {
     fn finish(self) -> FileDiff {
         let (old, new) = (self.old_path, self.new_path);
         let (path, old_path) = match (self.status, new) {
-            (Status::Deleted, new) => (old.or(new), None),
             (Status::Renamed | Status::Copied, Some(new)) => {
                 let old = old.filter(|old| *old != new);
                 (Some(new), old)
             }
-            (Status::Renamed | Status::Copied, None) => (old, None),
+            (Status::Deleted | Status::Renamed | Status::Copied, new) => (old.or(new), None),
             (Status::Modified | Status::Added, new) => (new.or(old), None),
         };
         FileDiff {

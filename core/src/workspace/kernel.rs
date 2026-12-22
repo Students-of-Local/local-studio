@@ -29,7 +29,6 @@ impl Default for Kernel {
 enum Check {
     Ready(String),
     Missing,
-    Broken(String),
 }
 
 impl Workspace {
@@ -43,9 +42,9 @@ impl Workspace {
                 return;
             };
             match check(&program).await {
-                Check::Ready(python) => workspace.set_kernel(KernelState::Installed { python }),
-                Check::Missing => workspace.run_kernel_install(&program).await,
-                Check::Broken(reason) => workspace.set_kernel(KernelState::Unavailable { reason }),
+                Ok(Check::Ready(python)) => workspace.set_kernel(KernelState::Installed { python }),
+                Ok(Check::Missing) => workspace.run_kernel_install(&program).await,
+                Err(reason) => workspace.set_kernel(KernelState::Unavailable { reason }),
             }
         });
     }
@@ -139,26 +138,23 @@ impl Workspace {
     }
 }
 
-async fn check(program: &Path) -> Check {
-    let output =
-        tokio::time::timeout(CHECK_TIMEOUT, command(program, &["kernel", "install", "--check"]).output()).await;
-    let output = match output {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => return Check::Broken(format!("Could not run {}: {error}", program.display())),
-        Err(_) => return Check::Broken("Checking the Python kernel timed out.".to_string()),
-    };
+async fn check(program: &Path) -> Result<Check, String> {
+    let output = tokio::time::timeout(CHECK_TIMEOUT, command(program, &["kernel", "install", "--check"]).output())
+        .await
+        .map_err(|_elapsed| "Checking the Python kernel timed out.".to_string())?
+        .map_err(|error| format!("Could not run {}: {error}", program.display()))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let line = stdout.lines().next().unwrap_or_default().trim();
     if output.status.success() {
-        return ready(line).map_or(Check::Missing, |python| Check::Ready(python.to_string()));
+        return Ok(ready(line).map_or(Check::Missing, |python| Check::Ready(python.to_string())));
     }
     if line.starts_with("not fetched") {
-        return Check::Missing;
+        return Ok(Check::Missing);
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     let lines: Vec<String> =
         stderr.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect();
-    Check::Broken(failure(&lines, output.status.code()))
+    Err(failure(&lines, output.status.code()))
 }
 
 fn command(program: &Path, args: &[&str]) -> Command {
@@ -177,11 +173,11 @@ fn ready(line: &str) -> Option<&str> {
 fn failure(lines: &[String], code: Option<i32>) -> String {
     let start = lines.iter().position(|line| line.starts_with("Error: ")).unwrap_or(lines.len().saturating_sub(6));
     let mut text = String::new();
+    let mut separator = "";
     for line in lines.get(start..).unwrap_or_default().iter().take(8) {
-        if !text.is_empty() {
-            text.push('\n');
-        }
+        text.push_str(separator);
         text.push_str(line.strip_prefix("Error: ").unwrap_or(line));
+        separator = "\n";
     }
     if text.is_empty() {
         format!("eukhe exited with status {}", code.map_or_else(|| "unknown".to_string(), |code| code.to_string()))

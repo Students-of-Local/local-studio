@@ -235,11 +235,11 @@ async fn run_script(
                 break ScriptEnd::Exited(status.ok().and_then(|status| status.code()));
             }
             changed = signal.changed() => {
-                let current = *signal.borrow();
-                if changed.is_err() || current == Signal::Cancel || current == Signal::Local {
+                let current = changed.map_or(Signal::Cancel, |()| *signal.borrow());
+                if current != Signal::Running {
                     stop_script(pid);
                     let _ = child.wait().await;
-                    break ScriptEnd::Interrupted(if changed.is_err() { Signal::Cancel } else { current });
+                    break ScriptEnd::Interrupted(current);
                 }
             }
         }
@@ -308,13 +308,9 @@ impl Workspace {
             let _ = git::remove_worktree(project, &worktree).await;
             progress.skip_from(1);
             self.inner.setups.finish(draft);
-            return if early == Signal::Local {
-                progress.push(true, None);
-                Ok(PreparedWorktree::Local)
-            } else {
-                progress.push(true, Some("Worktree setup was cancelled.".to_string()));
-                Err("Worktree setup was cancelled.".to_string())
-            };
+            let outcome = Outcome::stopped(early);
+            progress.push(true, outcome.notice());
+            return outcome.prepared(worktree);
         }
         if scripts.is_empty() {
             progress.push(true, None);
@@ -332,10 +328,30 @@ impl Workspace {
             worktree: worktree.clone(),
         };
         self.inner.runtime.spawn(run.run(ready));
-        match outcome.await {
-            Ok(Outcome::Ready) | Err(_) => Ok(PreparedWorktree::Worktree(worktree)),
-            Ok(Outcome::Local) => Ok(PreparedWorktree::Local),
-            Ok(Outcome::Cancelled) => Err("Worktree setup was cancelled.".to_string()),
+        outcome.await.unwrap_or(Outcome::Ready).prepared(worktree)
+    }
+}
+
+const CANCELLED: &str = "Worktree setup was cancelled.";
+
+impl Outcome {
+    fn stopped(signal: Signal) -> Self {
+        if signal == Signal::Local {
+            Self::Local
+        } else {
+            Self::Cancelled
+        }
+    }
+
+    fn notice(&self) -> Option<String> {
+        matches!(self, Self::Cancelled).then(|| CANCELLED.to_string())
+    }
+
+    fn prepared(self, worktree: PathBuf) -> Result<PreparedWorktree, String> {
+        match self {
+            Self::Ready => Ok(PreparedWorktree::Worktree(worktree)),
+            Self::Local => Ok(PreparedWorktree::Local),
+            Self::Cancelled => Err(CANCELLED.to_string()),
         }
     }
 }
@@ -355,9 +371,7 @@ impl SetupRun {
         let setups = &self.workspace.inner.setups;
         let mut ready = Some(ready);
         if self.last_waiting.is_none() {
-            if let Some(ready) = ready.take() {
-                let _ = ready.send(Outcome::Ready);
-            }
+            send_ready(ready.take());
         }
         let mut error = None;
         for (offset, script) in self.scripts.iter().enumerate() {
@@ -378,13 +392,11 @@ impl SetupRun {
                     self.progress.skip_from(index + 1);
                     if let Some(ready) = ready.take() {
                         let _ = git::remove_worktree(&self.project, &self.worktree).await;
-                        let outcome = if interrupt == Signal::Local { Outcome::Local } else { Outcome::Cancelled };
-                        let message =
-                            (interrupt == Signal::Cancel).then(|| "Worktree setup was cancelled.".to_string());
-                        self.progress.push(true, message);
+                        let outcome = Outcome::stopped(interrupt);
+                        self.progress.push(true, outcome.notice());
                         let _ = ready.send(outcome);
                     } else {
-                        self.progress.push(true, Some("Worktree setup was cancelled.".to_string()));
+                        self.progress.push(true, Some(CANCELLED.to_string()));
                     }
                     setups.finish(&self.progress.draft);
                     return;
@@ -399,15 +411,17 @@ impl SetupRun {
                 break;
             }
             if Some(offset) == self.last_waiting {
-                if let Some(ready) = ready.take() {
-                    let _ = ready.send(Outcome::Ready);
-                }
+                send_ready(ready.take());
             }
         }
         self.progress.push(true, error);
-        if let Some(ready) = ready.take() {
-            let _ = ready.send(Outcome::Ready);
-        }
+        send_ready(ready.take());
         setups.finish(&self.progress.draft);
+    }
+}
+
+fn send_ready(ready: Option<oneshot::Sender<Outcome>>) {
+    if let Some(ready) = ready {
+        let _ = ready.send(Outcome::Ready);
     }
 }

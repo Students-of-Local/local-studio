@@ -537,16 +537,15 @@ fn hardware(value: &WireHardware) -> LocalHardware {
         }
     }
     let mut gpu_summary = String::new();
-    if names.is_empty() {
-        let _ = write!(gpu_summary, "{cpus} CPUs");
-    } else {
-        let _ = write!(gpu_summary, "{}× ", gpus.len());
-        for (index, name) in names.iter().enumerate() {
-            if index > 0 {
-                gpu_summary.push_str(" / ");
-            }
+    let mut shown = names.iter();
+    if let Some(first) = shown.next() {
+        let _ = write!(gpu_summary, "{}× {first}", gpus.len());
+        for name in shown {
+            gpu_summary.push_str(" / ");
             gpu_summary.push_str(name);
         }
+    } else {
+        let _ = write!(gpu_summary, "{cpus} CPUs");
     }
     LocalHardware {
         cpus,
@@ -1087,20 +1086,14 @@ impl Local {
     async fn ensure(&self, settings: &Settings) -> Result<Endpoint, String> {
         let base = Self::base_url(settings)?;
         if !self.healthy(&base).await {
-            if !settings.start_controller {
-                return Err(format!("No Local controller answers at {base}."));
-            }
-            if !is_loopback(&base) {
+            if !settings.start_controller || !is_loopback(&base) {
                 return Err(format!("No Local controller answers at {base}."));
             }
             if !self.spawned_alive() {
                 self.spawn_controller(&base)?;
             }
             let started = Instant::now();
-            loop {
-                if self.healthy(&base).await {
-                    break;
-                }
+            while !self.healthy(&base).await {
                 if !self.spawned_alive() {
                     return Err(format!(
                         "The Local controller exited during startup; see {}.",
@@ -1175,20 +1168,11 @@ impl Local {
 
     async fn controllers(&self, root: &Endpoint, graph: Arc<Snapshot>, with_recipes: bool) -> Vec<LocalController> {
         let mut tasks = JoinSet::new();
-        for (index, link) in graph.controllers.0.iter().enumerate() {
+        for (index, link) in graph.controllers.0.iter().enumerate().filter(|(_, link)| link.0.reachable.0) {
             let link = &link.0;
-            if !link.reachable.0 {
-                continue;
-            }
             let local = link.local.0;
-            let base = if local {
-                root.base.clone()
-            } else {
-                match Url::parse(&link.url.0) {
-                    Ok(base) => base,
-                    Err(_) => continue,
-                }
-            };
+            let parsed = if local { Ok(root.base.clone()) } else { Url::parse(&link.url.0) };
+            let Ok(base) = parsed else { continue };
             let endpoint = Endpoint { base, key: root.key.as_ref().map(Arc::clone) };
             let client = self.client.clone();
             let own = local.then(|| Arc::clone(&graph));
@@ -1411,17 +1395,12 @@ impl Local {
                         ACTION_TIMEOUT,
                     )
                     .await?;
-                let url = shared.url.into_value();
+                let pull_request_url = shared.url.into_value();
                 let mut cached = self.cached.lock().await;
-                if let Some(existing) =
-                    cached.share.as_mut().filter(|existing| existing.port == port && existing.controller == controller)
-                {
-                    existing.pull_request_url = url;
-                } else {
-                    let mut created = share(&controller, port, Share::default());
-                    created.pull_request_url = url;
-                    cached.share = Some(created);
-                }
+                let kept =
+                    cached.share.take().filter(|existing| existing.port == port && existing.controller == controller);
+                let shown = kept.unwrap_or_else(|| share(&controller, port, Share::default()));
+                cached.share = Some(LocalShare { pull_request_url, ..shown });
             }
         }
         Ok(())

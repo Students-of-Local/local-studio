@@ -110,10 +110,8 @@ impl Engines {
         let files = providers::read_files(agent);
         files
             .customs()
+            .filter(|(_, entry)| entry.api() != Some(ProviderApi::Anthropic))
             .filter_map(|(id, entry)| {
-                if entry.api() == Some(ProviderApi::Anthropic) {
-                    return None;
-                }
                 let base = normalize(entry.base_url()?).to_string();
                 let url = Url::parse(&base).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
                 if !private_host(&url) || gateways.iter().any(|gateway| base.starts_with(gateway)) {

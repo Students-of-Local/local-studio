@@ -137,9 +137,7 @@ fn apply_op(items: &mut Vec<Item>, op: TranscriptOp) -> anyhow::Result<()> {
         TranscriptOp::Reset { items: fresh } => *items = fresh,
         TranscriptOp::Insert { index, item } => {
             let index = usize::try_from(index)?;
-            if index > items.len() {
-                bail!("insert at {index} past {} items", items.len());
-            }
+            ensure!(index <= items.len(), "insert at {index} past {} items", items.len());
             items.insert(index, item);
         }
         TranscriptOp::Update { index, item } => {
@@ -161,16 +159,9 @@ fn tool_ran(items: &[Item]) -> Option<usize> {
 
 fn answered(items: &[Item]) -> bool {
     let Some(tool) = tool_ran(items) else { return false };
-    items.iter().skip(tool + 1).any(|item| match &item.kind {
-        ItemKind::Assistant { blocks, streaming, .. } => {
-            !streaming && blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty()))
-        }
-        ItemKind::User { .. }
-        | ItemKind::Tool { .. }
-        | ItemKind::TurnSummary { .. }
-        | ItemKind::Notice { .. }
-        | ItemKind::Compaction { .. }
-        | ItemKind::RunReport { .. } => false,
+    items.iter().skip(tool + 1).any(|item| {
+        matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
+            if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
     })
 }
 
@@ -193,9 +184,10 @@ fn quit_mid_turn(harness: &mut Harness, work: &Path) -> anyhow::Result<String> {
             .is_some_and(|row| row.status == ThreadStatus::Working)
     })?;
     let thread = harness.view.started.take().context("thread id")?;
-    if tool_ran(&harness.view.items).is_some() {
-        bail!("the tool finished before the app quit; the turn was not in flight");
-    }
+    ensure!(
+        tool_ran(&harness.view.items).is_none(),
+        "the tool finished before the app quit; the turn was not in flight"
+    );
     Ok(thread)
 }
 

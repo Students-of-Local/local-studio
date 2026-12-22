@@ -101,8 +101,8 @@ pub(crate) struct SettledTurn {
 
 #[derive(Debug, Default)]
 struct OpenTurn {
-    started_at: Option<i64>,
-    last_at: Option<i64>,
+    started_at: i64,
+    last_at: i64,
     files: Vec<FileChange>,
     absolute: Vec<String>,
 }
@@ -381,11 +381,9 @@ impl Transcript {
             }
             SessionEvent::TurnEnd { error, .. } => {
                 let mut ops: Vec<TranscriptOp> = self.close_streaming().into_iter().collect();
-                if let Some(error) = error {
-                    if !self.run_failure_shown {
-                        self.run_failure_shown = true;
-                        ops.push(self.push(ItemKind::Notice { level: NoticeLevel::Error, text: error.clone() }, None));
-                    }
+                if let Some(error) = error.as_ref().filter(|_| !self.run_failure_shown) {
+                    self.run_failure_shown = true;
+                    ops.push(self.push(ItemKind::Notice { level: NoticeLevel::Error, text: error.clone() }, None));
                 }
                 ops
             }
@@ -510,7 +508,7 @@ impl Transcript {
         let mut ops = self.settle();
         ops.extend(self.retire());
         self.turn += 1;
-        self.open = Some(OpenTurn { started_at: Some(at), last_at: Some(at), ..OpenTurn::default() });
+        self.open = Some(OpenTurn { started_at: at, last_at: at, ..OpenTurn::default() });
         let (text, images) = user_parts(content);
         let thumbnails = user_thumbnails(content);
         ops.push(self.push(ItemKind::User { text, images, entry: None, thumbnails }, Some(at)));
@@ -519,8 +517,8 @@ impl Transcript {
 
     fn touch(&mut self, at: i64) {
         if let Some(open) = self.open.as_mut() {
-            open.started_at = Some(open.started_at.map_or(at, |first| first.min(at)));
-            open.last_at = Some(open.last_at.map_or(at, |last| last.max(at)));
+            open.started_at = open.started_at.min(at);
+            open.last_at = open.last_at.max(at);
         }
     }
 
@@ -636,14 +634,9 @@ impl Transcript {
     pub(crate) fn keep_images(&mut self, old: &Self) {
         for item in &mut self.items {
             if let ItemKind::Tool { call_id, images, .. } = &mut item.kind {
-                let known = old.card(call_id).and_then(|at| old.items.get(at)).and_then(|item| match &item.kind {
-                    ItemKind::Tool { images, .. } => Some(images),
-                    ItemKind::User { .. }
-                    | ItemKind::Assistant { .. }
-                    | ItemKind::TurnSummary { .. }
-                    | ItemKind::Notice { .. }
-                    | ItemKind::Compaction { .. }
-                    | ItemKind::RunReport { .. } => None,
+                let known = old.items.iter().rev().find_map(|earlier| {
+                    let ItemKind::Tool { call_id: id, images: kept, .. } = &earlier.kind else { return None };
+                    (id == call_id).then_some(kept)
                 });
                 for (slot, was) in images.iter_mut().zip(known.into_iter().flatten()) {
                     if matches!((&slot, was), (ToolImage::NotLoaded, ToolImage::Shown { .. })) {
@@ -663,12 +656,9 @@ impl Transcript {
         self.touch(at);
         self.touch(answered_at(assistant));
         let parts = assistant_parts(assistant);
-        if parts.blocks.iter().any(|block| matches!(block, Block::Text { .. })) || !parts.calls.is_empty() {
-            self.run_answered = true;
-        }
-        if parts.error.is_some() {
-            self.run_failure_shown = true;
-        }
+        self.run_answered |=
+            parts.blocks.iter().any(|block| matches!(block, Block::Text { .. })) || !parts.calls.is_empty();
+        self.run_failure_shown |= parts.error.is_some();
         let mut ops = Vec::new();
         let has_body = !parts.blocks.is_empty() || parts.error.is_some();
         let blocks = parts.blocks;
@@ -735,10 +725,7 @@ impl Transcript {
             self.items.iter().rposition(|item| in_turn(item) && matches!(item.kind, ItemKind::Assistant { .. }))
         });
         if tool_count > 0 {
-            let duration = match (open.started_at, open.last_at) {
-                (Some(start), Some(end)) => u64::try_from(end.saturating_sub(start)).unwrap_or(0),
-                _ => 0,
-            };
+            let duration = u64::try_from(open.last_at.saturating_sub(open.started_at)).unwrap_or(0);
             let position = answer
                 .unwrap_or_else(|| self.items.iter().rposition(in_turn).map_or(self.items.len(), |index| index + 1));
             ops.push(self.insert(
@@ -749,7 +736,7 @@ impl Transcript {
                     tool_count: u32::try_from(tool_count).unwrap_or(u32::MAX),
                     newest: true,
                 },
-                open.last_at,
+                Some(open.last_at),
             ));
             target = target.map(|index| if index >= position { index + 1 } else { index });
         }
@@ -814,8 +801,8 @@ impl Transcript {
     }
 
     pub(crate) fn driving(&self) -> Option<(&str, Option<String>, Option<i64>)> {
-        self.items.iter().rev().find_map(|item| match &item.kind {
-            ItemKind::Tool {
+        self.items.iter().rev().find_map(|item| {
+            let ItemKind::Tool {
                 call_id,
                 name,
                 kind: ToolKind::Computer,
@@ -823,45 +810,40 @@ impl Transcript {
                 arguments,
                 started_at,
                 ..
-            } => {
-                let tool = Tool::parse(name).filter(|tool| tool.drives())?;
-                Some((call_id.as_str(), tool.target(&Args::parse(arguments)), started_at.or(item.created_at)))
-            }
-            _ => None,
+            } = &item.kind
+            else {
+                return None;
+            };
+            let tool = Tool::parse(name).filter(|tool| tool.drives())?;
+            Some((call_id.as_str(), tool.target(&Args::parse(arguments)), started_at.or(item.created_at)))
         })
     }
 
     pub(crate) fn drove_since(&self, at: i64) -> Option<String> {
-        self.items.iter().rev().find_map(|item| match &item.kind {
-            ItemKind::Tool {
+        self.items.iter().rev().find_map(|item| {
+            let ItemKind::Tool {
                 name,
                 kind: ToolKind::Computer,
                 state: ToolState::Succeeded,
                 arguments,
                 started_at: Some(started),
                 ..
-            } if *started >= at => {
-                let tool = Tool::parse(name).filter(|tool| tool.drives())?;
-                Some(computer::label(tool.target(&Args::parse(arguments)).as_deref()))
-            }
-            _ => None,
+            } = &item.kind
+            else {
+                return None;
+            };
+            let tool = Tool::parse(name).filter(|tool| *started >= at && tool.drives())?;
+            Some(computer::label(tool.target(&Args::parse(arguments)).as_deref()))
         })
     }
 
     pub(crate) fn latest_screen(&self) -> Option<&ImageThumbnail> {
-        let images = self.items.iter().rev().find_map(|item| match &item.kind {
-            ItemKind::Tool {
-                kind: ToolKind::Computer,
-                state: ToolState::Succeeded | ToolState::Failed,
-                images,
-                ..
-            } if !images.is_empty() => Some(images),
-            _ => None,
+        let image = self.items.iter().rev().find_map(|item| {
+            let ItemKind::Tool { kind: ToolKind::Computer, state, images, .. } = &item.kind else { return None };
+            images.last().filter(|_| matches!(state, ToolState::Succeeded | ToolState::Failed))
         })?;
-        match images.last()? {
-            ToolImage::Shown { thumbnail } => Some(thumbnail),
-            ToolImage::NotLoaded | ToolImage::Unreadable => None,
-        }
+        let ToolImage::Shown { thumbnail } = image else { return None };
+        Some(thumbnail)
     }
 
     fn live_card(&self, call_id: &str) -> Option<usize> {
@@ -908,18 +890,20 @@ impl Transcript {
     }
 }
 
+const NAMED_KINDS: [(&[&str], ToolKind); 5] = [
+    (&["read"], ToolKind::Read),
+    (&["edit", "write"], ToolKind::Edit),
+    (&["grep", "glob", "find", "search"], ToolKind::Search),
+    (&["bash"], ToolKind::Command),
+    (&["workflow", "worker_assign", "worker_forward", "worker_status"], ToolKind::Agent),
+];
+
 pub(crate) fn classify(name: &str, args: &Args<'_>) -> ToolKind {
     let is = |names: &[&str]| names.iter().any(|known| name.eq_ignore_ascii_case(known));
     let has =
         |part: &str| name.as_bytes().windows(part.len()).any(|window| window.eq_ignore_ascii_case(part.as_bytes()));
-    if is(&["read"]) {
-        ToolKind::Read
-    } else if is(&["edit", "write"]) {
-        ToolKind::Edit
-    } else if is(&["grep", "glob", "find", "search"]) {
-        ToolKind::Search
-    } else if is(&["bash"]) {
-        ToolKind::Command
+    if let Some((_, kind)) = NAMED_KINDS.into_iter().find(|(names, _)| is(names)) {
+        kind
     } else if Tool::parse(name).is_some() {
         ToolKind::Computer
     } else if is(&["python", "ipython"]) {
@@ -928,8 +912,6 @@ pub(crate) fn classify(name: &str, args: &Args<'_>) -> ToolKind {
         } else {
             ToolKind::Command
         }
-    } else if is(&["workflow", "worker_assign", "worker_forward", "worker_status"]) {
-        ToolKind::Agent
     } else if has("web") || has("fetch") || has("browser") {
         ToolKind::Web
     } else {
@@ -1009,16 +991,15 @@ fn combine(changes: &[(FileChange, String)]) -> Option<FileChange> {
     match changes {
         [] => None,
         [(only, _)] => Some(only.clone()),
-        [(first, _), ..] => {
+        [(first, _), rest @ ..] => {
             let mut diff = String::with_capacity(changes.iter().map(|(change, _)| change.diff.len() + 1).sum());
-            for (index, (change, _)) in changes.iter().enumerate() {
-                if index > 0 {
-                    diff.push('\n');
-                }
+            diff.push_str(&first.diff);
+            for (change, _) in rest {
+                diff.push('\n');
                 diff.push_str(&change.diff);
             }
             Some(FileChange {
-                path: format!("{} +{}", first.path, changes.len() - 1),
+                path: format!("{} +{}", first.path, rest.len()),
                 additions: changes.iter().map(|(change, _)| change.additions).sum(),
                 deletions: changes.iter().map(|(change, _)| change.deletions).sum(),
                 diff,
@@ -1040,7 +1021,7 @@ fn count_lines(diff: &str) -> (u32, u32) {
     (additions, deletions)
 }
 
-fn truncate(text: &str, limit: usize) -> String {
+pub(crate) fn truncate(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_string();
     }
@@ -1058,40 +1039,24 @@ fn custom_level(custom: &CustomMessage) -> NoticeLevel {
 }
 
 pub(crate) fn ended_in_error(messages: &[AgentMessage]) -> bool {
-    messages
-        .iter()
-        .rev()
-        .find_map(|message| match message {
-            AgentMessage::Assistant(assistant) => Some(matches!(assistant.stop_reason, StopReason::Error)),
-            AgentMessage::User(_) => Some(false),
-            AgentMessage::ToolResult(_)
-            | AgentMessage::BashExecution(_)
-            | AgentMessage::Custom(_)
-            | AgentMessage::BranchSummary(_)
-            | AgentMessage::CompactionSummary(_) => None,
-        })
-        .unwrap_or(false)
+    let last =
+        messages.iter().rev().find(|message| matches!(message, AgentMessage::Assistant(_) | AgentMessage::User(_)));
+    matches!(last, Some(AgentMessage::Assistant(AssistantMessage { stop_reason: StopReason::Error, .. })))
 }
 
 fn ordered_for_display(messages: &[AgentMessage]) -> Vec<&AgentMessage> {
     let mut ordered: Vec<&AgentMessage> = messages.iter().collect();
-    let Some(position) = ordered.iter().position(|message| matches!(message, AgentMessage::CompactionSummary(_)))
-    else {
+    let Some((position, compaction)) = messages.iter().enumerate().find_map(|(index, message)| {
+        let AgentMessage::CompactionSummary(compaction) = message else { return None };
+        Some((index, compaction))
+    }) else {
         return ordered;
     };
     let summary = ordered.remove(position);
-    let target = match summary {
-        AgentMessage::CompactionSummary(compaction) => compaction.retained_message_count.map_or_else(
-            || ordered.iter().filter(|message| timestamp(message) < compaction.timestamp).count(),
-            |count| usize::try_from(count).unwrap_or(usize::MAX),
-        ),
-        AgentMessage::User(_)
-        | AgentMessage::Assistant(_)
-        | AgentMessage::ToolResult(_)
-        | AgentMessage::BashExecution(_)
-        | AgentMessage::Custom(_)
-        | AgentMessage::BranchSummary(_) => 0,
-    };
+    let target = compaction.retained_message_count.map_or_else(
+        || ordered.iter().filter(|message| timestamp(message) < compaction.timestamp).count(),
+        |count| usize::try_from(count).unwrap_or(usize::MAX),
+    );
     ordered.insert(target.min(ordered.len()), summary);
     ordered
 }

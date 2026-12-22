@@ -312,24 +312,18 @@ pub(crate) fn child_row<'a>(agent_id: &str, entry: impl Deserializer<'a>) -> Opt
 
 pub(crate) fn clean_title(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
-    if line.chars().count() <= TITLE_LIMIT {
-        return line.to_owned();
-    }
-    let mut cut: String = line.chars().take(TITLE_LIMIT).collect();
-    cut.push('…');
-    cut
+    crate::transcript::truncate(line, TITLE_LIMIT)
 }
 
 pub(crate) fn project_for<'a>(cwd: &str, project: Option<&'a str>, projects: &'a [StoredProject]) -> Option<&'a str> {
-    if let Some(project) = project.filter(|project| projects.iter().any(|known| known.path == *project)) {
-        return Some(project);
-    }
-    let cwd = Path::new(cwd);
-    projects
-        .iter()
-        .filter(|project| cwd.starts_with(&project.path))
-        .max_by_key(|project| project.path.len())
-        .map(|project| project.path.as_str())
+    project.filter(|project| projects.iter().any(|known| known.path == *project)).or_else(|| {
+        let cwd = Path::new(cwd);
+        projects
+            .iter()
+            .filter(|project| cwd.starts_with(&project.path))
+            .max_by_key(|project| project.path.len())
+            .map(|project| project.path.as_str())
+    })
 }
 
 pub(crate) fn project_record(project: &StoredProject) -> Project {
@@ -486,12 +480,8 @@ pub(crate) fn parse_rfc3339(text: &str) -> Option<i64> {
     let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
     let second: i64 = whole.parse().ok()?;
     let digits = fraction.get(..fraction.len().min(3))?;
-    let millis = match digits.len() {
-        0 => 0,
-        1 => digits.parse::<i64>().ok()? * 100,
-        2 => digits.parse::<i64>().ok()? * 10,
-        _ => digits.parse::<i64>().ok()?,
-    };
+    let scale = [0_i64, 100, 10, 1].get(digits.len()).copied()?;
+    let millis = if digits.is_empty() { 0 } else { digits.parse::<i64>().ok()? * scale };
     let days = days_from_civil(year, month, day);
     Some(((days * 24 + hour) * 60 + minute) * 60_000 + second * 1000 + millis - offset_ms)
 }

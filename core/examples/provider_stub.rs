@@ -130,13 +130,6 @@ fn respond(mut stream: &TcpStream, status: &str, content_type: &str, body: &[u8]
     Ok(())
 }
 
-fn push_event(buffer: &mut Vec<u8>, chunk: &Chunk<'_>) -> anyhow::Result<()> {
-    buffer.extend_from_slice(b"data: ");
-    serde_json::to_writer(&mut *buffer, chunk)?;
-    buffer.extend_from_slice(b"\n\n");
-    Ok(())
-}
-
 fn serve(stream: &TcpStream, key: &str) -> anyhow::Result<()> {
     let request = read_request(stream)?;
     let auth = match request.authorization.as_deref() {
@@ -161,26 +154,22 @@ fn serve(stream: &TcpStream, key: &str) -> anyhow::Result<()> {
             let model = serde_json::from_slice::<ChatRequest<'_>>(&request.body)
                 .map_or(Cow::Borrowed("unknown"), |chat| chat.model);
             let text = format!("Stub reply from {model} ({auth}).");
-            let mut stream_body = Vec::new();
-            for (index, piece) in text.split_inclusive(' ').enumerate() {
+            let pieces = text.split_inclusive(' ').enumerate().map(|(index, piece)| {
                 let role = (index == 0).then_some("assistant");
                 let choice = Choice { index: 0, delta: Delta { role, content: Some(piece) }, finish_reason: None };
-                push_event(
-                    &mut stream_body,
-                    &Chunk { id: CHUNK_ID, object: CHUNK_OBJECT, model: &model, choices: [choice], usage: None },
-                )?;
-            }
+                (choice, None::<Usage>)
+            });
             let last = Choice { index: 0, delta: Delta { role: None, content: None }, finish_reason: Some("stop") };
-            push_event(
-                &mut stream_body,
-                &Chunk {
-                    id: CHUNK_ID,
-                    object: CHUNK_OBJECT,
-                    model: &model,
-                    choices: [last],
-                    usage: Some(Usage { prompt_tokens: 12, completion_tokens: 6, total_tokens: 18 }),
-                },
-            )?;
+            let totals = Usage { prompt_tokens: 12, completion_tokens: 6, total_tokens: 18 };
+            let mut stream_body = Vec::new();
+            for (choice, usage) in pieces.chain([(last, Some(totals))]) {
+                stream_body.extend_from_slice(b"data: ");
+                serde_json::to_writer(
+                    &mut stream_body,
+                    &Chunk { id: CHUNK_ID, object: CHUNK_OBJECT, model: &model, choices: [choice], usage },
+                )?;
+                stream_body.extend_from_slice(b"\n\n");
+            }
             stream_body.extend_from_slice(b"data: [DONE]\n\n");
             respond(stream, "200 OK", "text/event-stream", &stream_body)
         }

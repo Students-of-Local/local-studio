@@ -119,14 +119,9 @@ impl Terminals {
         let output = messages.clone();
         let reader_thread = std::thread::Builder::new().name(format!("{id}-read")).spawn(move || {
             let mut buffer = vec![0; READ_CHUNK];
-            loop {
-                match reader.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(count) => {
-                        if output.send(Message::Output(buffer.get(..count).unwrap_or_default().to_vec())).is_err() {
-                            break;
-                        }
-                    }
+            while let Ok(count @ 1..) = reader.read(&mut buffer) {
+                if output.send(Message::Output(buffer.get(..count).unwrap_or_default().to_vec())).is_err() {
+                    break;
                 }
             }
             let code = child.wait().ok().map(|status| i32::try_from(status.exit_code()).unwrap_or(i32::MAX));
@@ -207,29 +202,25 @@ impl Session {
             } else {
                 Duration::MAX
             };
-            let received = match inbox.recv_timeout(wait) {
-                Ok(message) => Some(message),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => break,
-            };
+            let received = inbox.recv_timeout(wait);
+            if let Err(RecvTimeoutError::Disconnected) = received {
+                break;
+            }
             let mut exited = None;
-            if let Some(message) = received {
-                match self.handle(&mut emulator, message) {
-                    Ok(Outcome::Idle) => {}
-                    Ok(Outcome::Changed) => pending = true,
-                    Ok(Outcome::Exited(code)) => {
+            if let Ok(message) = received {
+                match self.or_notice(self.handle(&mut emulator, message)) {
+                    Some(Outcome::Idle) | None => {}
+                    Some(Outcome::Changed) => pending = true,
+                    Some(Outcome::Exited(code)) => {
                         pending = true;
                         exited = Some(code);
                     }
-                    Err(error) => self.mailbox.notice(NoticeLevel::Error, format!("Terminal: {error}")),
                 }
             }
             let due = last.is_none_or(|last| last.elapsed() >= FRAME);
             if pending && (due || exited.is_some()) {
-                match emulator.frame(false) {
-                    Ok(Some(frame)) => self.mailbox.push_frame(&self.id, frame),
-                    Ok(None) => {}
-                    Err(error) => self.mailbox.notice(NoticeLevel::Error, format!("Terminal: {error}")),
+                if let Some(frame) = self.or_notice(emulator.frame(false)).flatten() {
+                    self.mailbox.push_frame(&self.id, frame);
                 }
                 pending = false;
                 last = Some(Instant::now());
@@ -241,59 +232,41 @@ impl Session {
     }
 
     fn handle(&self, emulator: &mut Emulator, message: Message) -> Result<Outcome, String> {
-        let error = |error: libghostty_vt::Error| error.to_string();
-        let outcome = match message {
+        let (reply, outcome) = match message {
             Message::Output(data) => {
                 emulator.feed(&data);
-                self.reply(emulator.replies());
-                Outcome::Changed
+                (Ok(emulator.replies()), Outcome::Changed)
             }
-            Message::Exited(code) => Outcome::Exited(code),
-            Message::Write(data) => {
-                self.reply(data);
-                Outcome::Idle
-            }
-            Message::Key(key) => {
-                self.reply(emulator.key(&key).map_err(error)?);
-                Outcome::Changed
-            }
-            Message::Paste(text) => {
-                self.reply(emulator.paste(&text).map_err(error)?);
-                Outcome::Changed
-            }
-            Message::Mouse(mouse) => {
-                self.reply(emulator.mouse(&mouse).map_err(error)?);
-                Outcome::Changed
-            }
-            Message::Scroll(scroll) => {
-                self.reply(emulator.scroll(&scroll).map_err(error)?);
-                Outcome::Changed
-            }
-            Message::Focus(focused) => {
-                self.reply(emulator.focus(focused).map_err(error)?);
-                Outcome::Idle
-            }
-            Message::Select(selection) => {
-                emulator.select(selection).map_err(error)?;
-                Outcome::Changed
-            }
+            Message::Exited(code) => (Ok(Vec::new()), Outcome::Exited(code)),
+            Message::Write(data) => (Ok(data), Outcome::Idle),
+            Message::Key(key) => (emulator.key(&key), Outcome::Changed),
+            Message::Paste(text) => (emulator.paste(&text), Outcome::Changed),
+            Message::Mouse(mouse) => (emulator.mouse(&mouse), Outcome::Changed),
+            Message::Scroll(scroll) => (emulator.scroll(&scroll), Outcome::Changed),
+            Message::Focus(focused) => (emulator.focus(focused), Outcome::Idle),
+            Message::Select(selection) => (emulator.select(selection).map(|()| Vec::new()), Outcome::Changed),
             Message::Resize(size) => {
                 if size != emulator.size() {
-                    emulator.resize(size).map_err(error)?;
+                    emulator.resize(size).map_err(|error| error.to_string())?;
                     self.master.resize(pty_size(emulator.size())).map_err(|error| error.to_string())?;
                 }
-                Outcome::Changed
+                (Ok(Vec::new()), Outcome::Changed)
             }
             Message::SelectionText(request) => {
                 self.answer(request, emulator.selection_text());
-                Outcome::Idle
+                (Ok(Vec::new()), Outcome::Idle)
             }
             Message::RecentOutput(request, lines) => {
                 self.answer(request, emulator.recent(lines));
-                Outcome::Idle
+                (Ok(Vec::new()), Outcome::Idle)
             }
         };
+        self.reply(reply.map_err(|error| error.to_string())?);
         Ok(outcome)
+    }
+
+    fn or_notice<T, E: std::fmt::Display>(&self, result: Result<T, E>) -> Option<T> {
+        result.inspect_err(|error| self.mailbox.notice(NoticeLevel::Error, format!("Terminal: {error}"))).ok()
     }
 
     fn answer(&self, request: String, text: Result<String, libghostty_vt::Error>) {

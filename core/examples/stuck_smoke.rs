@@ -279,6 +279,28 @@ fn delete(studio: &Studio, signal: &Signal, watch: &mut Watch, thread: &str, ste
     Ok(())
 }
 
+fn stop(
+    studio: &Studio,
+    signal: &Signal,
+    watch: &mut Watch,
+    socket: &Path,
+    thread: &str,
+    step: &str,
+) -> anyhow::Result<()> {
+    studio.abort(thread.to_owned());
+    pump(studio, signal, watch, &format!("{step}: the row leaves Working within the bound"), STOP_BOUND, |watch| {
+        !watch.working(thread) && watch.row(thread).is_some()
+    })?;
+    pump(studio, signal, watch, &format!("{step}: the thread reports not busy"), STOP_BOUND, |watch| {
+        watch.busy == Some(false)
+    })?;
+    if daemon_view(socket, thread)?.1 {
+        bail!("the daemon still runs the thread after Stop");
+    }
+    println!("ok   the daemon agrees the thread stopped");
+    Ok(())
+}
+
 fn drive(config: StudioConfig, work: &Path, socket: &Path) -> anyhow::Result<()> {
     let signal = Arc::new(Signal::default());
     let studio = Studio::new(config, Arc::clone(&signal) as Arc<dyn Waker>)?;
@@ -308,44 +330,13 @@ fn drive(config: StudioConfig, work: &Path, socket: &Path) -> anyhow::Result<()>
         )?;
 
         let stopped = start_long_turn(&studio, &signal, &mut watch, "draft-stop")?;
-        studio.abort(stopped.clone());
-        pump(&studio, &signal, &mut watch, "Stop: the row leaves Working within the bound", STOP_BOUND, |watch| {
-            !watch.working(&stopped) && watch.row(&stopped).is_some()
-        })?;
-        pump(&studio, &signal, &mut watch, "Stop: the thread reports not busy", STOP_BOUND, |watch| {
-            watch.busy == Some(false)
-        })?;
-        if daemon_view(socket, &stopped)?.1 {
-            bail!("the daemon still runs the thread after Stop");
-        }
-        println!("ok   the daemon agrees the thread stopped");
+        stop(&studio, &signal, &mut watch, socket, &stopped, "Stop")?;
         delete(&studio, &signal, &mut watch, &stopped, "Delete after Stop removes the thread")?;
 
         let crashed = start_long_turn(&studio, &signal, &mut watch, "draft-crash")?;
         let killed = kill_worker(socket, &crashed)?;
         agree(&studio, &signal, &mut watch, socket, &crashed, killed)?;
-        studio.abort(crashed.clone());
-        pump(
-            &studio,
-            &signal,
-            &mut watch,
-            "Stop after the worker restart: the row leaves Working within the bound",
-            STOP_BOUND,
-            |watch| !watch.working(&crashed) && watch.row(&crashed).is_some(),
-        )?;
-        pump(
-            &studio,
-            &signal,
-            &mut watch,
-            "Stop after the worker restart: the thread reports not busy",
-            STOP_BOUND,
-            |watch| watch.busy == Some(false),
-        )?;
-        let (_, streaming) = daemon_view(socket, &crashed)?;
-        if streaming {
-            bail!("the daemon still runs the thread after Stop");
-        }
-        println!("ok   the daemon agrees the thread stopped");
+        stop(&studio, &signal, &mut watch, socket, &crashed, "Stop after the worker restart")?;
         delete(&studio, &signal, &mut watch, &crashed, "Delete after the worker died removes the thread")?;
 
         let running = start_long_turn(&studio, &signal, &mut watch, "draft-running")?;

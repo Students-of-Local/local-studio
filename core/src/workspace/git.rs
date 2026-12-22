@@ -98,11 +98,9 @@ pub(crate) async fn status(project: &Path) -> Result<GitStatus, String> {
 }
 
 pub(crate) async fn default_branch(project: &Path) -> Option<String> {
-    if let Ok(head) = git(project, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], QUICK).await {
-        let head = head.trim();
-        if let Some(name) = head.strip_prefix("origin/") {
-            return Some(name.to_string());
-        }
+    let head = git(project, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], QUICK).await.ok();
+    if let Some(name) = head.as_deref().and_then(|head| head.trim().strip_prefix("origin/")) {
+        return Some(name.to_string());
     }
     for candidate in ["main", "master", "trunk", "develop"] {
         for prefix in ["refs/heads", "refs/remotes/origin"] {
@@ -256,16 +254,13 @@ pub(crate) async fn diff_against(
     if ignore_whitespace {
         args.push("-w");
     }
+    let paths = paths.unwrap_or_default();
     args.push(&base);
     args.push("--");
-    if let Some(paths) = paths {
-        args.extend(paths.iter().map(String::as_str));
-    }
+    args.extend(paths.iter().map(String::as_str));
     let mut files = diff::parse(&git(project, &args, SLOW).await?);
     let mut untracked_args = vec!["ls-files", "--others", "--exclude-standard", "-z", "--"];
-    if let Some(paths) = paths {
-        untracked_args.extend(paths.iter().map(String::as_str));
-    }
+    untracked_args.extend(paths.iter().map(String::as_str));
     let untracked = git(project, &untracked_args, QUICK).await?;
     for relative in untracked.split('\0').filter(|path| !path.is_empty()).take(MAX_UNTRACKED_DIFFS) {
         files.push(untracked_diff(project, relative).await);
@@ -313,18 +308,20 @@ async fn untracked_diff(project: &Path, relative: &str) -> FileDiff {
         .unwrap_or(placeholder)
 }
 
+async fn origin_ref(project: &Path, name: &str) -> Option<String> {
+    let remote = format!("refs/remotes/origin/{name}");
+    git(project, &["show-ref", "--verify", "--quiet", &remote], QUICK).await.ok()?;
+    Some(format!("origin/{name}"))
+}
+
 pub(crate) async fn merge_base(project: &Path, base: Option<&str>) -> Result<String, String> {
     let requested = base.filter(|base| !base.trim().is_empty());
     let base: Cow<'_, str> = if let Some(base) = requested {
         base.into()
     } else {
         let name = default_branch(project).await.ok_or("No default branch found; choose a base ref.")?;
-        let remote = format!("refs/remotes/origin/{name}");
-        if git(project, &["show-ref", "--verify", "--quiet", &remote], QUICK).await.is_ok() {
-            format!("origin/{name}").into()
-        } else {
-            name.into()
-        }
+        let origin = origin_ref(project, &name).await;
+        origin.unwrap_or(name).into()
     };
     let out = git(project, &["merge-base", &base, "HEAD"], QUICK).await.map_err(|error| format!("{base}: {error}"))?;
     Ok(out.trim().to_string())
@@ -501,14 +498,10 @@ impl GhPull {
     }
 }
 
-fn checks(rollup: &[RollupCheck]) -> &'static str {
-    if rollup.is_empty() {
-        return "none";
-    }
-    let mut pending = false;
-    for check in rollup {
-        let failed = matches!(
-            check.conclusion,
+impl RollupCheck {
+    fn failed(&self) -> bool {
+        matches!(
+            self.conclusion,
             Some(
                 CheckWord::Failure
                     | CheckWord::Cancelled
@@ -516,17 +509,21 @@ fn checks(rollup: &[RollupCheck]) -> &'static str {
                     | CheckWord::ActionRequired
                     | CheckWord::StartupFailure
             )
-        ) || matches!(check.state, Some(CheckWord::Failure | CheckWord::Error));
-        if failed {
-            return "failing";
-        }
-        if !matches!(check.status, None | Some(CheckWord::Blank | CheckWord::Completed))
-            || matches!(check.state, Some(CheckWord::Pending | CheckWord::Expected))
-        {
-            pending = true;
-        }
+        ) || matches!(self.state, Some(CheckWord::Failure | CheckWord::Error))
     }
-    if pending {
+
+    fn pending(&self) -> bool {
+        !matches!(self.status, None | Some(CheckWord::Blank | CheckWord::Completed))
+            || matches!(self.state, Some(CheckWord::Pending | CheckWord::Expected))
+    }
+}
+
+fn checks(rollup: &[RollupCheck]) -> &'static str {
+    if rollup.is_empty() {
+        "none"
+    } else if rollup.iter().any(RollupCheck::failed) {
+        "failing"
+    } else if rollup.iter().any(RollupCheck::pending) {
         "pending"
     } else {
         "passing"
@@ -573,8 +570,7 @@ pub(crate) async fn watch_dirs(project: &Path) -> Option<(PathBuf, PathBuf)> {
     let out = git(project, &["rev-parse", "--absolute-git-dir", "--git-common-dir"], QUICK).await.ok()?;
     let mut lines = out.lines();
     let git_dir = PathBuf::from(lines.next()?.trim());
-    let common = lines.next()?.trim();
-    let common = if Path::new(common).is_absolute() { PathBuf::from(common) } else { project.join(common) };
+    let common = project.join(lines.next()?.trim());
     Some((git_dir, common))
 }
 
@@ -654,9 +650,7 @@ pub(crate) async fn publish_repository(project: &Path, name: &str, private: bool
 pub(crate) async fn origin_base(project: &Path) -> Option<String> {
     let _ = git(project, &["fetch", "--quiet", "origin"], NETWORK).await;
     let name = default_branch(project).await?;
-    let remote = format!("refs/remotes/origin/{name}");
-    git(project, &["show-ref", "--verify", "--quiet", &remote], QUICK).await.ok()?;
-    Some(format!("origin/{name}"))
+    origin_ref(project, &name).await
 }
 
 pub(crate) async fn remove_worktree(project: &Path, worktree: &Path) -> Result<(), String> {

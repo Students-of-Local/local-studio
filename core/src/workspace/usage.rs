@@ -179,10 +179,10 @@ fn limits(summaries: &[Loose<LiveEntry<'_>>]) -> Vec<UsageLimit> {
         if park.is_none() && summary.is_quota_parked.value() != Some(true) {
             continue;
         }
-        let provider = match park.map(|park| &park.provider).filter(|provider| provider.present()) {
-            Some(provider) => provider.get(),
-            None => summary.model.get().and_then(|model| model.provider.get()),
-        };
+        let provider = park
+            .map(|park| &park.provider)
+            .filter(|provider| provider.present())
+            .map_or_else(|| summary.model.get().and_then(|model| model.provider.get()), Text::get);
         let resets_at = park.and_then(|park| park.resume_at.get()).and_then(parse_rfc3339_ms);
         let entry = parked.entry(provider.unwrap_or("unknown")).or_insert(None);
         *entry = (*entry).max(resets_at);
@@ -411,10 +411,7 @@ impl Ledger {
             let Some(row) = row.get() else { continue };
             let modified = row.modified.get().and_then(parse_rfc3339_ms);
             let created = row.created.get().and_then(parse_rfc3339_ms);
-            if let Some(first) = created.or(modified) {
-                tally.first_day =
-                    Some(tally.first_day.map_or(days_since_epoch(first), |day| day.min(days_since_epoch(first))));
-            }
+            tally.first_day = tally.first_day.into_iter().chain(created.or(modified).map(days_since_epoch)).min();
             let fallback = modified.unwrap_or(now);
             let transcript =
                 storage.and_then(|dir| self.transcripts.get(dir)).filter(|transcript| !transcript.calls.is_empty());

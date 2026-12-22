@@ -246,10 +246,8 @@ impl Watch {
     }
 
     fn image(&self, call: &str) -> Option<&ToolImage> {
-        match self.observes().find(|seen| seen.call == call)?.images {
-            [image] => Some(image),
-            _ => None,
-        }
+        let [image] = self.observes().find(|seen| seen.call == call)?.images else { return None };
+        Some(image)
     }
 
     fn images(&self) -> usize {
@@ -942,11 +940,10 @@ fn observe_prompt(windows: &[&str]) -> Result<String, fmt::Error> {
         "Call the computer_observe tool exactly {} time(s), one after the other, and no other tool, with these arguments in this order: ",
         windows.len()
     )?;
-    for (index, title) in windows.iter().enumerate() {
-        if index > 0 {
-            prompt.push_str(", then ");
-        }
-        write!(prompt, "{{\"window\": {{\"app\": \"{APP}\", \"title\": \"{title}\"}}}}")?;
+    let mut separator = "";
+    for title in windows {
+        write!(prompt, "{separator}{{\"window\": {{\"app\": \"{APP}\", \"title\": \"{title}\"}}}}")?;
+        separator = ", then ";
     }
     prompt.push_str(". Whatever they return, do not retry; reply with only the word done.");
     Ok(prompt)

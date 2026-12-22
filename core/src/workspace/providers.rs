@@ -236,10 +236,10 @@ fn display_name(id: &str) -> String {
         return name.to_string();
     }
     let mut name = String::with_capacity(id.len());
+    let mut separator = "";
     for word in id.split(['-', '_']).filter(|word| !word.is_empty()) {
-        if !name.is_empty() {
-            name.push(' ');
-        }
+        name.push_str(separator);
+        separator = " ";
         let mut chars = word.chars();
         if let Some(first) = chars.next() {
             name.extend(first.to_uppercase());
@@ -475,20 +475,14 @@ fn read_object(path: &Path) -> Result<Object, String> {
 pub(super) fn read_files(agent: Option<&Path>) -> Files {
     let Some(agent) = agent else { return Files::default() };
     let mut errors = Vec::new();
-    let providers = match read_object(&agent.join("models.json")) {
-        Ok(mut root) => match root.remove("providers") {
-            Some(Value::Object(providers)) => providers,
-            _ => Map::new(),
-        },
-        Err(error) => {
+    let mut read = |name: &str| {
+        read_object(&agent.join(name)).unwrap_or_else(|error| {
             errors.push(error);
             Map::new()
-        }
+        })
     };
-    let auth = read_object(&agent.join("auth.json")).unwrap_or_else(|error| {
-        errors.push(error);
-        Map::new()
-    });
+    let providers = take_entry(&mut read("models.json"), "providers");
+    let auth = read("auth.json");
     Files { providers, auth, errors }
 }
 
@@ -777,11 +771,11 @@ pub(super) fn parse_models(listing: &Listing<'_>) -> Vec<ProviderModel> {
 
 fn excerpt(body: &str, key: Option<&str>) -> String {
     let mut out = String::with_capacity(body.len());
+    let mut separator = "";
     for word in body.split_whitespace() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
+        out.push_str(separator);
         out.push_str(word);
+        separator = " ";
     }
     if let Some(key) = key.filter(|key| !key.is_empty()) {
         out = out.replace(key, "•••");

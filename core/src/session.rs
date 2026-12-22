@@ -251,46 +251,33 @@ impl Queue {
     }
 }
 
+fn assign<T>(slot: &mut T, value: Option<T>) {
+    if let Some(value) = value {
+        *slot = value;
+    }
+}
+
 impl LiveState {
     pub(crate) fn merge<'a>(&mut self, state: impl Deserializer<'a>) {
         let Ok(state) = State::deserialize(state) else { return };
-        if let Some(value) = state.session_id.get() {
-            value.clone_into(&mut self.session_id);
-        }
-        if let Some(value) = state.session_file.get() {
-            self.session_file = Some(value.to_owned());
-        }
-        if state.session_name.present() {
-            self.name = state.session_name.get().filter(|name| !name.trim().is_empty()).map(str::to_owned);
-        }
-        if let Some(value) = state.cwd.get() {
-            value.clone_into(&mut self.cwd);
-        }
-        if state.model.present() {
-            self.model = state.model.model_ref();
-        }
-        if let Some(value) = state.thinking_level.get() {
-            value.clone_into(&mut self.thinking_level);
-        }
-        if let Some(levels) = state.available_thinking_levels.get() {
-            self.thinking_levels = texts(levels);
-        }
+        let name = state.session_name.get().filter(|name| !name.trim().is_empty()).map(str::to_owned);
+        let context = state.context_usage.get().map(ContextUsage::from);
+        let service_tier = state.service_tier.filled().map(str::to_owned);
+        assign(&mut self.session_id, state.session_id.get().map(str::to_owned));
+        assign(&mut self.session_file, state.session_file.get().map(|file| Some(file.to_owned())));
+        assign(&mut self.name, state.session_name.present().then_some(name));
+        assign(&mut self.cwd, state.cwd.get().map(str::to_owned));
+        assign(&mut self.model, state.model.present().then(|| state.model.model_ref()));
+        assign(&mut self.thinking_level, state.thinking_level.get().map(str::to_owned));
+        assign(&mut self.thinking_levels, state.available_thinking_levels.get().map(Vec::as_slice).map(texts));
         self.busy = state.is_streaming.value().unwrap_or(self.busy);
         self.compacting = state.is_compacting.value().unwrap_or(self.compacting);
         self.retry_attempt =
             state.retry_attempt.value().map_or(self.retry_attempt, |value| u32::try_from(value).unwrap_or(u32::MAX));
-        if let Some(actions) = state.session_actions.get() {
-            self.queue = Queue::from_snapshot(actions);
-        }
-        if state.context_usage.present() {
-            self.context = state.context_usage.get().map(ContextUsage::from);
-        }
-        if state.service_tier.present() {
-            self.service_tier = state.service_tier.filled().map(str::to_owned);
-        }
-        if let Some(tiers) = state.available_service_tiers.get() {
-            self.service_tiers = texts(tiers);
-        }
+        assign(&mut self.queue, state.session_actions.get().map(Queue::from_snapshot));
+        assign(&mut self.context, state.context_usage.present().then_some(context));
+        assign(&mut self.service_tier, state.service_tier.present().then_some(service_tier));
+        assign(&mut self.service_tiers, state.available_service_tiers.get().map(Vec::as_slice).map(texts));
     }
 
     pub(crate) fn apply(&mut self, event: &SessionEvent) -> bool {

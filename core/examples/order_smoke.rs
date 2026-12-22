@@ -213,10 +213,10 @@ fn second_run(config: StudioConfig, names: Vec<(String, &'static str)>) -> anyho
     let outcome = (|| {
         session.pump("both threads listed after a restart", |watch| watch.order().len() == 2)?;
         session.hold("restart with both threads unloaded", &["quick", "slow"])?;
-        let (slow, quick) = match session.watch.names.as_slice() {
-            [(slow, _), (quick, _)] => (slow.clone(), quick.clone()),
-            names => bail!("expected the slow and quick threads, have {}", names.len()),
+        let [(slow, _), (quick, _)] = session.watch.names.as_slice() else {
+            bail!("expected the slow and quick threads, have {}", session.watch.names.len())
         };
+        let (slow, quick) = (slow.clone(), quick.clone());
         session.studio.rename_thread(slow.clone(), RENAMED.to_string());
         session.pump("slow thread renamed", |watch| watch.row("slow").is_some_and(|row| row.title == RENAMED))?;
         session.hold("title write", &["quick", "slow"])?;

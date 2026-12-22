@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
 use local_studio_core::{
-    highlight, highlight_lines, Block, CodeSegment, CommandKind, Connection, DaemonLaunch, Delivery, DiffLineKind,
+    highlight, highlight_lines, CodeSegment, CommandKind, Connection, DaemonLaunch, Delivery, DiffLineKind,
     FollowUpBehavior, ImageAttachment, Item, ItemKind, ModelKey, ModelOption, NotificationKind, Project, PromptDraft,
     ResponseStreaming, Settings, Shelf, SkillEntry, SkillSource, SlashCommand, Studio, StudioConfig, Suggestion,
     SyntaxKind, ThreadRow, ThreadSearchHit, ThreadSettings, ThreadStatus, ToolState, TranscriptOp, TurnDiffOutcome,
@@ -245,7 +245,15 @@ impl Harness {
 }
 
 fn streams_text(item: &Item) -> bool {
-    matches!(&item.kind, ItemKind::Assistant { streaming: true, blocks, .. } if blocks.iter().any(|block| matches!(block, Block::Text { .. })))
+    matches!(item.kind, ItemKind::Assistant { streaming: true, .. }) && item.kind.answer_texts().next().is_some()
+}
+
+fn user_says(item: &Item, needle: &str) -> bool {
+    item.kind.user_text().is_some_and(|text| text.contains(needle))
+}
+
+fn has_reply(item: &Item) -> bool {
+    item.kind.answer_texts().any(|text| !text.trim().is_empty())
 }
 
 fn shape(items: &[Item]) -> Vec<(u64, Option<i64>, ItemKind)> {
@@ -253,13 +261,12 @@ fn shape(items: &[Item]) -> Vec<(u64, Option<i64>, ItemKind)> {
 }
 
 fn answer_text(items: &[Item]) -> String {
-    let texts = items.iter().flat_map(|item| item.kind.answer_texts());
     let mut answer = String::new();
-    for (index, text) in texts.enumerate() {
-        if index > 0 {
-            answer.push('\n');
-        }
+    let mut separator = "";
+    for text in items.iter().flat_map(|item| item.kind.answer_texts()) {
+        answer.push_str(separator);
         answer.push_str(text);
+        separator = "\n";
     }
     answer
 }
@@ -269,11 +276,7 @@ fn contains_ignoring_case(text: &str, needle: &str) -> bool {
 }
 
 fn reply_to(items: &[Item], prompt: &str) -> String {
-    let Some(start) =
-        items.iter().rposition(|item| matches!(&item.kind, ItemKind::User { text, .. } if text.contains(prompt)))
-    else {
-        return String::new();
-    };
+    let Some(start) = items.iter().rposition(|item| user_says(item, prompt)) else { return String::new() };
     answer_text(items.get(start + 1..).unwrap_or_default())
 }
 
@@ -289,9 +292,7 @@ fn turn_summary_before_answer(items: &[Item]) -> bool {
     else {
         return false;
     };
-    items.get(summary + 1).is_some_and(
-        |item| matches!(&item.kind, ItemKind::Assistant { blocks, .. } if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty()))),
-    )
+    items.get(summary + 1).is_some_and(has_reply)
 }
 
 fn turn_done(view: &View, thread: &str) -> bool {
@@ -621,22 +622,23 @@ fn offered(items: &[Item]) -> Vec<u64> {
 fn turn_diff(harness: &mut Harness, request: &str, thread: &str) -> anyhow::Result<Vec<(String, Vec<String>)>> {
     harness.studio.turn_diff(request.to_owned(), thread.to_owned());
     harness.pump_until(&format!("turn diff {request} answered"), |view| view.turn_diffs.contains_key(request))?;
-    match harness.view.turn_diffs.remove(request) {
-        Some(TurnDiffOutcome::Changes { files, .. }) => Ok(files
-            .into_iter()
-            .map(|file| {
-                let added = file
-                    .hunks
-                    .into_iter()
-                    .flat_map(|hunk| hunk.lines)
-                    .filter(|line| line.kind == DiffLineKind::Added)
-                    .map(|line| line.text)
-                    .collect();
-                (file.path, added)
-            })
-            .collect()),
-        other => bail!("turn diff {request} answered {other:?}"),
-    }
+    let outcome = harness.view.turn_diffs.remove(request);
+    let Some(TurnDiffOutcome::Changes { files, .. }) = outcome else {
+        bail!("turn diff {request} answered {outcome:?}");
+    };
+    Ok(files
+        .into_iter()
+        .map(|file| {
+            let added = file
+                .hunks
+                .into_iter()
+                .flat_map(|hunk| hunk.lines)
+                .filter(|line| line.kind == DiffLineKind::Added)
+                .map(|line| line.text)
+                .collect();
+            (file.path, added)
+        })
+        .collect())
 }
 
 fn is_diff(changed: &[(String, Vec<String>)], expected: &[(&str, &str)]) -> bool {
@@ -669,14 +671,8 @@ fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Resul
     file_holds(&outside, "kept.txt", KEPT)?;
     let items = harness.view.items(thread);
     let at = report_at(items).context("no run report")?;
-    let user = items
-        .iter()
-        .rposition(|item| matches!(&item.kind, ItemKind::User { text, .. } if text.contains(&command)))
-        .context("the prompt is missing")?;
-    let reply = items
-        .iter()
-        .rposition(|item| matches!(&item.kind, ItemKind::Assistant { blocks, .. } if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty()))))
-        .context("the turn has no reply")?;
+    let user = items.iter().rposition(|item| user_says(item, &command)).context("the prompt is missing")?;
+    let reply = items.iter().rposition(has_reply).context("the turn has no reply")?;
     let (Some(user_item), Some(report)) = (items.get(user), items.get(at)) else { bail!("no run report") };
     let ItemKind::RunReport { ran, unknown, text } = &report.kind else { bail!("no run report") };
     println!("     report {ran:?} {unknown:?} {text:?}");
@@ -867,14 +863,9 @@ struct User<'a> {
 }
 
 fn users(items: &[Item]) -> impl DoubleEndedIterator<Item = User<'_>> {
-    items.iter().filter_map(|item| match &item.kind {
-        ItemKind::User { text, entry, thumbnails, .. } => Some(User { text, entry: entry.as_deref(), thumbnails }),
-        ItemKind::Assistant { .. }
-        | ItemKind::Tool { .. }
-        | ItemKind::TurnSummary { .. }
-        | ItemKind::Notice { .. }
-        | ItemKind::Compaction { .. }
-        | ItemKind::RunReport { .. } => None,
+    items.iter().filter_map(|item| {
+        let ItemKind::User { text, entry, thumbnails, .. } = &item.kind else { return None };
+        Some(User { text, entry: entry.as_deref(), thumbnails })
     })
 }
 
@@ -996,9 +987,7 @@ fn round_four_settings(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
         !reply_to(view.items(first), STEER).trim().is_empty() && idle(view, first)
     })?;
     let items = harness.view.items(first);
-    let user_at = |needle: &str| {
-        items.iter().rposition(|item| matches!(&item.kind, ItemKind::User { text, .. } if text.contains(needle)))
-    };
+    let user_at = |needle: &str| items.iter().rposition(|item| user_says(item, needle));
     let (Some(slow_at), Some(steer_at)) = (user_at(&slow), user_at(STEER)) else {
         bail!("the slow prompt or the steer is missing from the transcript");
     };

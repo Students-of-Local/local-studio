@@ -102,7 +102,7 @@ fn unreachable(controller: &mut LocalController, now: i64) {
 fn idle(controller: &mut LocalController) {
     controller.headline = format!("No model loaded on {}", controller.name);
     let empty = controller.endpoints.iter().find(|endpoint| endpoint.state == LocalEngineState::Empty);
-    controller.summary = if empty.is_some() { "Engine up, no model loaded" } else { "No model loaded" }.to_string();
+    controller.summary = empty.map_or("No model loaded", |_| "Engine up, no model loaded").to_string();
     controller.detail = if let Some(empty) = empty {
         format!("The engine at {} answered with an empty model list.", place(empty))
     } else if let Some(failed) = controller.jobs.iter().find(|job| job.failed) {

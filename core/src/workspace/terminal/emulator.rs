@@ -186,7 +186,7 @@ impl Emulator {
         let mut full = std::mem::take(&mut self.full) || force;
         let scrollbar = self.vt.scrollbar()?;
         let mouse_tracking = self.vt.is_mouse_tracking()?;
-        let title = if self.effects.title.take() { Some(self.vt.title()?.to_owned()) } else { None };
+        let title = self.effects.title.take().then(|| self.vt.title().map(str::to_owned)).transpose()?;
         let bell = self.effects.bell.take();
         let snapshot = self.render.update(&self.vt)?;
         let dirty_state = snapshot.dirty()?;
@@ -254,15 +254,12 @@ impl Emulator {
             .set_unshifted_codepoint(char::from_u32(input.unshifted).unwrap_or('\0'))
             .set_utf8(text.map(str::to_owned));
         self.key_encoder.set_options_from_terminal(&self.vt);
-        if cfg!(target_os = "macos") {
-            self.key_encoder.set_macos_option_as_alt(key::OptionAsAlt::True);
-        }
+        #[cfg(target_os = "macos")]
+        self.key_encoder.set_macos_option_as_alt(key::OptionAsAlt::True);
         let mut out = Vec::with_capacity(64);
         self.key_encoder.encode_to_vec(&self.key_event, &mut out)?;
         if out.is_empty() && key == Key::Unidentified && !input.composing && action != key::Action::Release {
-            if let Some(text) = text {
-                out.extend_from_slice(text.as_bytes());
-            }
+            out.extend_from_slice(text.unwrap_or_default().as_bytes());
         }
         if !out.is_empty() {
             self.typed()?;
@@ -547,19 +544,16 @@ fn printable(character: char) -> bool {
 }
 
 fn mods(input: TerminalMods) -> Mods {
-    let mut mods = Mods::empty();
-    for (on, flag) in [
+    [
         (input.shift, Mods::SHIFT),
         (input.control, Mods::CTRL),
         (input.alt, Mods::ALT),
         (input.super_key, Mods::SUPER),
         (input.caps_lock, Mods::CAPS_LOCK),
-    ] {
-        if on {
-            mods |= flag;
-        }
-    }
-    mods
+    ]
+    .into_iter()
+    .filter_map(|(on, flag)| on.then_some(flag))
+    .collect()
 }
 
 fn button(button: TerminalMouseButton) -> mouse::Button {
@@ -611,7 +605,7 @@ fn row_record(
         };
         let mut style = if cell.has_styling()? { style(cell.style()?) } else { PLAIN };
         let count = cell.graphemes_len()?;
-        if count == 0 {
+        let cluster: &[char] = if count == 0 {
             match raw.content_tag()? {
                 CellContentTag::BgColorPalette => {
                     style.background = TerminalColor::Palette { index: raw.bg_color_palette()?.0 };
@@ -619,13 +613,12 @@ fn row_record(
                 CellContentTag::BgColorRgb => style.background = rgb(raw.bg_color_rgb()?),
                 CellContentTag::Codepoint | CellContentTag::CodepointGrapheme => {}
             }
+            &[' ']
         } else {
-            if graphemes.len() < count {
-                graphemes.resize(count, '\0');
-            }
+            graphemes.resize(graphemes.len().max(count), '\0');
             cell.graphemes_buf(graphemes.get_mut(..count).unwrap_or_default())?;
-        }
-        let cluster: &[char] = if count == 0 { &[' '] } else { graphemes.get(..count).unwrap_or_default() };
+            graphemes.get(..count).unwrap_or_default()
+        };
         let width = if wide { 2 } else { 1 };
         let single = cluster.len() == 1;
         match runs.last_mut() {

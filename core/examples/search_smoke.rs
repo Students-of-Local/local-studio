@@ -559,6 +559,13 @@ fn write_session(
     Ok(id)
 }
 
+const PLANTED_TITLES: [(usize, &str); 2] = [(THREADS / 3, PLANTED_TITLE), (THREADS / 5, DOOMED_TITLE)];
+const PLANTED_LINES: [(usize, &[&str]); 3] = [
+    (THREADS / 2, &["We found that ", PLANTED_TEXT]),
+    (THREADS / 6, &[INNER_TEXT]),
+    (THREADS / 4, &["The ", TYPED, " rollout is blocked on review."]),
+];
+
 fn plant(sessions: &Path, work: &Path) -> anyhow::Result<Planted> {
     std::fs::create_dir_all(sessions)?;
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
@@ -576,34 +583,24 @@ fn plant(sessions: &Path, work: &Path) -> anyhow::Result<Planted> {
         title.push_str(vocabulary.word(&mut dice)?);
         let mut text = String::new();
         let turns = 2 + dice.below(10)?;
+        let mut separator = "";
         for turn in 0..turns {
-            if turn > 0 {
-                text.push_str("\n\n");
-            }
+            text.push_str(separator);
+            separator = "\n\n";
             let sentences = 2 + dice.below(if turn % 2 == 0 { 24 } else { 6 })?;
             for _ in 0..sentences {
                 let words = 6 + dice.below(12)?;
                 vocabulary.sentence(&mut dice, &mut text, words)?;
             }
         }
-        if number == THREADS / 3 {
-            PLANTED_TITLE.clone_into(&mut title);
+        if let Some(&(_, planted_title)) = PLANTED_TITLES.iter().find(|(at, _)| *at == number) {
+            planted_title.clone_into(&mut title);
         }
-        if number == THREADS / 2 {
-            text.push_str("\n\nWe found that ");
-            text.push_str(PLANTED_TEXT);
-        }
-        if number == THREADS / 5 {
-            DOOMED_TITLE.clone_into(&mut title);
-        }
-        if number == THREADS / 6 {
+        for (_, lines) in PLANTED_LINES.iter().filter(|(at, _)| *at == number) {
             text.push_str("\n\n");
-            text.push_str(INNER_TEXT);
-        }
-        if number == THREADS / 4 {
-            text.push_str("\n\nThe ");
-            text.push_str(TYPED);
-            text.push_str(" rollout is blocked on review.");
+            for line in *lines {
+                text.push_str(line);
+            }
         }
         let at = now - i64::try_from(THREADS - number)? * 600_000;
         bytes += text.len();
@@ -668,6 +665,10 @@ fn typing(session: &mut Session, word: &str, pause: Duration) -> anyhow::Result<
     Ok(())
 }
 
+fn ranked_first(session: &mut Session, label: &str, query: &str, id: &str) -> anyhow::Result<()> {
+    first(&timed(session, label, query)?, id, query)
+}
+
 fn ranking(session: &mut Session, planted: &Planted) -> anyhow::Result<()> {
     let hits = timed(session, "title", "zeppelin")?;
     first(&hits, &planted.title, "zeppelin")?;
@@ -675,18 +676,14 @@ fn ranking(session: &mut Session, planted: &Planted) -> anyhow::Result<()> {
         hits.iter().any(|hit| hit.thread == planted.typed),
         "\"zeppelin\" did not find the thread that says it in a message"
     );
-    let hits = timed(session, "title with typos", TITLE_TYPO)?;
-    first(&hits, &planted.title, TITLE_TYPO)?;
+    ranked_first(session, "title with typos", TITLE_TYPO, &planted.title)?;
     for (label, query) in TYPOS {
-        let hits = timed(session, &format!("title with {label}"), query)?;
-        first(&hits, &planted.title, query)?;
+        ranked_first(session, &format!("title with {label}"), query, &planted.title)?;
     }
     for query in [INNER, INNER_CJK] {
-        let hits = timed(session, "inside a word", query)?;
-        first(&hits, &planted.inner, query)?;
+        ranked_first(session, "inside a word", query, &planted.inner)?;
     }
-    let hits = timed(session, "message text", "periwinkle semaphore")?;
-    first(&hits, &planted.text, "periwinkle semaphore")?;
+    ranked_first(session, "message text", "periwinkle semaphore", &planted.text)?;
     let hits = timed(session, "message text with a typo", TEXT_TYPO)?;
     ensure!(hits.iter().any(|hit| hit.thread == planted.text), "{TEXT_TYPO:?} did not find the periwinkle thread");
     let hits = timed(session, "project", "harbor")?;
@@ -742,8 +739,7 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
         session
             .pump("planted thread renamed", |view| view.row(&planted.text).is_some_and(|row| row.title == RENAMED))?;
         session.studio.select_thread(None);
-        let hits = timed(&mut session, "after a rename", "xylophone")?;
-        first(&hits, &planted.text, "xylophone")?;
+        ranked_first(&mut session, "after a rename", "xylophone", &planted.text)?;
         session.studio.delete_thread(planted.title.clone());
         session.pump("planted thread deleted", |view| view.row(&planted.title).is_none())?;
         let hits = timed(&mut session, "after a delete", "zeppelin")?;
@@ -765,8 +761,7 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
         session.pump("real thread answered", |view| {
             view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Done | ThreadStatus::Idle))
         })?;
-        let hits = timed(&mut session, "a message just sent", APPENDED)?;
-        first(&hits, &fresh, APPENDED)?;
+        ranked_first(&mut session, "a message just sent", APPENDED, &fresh)?;
         let prompt =
             format!("Run the bash command `sleep 5`, then reply with only the word ok. Ignore this tag: {SENT}");
         session.studio.send(
@@ -778,8 +773,7 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
         session.pump("second prompt running", |view| {
             view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Working))
         })?;
-        let hits = timed(&mut session, "a message sent while its run is going", SENT)?;
-        first(&hits, &fresh, SENT)?;
+        ranked_first(&mut session, "a message sent while its run is going", SENT, &fresh)?;
         ensure!(
             session.view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Working)),
             "precondition: the run of the second prompt ended before its search was answered"
@@ -802,12 +796,9 @@ fn second_run(config: StudioConfig, planted: &Planted, fresh: &str) -> anyhow::R
         let ready = connected + listed + searchable;
         println!("ok   thread list shown and searchable {} ms after a restart", ready.as_millis());
         ensure!(ready <= LIST_BOUND, "the thread list took {} ms to be searchable after a restart", ready.as_millis());
-        let hits = timed(&mut session, "renamed, after a restart", "xylophone")?;
-        first(&hits, &planted.text, "xylophone")?;
-        let hits = timed(&mut session, "sent, after a restart", APPENDED)?;
-        first(&hits, fresh, APPENDED)?;
-        let hits = timed(&mut session, "sent while running, after a restart", SENT)?;
-        first(&hits, fresh, SENT)?;
+        ranked_first(&mut session, "renamed, after a restart", "xylophone", &planted.text)?;
+        ranked_first(&mut session, "sent, after a restart", APPENDED, fresh)?;
+        ranked_first(&mut session, "sent while running, after a restart", SENT, fresh)?;
         session.studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
         session.pump("usage report loaded", |view| view.usage.is_some())?;
         real_model::check_usage(session.view.usage.as_ref().context("usage")?)

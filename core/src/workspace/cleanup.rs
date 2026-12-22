@@ -101,20 +101,22 @@ impl Workspace {
 
     async fn sweep(&self) -> Vec<PathBuf> {
         let root = self.worktree_root();
-        let mut candidates = Vec::new();
-        for project in std::fs::read_dir(&root).into_iter().flatten().flatten() {
-            for worktree in std::fs::read_dir(project.path()).into_iter().flatten().flatten() {
-                if worktree.path().join(".git").is_file() {
-                    candidates.push(canonical(&worktree.path()));
-                }
-            }
-        }
+        let candidates: Vec<PathBuf> = std::fs::read_dir(&root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(|project| std::fs::read_dir(project.path()).into_iter().flatten().flatten())
+            .filter_map(|worktree| {
+                let path = worktree.path();
+                path.join(".git").is_file().then(|| canonical(&path))
+            })
+            .collect();
         let mut removed = Vec::new();
         for worktree in candidates {
-            if self.is_protected(&worktree) || !self.should_remove(&worktree).await {
-                continue;
-            }
-            if self.remove_owned(&worktree).await.is_ok() {
+            if !self.is_protected(&worktree)
+                && self.should_remove(&worktree).await
+                && self.remove_owned(&worktree).await.is_ok()
+            {
                 removed.push(worktree);
             }
         }
@@ -161,11 +163,10 @@ impl Workspace {
                     return Ok("No worktrees matched the cleanup rules.".to_string());
                 }
                 let mut message = format!("Removed {} worktree(s): ", removed.len());
-                for (index, path) in removed.iter().enumerate() {
-                    if index > 0 {
-                        message.push_str(", ");
-                    }
-                    let _ = write!(message, "{}", path.display());
+                let mut separator = "";
+                for path in &removed {
+                    let _ = write!(message, "{separator}{}", path.display());
+                    separator = ", ";
                 }
                 Ok(message)
             },

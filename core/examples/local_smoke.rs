@@ -5,8 +5,8 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,21 +28,10 @@ const HANG_FOR: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy)]
-#[repr(u8)]
 enum Mode {
     Answer,
     Slow,
     Hang,
-}
-
-impl Mode {
-    fn from_u8(value: u8) -> Self {
-        match value {
-            1 => Self::Slow,
-            2 => Self::Hang,
-            _ => Self::Answer,
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -97,7 +86,7 @@ struct ControllerConfig<'a> {
 
 struct Stub {
     port: u16,
-    mode: Arc<AtomicU8>,
+    mode: Arc<Mutex<Mode>>,
     alive: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -138,7 +127,7 @@ impl Stub {
         let listener = TcpListener::bind((host, 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
-        let mode = Arc::new(AtomicU8::new(Mode::Answer as u8));
+        let mode = Arc::new(Mutex::new(Mode::Answer));
         let alive = Arc::new(AtomicBool::new(true));
         let (worker_mode, worker_alive) = (Arc::clone(&mode), Arc::clone(&alive));
         let model: Arc<str> = Arc::from(model);
@@ -147,7 +136,8 @@ impl Stub {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(false);
-                        let (model, mode) = (Arc::clone(&model), Mode::from_u8(worker_mode.load(Ordering::SeqCst)));
+                        let mode = *worker_mode.lock().unwrap_or_else(PoisonError::into_inner);
+                        let model = Arc::clone(&model);
                         thread::spawn(move || {
                             let _ = serve(stream, &model, mode);
                         });
@@ -160,7 +150,7 @@ impl Stub {
     }
 
     fn set(&self, mode: Mode) {
-        self.mode.store(mode as u8, Ordering::SeqCst);
+        *self.mode.lock().unwrap_or_else(PoisonError::into_inner) = mode;
     }
 
     fn stop(&mut self) {

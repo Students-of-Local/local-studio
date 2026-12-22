@@ -140,11 +140,12 @@ struct BrowserSurfaceView: View {
     @FocusState private var addressFocused: Bool
 
     var body: some View {
+        let reload = model.loading ? (title: "Stop", symbol: "xmark") : (title: "Reload (⌘R)", symbol: "arrow.clockwise")
         VStack(spacing: 0) {
             PanelToolbar {
                 PanelIconButton("Back", symbol: "chevron.left", enabled: model.canGoBack) { model.back() }
                 PanelIconButton("Forward", symbol: "chevron.right", enabled: model.canGoForward) { model.forward() }
-                PanelIconButton(model.loading ? "Stop" : "Reload (⌘R)", symbol: model.loading ? "xmark" : "arrow.clockwise") { model.reload() }
+                PanelIconButton(reload.title, symbol: reload.symbol) { model.reload() }
                 TextField("Search or enter address", text: $model.address)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))

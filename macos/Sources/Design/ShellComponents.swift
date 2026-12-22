@@ -281,6 +281,24 @@ struct CoreShortcut {
         Modifier(names: ["cmd"], flag: .command, glyph: "⌘"),
     ]
 
+    private struct NamedKey {
+        let names: [String]
+        let key: KeyEquivalent
+        let glyph: String
+    }
+
+    private static let namedKeys = [
+        NamedKey(names: ["return", "enter"], key: .return, glyph: "↩"),
+        NamedKey(names: ["up"], key: .upArrow, glyph: "↑"),
+        NamedKey(names: ["down"], key: .downArrow, glyph: "↓"),
+        NamedKey(names: ["left"], key: .leftArrow, glyph: "←"),
+        NamedKey(names: ["right"], key: .rightArrow, glyph: "→"),
+        NamedKey(names: ["escape"], key: .escape, glyph: "⎋"),
+        NamedKey(names: ["tab"], key: .tab, glyph: "⇥"),
+        NamedKey(names: ["space"], key: .space, glyph: "Space"),
+        NamedKey(names: ["delete", "backspace"], key: .delete, glyph: "⌫"),
+    ]
+
     static func parse(_ value: String?) -> KeyboardShortcut? {
         guard let value, !value.isEmpty else { return nil }
         var parts = value.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
@@ -305,24 +323,13 @@ struct CoreShortcut {
     }
 
     private static func key(_ name: String) -> KeyEquivalent? {
-        switch name {
-        case "return", "enter": return .return
-        case "up": return .upArrow
-        case "down": return .downArrow
-        case "left": return .leftArrow
-        case "right": return .rightArrow
-        case "escape": return .escape
-        case "tab": return .tab
-        case "space": return .space
-        case "delete", "backspace": return .delete
-        default:
-            if name.count > 1, name.first == "f", let number = Int(name.dropFirst()), (1...12).contains(number),
-               let scalar = UnicodeScalar(NSF1FunctionKey + number - 1) {
-                return KeyEquivalent(Character(scalar))
-            }
-            guard name.count == 1, let character = name.first else { return nil }
-            return KeyEquivalent(character)
+        if let named = namedKeys.first(where: { $0.names.contains(name) }) { return named.key }
+        if name.count > 1, name.first == "f", let number = Int(name.dropFirst()), (1...12).contains(number),
+           let scalar = UnicodeScalar(NSF1FunctionKey + number - 1) {
+            return KeyEquivalent(Character(scalar))
         }
+        guard name.count == 1, let character = name.first else { return nil }
+        return KeyEquivalent(character)
     }
 
     private static func functionKeyName(_ key: KeyEquivalent) -> String? {
@@ -332,18 +339,7 @@ struct CoreShortcut {
     }
 
     private static func glyph(_ key: KeyEquivalent) -> String {
-        switch key {
-        case .return: "↩"
-        case .upArrow: "↑"
-        case .downArrow: "↓"
-        case .leftArrow: "←"
-        case .rightArrow: "→"
-        case .escape: "⎋"
-        case .tab: "⇥"
-        case .space: "Space"
-        case .delete: "⌫"
-        default: functionKeyName(key) ?? String(key.character).uppercased()
-        }
+        namedKeys.first { $0.key == key }?.glyph ?? functionKeyName(key) ?? String(key.character).uppercased()
     }
 }
 

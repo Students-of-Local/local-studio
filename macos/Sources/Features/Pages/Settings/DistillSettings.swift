@@ -13,7 +13,7 @@ extension DistillPhase {
         switch self {
         case .writing(let round): "The teacher is writing the skill · round \(round)"
         case .trying(let round, let task, let tasks): "The student is trying task \(task) of \(tasks) · round \(round)"
-        case .capable(let confirmed): confirmed.checks == 1 ? "Capable · 1 check confirmed" : "Capable · \(confirmed.checks) checks confirmed"
+        case .capable(let confirmed): "Capable · \(confirmed.checks.counted("check")) confirmed"
         case .notCapable: "Not capable"
         case .failed(let message): "Failed: \(message)"
         case .cancelled: "Cancelled"

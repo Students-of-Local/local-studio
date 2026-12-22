@@ -680,6 +680,10 @@ impl Workspace {
         );
     }
 
+    pub(crate) async fn local_now(&self) -> Result<model::LocalSnapshot, String> {
+        self.inner.local.snapshot(&self.current_settings()).await
+    }
+
     pub(crate) fn local_action(&self, request: String, action: LocalAction) {
         let workspace = self.clone();
         self.answer(

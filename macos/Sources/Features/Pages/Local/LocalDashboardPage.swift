@@ -94,6 +94,7 @@ struct LocalPage: View {
                         controller: current,
                         dashboard: dashboard(current),
                         pages: pages,
+                        models: store.conversation.models,
                         select: { selected = $0 }
                     )
                     .id(current.url)
@@ -222,6 +223,7 @@ private struct LocalMachineDashboard: View {
     let controller: LocalController
     let dashboard: LocalDashboard?
     let pages: PagesStore
+    let models: [ModelOption]
     let select: (String) -> Void
     @State private var switching = false
     @State private var stopping = false
@@ -340,6 +342,8 @@ private struct LocalMachineDashboard: View {
             .buttonStyle(DashboardButtonStyle(bordered: true))
             .disabled(loading)
             if let endpoint, let model {
+                OptimizeButton(controller: controller, endpoint: endpoint, pages: pages, models: models, symbol: "gauge.with.needle")
+                    .buttonStyle(DashboardButtonStyle())
                 let unloading = pages.isPending(.unload(target, endpoint.port))
                 Button { stopping = true } label: {
                     IconLabel(unloading ? "Stopping…" : "Stop model…", symbol: "stop.fill")

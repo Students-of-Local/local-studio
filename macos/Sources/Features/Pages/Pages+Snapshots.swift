@@ -32,13 +32,13 @@ extension SnapshotCatalog {
             SnapshotEntry(
                 name: "pages-settings-providers-expanded",
                 size: CGSize(width: 640, height: 600),
-                updates: PagesFixtures.base,
+                updates: PagesFixtures.base + [.distills(distills: PagesFixtures.distills)],
                 view: { store in AnyView(ProvidersSettings(store: store, expanded: ["anthropic"])) }
             ),
             SnapshotEntry(
                 name: "pages-settings-providers-full",
                 size: CGSize(width: 720, height: 1900),
-                updates: PagesFixtures.base,
+                updates: PagesFixtures.base + [.distills(distills: PagesFixtures.distills)],
                 view: { store in AnyView(ProvidersSettings(store: store, expanded: ["ollama"])) }
             ),
             SnapshotEntry(
@@ -88,7 +88,7 @@ extension SnapshotCatalog {
             SnapshotEntry(
                 name: "pages-local-dashboard",
                 size: dashboardSize,
-                updates: PagesFixtures.base + dashboardUpdates,
+                updates: PagesFixtures.base + dashboardUpdates + [.optimizer(bundled: true)],
                 view: { store in AnyView(LocalPage(store: store)) }
             ),
             SnapshotEntry(

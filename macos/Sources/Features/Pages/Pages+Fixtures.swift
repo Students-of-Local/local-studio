@@ -108,6 +108,25 @@ enum PagesFixtures {
 
     static let favorites = [ModelKey(provider: "anthropic", model: "claude-sonnet-4-5")]
 
+    static func distill(_ id: String, _ task: String, skill: String?, phase: DistillPhase, judged: Bool) -> DistillState {
+        DistillState(
+            id: id, student: ModelKey(provider: "ollama", model: "qwen3-coder:30b"),
+            teacher: ModelKey(provider: "anthropic", model: "claude-opus-4-1"), task: task, skill: skill,
+            skillPath: "/Users/gil/Library/Application Support/Local Studio/distill/\(id)/skill/\(skill ?? "skill")/SKILL.md",
+            teacherThread: "\(id)-teacher", studentThreads: ["\(id)-try-1"], phase: phase, judgedAt: judged ? now - 3_600_000 : nil
+        )
+    }
+
+    static let distills: [DistillState] = [
+        distill("release-notes", "Write release notes from a git log", skill: "release-notes", phase: .capable(confirmed: Confirmed(checks: 3)), judged: true),
+        distill(
+            "sql-migrations", "Write a reversible SQL migration for a schema change", skill: "sql-migrations",
+            phase: .notCapable(evidence: "Down migration restores the table: the down step drops the column but never restores its default.\n"),
+            judged: true
+        ),
+        distill("changelog-tags", "Tag each changelog entry by area", skill: nil, phase: .trying(round: 1, task: 2, tasks: 3), judged: false),
+    ]
+
     static func builtIn(_ id: String, _ name: String, _ env: String, _ credential: ProviderCredential = .missing, models: UInt32 = 0) -> ProviderStatus {
         ProviderStatus(
             id: id, name: name, kind: .builtIn, configured: credential != .missing, credential: credential,

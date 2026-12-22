@@ -36,6 +36,8 @@ final class StudioStore {
         workspace.panels.bind(conversation: conversation, inbox: inbox, pages: pages)
         conversation.pendingsChanged = { [weak self] in self?.syncPendings() }
         conversation.onSendFailure = { [weak self] in self?.post(.error, $0) }
+        pages.openThread = { [weak self] in self?.open($0) }
+        pages.onOptimizeFailure = { [weak self] in self?.post(.error, $0) }
         conversation.threadChanged = { [weak self] thread in
             guard let self else { return }
             panels.focus(thread)
@@ -46,7 +48,7 @@ final class StudioStore {
     }
 
     func start() throws {
-        let config = StudioConfig(socketPath: nil, sessionDir: nil, dataDir: nil, launch: launch, controllerMain: controllerMain)
+        let config = StudioConfig(socketPath: nil, sessionDir: nil, dataDir: nil, launch: launch, controllerMain: controllerMain, optimizerSkill: nil)
         let pump = UpdatePump { [weak self] studio, updates in
             guard let self, self.core.studio === studio else { return }
             self.receive(updates)
@@ -160,7 +162,7 @@ final class StudioStore {
             requests.settle(request)
             pages.setArchived(threads)
         case .threadStarted(let draft, let thread):
-            if conversation.threadStarted(draft: draft, thread: thread) {
+            if !pages.startsSkill(draft), conversation.threadStarted(draft: draft, thread: thread) {
                 select(thread)
             }
         case .thread(let thread, let info):
@@ -288,6 +290,13 @@ final class StudioStore {
             } else if request.contains("#") {
                 post(.error, message)
             }
+        case .distills(let distills):
+            pages.setDistills(distills)
+        case .optimizer(let bundled):
+            pages.setOptimizer(bundled: bundled)
+        case .optimization(let thread, let outcome):
+            pages.setOptimization(thread: thread, outcome: outcome)
+            post(outcome.noticeLevel, outcome.summary)
         case .notice(let level, let text):
             post(level, text)
         }

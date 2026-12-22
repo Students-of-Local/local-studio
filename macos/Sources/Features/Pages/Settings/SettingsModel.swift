@@ -105,6 +105,7 @@ enum SettingsGroup: Hashable {
     case providerList
     case providerSignIn
     case hiddenModels
+    case skillDistill
     case git
     case writing
     case worktrees
@@ -139,6 +140,7 @@ enum SettingsGroup: Hashable {
         case .providerList: "Models"
         case .providerSignIn: "Signing In"
         case .hiddenModels: "Hidden Models"
+        case .skillDistill: "Skill Distill"
         case .git: "Git"
         case .writing: "Commit and Pull Request Writing"
         case .worktrees: "Worktree Cleanup"
@@ -157,7 +159,7 @@ enum SettingsGroup: Hashable {
         case .theme, .interface, .typography: .appearance
         case .shortcuts: .keybindings
         case .snapshotCapture, .snapshotFeedback: .snapshots
-        case .providerKeys, .customEndpoints, .localEngines, .providerList, .providerSignIn, .hiddenModels: .providers
+        case .providerKeys, .customEndpoints, .localEngines, .providerList, .providerSignIn, .hiddenModels, .skillDistill: .providers
         case .git, .writing: .sourceControl
         case .worktrees, .data: .storage
         case .controller, .fleet: .local
@@ -186,7 +188,7 @@ enum SettingKey: CaseIterable {
     case colorScheme, themes
     case contrast, glassOpacity, diffColors, chatWidth, openLinks
     case interfaceFont, promptFont, codeFont, terminalFont, terminalScrollback, terminalCursorBlink, fontSmoothing, wordWrap
-    case apiKeys, customEndpoints, localEngines, providers, favorites, signIn, hiddenModels
+    case apiKeys, customEndpoints, localEngines, providers, favorites, signIn, hiddenModels, distills
     case autoPull, fetchInterval, mergeMethod
     case writingStyle, customInstructions, followTemplates, writerModel
     case cleanupAfter, cleanupOnMerge, cleanupOnDelete, cleanupUnchanged
@@ -221,6 +223,7 @@ enum SettingKey: CaseIterable {
         case .providers, .favorites: .providerList
         case .signIn: .providerSignIn
         case .hiddenModels: .hiddenModels
+        case .distills: .skillDistill
         case .autoPull, .fetchInterval, .mergeMethod: .git
         case .writingStyle, .customInstructions, .followTemplates, .writerModel: .writing
         case .cleanupAfter, .cleanupOnMerge, .cleanupOnDelete, .cleanupUnchanged: .worktrees
@@ -294,6 +297,7 @@ enum SettingKey: CaseIterable {
         case .favorites: "Favorite models"
         case .signIn: "Sign in to a provider"
         case .hiddenModels: "Hidden models"
+        case .distills: "Distilled skills"
         case .autoPull: "Automatically pull"
         case .fetchInterval: "Git fetch interval"
         case .mergeMethod: "Default merge method"
@@ -375,6 +379,7 @@ enum SettingKey: CaseIterable {
         case .favorites: "models star"
         case .signIn: "login auth eukhe"
         case .hiddenModels: "hide unhide picker models"
+        case .distills: "distill skill teacher student capable judge evidence"
         case .autoPull: "fast-forward"
         case .fetchInterval: "background refresh"
         case .mergeMethod: "squash rebase"

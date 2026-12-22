@@ -104,7 +104,7 @@ struct LocalFleetSections: View {
                     .foregroundStyle(Theme.secondaryText)
             }
             ForEach(machines, id: \.url) { controller in
-                MachineRow(controller: controller, pages: pages, ui: binding(controller.url))
+                MachineRow(controller: controller, pages: pages, models: store.conversation.models, ui: binding(controller.url))
             }
             ForEach(tailnetCandidates(snapshot), id: \.ip) { device in
                 TailnetRow(device: device, pages: pages)
@@ -142,13 +142,14 @@ private struct StatusDot: View {
 private struct MachineRow: View {
     let controller: LocalController
     let pages: PagesStore
+    let models: [ModelOption]
     @Binding var ui: MachineUI
     @FocusState private var renaming: Bool
     @State private var hovering = false
 
     var body: some View {
         DisclosureGroup(isExpanded: Binding(get: { ui.open && controller.reachable }, set: { ui.open = $0 })) {
-            MachineDetails(controller: controller, pages: pages, ui: $ui)
+            MachineDetails(controller: controller, pages: pages, models: models, ui: $ui)
         } label: {
             header
         }
@@ -273,6 +274,7 @@ private struct MemoryBar: View {
 private struct MachineDetails: View {
     let controller: LocalController
     let pages: PagesStore
+    let models: [ModelOption]
     @Binding var ui: MachineUI
 
     var body: some View {
@@ -295,7 +297,10 @@ private struct MachineDetails: View {
                 }
             }
             ForEach(controller.endpoints, id: \.id) { endpoint in
-                EndpointRow(controller: controller, endpoint: endpoint, pages: pages, ui: $ui)
+                EndpointRow(controller: controller, endpoint: endpoint, pages: pages, models: models, ui: $ui)
+                if let run = pages.optimizerRun(controller: controller.target, port: endpoint.port) {
+                    OptimizerResultRow(run: run, pages: pages)
+                }
                 if ui.sharing == endpoint.port {
                     SharePanel(controller: controller.target, port: endpoint.port, pages: pages) {
                         ui.sharing = nil
@@ -340,6 +345,7 @@ private struct EndpointRow: View {
     let controller: LocalController
     let endpoint: LocalEndpoint
     let pages: PagesStore
+    let models: [ModelOption]
     @Binding var ui: MachineUI
 
     private var armKey: String { "unload \(endpoint.port)" }
@@ -387,6 +393,8 @@ private struct EndpointRow: View {
             }
             .controlSize(.small)
             .disabled(endpoint.state != .loaded || endpoint.controllerId.isEmpty)
+            OptimizeButton(controller: controller, endpoint: endpoint, pages: pages, models: models)
+                .controlSize(.small)
         }
     }
 

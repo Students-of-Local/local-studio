@@ -231,6 +231,9 @@ fn apply(view: &mut View, update: Update) {
         | Update::WorktreeSetup { .. }
         | Update::Daemon { .. }
         | Update::Kernel { .. }
+        | Update::Distills { .. }
+        | Update::Optimizer { .. }
+        | Update::Optimization { .. }
         | Update::RequestFailed { .. }
         | Update::RequestDone { .. } => {}
     }
@@ -857,6 +860,7 @@ fn main() -> anyhow::Result<()> {
         session_dir: Some(sessions.to_string_lossy().into_owned()),
         data_dir: None,
         controller_main: None,
+        optimizer_skill: None,
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
     };
     let outcome = first_run(config(), &work, &planted).and_then(|fresh| second_run(config(), &planted, &fresh));

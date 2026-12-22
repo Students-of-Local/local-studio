@@ -556,6 +556,7 @@ impl App {
                 self.state.borrow_mut().local = Some(snapshot);
                 dirty.local = true;
             }
+            Update::Distills { .. } | Update::Optimizer { .. } | Update::Optimization { .. } => {}
             Update::LocalDashboard { dashboard } => {
                 self.state.borrow_mut().dashboard = Some(dashboard);
                 dirty.local = true;

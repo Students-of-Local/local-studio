@@ -28,6 +28,7 @@ impl Core {
             data_dir: None,
             launch: eukhe_program().map(|program| DaemonLaunch { program }),
             controller_main: controller_main(),
+            optimizer_skill: None,
         };
         let studio = Studio::new(config, Arc::new(ChannelWaker(sender)))?;
         self.studio.replace(Some(studio));

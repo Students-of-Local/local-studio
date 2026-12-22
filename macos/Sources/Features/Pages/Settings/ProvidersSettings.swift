@@ -14,6 +14,8 @@ struct ProvidersSettings: View {
     @State private var expanded: Set<String>
     @State private var sheet: EndpointSheetRequest?
     @State private var removing: ProviderStatus?
+    @State private var distilling: DistillSheetRequest?
+    @State private var forgetting: DistillState?
 
     init(store: StudioStore, expanded: Set<String> = [], sheet: EndpointSheetRequest? = nil) {
         self.store = store
@@ -106,6 +108,8 @@ struct ProvidersSettings: View {
                                     pages.setFavorite(provider: model.provider, model: model.id, favorite: favorite)
                                 } hide: { hidden in
                                     pages.setHiddenModel(provider: model.provider, model: model.id, hidden: hidden)
+                                } distill: {
+                                    distilling = DistillSheetRequest(student: model)
                                 }
                             }
                         } label: {
@@ -115,6 +119,21 @@ struct ProvidersSettings: View {
                     HStack {
                         Spacer()
                         Button("Refresh Providers") { pages.loadProviders() }
+                    }
+                }
+            }
+            SettingsSection(.skillDistill, footer: "Distill Skill… on a model asks a teacher model to write a skill for a task, then labels the model Capable only if Eukhe's judge confirms every check of its try.") {
+                SettingRow(.distills) {
+                    if pages.distills.isEmpty {
+                        Text("No distilled skills.")
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    ForEach(pages.distills, id: \.id) { distill in
+                        DistillRow(distill: distill, student: displayName(distill.student), teacher: displayName(distill.teacher)) {
+                            pages.cancelDistill(distill.id)
+                        } forget: {
+                            forgetting = distill
+                        }
                     }
                 }
             }
@@ -159,6 +178,18 @@ struct ProvidersSettings: View {
         }
         .sheet(item: $sheet) { request in
             EndpointSheet(pages: pages, editing: request.provider, seed: request.seed)
+        }
+        .sheet(item: $distilling) { request in
+            DistillSheet(pages: pages, student: request.student, models: store.conversation.models)
+        }
+        .confirmationDialog(
+            "Forget this distilled skill?",
+            isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }),
+            presenting: forgetting
+        ) { distill in
+            Button("Forget", role: .destructive) { pages.forgetDistill(distill.id) }
+        } message: { _ in
+            Text("Its runs stop, and its label and skill files are deleted.")
         }
         .confirmationDialog(
             "Remove \(removing?.name ?? "the endpoint")?",
@@ -409,6 +440,7 @@ private struct ModelRow: View {
     let hidden: Bool
     let toggle: (Bool) -> Void
     let hide: (Bool) -> Void
+    let distill: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -420,6 +452,10 @@ private struct ModelRow: View {
                     .foregroundStyle(Theme.secondaryText)
             }
             Spacer()
+            Button("Distill Skill…", action: distill)
+                .controlSize(.small)
+                .disabled(!model.configured)
+                .help(model.configured ? "Have a teacher model write a skill for this model" : "This model is unavailable")
             Button {
                 hide(!hidden)
             } label: {

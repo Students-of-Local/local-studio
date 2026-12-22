@@ -126,6 +126,9 @@ impl Harness {
             | Update::WorktreeSetup { .. }
             | Update::Daemon { .. }
             | Update::Kernel { .. }
+            | Update::Distills { .. }
+            | Update::Optimizer { .. }
+            | Update::Optimization { .. }
             | Update::RequestDone { .. } => {}
         }
         Ok(())
@@ -252,6 +255,7 @@ fn main() -> anyhow::Result<()> {
         session_dir: Some(agent_dir.join("sessions").to_string_lossy().into_owned()),
         data_dir: None,
         controller_main: None,
+        optimizer_skill: None,
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
     };
     let outcome = drive(config, &socket, &work);

@@ -57,6 +57,8 @@ pub enum Target {
     TerminalCopy,
     TerminalChat,
     Provider,
+    Distill,
+    Optimize,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -560,7 +562,21 @@ impl App {
                 self.state.borrow_mut().local = Some(snapshot);
                 dirty.local = true;
             }
-            Update::Distills { .. } | Update::Optimizer { .. } | Update::Optimization { .. } => {}
+            Update::Distills { distills } => {
+                self.state.borrow_mut().distills = distills;
+                dirty.settings = true;
+            }
+            Update::Optimizer { bundled } => {
+                self.state.borrow_mut().optimizer_bundled = bundled;
+                dirty.local = true;
+            }
+            Update::Optimization { thread, outcome } => {
+                let mut state = self.state.borrow_mut();
+                if let Some(run) = state.optimizer_runs.iter_mut().rev().find(|run| run.thread == thread) {
+                    run.outcome = Some(outcome);
+                }
+                dirty.local = true;
+            }
             Update::LocalDashboard { dashboard } => {
                 self.state.borrow_mut().dashboard = Some(dashboard);
                 dirty.local = true;
@@ -633,13 +649,23 @@ impl App {
                     crate::providers::discovered(&request, &base_url, models);
                 }
             }
-            Update::RequestDone { request, message } => {
-                if self.take_request(&request) == Some(Target::Provider) {
-                    crate::providers::done(self, &request, &message);
-                } else {
-                    self.toast(&message);
+            Update::RequestDone { request, message } => match self.take_request(&request) {
+                Some(Target::Provider) => crate::providers::done(self, &request, &message),
+                Some(Target::Distill) => {}
+                Some(Target::Optimize) => {
+                    let mut state = self.state.borrow_mut();
+                    if let Some((controller, port)) = state.optimize_pending.remove(&request) {
+                        state.optimizer_runs.push(crate::skills::OptimizerRun {
+                            thread: message,
+                            controller,
+                            port,
+                            outcome: None,
+                        });
+                    }
+                    dirty.local = true;
                 }
-            }
+                _ => self.toast(&message),
+            },
             Update::RequestFailed { request, message } => {
                 if self.send_failed(&request, &message) {
                     return;
@@ -657,6 +683,11 @@ impl App {
                     Some(Target::Files | Target::Preview) => self.panel.files.failed(&message),
                     Some(Target::Devices) => self.panel.devices.failed(&message),
                     Some(Target::Provider) => crate::providers::failed(self, &request, &message),
+                    Some(Target::Distill) => self.show_notice(&format!("The distill could not start: {message}")),
+                    Some(Target::Optimize) => {
+                        self.state.borrow_mut().optimize_pending.remove(&request);
+                        self.show_notice(&format!("The optimizer could not start: {message}"));
+                    }
                     _ => self.toast(&message),
                 }
             }

@@ -36,6 +36,24 @@ struct Inner {
     registry_limit: Cell<usize>,
     scanning: Cell<bool>,
     shown: RefCell<Option<LocalSnapshot>>,
+    shown_skills: RefCell<Option<Skills>>,
+}
+
+#[derive(PartialEq)]
+struct Skills {
+    bundled: bool,
+    runs: Vec<crate::skills::OptimizerRun>,
+    pending: Vec<(String, u16)>,
+}
+
+impl Skills {
+    fn of(state: &State) -> Self {
+        Self {
+            bundled: state.optimizer_bundled,
+            runs: state.optimizer_runs.clone(),
+            pending: state.optimize_pending.values().cloned().collect(),
+        }
+    }
 }
 
 impl Fleet {
@@ -84,6 +102,7 @@ impl Fleet {
             registry_limit: Cell::new(REGISTRY_PAGE),
             scanning: Cell::new(true),
             shown: RefCell::new(None),
+            shown_skills: RefCell::new(None),
         });
         let weak = Rc::downgrade(&inner);
         inner.filter.connect_search_changed(move |_| {
@@ -149,22 +168,26 @@ impl Inner {
 
     fn render(self: &Rc<Self>, state: &State) {
         let snapshot = state.local.as_ref();
-        let unchanged = self.shown.borrow().as_ref() == snapshot;
+        let skills = Skills::of(state);
+        let unchanged =
+            self.shown.borrow().as_ref() == snapshot && self.shown_skills.borrow().as_ref() == Some(&skills);
         if unchanged && !self.scanning.get() {
             return;
         }
         self.shown.replace(snapshot.cloned());
+        self.shown_skills.replace(Some(skills));
         self.scanning.set(false);
         let error = snapshot.and_then(|snapshot| snapshot.error.as_deref());
         self.error.set_visible(error.is_some());
         self.error.set_label(error.unwrap_or_default());
-        self.machines.set_child(Some(&self.machines_group(snapshot)));
+        self.machines.set_child(Some(&self.machines_group(state)));
         self.extras.set_child(snapshot.map(|snapshot| self.extras_box(snapshot)).as_ref());
         self.render_registry(snapshot);
         self.usage.set_child(Some(&usage_group(snapshot.map(|snapshot| &snapshot.usage))));
     }
 
-    fn machines_group(self: &Rc<Self>, snapshot: Option<&LocalSnapshot>) -> adw::PreferencesGroup {
+    fn machines_group(self: &Rc<Self>, state: &State) -> adw::PreferencesGroup {
+        let snapshot = state.local.as_ref();
         let group = adw::PreferencesGroup::builder().title("Machines").build();
         let scan = gtk::Button::with_label(if self.scanning.get() { "Scanning…" } else { "Scan Tailnet" });
         scan.add_css_class("flat");
@@ -189,12 +212,12 @@ impl Inner {
             );
         }
         for controller in snapshot.controllers.iter().filter(|controller| controller.has_controller) {
-            group.add(&self.controller_row(controller));
+            group.add(&self.controller_row(state, controller));
         }
         group
     }
 
-    fn controller_row(self: &Rc<Self>, controller: &LocalController) -> adw::ExpanderRow {
+    fn controller_row(self: &Rc<Self>, current: &State, controller: &LocalController) -> adw::ExpanderRow {
         let stale = controller.endpoints.iter().any(|endpoint| endpoint.stale);
         let dot = if stale && controller.status == LocalMachineStatus::Serving {
             "unreachable"
@@ -231,7 +254,10 @@ impl Inner {
             row.add_row(&child);
         }
         for endpoint in &controller.endpoints {
-            row.add_row(&self.endpoint_row(controller, endpoint));
+            row.add_row(&self.endpoint_row(current, controller, endpoint));
+            if let Some(run) = crate::skills::optimizer_run(current, &controller.target, endpoint.port) {
+                row.add_row(&crate::skills::optimizer_row(&self.app, run));
+            }
         }
         for job in &controller.jobs {
             row.add_row(&self.job_row(controller, job));
@@ -249,7 +275,12 @@ impl Inner {
         row
     }
 
-    fn endpoint_row(self: &Rc<Self>, controller: &LocalController, endpoint: &LocalEndpoint) -> adw::ActionRow {
+    fn endpoint_row(
+        self: &Rc<Self>,
+        current: &State,
+        controller: &LocalController,
+        endpoint: &LocalEndpoint,
+    ) -> adw::ActionRow {
         let port = endpoint.port;
         let state = match endpoint.state {
             LocalEngineState::Loaded if endpoint.stale => " · not confirmed recently",
@@ -276,6 +307,7 @@ impl Inner {
             format::escape(&endpoint.models.join(", "))
         };
         let endpoint_row = adw::ActionRow::builder().title(title).subtitle(format::escape(&subtitle)).build();
+        endpoint_row.add_suffix(&crate::skills::optimize_button(&self.app, current, controller, endpoint));
         if endpoint.state != LocalEngineState::Loaded || endpoint.controller_id.is_empty() {
             return endpoint_row;
         }

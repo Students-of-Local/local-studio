@@ -2,11 +2,11 @@ use std::borrow::Cow;
 use std::cell::{Cell, Ref};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::glib;
-use local_studio_core::{Block, Connection, ItemKind, KernelState, ModelKey, ToolState};
+use local_studio_core::{Block, Connection, DistillPhase, ItemKind, KernelState, ModelKey, ThreadStatus, ToolState};
 
 use crate::app::App;
 use crate::panels::Surface;
@@ -28,6 +28,8 @@ const GHOST_TYPED: &str = "Then reply with only the wo";
 const KERNEL_PROMPT: &str =
     "List the files here and count them with Python: use the python tool once, then reply with only the count.";
 const KERNEL_TIMEOUT: Duration = Duration::from_mins(15);
+const DISTILL_TASK: &str = "Smoke distill: write a haiku about rust into haiku.txt";
+const CANCEL_WITHIN: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -52,13 +54,19 @@ enum Phase {
     Adding,
     Removing,
     Keys,
+    Distill,
+    DistillForm,
+    DistillRunning,
+    DistillCancelled,
+    DistillForget,
     Finished,
 }
 
 pub fn start(app: &Rc<App>, failed: Rc<Cell<bool>>) {
     let phase = Rc::new(Cell::new(Phase::Connecting));
     let Some(project) = scratch_project(app, &phase, &failed, "smoke-project", &[]) else { return };
-    drive(app, phase, failed, TIMEOUT, move |app, phase, failed| advance(app, phase, failed, &project));
+    let cancelled = Cell::new(None);
+    drive(app, phase, failed, TIMEOUT, move |app, phase, failed| advance(app, phase, failed, &project, &cancelled));
 }
 
 pub fn start_providers(app: &Rc<App>, failed: Rc<Cell<bool>>) {
@@ -228,6 +236,11 @@ fn drive(
                 | Phase::Adding
                 | Phase::Removing
                 | Phase::Keys
+                | Phase::Distill
+                | Phase::DistillForm
+                | Phase::DistillRunning
+                | Phase::DistillCancelled
+                | Phase::DistillForget
                 | Phase::Ghost
                 | Phase::Accepting
         ) {
@@ -245,7 +258,13 @@ fn drive(
     });
 }
 
-fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, project: &str) {
+fn advance(
+    app: &Rc<App>,
+    phase: &Rc<Cell<Phase>>,
+    failed: &Rc<Cell<bool>>,
+    project: &str,
+    cancelled: &Cell<Option<Instant>>,
+) {
     match phase.get() {
         Phase::Connecting => {
             if let Some(Connection::Lost { reason }) = &app.state.borrow().connection {
@@ -308,6 +327,11 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
         Phase::Typing => terminal_echo(app, phase),
         Phase::Chat => terminal_chat(app, phase),
         Phase::Keys => keys(app, phase, failed),
+        Phase::Distill
+        | Phase::DistillForm
+        | Phase::DistillRunning
+        | Phase::DistillCancelled
+        | Phase::DistillForget => distill(app, phase, failed, cancelled),
         Phase::Endpoint | Phase::Discovering | Phase::Adding | Phase::Removing | Phase::Kernel | Phase::Finished => {}
     }
 }
@@ -616,7 +640,188 @@ fn keys(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
     let mode = app.composer.vim.mode();
     println!("ok   vim composer edits (dw, dd, u), ending in {mode:?} mode");
     app.composer.set_text("");
-    finish(app, phase, failed, true, "inbox, timeline, composer, workspace, terminal and keyboard exercised");
+    phase.set(Phase::Distill);
+    app.open_settings(Some("providers"));
+}
+
+fn descendant<W: IsA<gtk::Widget>>(root: &gtk::Widget, found: &impl Fn(&W) -> bool) -> Option<W> {
+    root.downcast_ref::<W>().filter(|widget| found(widget)).cloned().or_else(|| {
+        std::iter::successors(root.first_child(), gtk::prelude::WidgetExt::next_sibling)
+            .find_map(|widget| descendant(&widget, found))
+    })
+}
+
+fn named(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    descendant::<gtk::Widget>(root, &|widget| widget.widget_name() == name)
+}
+
+fn labelled(root: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+    descendant::<gtk::Button>(root, &|button| button.label().as_deref() == Some(label))
+}
+
+fn smoke_model(key: &ModelKey) -> bool {
+    key.provider == PROVIDER && key.model == MODEL
+}
+
+fn student(state: &crate::state::State) -> Option<&local_studio_core::ModelOption> {
+    let teacher = state.models.iter().any(|model| model.configured && model.provider == PROVIDER && model.id == MODEL);
+    state
+        .models
+        .iter()
+        .filter(|_| teacher)
+        .find(|model| model.configured && model.provider == PROVIDER && model.id != MODEL)
+}
+
+fn distill_row(settings: &gtk::Widget, distill: &local_studio_core::DistillState) -> Option<adw::ActionRow> {
+    named(settings, &format!("distill-row:{}", distill.id)).and_downcast::<adw::ActionRow>()
+}
+
+fn distill(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, cancelled: &Cell<Option<Instant>>) {
+    let Some(settings) = app.settings.borrow().as_ref().map(crate::settings::SettingsDialog::widget) else { return };
+    let alert = app.window.visible_dialog().and_then(|dialog| dialog.downcast::<adw::AlertDialog>().ok());
+    let ours = app.state.borrow().distills.iter().find(|distill| distill.task == DISTILL_TASK).cloned();
+    let outcome = match phase.get() {
+        Phase::Distill => {
+            let name = student(&app.state.borrow()).map(|model| format!("distill:{}/{}", model.provider, model.id));
+            if let Some(button) = name.and_then(|name| named(&settings, &name)).and_downcast::<gtk::Button>() {
+                phase.set(Phase::DistillForm);
+                button.emit_clicked();
+            }
+            Ok(())
+        }
+        Phase::DistillForm => alert
+            .filter(|alert| alert.heading().is_some_and(|text| text.starts_with("Distill")))
+            .map_or(Ok(()), |alert| distill_form(app, phase, &alert)),
+        Phase::DistillRunning => ours.map_or(Ok(()), |distill| distill_running(phase, &settings, &distill, cancelled)),
+        Phase::DistillCancelled => match ours {
+            None => Err(Cow::Borrowed("the distill vanished before Forget")),
+            Some(distill) => distill_cancelled(app, phase, &settings, &distill, cancelled),
+        },
+        Phase::DistillForget => {
+            distill_forget(app, phase, failed, &settings, alert.as_ref(), ours.is_some());
+            Ok(())
+        }
+        _ => Ok(()),
+    };
+    if let Err(problem) = outcome {
+        finish(app, phase, failed, false, &problem);
+    }
+}
+
+fn distill_form(app: &Rc<App>, phase: &Rc<Cell<Phase>>, alert: &adw::AlertDialog) -> Result<(), Cow<'static, str>> {
+    let root = alert.upcast_ref::<gtk::Widget>();
+    let (Some(task), Some(teacher)) =
+        (descendant::<adw::EntryRow>(root, &|_| true), descendant::<adw::ComboRow>(root, &|_| true))
+    else {
+        return Err(Cow::Borrowed("the Distill dialog has no task entry or teacher choice"));
+    };
+    let index = {
+        let state = app.state.borrow();
+        let picked = student(&state).map(|model| (model.provider.as_str(), model.id.as_str()));
+        state
+            .models
+            .iter()
+            .filter(|model| model.configured && picked != Some((model.provider.as_str(), model.id.as_str())))
+            .position(|model| model.provider == PROVIDER && model.id == MODEL)
+            .and_then(|index| u32::try_from(index).ok())
+    };
+    let index = index.ok_or(Cow::Borrowed("the Distill dialog does not offer the smoke model as teacher"))?;
+    let Some(start) = labelled(root, "Distill") else { return Ok(()) };
+    if start.is_sensitive() {
+        return Err(Cow::Borrowed("Distill was enabled before a task was typed"));
+    }
+    teacher.set_selected(index);
+    task.set_text(DISTILL_TASK);
+    if !start.is_sensitive() {
+        return Err(Cow::Borrowed("Distill stayed disabled with a task and a teacher"));
+    }
+    phase.set(Phase::DistillRunning);
+    start.emit_clicked();
+    Ok(())
+}
+
+fn distill_running(
+    phase: &Rc<Cell<Phase>>,
+    settings: &gtk::Widget,
+    distill: &local_studio_core::DistillState,
+    cancelled: &Cell<Option<Instant>>,
+) -> Result<(), Cow<'static, str>> {
+    if !matches!(distill.phase, DistillPhase::Writing { .. }) {
+        return Err(Cow::Owned(format!("the distill was {:?} before Cancel, not Writing", distill.phase)));
+    }
+    if !smoke_model(&distill.teacher) {
+        return Err(Cow::Borrowed("the distill's teacher is not the model chosen in the dialog"));
+    }
+    let Some(row) = distill_row(settings, distill) else { return Ok(()) };
+    let shown = row.subtitle().is_some_and(|text| text.contains("The teacher is writing the skill"));
+    let Some(cancel) = labelled(row.upcast_ref(), crate::skills::CANCEL).filter(|_| shown) else { return Ok(()) };
+    println!("ok   Distill Skill… started a distill the Settings row shows as writing");
+    cancelled.set(Some(Instant::now()));
+    phase.set(Phase::DistillCancelled);
+    cancel.emit_clicked();
+    Ok(())
+}
+
+fn distill_cancelled(
+    app: &Rc<App>,
+    phase: &Rc<Cell<Phase>>,
+    settings: &gtk::Widget,
+    distill: &local_studio_core::DistillState,
+    cancelled: &Cell<Option<Instant>>,
+) -> Result<(), Cow<'static, str>> {
+    let late = cancelled.get().is_some_and(|at| at.elapsed() > CANCEL_WITHIN);
+    let row = distill_row(settings, distill);
+    let idle = !app.state.borrow().threads.iter().any(|thread| thread.status == ThreadStatus::Working);
+    let shown = row.as_ref().is_some_and(|row| {
+        row.subtitle().is_some_and(|text| text.contains("Cancelled"))
+            && labelled(row.upcast_ref(), crate::skills::CANCEL).is_none()
+    });
+    if !(distill.phase == DistillPhase::Cancelled && idle && shown) {
+        if late {
+            return Err(Cow::Owned(format!(
+                "Cancel left the distill {:?} after 20 s (threads idle: {idle}, row shown: {shown})",
+                distill.phase
+            )));
+        }
+        return Ok(());
+    }
+    println!("ok   Cancel ended the distill within 20 s with no thread working, and the row says Cancelled");
+    if let Some(forget) = row.and_then(|row| labelled(row.upcast_ref(), crate::skills::FORGET)) {
+        phase.set(Phase::DistillForget);
+        forget.emit_clicked();
+    }
+    Ok(())
+}
+
+fn distill_forget(
+    app: &Rc<App>,
+    phase: &Rc<Cell<Phase>>,
+    failed: &Rc<Cell<bool>>,
+    settings: &gtk::Widget,
+    alert: Option<&adw::AlertDialog>,
+    listed: bool,
+) {
+    if let Some(alert) = alert.filter(|alert| alert.heading().is_some_and(|text| text.starts_with("Forget"))) {
+        if let Some(confirm) = labelled(alert.upcast_ref(), crate::skills::FORGET) {
+            confirm.emit_clicked();
+        }
+        return;
+    }
+    let empty = descendant::<adw::ActionRow>(settings, &|row| row.title().as_str() == crate::skills::NO_DISTILLS);
+    if listed || !app.state.borrow().distills.is_empty() || empty.is_none() {
+        return;
+    }
+    println!("ok   Forget removed the distill from the core and from Settings");
+    if let Some(dialog) = app.settings.borrow().as_ref() {
+        dialog.close();
+    }
+    finish(
+        app,
+        phase,
+        failed,
+        true,
+        "inbox, timeline, composer, workspace, terminal, keyboard and Skill Distill exercised",
+    );
 }
 
 fn finish(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, passed: bool, detail: &str) {

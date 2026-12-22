@@ -96,6 +96,10 @@ impl SettingsDialog {
         self.inner.dialog.set_visible_page_name(name);
     }
 
+    pub fn widget(&self) -> gtk::Widget {
+        self.inner.dialog.clone().upcast()
+    }
+
     pub fn close(&self) {
         self.inner.dialog.close();
     }
@@ -148,7 +152,7 @@ impl SettingsDialog {
 
     fn refresh_providers(&self, app: &Weak<App>, state: &State) {
         let shown = format!(
-            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}",
+            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}",
             state.providers,
             state.engines,
             state.provider_errors,
@@ -157,6 +161,7 @@ impl SettingsDialog {
             state.models,
             state.favorites,
             state.hidden,
+            state.distills,
             state.daemon.as_ref().map(|daemon| daemon.socket.as_str()).unwrap_or_default()
         );
         if *self.inner.providers_shown.borrow() == shown && !self.inner.providers.borrow().is_empty() {
@@ -225,6 +230,7 @@ impl SettingsDialog {
             group.add(&row);
         }
         groups.push(group);
+        groups.push(crate::skills::distills_group(app, state));
         groups.push(crate::providers::signin_group());
         for group in &groups {
             self.inner.providers_page.add(group);
@@ -1383,6 +1389,7 @@ fn model_row(app: &Weak<App>, state: &State, model: &ModelOption) -> adw::Action
             app.core.run(|studio| studio.set_hidden_model(provider, id, hidden));
         }
     });
+    row.add_suffix(&crate::skills::distill_button(app, model));
     row.add_suffix(&star);
     row.add_suffix(&visible);
     row

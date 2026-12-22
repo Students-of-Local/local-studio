@@ -128,9 +128,10 @@ bundled controller. `Studio` calls include `start_thread`, `start_threads` (fan-
   folder `StudioConfig.optimizer_skill` names; the apps pass the copy `skill-pins.nu:copy`
   checked against `skills.sha256` when bundling (OPT1); measure only, on a
   Loaded engine of this machine; `core/src/optimize.rs:optimizer_availability` gives Ready,
-  NotBundled, RemoteEngine or NotLoaded). The glue is `core/src/studio/skill_runs.rs`. Only
-  macOS draws them (`macos/Sources/Features/Pages/Settings/DistillSettings.swift`,
-  `macos/Sources/Features/Pages/Local/OptimizeControls.swift`); Linux has no buttons yet.
+  NotBundled, RemoteEngine or NotLoaded). The glue is `core/src/studio/skill_runs.rs`. macOS
+  draws them in `macos/Sources/Features/Pages/Settings/DistillSettings.swift` and
+  `macos/Sources/Features/Pages/Local/OptimizeControls.swift`, Linux in `linux/src/skills.rs`;
+  the GTK `--smoke` drives Distill, Cancel and Forget (`linux/src/smoke.rs:distill`).
 - Browser use (`spec/browser.md` BR1): `core/src/browser.rs` adds the `browser/` package (a
   pinned `@playwright/mcp`) to Eukhe with `eukhe mcp add` (`Studio::set_browser_use`); the core
   reports `Update::BrowserUse`. Linux has the switch in Settings › General; macOS has none.

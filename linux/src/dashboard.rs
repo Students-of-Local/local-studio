@@ -43,6 +43,8 @@ struct View {
     switch_button: gtk::Button,
     stop: adw::ButtonContent,
     stop_button: gtk::Button,
+    optimize: adw::ButtonContent,
+    optimize_button: gtk::Button,
     error: gtk::Box,
     error_label: gtk::Label,
     decode: Hero,
@@ -74,10 +76,14 @@ impl View {
         let stop = adw::ButtonContent::builder().icon_name(icons::STOP).label("Stop model…").build();
         let stop_button = parts::button(&stop, false);
         crate::providers::clicked(&stop_button, app, |app| app.local.confirm_stop(app));
+        let optimize = adw::ButtonContent::builder().icon_name(icons::USAGE).label(crate::skills::OPTIMIZE).build();
+        let optimize_button = parts::button(&optimize, false);
+        crate::providers::clicked(&optimize_button, app, |app| app.local.open_optimize(app));
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         header.set_margin_top(34);
         header.append(&titles);
         header.append(&switch_button);
+        header.append(&optimize_button);
         header.append(&stop_button);
         let error_label = label("", &["ls-dash-label"]);
         error_label.set_wrap(true);
@@ -121,6 +127,8 @@ impl View {
             switch_button,
             stop,
             stop_button,
+            optimize,
+            optimize_button,
             error,
             error_label,
             decode,
@@ -131,8 +139,16 @@ impl View {
         }
     }
 
-    fn fill(&self, controller: &LocalController, dashboard: Option<&LocalDashboard>, loading: bool, unloading: bool) {
+    fn fill(&self, state: &State, controller: &LocalController, loading: bool, unloading: bool) {
+        let dashboard = state.dashboard.as_ref().filter(|dashboard| dashboard.controller == controller.target);
         let endpoint = serving(controller).next();
+        let optimize = endpoint.map(|endpoint| crate::skills::optimize_look(state, controller, endpoint));
+        self.optimize_button.set_visible(optimize.is_some());
+        if let Some(look) = optimize {
+            self.optimize.set_label(look.label);
+            self.optimize_button.set_sensitive(look.sensitive);
+            self.optimize_button.set_tooltip_text(Some(look.tooltip));
+        }
         self.model.set_label(&controller.headline);
         self.detail.set_label(&header_detail(controller, endpoint, dashboard));
         engines::set_tone(&self.detail, controller);
@@ -518,12 +534,11 @@ impl LocalPage {
                 self.stack.set_visible_child_name("engines");
             }
             Some(controller) if controller.reachable => {
-                let dashboard = state.dashboard.as_ref().filter(|dashboard| dashboard.controller == controller.target);
                 let loading = self.loading(&controller.target);
                 let unloading = serving(controller)
                     .next()
                     .is_some_and(|endpoint| self.unloading(&controller.target, endpoint.port));
-                self.view.fill(controller, dashboard, loading, unloading);
+                self.view.fill(state, controller, loading, unloading);
                 self.stack.set_visible_child_name("dashboard");
             }
             Some(controller) => {
@@ -690,6 +705,18 @@ impl LocalPage {
             app.local.act(&app, action, Pending::Load { target: target.clone() });
         });
         dialog.present(Some(&app.window));
+    }
+
+    fn open_optimize(&self, app: &Rc<App>) {
+        let target = {
+            let state = app.state.borrow();
+            self.shown(&state).and_then(|controller| {
+                serving(controller).next().map(|endpoint| (controller.target.clone(), endpoint.port))
+            })
+        };
+        if let Some((controller, port)) = target {
+            crate::skills::optimize_dialog(app, &controller, port);
+        }
     }
 
     fn confirm_stop(&self, app: &Rc<App>) {

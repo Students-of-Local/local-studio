@@ -46,6 +46,7 @@ mod search;
 mod settings;
 mod setup;
 mod sidebar;
+mod skills;
 mod smoke;
 mod snapshot;
 mod sound;

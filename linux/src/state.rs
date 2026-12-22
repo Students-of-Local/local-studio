@@ -96,6 +96,10 @@ pub struct State {
     pub computer_bar: Option<String>,
     pub computer_switch: Option<bool>,
     pub browser_use: Option<BrowserUse>,
+    pub distills: Vec<local_studio_core::DistillState>,
+    pub optimizer_bundled: bool,
+    pub optimizer_runs: Vec<crate::skills::OptimizerRun>,
+    pub optimize_pending: HashMap<String, (String, u16)>,
 }
 
 impl State {

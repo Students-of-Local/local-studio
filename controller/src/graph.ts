@@ -24,12 +24,12 @@ export const makeUsage = () => {
   const counts = new Map(Object.entries(readJson(usagePath, Schema.Record(Schema.String, Schema.Struct(usageFields)), {})));
   return {
     record: (model: string, tokens: number | null = null) => {
-      const c = counts.get(model);
+      const c: Omit<LocalUsage, "model"> = counts.get(model) ?? { requests: 0, lastAt: null };
       const lastAt = now();
       const day = lastAt.slice(0, 10);
-      counts.set(model, { requests: (c?.requests ?? 0) + 1, lastAt,
-        measuredRequests: (c?.measuredRequests ?? 0) + Number(tokens !== null),
-        tokens: { ...c?.tokens, ...(tokens === null ? {} : { [day]: (c?.tokens?.[day] ?? 0) + tokens }) },
+      counts.set(model, { requests: c.requests + 1, lastAt,
+        measuredRequests: (c.measuredRequests ?? 0) + Number(tokens !== null),
+        tokens: { ...c.tokens, ...(tokens === null ? {} : { [day]: (c.tokens?.[day] ?? 0) + tokens }) },
       });
       try {
         writeJson(usagePath, Object.fromEntries(counts));
@@ -67,10 +67,14 @@ export const makeGraph = (config: () => Config, self: () => LocalNode) => {
         const prev = seen.get(url);
         let found: { node: LocalNode; at: string; error: string | null };
         if (r._tag === "Failure") {
-          const misses = (prev?.misses ?? 0) + 1;
-          if (prev) seen.set(url, { ...prev, misses });
-          if (!prev || misses >= MISSES) {
-            links.push({ id: prev?.node.controller.id ?? null, name: prev?.node.controller.name ?? null, url, self: false, reachable: false, error: r.failure, seenAt: prev?.at ?? null });
+          if (!prev) {
+            links.push({ id: null, name: null, url, self: false, reachable: false, error: r.failure, seenAt: null });
+            continue;
+          }
+          const misses = prev.misses + 1;
+          seen.set(url, { ...prev, misses });
+          if (misses >= MISSES) {
+            links.push({ id: prev.node.controller.id, name: prev.node.controller.name, url, self: false, reachable: false, error: r.failure, seenAt: prev.at });
             continue;
           }
           found = { node: prev.node, at: prev.at, error: r.failure };
@@ -120,12 +124,12 @@ export const liveModels = (local: (LocalEndpoint & { base: string })[], g: Graph
 export const graphUsage = (local: LocalUsage[], g: Graph): Map<string, LocalUsage> => {
   const total = new Map<string, LocalUsage>();
   for (const u of [local, ...g.nodes.map((n) => n.node.usage)].flat()) {
-    const previous = total.get(u.model);
-    const tokens = { ...previous?.tokens };
+    const previous: LocalUsage = total.get(u.model) ?? { model: u.model, requests: 0, lastAt: null };
+    const tokens = { ...previous.tokens };
     for (const [day, count] of Object.entries(u.tokens ?? {})) tokens[day] = (tokens[day] ?? 0) + count;
-    total.set(u.model, { model: u.model, requests: (previous?.requests ?? 0) + u.requests,
-      lastAt: [previous?.lastAt, u.lastAt].filter((at): at is string => !!at).sort().at(-1) ?? null,
-      measuredRequests: (previous?.measuredRequests ?? 0) + (u.measuredRequests ?? 0), tokens,
+    total.set(u.model, { model: u.model, requests: previous.requests + u.requests,
+      lastAt: [previous.lastAt, u.lastAt].filter((at): at is string => !!at).sort().at(-1) ?? null,
+      measuredRequests: (previous.measuredRequests ?? 0) + (u.measuredRequests ?? 0), tokens,
     });
   }
   return total;

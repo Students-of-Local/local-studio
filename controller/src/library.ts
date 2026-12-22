@@ -77,7 +77,7 @@ export const matchHardware = (lib: Library, detected: Detected[]): LocalRegistry
       .map((h) => ({ h, gap: d.memoryGb === null || h.memory.vram_gb === null ? 0 : Math.abs(d.memoryGb - h.memory.vram_gb) }))
       .filter((c) => c.gap <= 1)
       .sort((a, b) => a.gap - b.gap || a.h.id.localeCompare(b.h.id))[0]?.h;
-    return { name: d.name, memoryGb: d.memoryGb === null ? null : Math.round(d.memoryGb), count: d.count, hardwareId: best?.id ?? null, hardwareName: best?.name ?? null };
+    return { name: d.name, memoryGb: d.memoryGb === null ? null : Math.round(d.memoryGb), count: d.count, ...(best ? { hardwareId: best.id, hardwareName: best.name } : { hardwareId: null, hardwareName: null }) };
   });
 
 const downloads = new Map<string, string>();

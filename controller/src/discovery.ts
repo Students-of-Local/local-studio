@@ -63,6 +63,8 @@ export const listeners: Effect.Effect<Listener[] | null> = Effect.gen(function* 
 
 export const bearer = (key: string | undefined): Record<string, string> => (key ? { authorization: `Bearer ${key}` } : {});
 
+export const engineKey = (e: { port: number; pid: number | null }): string => `${e.port}:${e.pid ?? ""}`;
+
 export const makeScanner = (controllerId: string, jobPort: (port: number) => string | null) => {
   const negative = new Map<string, number>();
   const known = new Map<number, Endpoint>();
@@ -90,7 +92,7 @@ export const makeScanner = (controllerId: string, jobPort: (port: number) => str
   const probe = (l: Listener, keys: Record<string, string>) =>
     Effect.gen(function* () {
       const prev = known.get(l.port);
-      const tag = `${l.port}:${l.pid ?? ""}`;
+      const tag = engineKey(l);
       if (!prev && (negative.get(tag) ?? 0) > Date.now()) return;
       const outcome = yield* ask(l, keys[String(l.port)], prev ? KNOWN_PROBE_MS : NEW_PROBE_MS);
       const at = now();

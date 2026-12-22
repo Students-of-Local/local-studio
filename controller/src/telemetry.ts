@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { LocalJob, LocalTelemetry } from "./contracts.ts";
 import { exec, home, now, readJson, writeJson } from "./core.ts";
-import { bearer, type Endpoint } from "./discovery.ts";
+import { bearer, type Endpoint, engineKey } from "./discovery.ts";
 import type { RawGpu } from "./hardware.ts";
 
 const MINUTE = 60_000;
@@ -62,9 +62,10 @@ const reading = (m: Map<string, number>): Reading => {
   const generation = pick(m, NAMES.generation);
   const name = NAMES.generation.find((n) => m.has(n));
   const kv = pick(m, NAMES.kv);
+  const count = (names: readonly string[]) => pick(m, names) ?? 0;
   return {
     kind: name ? (name.split(":")[0] as Kind) : null,
-    counters: generation === null ? null : { generation, prompt: pick(m, NAMES.prompt) ?? 0, ttftSum: pick(m, NAMES.ttftSum) ?? 0, ttftCount: pick(m, NAMES.ttftCount) ?? 0 },
+    counters: generation === null ? null : { generation, prompt: count(NAMES.prompt), ttftSum: count(NAMES.ttftSum), ttftCount: count(NAMES.ttftCount) },
     running: pick(m, NAMES.running),
     waiting: pick(m, NAMES.waiting),
     kv: kv === null ? null : kv * 100,
@@ -122,7 +123,7 @@ export const makeTelemetry = () => {
 
   const loadedAt = (ep: Endpoint, jobs: readonly LocalJob[]) =>
     Effect.gen(function* () {
-      const key = `${ep.port}:${ep.pid ?? ""}`;
+      const key = engineKey(ep);
       const job = jobs.find((j) => j.id === ep.jobId);
       if (job) return job.startedAt;
       const cached = loaded.get(key);
@@ -147,7 +148,7 @@ export const makeTelemetry = () => {
         if (!r) continue;
         minute.kv = Math.max(minute.kv, r.kv ?? 0);
         if (!r.counters) continue;
-        const key = `${ep.port}:${ep.pid ?? ""}`;
+        const key = engineKey(ep);
         seen.add(key);
         const prev = counters.get(key);
         counters.set(key, r.counters);

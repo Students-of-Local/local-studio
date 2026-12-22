@@ -94,16 +94,14 @@ final class ShellState {
     }
 
     func popBack(current: String?) -> String?? {
-        Self.pop(&back, leaving: current, onto: &forward)
+        guard let target = back.popLast() else { return nil }
+        forward.append(current)
+        return .some(target)
     }
 
     func popForward(current: String?) -> String?? {
-        Self.pop(&forward, leaving: current, onto: &back)
-    }
-
-    private static func pop(_ source: inout [String?], leaving current: String?, onto other: inout [String?]) -> String?? {
-        guard let target = source.popLast() else { return nil }
-        other.append(current)
+        guard let target = forward.popLast() else { return nil }
+        back.append(current)
         return .some(target)
     }
 

@@ -86,24 +86,24 @@ struct GitActionsButton: View {
         if let status = store.workspace.gitStatus[project], status.isRepo {
             let action = GitPrimaryAction.resolve(status)
             Menu {
-                Button("Commit…") { store.shell.gitSheet = .commit(project: project) }
+                Button("Commit…") { perform(.commit) }
                     .disabled(!GitPrimaryAction.canCommit(status))
-                Button(status.upstream == nil ? "Publish Branch" : "Push") { GitRunner.push(store, project) }
+                Button(status.upstream == nil ? "Publish Branch" : "Push") { perform(.push) }
                     .disabled(!GitPrimaryAction.canPush(status))
-                Button("Pull") { GitRunner.pull(store, project, thenPush: false) }
+                Button("Pull") { perform(.pull) }
                     .disabled(!GitPrimaryAction.canPull(status))
                 if GitPrimaryAction.canPull(status), status.ahead > 0 {
-                    Button("Sync (Pull, then Push)") { GitRunner.pull(store, project, thenPush: true) }
+                    Button("Sync (Pull, then Push)") { perform(.sync) }
                 }
                 Divider()
                 if let pull = status.pullRequest {
-                    Button("View Pull Request #\(pull.number)") { GitRunner.openURL(pull.url) }
+                    Button("View Pull Request #\(pull.number)") { perform(.viewPullRequest(pull.url)) }
                 } else {
-                    Button("Create Pull Request…") { store.shell.gitSheet = .pullRequest(project: project) }
+                    Button("Create Pull Request…") { perform(.createPullRequest) }
                         .disabled(!GitPrimaryAction.canCreatePullRequest(status))
                 }
                 if !status.hasRemote {
-                    Button("Publish Repository…") { store.shell.gitSheet = .publish(project: project) }
+                    Button("Publish Repository…") { perform(.publish) }
                 }
                 Divider()
                 Button("Refresh Status") { store.core.run { $0.gitStatus(project: project) } }

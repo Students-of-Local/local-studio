@@ -80,7 +80,7 @@ final class InboxStore {
             guard query != oldValue else { return }
             search = nil
             threadSearch = []
-            searchingMessages = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            searchingMessages = !trimmedQuery.isEmpty
             rebuild()
         }
     }
@@ -149,6 +149,10 @@ final class InboxStore {
         search?.request
     }
 
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func setProjectScripts(project: String, scripts: [ProjectScript]) {
         projectScripts[project] = scripts
     }
@@ -165,7 +169,7 @@ final class InboxStore {
     }
 
     func searchMessages() {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needle = trimmedQuery
         guard !needle.isEmpty else {
             search = nil
             searchingMessages = false
@@ -488,7 +492,7 @@ final class InboxStore {
         if next != sections {
             sections = next
         }
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needle = trimmedQuery
         searchResults = needle.isEmpty ? [] : threads.filter { row in
             (projectFilter.map { row.project == $0 } ?? true)
                 && (row.title.localizedCaseInsensitiveContains(needle)
@@ -520,7 +524,7 @@ final class InboxStore {
         if !collapsed.contains(.working) { order += sections.working.map(\.id) }
         if !collapsed.contains(.snoozed) { order += sections.snoozed.map(\.id) }
         if !collapsed.contains(.settled) { order += sections.settled.prefix(settledLimit).map(\.id) }
-        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !trimmedQuery.isEmpty {
             order = searchEntries.map(\.id)
         }
         if order != visibleOrder {

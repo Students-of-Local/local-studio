@@ -334,7 +334,7 @@ private struct MachineDetails: View {
 
     private var metrics: [(String, String)] {
         [
-            ("Tokens served", controller.measuredRequests > 0 ? PageFormat.tokens(controller.tokens) : "—"),
+            ("Tokens served", LocalFormat.measuredTokens(controller.tokens, measured: controller.measuredRequests > 0)),
             ("Requests", PageFormat.count(controller.requests)),
             ("Hardware", controller.hardware.map { $0.gpuSummary.isEmpty ? "\($0.cpus) CPUs" : $0.gpuSummary } ?? "—"),
             ("Models loaded", "\(controller.endpoints.filter { $0.state == .loaded }.count)"),
@@ -586,7 +586,7 @@ struct LocalUsageSection: View {
                                 Text(row.model).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
                                 Text(PageFormat.count(row.requests))
                                 Text("\(Int(row.sharePercent.rounded()))%")
-                                Text(row.measured ? PageFormat.tokens(row.tokens) : "—")
+                                Text(LocalFormat.measuredTokens(row.tokens, measured: row.measured))
                             }
                             .monospacedDigit()
                         }
@@ -608,7 +608,7 @@ struct LocalUsageSection: View {
     }
 
     private func metrics(_ usage: LocalUsage) -> [(String, String)] {
-        let shown: (UInt64) -> String = { usage.measuredRequests > 0 ? PageFormat.tokens($0) : "—" }
+        let shown: (UInt64) -> String = { LocalFormat.measuredTokens($0, measured: usage.measuredRequests > 0) }
         return [
             ("Today", shown(usage.todayTokens)),
             ("This week", shown(usage.weekTokens)),

@@ -557,6 +557,10 @@ enum LocalFormat {
         "\(compact(value)) token\(value == 1 ? "" : "s")"
     }
 
+    static func measuredTokens(_ tokens: UInt64, measured: Bool) -> String {
+        measured ? PageFormat.tokens(tokens) : "—"
+    }
+
     static func decimal(_ value: Double) -> String {
         value.formatted(.number.precision(.fractionLength(1)))
     }

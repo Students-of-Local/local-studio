@@ -96,11 +96,10 @@ final class UserSender {
     }
 
     func thread(of index: Int) async throws -> String {
-        try await until("“\(turns[index].text)” to start a thread", 30) {
+        try await untilValue("“\(turns[index].text)” to start a thread", 30) {
             check()
-            return turns[index].thread != nil
+            return turns[index].thread
         }
-        return turns[index].thread ?? ""
     }
 
     func reply(to index: Int) async throws {

@@ -59,12 +59,10 @@ struct StressSeed {
         return path
     }
 
-    static func addProject(_ name: String, at path: String, to store: StudioStore) async throws -> String? {
+    static func addProject(_ name: String, at path: String, to store: StudioStore) async throws -> String {
         store.inbox.addProject(path: path)
         let target = Self.canonical(path)
-        let match = { store.inbox.projects.first { Self.canonical($0.path) == target } }
-        try await until("project \(name)", 20) { match() != nil }
-        return match()?.id
+        return try await untilValue("project \(name)", 20) { store.inbox.projects.first { Self.canonical($0.path) == target }?.id }
     }
 
     static func submitNewThread(_ text: String, project: String, to store: StudioStore) async throws {
@@ -166,18 +164,29 @@ struct StressSeed {
 }
 
 @MainActor
-func waitFor(_ seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
+func polled<Value>(_ seconds: TimeInterval, _ value: () -> Value?) async throws -> Value? {
     let deadline = Date.now.addingTimeInterval(seconds)
-    while !condition() {
-        guard Date.now < deadline else { return false }
+    while true {
+        if let found = value() { return found }
+        guard Date.now < deadline else { return nil }
         try await Task.sleep(for: .milliseconds(20))
     }
-    return true
+}
+
+@MainActor
+func waitFor(_ seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
+    try await polled(seconds) { condition() ? true : nil } != nil
+}
+
+@MainActor
+func untilValue<Value>(_ label: String, _ timeout: TimeInterval, _ value: () -> Value?) async throws -> Value {
+    guard let found = try await polled(timeout, value) else { throw StressFailure("timed out waiting for \(label)") }
+    return found
 }
 
 @MainActor
 func until(_ label: String, _ timeout: TimeInterval, _ condition: () -> Bool) async throws {
-    guard try await waitFor(timeout, condition) else { throw StressFailure("timed out waiting for \(label)") }
+    _ = try await untilValue(label, timeout) { condition() ? true : nil }
 }
 
 @MainActor

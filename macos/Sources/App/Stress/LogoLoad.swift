@@ -24,9 +24,7 @@ final class LogoLoad {
             try await until("the core connection", 60) { store.connection == .ready }
             let window = try await launchedMainWindow(store)
             try await skipOnboarding(store, window)
-            guard let project = try await StressSeed.addProject("alpha", at: StressSeed.projectPath("alpha"), to: store) else {
-                throw StressFailure("project alpha missing")
-            }
+            let project = try await StressSeed.addProject("alpha", at: StressSeed.projectPath("alpha"), to: store)
             try await startWorking(in: project)
             try await until("\(Self.threads) working rows", 90) { working().count >= Self.threads }
             try await Task.sleep(for: .seconds(8))

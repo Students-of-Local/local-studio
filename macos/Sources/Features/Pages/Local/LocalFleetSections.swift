@@ -25,9 +25,14 @@ struct MachineUI: Equatable {
     var open = false
     var editing: String?
     var reveal = false
-    var armed: String?
+    var armed: Armed?
     var choice: String?
     var sharing: UInt16?
+
+    enum Armed: Equatable {
+        case load
+        case unload(UInt16)
+    }
 }
 
 struct LocalFleetSections: View {
@@ -347,8 +352,6 @@ private struct EndpointRow: View {
     let models: [ModelOption]
     @Binding var ui: MachineUI
 
-    private var armKey: String { "unload \(endpoint.port)" }
-
     var body: some View {
         HStack(spacing: 8) {
             dot
@@ -366,7 +369,7 @@ private struct EndpointRow: View {
                     .foregroundStyle(endpoint.state == .unreachable ? .orange : Theme.secondaryText)
                     .lineLimit(1)
                     .help(endpoint.error ?? stateText)
-            } else if ui.armed == armKey {
+            } else if ui.armed == .unload(endpoint.port) {
                 Button("Confirm Unload", role: .destructive) {
                     ui.armed = nil
                     pages.perform(.stopPort(controller: controller.target, port: endpoint.port), pending: .unload(controller.target, endpoint.port))
@@ -375,7 +378,7 @@ private struct EndpointRow: View {
                 .tint(.red)
                 .buttonStyle(.borderedProminent)
             } else {
-                Button(unloading ? "Unloading…" : "Unload") { ui.armed = armKey }
+                Button(unloading ? "Unloading…" : "Unload") { ui.armed = .unload(endpoint.port) }
                     .controlSize(.small)
                     .disabled(unloading)
             }
@@ -434,7 +437,6 @@ private struct ModelLoader: View {
         controller.ready.first { $0.id == ui.choice } ?? controller.ready.first
     }
 
-    private var armKey: String { "load" }
     private var loading: Bool { pages.isPending(.load(controller.target)) }
 
     var body: some View {
@@ -468,7 +470,7 @@ private struct ModelLoader: View {
                 }
                 .pickerStyle(.menu)
                 .labelsHidden()
-                if ui.armed == armKey {
+                if ui.armed == .load {
                     Button("Unload \(controller.serving.count) and Load", role: .destructive) { load(replace: true) }
                         .buttonStyle(.borderedProminent)
                         .tint(.red)
@@ -477,7 +479,7 @@ private struct ModelLoader: View {
                         if controller.serving.isEmpty {
                             load(replace: false)
                         } else {
-                            ui.armed = armKey
+                            ui.armed = .load
                         }
                     }
                     .disabled(picked == nil || loading)
@@ -494,7 +496,7 @@ private struct ModelLoader: View {
     private var note: String {
         var text = picked.map { "Recipe \($0.id) · \($0.detail)" }
             ?? "None of the \(reference.count) registry recipes for this hardware can load automatically yet. See the supported hardware below."
-        if ui.armed == armKey, let picked {
+        if ui.armed == .load, let picked {
             text += " Loading \(picked.model) unloads \(controller.serving.flatMap(\.models).joined(separator: ", ")) first."
         }
         return text

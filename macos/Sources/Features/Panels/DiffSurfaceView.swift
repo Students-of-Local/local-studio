@@ -344,21 +344,23 @@ private struct DiffRowView: View {
         }
     }
 
+    @ViewBuilder
     private func cell(_ cell: DiffCell?) -> some View {
-        HStack(alignment: .top, spacing: 0) {
-            if let cell {
-                let style = DiffLineStyle(cell.kind, palette: palette)
+        if let cell {
+            let style = DiffLineStyle(cell.kind, palette: palette)
+            HStack(alignment: .top, spacing: 0) {
                 number(cell.number, style)
                 Text(style.sign)
                     .foregroundStyle(style.text)
                     .frame(width: 16)
                 code(cell.text, cell.segments)
-            } else {
-                Color.clear
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(style.line)
+        } else {
+            Theme.diffHunk
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(cell.map { DiffLineStyle($0.kind, palette: palette).line } ?? Theme.diffHunk)
     }
 
     private func number(_ value: UInt32?, _ style: DiffLineStyle) -> some View {

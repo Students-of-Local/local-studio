@@ -460,7 +460,7 @@ extension SnapshotCatalog {
         store.pages.refreshLocal()
         pump(90) { store.pages.local != nil || store.pages.localError != nil }
         let controllers = store.pages.local?.controllers ?? []
-        guard let machine = controllers.first(where: { $0.hasController && $0.status == .serving }) ?? controllers.first(where: { $0.hasController && $0.reachable }) else {
+        guard let machine = controllers.first(where: { $0.hasController && $0.status == .serving }) ?? controllers.first(where: \.controllerAnswers) else {
             store.stop()
             return
         }

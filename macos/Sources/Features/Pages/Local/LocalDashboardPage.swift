@@ -24,7 +24,7 @@ struct LocalPage: View {
     }
 
     private var watchTarget: String? {
-        guard scenePhase != .background, let current, current.reachable, current.hasController else { return nil }
+        guard scenePhase != .background, let current, current.controllerAnswers else { return nil }
         return current.target
     }
 
@@ -77,7 +77,7 @@ struct LocalPage: View {
             HStack(spacing: 6) {
                 LocalMachineTabs(controllers: snapshot.controllers, selected: current?.url) { selected = $0 }
                 Spacer(minLength: 12)
-                if let current, current.hasController, current.reachable {
+                if let current, current.controllerAnswers {
                     Text(TokenSummary.since(dashboard(current)?.tokens))
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.secondaryText)
@@ -124,6 +124,7 @@ extension LocalController {
     var ready: [LocalRecipe] { recipes.filter(\.fits) }
     var serving: [LocalEndpoint] { endpoints.filter(\.isServing) }
     var warns: Bool { status == .engineUnreachable || endpoints.contains(where: \.stale) }
+    var controllerAnswers: Bool { hasController && reachable }
 }
 
 extension LocalMachineStatus {

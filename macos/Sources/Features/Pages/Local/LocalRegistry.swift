@@ -154,9 +154,9 @@ private struct VariantRow: View {
         HStack(spacing: 8) {
             Image(systemName: variant.fits ? "checkmark" : "xmark")
                 .icon(.inline)
-                .foregroundStyle(variant.fits ? Color.green : Theme.secondaryText)
-                .help(fitness)
-                .accessibilityLabel(fitness)
+                .foregroundStyle(fit.tint)
+                .help(fit.help)
+                .accessibilityLabel(fit.help)
             Text(Self.summarize(variant))
                 .font(.system(size: 12))
                 .lineLimit(1)
@@ -172,8 +172,8 @@ private struct VariantRow: View {
         }
     }
 
-    private var fitness: String {
-        variant.fits ? "Fits this machine" : "Does not fit this machine"
+    private var fit: (tint: Color, help: String) {
+        variant.fits ? (.green, "Fits this machine") : (Theme.secondaryText, "Does not fit this machine")
     }
 }
 

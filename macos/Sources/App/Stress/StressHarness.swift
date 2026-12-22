@@ -750,7 +750,7 @@ final class StressHarness: NSObject {
 
     private func trackSends() {
         let now = monitor.elapsed()
-        for index in sends.indices where sends[index].shown == nil || sends[index].listed == nil {
+        for index in sends.indices {
             let text = sends[index].text
             if sends[index].listed == nil, store.inbox.sections.contains(title: text) {
                 sends[index].listed = now - sends[index].at

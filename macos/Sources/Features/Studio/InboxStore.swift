@@ -423,7 +423,6 @@ final class InboxStore {
     }
 
     func neighbor(of id: String?, offset: Int) -> String? {
-        guard !visibleOrder.isEmpty else { return nil }
         guard let id, let position = visibleOrder.firstIndex(of: id) else {
             return offset > 0 ? visibleOrder.first : visibleOrder.last
         }

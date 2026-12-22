@@ -3,14 +3,20 @@ import LocalStudioKit
 import Observation
 
 struct InboxSections: Equatable {
-    var pinned: [ThreadRow] = []
-    var active: [ThreadRow] = []
-    var working: [ThreadRow] = []
-    var snoozed: [ThreadRow] = []
-    var settled: [ThreadRow] = []
+    private let rows: [Shelf: [ThreadRow]]
+
+    init(_ rows: [ThreadRow] = []) {
+        self.rows = Dictionary(grouping: rows, by: \.shelf)
+    }
+
+    var pinned: [ThreadRow] { rows[.pinned, default: []] }
+    var active: [ThreadRow] { rows[.active, default: []] }
+    var working: [ThreadRow] { rows[.working, default: []] }
+    var snoozed: [ThreadRow] { rows[.snoozed, default: []] }
+    var settled: [ThreadRow] { rows[.settled, default: []] }
 
     var isEmpty: Bool {
-        pinned.isEmpty && active.isEmpty && working.isEmpty && snoozed.isEmpty && settled.isEmpty
+        rows.isEmpty
     }
 
     subscript(shelf: InboxShelf) -> [ThreadRow] {
@@ -469,16 +475,7 @@ final class InboxStore {
     }
 
     private func rebuild() {
-        var next = InboxSections()
-        for row in pendingRows + threads where passesFilter(row.project) {
-            switch row.shelf {
-            case .pinned: next.pinned.append(row)
-            case .active: next.active.append(row)
-            case .working: next.working.append(row)
-            case .snoozed: next.snoozed.append(row)
-            case .settled: next.settled.append(row)
-            }
-        }
+        let next = InboxSections((pendingRows + threads).filter { passesFilter($0.project) })
         if next != sections {
             sections = next
         }

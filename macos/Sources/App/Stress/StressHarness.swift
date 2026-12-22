@@ -640,7 +640,7 @@ final class StressHarness: NSObject {
                 record("pending row missing", "pending “\(start.info.title)” has no sidebar row")
             }
             guard start.failure == nil, now - first > Self.pendingDeadline, pendingReported.insert(start.draft).inserted else { continue }
-            let state = start.thread == nil ? "neither started nor failed" : "started as \(start.thread ?? "") but never listed"
+            let state = start.thread.map { "started as \($0) but never listed" } ?? "neither started nor failed"
             record("pending stuck", "pending “\(start.info.title)” \(state) after \(Int(Self.pendingDeadline)) s")
         }
     }

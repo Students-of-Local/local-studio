@@ -58,7 +58,7 @@ extension StudioStore {
     }
 
     func routeKey(_ input: NavInput, responder: NSResponder?) -> Bool {
-        if responder?.capturesKeys == true || responder is TerminalSurfaceView { return false }
+        if responder?.handlesOwnKeys == true { return false }
         guard shell.route == .thread else { return false }
         switch shell.region {
         case .sidebar: return sidebarKey(input)
@@ -207,6 +207,12 @@ extension StudioStore {
         guard let text = timelineCursorRow?.copyText, !text.isEmpty else { return false }
         copy(text)
         return true
+    }
+}
+
+extension NSResponder {
+    var handlesOwnKeys: Bool {
+        capturesKeys || self is TerminalSurfaceView
     }
 }
 

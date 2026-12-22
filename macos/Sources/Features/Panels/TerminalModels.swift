@@ -262,13 +262,13 @@ final class TerminalSession: Identifiable {
     }
 
     private func send(_ call: @escaping (Studio, String) -> Void) {
-        guard status == .running || isExited, let terminal else { return }
-        workspace?.command { call($0, terminal) }
-    }
-
-    private var isExited: Bool {
-        if case .exited = status { return true }
-        return false
+        guard let terminal else { return }
+        switch status {
+        case .running, .exited:
+            workspace?.command { call($0, terminal) }
+        case .starting, .closed, .failed:
+            break
+        }
     }
 }
 

@@ -55,15 +55,13 @@ extension StudioStore {
 
     private static func isFocusScoped(_ binding: Keybinding) -> Bool {
         guard let when = binding.when else { return false }
-        return focusClauses.contains { clause in
-            when.contains(clause) && !when.contains("!\(clause)")
-        }
+        return focusClauses.contains(where: when.asserts)
     }
 
     private func clauseHolds(_ binding: Keybinding) -> Bool {
         guard let when = binding.when else { return true }
-        if when.contains("previewFocus"), !when.contains("!previewFocus") { return shell.region == .rightPanel }
-        if when.contains("timelineFocus"), !when.contains("!timelineFocus") { return shell.region == .timeline }
+        if when.asserts("previewFocus") { return shell.region == .rightPanel }
+        if when.asserts("timelineFocus") { return shell.region == .timeline }
         return true
     }
 
@@ -141,8 +139,8 @@ extension StudioStore {
             return { self.copy("#\(pull.number)") }
         default:
             guard command.hasPrefix("thread.jump."), let number = Int(command.dropFirst("thread.jump.".count)),
-                  inbox.jumpTarget(number) != nil else { return nil }
-            return { self.jumpToThread(number) }
+                  let target = inbox.jumpTarget(number) else { return nil }
+            return { self.open(target) }
         }
     }
 

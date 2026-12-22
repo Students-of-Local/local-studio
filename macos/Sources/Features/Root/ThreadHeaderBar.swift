@@ -43,14 +43,15 @@ struct ThreadHeaderBar: View {
         .onChange(of: probe, initial: true) { _, probe in
             store.shell.probe.header = probe
         }
-        .sheet(item: sheetBinding(\.commitProject)) { item in
-            CommitSheet(store: store, project: item.id)
-        }
-        .sheet(item: sheetBinding(\.pullRequestProject)) { item in
-            PullRequestSheet(store: store, project: item.id, suggestedTitle: store.conversation.info?.title ?? store.focusedRow?.title ?? "")
-        }
-        .sheet(item: sheetBinding(\.publishProject)) { item in
-            PublishRepositorySheet(store: store, project: item.id)
+        .sheet(item: Bindable(store.shell).gitSheet) { sheet in
+            switch sheet {
+            case .commit(let project):
+                CommitSheet(store: store, project: project)
+            case .pullRequest(let project):
+                PullRequestSheet(store: store, project: project, suggestedTitle: store.conversation.info?.title ?? store.focusedRow?.title ?? "")
+            case .publish(let project):
+                PublishRepositorySheet(store: store, project: project)
+            }
         }
     }
 
@@ -126,7 +127,7 @@ struct ThreadHeaderBar: View {
                 .padding(.leading, -5)
             }
         } else if let pending = store.conversation.pending {
-            Text(pending.info.title.isEmpty ? "Untitled thread" : pending.info.title)
+            Text(pending.info.title.threadTitle)
                 .fontWeight(.medium)
                 .lineLimit(1)
         } else {
@@ -153,13 +154,13 @@ struct ThreadHeaderBar: View {
     private var titleText: String {
         let row = store.focusedRow?.title ?? ""
         let title = row.isEmpty ? store.conversation.info?.title ?? "" : row
-        return title.isEmpty ? "Untitled thread" : title
+        return title.threadTitle
     }
 
     private var probe: HeaderProbe? {
         guard store.shell.route == .thread else { return nil }
         let pending = store.conversation.pending
-        let title = store.focusedThread != nil ? titleText : pending.map { $0.info.title.isEmpty ? "Untitled thread" : $0.info.title } ?? "New thread"
+        let title = store.focusedThread != nil ? titleText : pending.map { $0.info.title.threadTitle } ?? "New thread"
         return HeaderProbe(thread: store.focusedThread, pending: pending?.draft, title: title, project: projectName)
     }
 
@@ -168,14 +169,6 @@ struct ThreadHeaderBar: View {
         guard store.inbox.project(project)?.isGit ?? true else { return nil }
         return project
     }
-
-    private func sheetBinding(_ path: ReferenceWritableKeyPath<ShellState, String?>) -> Binding<ProjectSheetID?> {
-        Binding {
-            store.shell[keyPath: path].map(ProjectSheetID.init)
-        } set: { value in
-            store.shell[keyPath: path] = value?.id
-        }
-    }
 }
 
 struct PanelToggles: View {
@@ -183,18 +176,14 @@ struct PanelToggles: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            ChromeIconButton(title("Toggle Terminal", "terminal.toggle"), symbol: "terminal", isOn: store.panels.terminalOpen) {
+            ChromeIconButton(store.hint("Toggle Terminal", "terminal.toggle"), symbol: "terminal", isOn: store.panels.terminalOpen) {
                 store.panels.toggleTerminal()
             }
-            ChromeIconButton(title("Toggle Right Panel", "rightPanel.toggle"), symbol: "sidebar.trailing", isOn: store.panels.rightPanelOpen, badge: store.panels.liveAgentCount) {
+            ChromeIconButton(store.hint("Toggle Right Panel", "rightPanel.toggle"), symbol: "sidebar.trailing", isOn: store.panels.rightPanelOpen, badge: store.panels.liveAgentCount) {
                 store.panels.toggleRightPanel()
             }
         }
         .padding(.trailing, 10)
         .frame(height: Theme.Metrics.titlebarHeight)
-    }
-
-    private func title(_ base: String, _ command: String) -> String {
-        store.shortcutText(command).map { "\(base) (\($0))" } ?? base
     }
 }

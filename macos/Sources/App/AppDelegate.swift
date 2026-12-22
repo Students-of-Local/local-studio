@@ -5,16 +5,9 @@ import LocalStudioKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store: StudioStore
     let commandRefresh: CommandRefresh
-    private var smoke: Smoke?
-    private var conversationSmoke: ConversationSmoke?
-    private var shellSmoke: ShellSmoke?
     private var monitors: [Any] = []
     private var commandHold: DispatchWorkItem?
-    private var panelSmoke: PanelSmoke?
-    private var stress: StressHarness?
-    private var providersSmoke: ProvidersSmoke?
-    private var kernelSmoke: KernelSmoke?
-    private var keys: KeysHarness?
+    private var automation: [AnyObject] = []
     private var logoLoad: LogoLoad?
 
     override init() {
@@ -27,13 +20,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
         if let flag = arguments.firstIndex(of: "+snapshot") {
-            let directory = arguments.indices.contains(flag + 1) ? arguments[flag + 1] : NSTemporaryDirectory() + "local-studio-snapshots"
-            let filter = arguments.indices.contains(flag + 2) ? arguments[flag + 2] : nil
+            let directory = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + "local-studio-snapshots"
+            let filter = Self.argument(arguments, after: flag, 2)
             exit(Snapshots.run(into: URL(fileURLWithPath: directory, isDirectory: true), matching: filter))
         }
         if let flag = arguments.firstIndex(of: "+motion") {
-            let directory = arguments.indices.contains(flag + 1) ? arguments[flag + 1] : NSTemporaryDirectory() + "local-studio-motion"
-            let filter = arguments.indices.contains(flag + 2) ? arguments[flag + 2] : nil
+            let directory = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + "local-studio-motion"
+            let filter = Self.argument(arguments, after: flag, 2)
             exit(MotionCheck.run(into: URL(fileURLWithPath: directory, isDirectory: true), matching: filter))
         }
         SyntaxHighlighter.shared.warm()
@@ -57,51 +50,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         if ["+smoke", "+smoke-conversation", "+smoke-panels", "+smoke-providers", "+smoke-kernel"].contains(where: arguments.contains) {
-            store.shell.onboardingDismissed = true
+            store.shell.dismissOnboarding()
         }
         if arguments.contains("+smoke") {
             let smoke = Smoke(store: store)
             smoke.start()
-            self.smoke = smoke
+            automation.append(smoke)
         }
         if arguments.contains("+smoke-conversation") {
             let smoke = ConversationSmoke(store: store)
             smoke.start()
-            conversationSmoke = smoke
+            automation.append(smoke)
         }
         if arguments.contains("+smoke-shell") {
             let smoke = ShellSmoke(store: store)
             smoke.start()
-            shellSmoke = smoke
+            automation.append(smoke)
         }
         if let flag = arguments.firstIndex(of: "+smoke-panels") {
-            let path = arguments.indices.contains(flag + 1) ? arguments[flag + 1] : NSTemporaryDirectory() + "ls-smoke-panels-diff.png"
+            let path = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + "ls-smoke-panels-diff.png"
             let smoke = PanelSmoke(store: store, output: URL(fileURLWithPath: path))
             smoke.start()
-            panelSmoke = smoke
+            automation.append(smoke)
         }
         if let flag = stressFlag {
-            let seconds = arguments.indices.contains(flag + 1) ? TimeInterval(arguments[flag + 1]) : nil
-            let seed = arguments.indices.contains(flag + 2) ? UInt64(arguments[flag + 2]) : nil
+            let seconds = Self.argument(arguments, after: flag).flatMap { TimeInterval($0) }
+            let seed = Self.argument(arguments, after: flag, 2).flatMap { UInt64($0) }
             let harness = StressHarness(store: store, duration: seconds ?? 60, seed: seed ?? 1)
             harness.start()
-            stress = harness
+            automation.append(harness)
         }
         if arguments.contains("+smoke-providers") {
             let smoke = ProvidersSmoke(store: store)
             smoke.start()
-            providersSmoke = smoke
+            automation.append(smoke)
         }
         if let flag = arguments.firstIndex(of: "+smoke-kernel") {
-            let expectation = arguments.indices.contains(flag + 1) ? arguments[flag + 1] : "install"
+            let expectation = Self.argument(arguments, after: flag) ?? "install"
             let smoke = KernelSmoke(store: store, expectInstall: expectation != "installed")
             smoke.start()
-            kernelSmoke = smoke
+            automation.append(smoke)
         }
         if keysFlag {
             let harness = KeysHarness(store: store)
             harness.start()
-            keys = harness
+            automation.append(harness)
         }
         if logoFlag {
             let harness = LogoLoad(store: store)
@@ -123,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !automated else { return .terminateNow }
+        guard automation.isEmpty else { return .terminateNow }
         if store.pages.settings?.quitConfirmation == .hold, Self.quitShortcutPressed() {
             guard Self.quitShortcutHeld(for: 0.6) else {
                 store.post(.info, "Hold ⌘Q to quit Local Studio.")
@@ -138,10 +131,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
-    }
-
-    private var automated: Bool {
-        smoke != nil || shellSmoke != nil || conversationSmoke != nil || panelSmoke != nil || providersSmoke != nil || kernelSmoke != nil || stress != nil || keys != nil
     }
 
     private static func quitShortcutPressed() -> Bool {
@@ -229,6 +218,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if store.shell.commandHeld {
             store.shell.commandHeld = false
         }
+    }
+
+    private static func argument(_ arguments: [String], after flag: Int, _ offset: Int = 1) -> String? {
+        arguments.indices.contains(flag + offset) ? arguments[flag + offset] : nil
     }
 
     private static func bundledController() -> String? {

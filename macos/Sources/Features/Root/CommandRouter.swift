@@ -26,10 +26,6 @@ final class CommandRouter {
         revision += 1
     }
 
-    func isRegistered(_ command: String) -> Bool {
-        handlers[command]?.contains { $0.owner != nil } ?? false
-    }
-
     func canPerform(_ command: String) -> Bool {
         live(command) != nil
     }

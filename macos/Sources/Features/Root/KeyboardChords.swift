@@ -53,6 +53,12 @@ extension StudioStore {
 
     private static func specificity(_ when: String?) -> Int {
         guard let when else { return 0 }
-        return positiveClauses.filter { when.contains($0) && !when.contains("!\($0)") }.count
+        return positiveClauses.filter(when.asserts).count
+    }
+}
+
+extension String {
+    func asserts(_ clause: String) -> Bool {
+        contains(clause) && !contains("!\(clause)")
     }
 }

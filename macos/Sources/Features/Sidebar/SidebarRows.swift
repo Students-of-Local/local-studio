@@ -193,7 +193,7 @@ struct InboxRowView: View, Equatable {
         .onTapGesture { click() }
         .contextMenu { ThreadRowMenu(store: store, row: row, pending: pending) }
         .draggable(row.id) {
-            Text(row.title.isEmpty ? "Untitled thread" : row.title)
+            Text(row.title.threadTitle)
                 .font(.system(size: 13, weight: .medium))
                 .padding(.horizontal, 10)
                 .frame(height: 28)
@@ -214,7 +214,7 @@ struct InboxRowView: View, Equatable {
     }
 
     private var accessibilityText: String {
-        var parts = [row.title.isEmpty ? "Untitled thread" : row.title, projectName]
+        var parts = [row.title.threadTitle, projectName]
         if let glyph = StatusBadge.glyph(row.status) { parts.append(glyph.title) }
         if row.pinned { parts.append("Pinned") }
         if row.unread { parts.append("Unread") }
@@ -342,7 +342,7 @@ struct InboxRowView: View, Equatable {
                 store.inbox.renaming = nil
             }
         } else {
-            Text(row.title.isEmpty ? "Untitled thread" : row.title)
+            Text(row.title.threadTitle)
                 .font(.system(size: 13, weight: weight))
                 .foregroundStyle(row.shelf == .settled && !highlighted ? Theme.secondaryText : Color.primary)
                 .lineLimit(1)
@@ -593,6 +593,7 @@ struct PullRequestBadge: View {
     let open: () -> Void
 
     var body: some View {
+        let (symbol, tint) = style
         Button(action: open) {
             HStack(spacing: 3) {
                 Image(systemName: symbol)
@@ -613,19 +614,17 @@ struct PullRequestBadge: View {
         .accessibilityLabel("Pull request \(pull.number), \(pull.state.lowercased())")
     }
 
-    private var symbol: String {
+    private var style: (symbol: String, tint: Color) {
         switch pull.state.uppercased() {
-        case "MERGED": "arrow.triangle.merge"
-        case "CLOSED": "xmark"
-        default: "arrow.triangle.pull"
+        case "MERGED": ("arrow.triangle.merge", Theme.primary)
+        case "CLOSED": ("xmark", Theme.danger)
+        default: ("arrow.triangle.pull", Theme.success)
         }
     }
+}
 
-    private var tint: Color {
-        switch pull.state.uppercased() {
-        case "MERGED": Theme.primary
-        case "CLOSED": Theme.danger
-        default: Theme.success
-        }
+extension String {
+    var threadTitle: String {
+        isEmpty ? "Untitled thread" : self
     }
 }

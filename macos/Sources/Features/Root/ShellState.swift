@@ -25,6 +25,20 @@ enum ShellConfirmation: Equatable {
     }
 }
 
+enum GitSheet: Hashable, Identifiable {
+    case commit(project: String)
+    case pullRequest(project: String)
+    case publish(project: String)
+
+    var id: Self { self }
+}
+
+enum OnboardingPhase {
+    case pending
+    case shown
+    case dismissed
+}
+
 enum FocusRegion: CaseIterable {
     case sidebar
     case timeline
@@ -45,11 +59,8 @@ final class ShellState {
     var confirmation: ShellConfirmation?
     var headerRenaming = false
     var snoozeTargets: [String] = []
-    var commitProject: String?
-    var pullRequestProject: String?
-    var publishProject: String?
-    var onboardingDismissed = false
-    var onboardingActive = false
+    var gitSheet: GitSheet?
+    var onboarding = OnboardingPhase.pending
     var cloneShown = false
     var settingsRequest: SettingsPane?
     var settingsProject: String?
@@ -60,6 +71,10 @@ final class ShellState {
     @ObservationIgnored let keys = KeyState()
     @ObservationIgnored let probe = RenderProbe()
     @ObservationIgnored private(set) var recent: [String] = []
+
+    func dismissOnboarding() {
+        if onboarding == .pending { onboarding = .dismissed }
+    }
 
     func touchRecent(_ thread: String?) {
         guard let thread, keys.recentCycle == nil else { return }

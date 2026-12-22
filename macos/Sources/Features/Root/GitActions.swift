@@ -62,11 +62,11 @@ enum GitPrimaryAction: Equatable {
 
     static func hint(_ status: GitStatus) -> String {
         switch resolve(status) {
-        case .commit: "Commit \(status.changedFiles) changed file\(status.changedFiles == 1 ? "" : "s")"
-        case .pull: "Pull \(status.behind) commit\(status.behind == 1 ? "" : "s") from \(status.upstream ?? "upstream")"
-        case .sync: "Pull \(status.behind) and push \(status.ahead) commit\(status.ahead == 1 ? "" : "s")"
+        case .commit: "Commit \(status.changedFiles.counted("changed file"))"
+        case .pull: "Pull \(status.behind.counted("commit")) from \(status.upstream ?? "upstream")"
+        case .sync: "Pull \(status.behind) and push \(status.ahead.counted("commit"))"
         case .publish: "Publish this repository to GitHub"
-        case .push: status.upstream == nil ? "Publish \(status.branch ?? "branch") to origin" : "Push \(status.ahead) commit\(status.ahead == 1 ? "" : "s")"
+        case .push: status.upstream == nil ? "Publish \(status.branch ?? "branch") to origin" : "Push \(status.ahead.counted("commit"))"
         case .createPullRequest: "Create a pull request for \(status.branch ?? "this branch")"
         case .viewPullRequest: "Open the pull request in the browser"
         case .upToDate: "Branch is up to date. No action needed."
@@ -82,7 +82,7 @@ struct GitActionsButton: View {
         if let status = store.workspace.gitStatus[project], status.isRepo {
             let action = GitPrimaryAction.resolve(status)
             Menu {
-                Button("Commit…") { store.shell.commitProject = project }
+                Button("Commit…") { store.shell.gitSheet = .commit(project: project) }
                     .disabled(!(status.dirty || status.changedFiles > 0))
                 Button(status.upstream == nil ? "Publish Branch" : "Push") { GitRunner.push(store, project) }
                     .disabled(!GitPrimaryAction.canPush(status))
@@ -95,11 +95,11 @@ struct GitActionsButton: View {
                 if let pull = status.pullRequest {
                     Button("View Pull Request #\(pull.number)") { GitRunner.openURL(pull.url) }
                 } else {
-                    Button("Create Pull Request…") { store.shell.pullRequestProject = project }
+                    Button("Create Pull Request…") { store.shell.gitSheet = .pullRequest(project: project) }
                         .disabled(!GitPrimaryAction.canCreatePullRequest(status))
                 }
                 if !status.hasRemote {
-                    Button("Publish Repository…") { store.shell.publishProject = project }
+                    Button("Publish Repository…") { store.shell.gitSheet = .publish(project: project) }
                 }
                 Divider()
                 Button("Refresh Status") { store.core.run { $0.gitStatus(project: project) } }
@@ -124,12 +124,12 @@ struct GitActionsButton: View {
 
     private func perform(_ action: GitPrimaryAction) {
         switch action {
-        case .commit: store.shell.commitProject = project
+        case .commit: store.shell.gitSheet = .commit(project: project)
         case .pull: GitRunner.pull(store, project, thenPush: false)
         case .sync: GitRunner.pull(store, project, thenPush: true)
-        case .publish: store.shell.publishProject = project
+        case .publish: store.shell.gitSheet = .publish(project: project)
         case .push: GitRunner.push(store, project)
-        case .createPullRequest: store.shell.pullRequestProject = project
+        case .createPullRequest: store.shell.gitSheet = .pullRequest(project: project)
         case .viewPullRequest(let url): GitRunner.openURL(url)
         case .upToDate: break
         }
@@ -139,39 +139,38 @@ struct GitActionsButton: View {
 @MainActor
 enum GitRunner {
     static func push(_ store: StudioStore, _ project: String) {
-        let request = store.requests.issue { outcome in
-            report(store, outcome)
-        }
+        let request = issue(store) { _ in }
         store.core.run { $0.push(request: request, project: project) }
     }
 
     static func pull(_ store: StudioStore, _ project: String, thenPush: Bool) {
-        let request = store.requests.issue { outcome in
-            report(store, outcome)
-            if thenPush, case .done = outcome { push(store, project) }
+        let request = issue(store) { success in
+            if thenPush, success { push(store, project) }
         }
         store.core.run { $0.pull(request: request, project: project) }
     }
 
     static func publish(_ store: StudioStore, _ project: String, name: String, isPrivate: Bool, done: @escaping (Bool) -> Void) {
-        let request = store.requests.issue { outcome in
-            report(store, outcome)
-            if case .done = outcome { done(true) } else { done(false) }
-        }
+        let request = issue(store, then: done)
         store.core.run { $0.publishRepository(request: request, project: project, name: name, private: isPrivate) }
     }
 
     static func commit(_ store: StudioStore, _ project: String, message: String?, thenPush: Bool, done: @escaping (Bool) -> Void) {
-        let request = store.requests.issue { outcome in
-            report(store, outcome)
-            if case .done = outcome {
-                if thenPush { push(store, project) }
-                done(true)
-            } else {
-                done(false)
-            }
+        let request = issue(store) { success in
+            if thenPush, success { push(store, project) }
+            done(success)
         }
         store.core.run { $0.commit(request: request, project: project, message: message) }
+    }
+
+    private static func issue(_ store: StudioStore, then follow: @escaping (Bool) -> Void) -> String {
+        store.requests.issue { outcome in
+            report(store, outcome)
+            switch outcome {
+            case .done: follow(true)
+            case .failed: follow(false)
+            }
+        }
     }
 
     static func openURL(_ url: String) {
@@ -185,10 +184,6 @@ enum GitRunner {
         case .failed(let message): store.post(.error, message)
         }
     }
-}
-
-struct ProjectSheetID: Identifiable {
-    let id: String
 }
 
 struct CommitSheet: View {
@@ -228,7 +223,7 @@ struct CommitSheet: View {
 
     private func caption(_ status: GitStatus?) -> String {
         guard let status else { return (project as NSString).lastPathComponent }
-        let files = "\(status.changedFiles) changed file\(status.changedFiles == 1 ? "" : "s")"
+        let files = status.changedFiles.counted("changed file")
         return status.branch.map { "\(files) on \($0)" } ?? files
     }
 

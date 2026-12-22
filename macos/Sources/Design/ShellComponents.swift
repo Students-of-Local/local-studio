@@ -10,14 +10,16 @@ struct ProjectTile: View {
 
     var body: some View {
         Group {
-            if let icon, !icon.isEmpty, NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil {
-                Image(systemName: icon)
-                    .font(.system(size: size * 0.6, weight: .semibold))
-                    .symbolRenderingMode(.monochrome)
-                    .foregroundStyle(.white)
-            } else if let icon, !icon.isEmpty {
-                Text(icon)
-                    .font(.system(size: size * 0.7))
+            if let icon, !icon.isEmpty {
+                if NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil {
+                    Image(systemName: icon)
+                        .font(.system(size: size * 0.6, weight: .semibold))
+                        .symbolRenderingMode(.monochrome)
+                        .foregroundStyle(.white)
+                } else {
+                    Text(icon)
+                        .font(.system(size: size * 0.7))
+                }
             } else {
                 Text(initials)
                     .font(.system(size: size * 0.47, weight: .bold, design: .rounded))
@@ -101,6 +103,12 @@ enum RelativeAge {
     }
 }
 
+extension BinaryInteger {
+    func counted(_ noun: String) -> String {
+        "\(self) \(noun)\(self == 1 ? "" : "s")"
+    }
+}
+
 struct TitlebarDragArea: View {
     var body: some View {
         Color.clear
@@ -159,11 +167,7 @@ struct MenuNodes: View {
                     Button(role: node.destructive ? .destructive : nil) {
                         perform()
                     } label: {
-                        if let symbol = node.symbol {
-                            Label { Text(node.label) } icon: { Image(systemName: symbol).accessibilityHidden(true) }
-                        } else {
-                            Text(node.label)
-                        }
+                        Self.label(node.label, symbol: node.symbol)
                     }
                     .disabled(!node.enabled)
                 }
@@ -171,14 +175,19 @@ struct MenuNodes: View {
                 Menu {
                     MenuNodes(nodes: children)
                 } label: {
-                    if let symbol = node.symbol {
-                        Label { Text(node.title) } icon: { Image(systemName: symbol).accessibilityHidden(true) }
-                    } else {
-                        Text(node.title)
-                    }
+                    Self.label(node.title, symbol: node.symbol)
                 }
                 .disabled(!node.enabled)
             }
+        }
+    }
+
+    @ViewBuilder
+    private static func label(_ text: String, symbol: String?) -> some View {
+        if let symbol {
+            Label { Text(text) } icon: { Image(systemName: symbol).accessibilityHidden(true) }
+        } else {
+            Text(text)
         }
     }
 }
@@ -214,23 +223,21 @@ enum NativeMenu {
                 menu.addItem(.separator())
             case .action(let perform):
                 let item = ClosureMenuItem(title: node.label, handler: perform)
-                item.isEnabled = node.enabled
                 item.state = node.checked ? .on : .off
-                if let symbol = node.symbol {
-                    item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: node.title)
-                }
-                menu.addItem(item)
+                menu.addItem(decorated(item, node))
             case .submenu(let children):
                 let item = NSMenuItem(title: node.title, action: nil, keyEquivalent: "")
-                item.isEnabled = node.enabled
-                if let symbol = node.symbol {
-                    item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: node.title)
-                }
                 item.submenu = build(children)
-                menu.addItem(item)
+                menu.addItem(decorated(item, node))
             }
         }
         return menu
+    }
+
+    private static func decorated(_ item: NSMenuItem, _ node: MenuNode) -> NSMenuItem {
+        item.isEnabled = node.enabled
+        item.image = node.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: node.title) }
+        return item
     }
 
     static func popUp(_ nodes: [MenuNode], below view: NSView?) {
@@ -261,6 +268,19 @@ struct AnchorView: NSViewRepresentable {
 }
 
 struct CoreShortcut {
+    private struct Modifier {
+        let names: [String]
+        let flag: EventModifiers
+        let glyph: String
+    }
+
+    private static let modifiers = [
+        Modifier(names: ["ctrl"], flag: .control, glyph: "⌃"),
+        Modifier(names: ["option", "alt"], flag: .option, glyph: "⌥"),
+        Modifier(names: ["shift"], flag: .shift, glyph: "⇧"),
+        Modifier(names: ["cmd"], flag: .command, glyph: "⌘"),
+    ]
+
     static func parse(_ value: String?) -> KeyboardShortcut? {
         guard let value, !value.isEmpty else { return nil }
         var parts = value.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
@@ -269,28 +289,19 @@ struct CoreShortcut {
             parts.append("+")
         }
         guard let keyName = parts.popLast(), !keyName.isEmpty else { return nil }
-        var modifiers: EventModifiers = []
+        var flags: EventModifiers = []
         for part in parts {
-            switch part {
-            case "cmd": modifiers.insert(.command)
-            case "ctrl": modifiers.insert(.control)
-            case "option", "alt": modifiers.insert(.option)
-            case "shift": modifiers.insert(.shift)
-            default: return nil
-            }
+            guard let modifier = modifiers.first(where: { $0.names.contains(part) }) else { return nil }
+            flags.insert(modifier.flag)
         }
         guard let key = key(keyName) else { return nil }
-        return KeyboardShortcut(key, modifiers: modifiers)
+        return KeyboardShortcut(key, modifiers: flags)
     }
 
     static func display(_ value: String?) -> String? {
         guard let shortcut = parse(value) else { return nil }
-        var text = ""
-        if shortcut.modifiers.contains(.control) { text += "⌃" }
-        if shortcut.modifiers.contains(.option) { text += "⌥" }
-        if shortcut.modifiers.contains(.shift) { text += "⇧" }
-        if shortcut.modifiers.contains(.command) { text += "⌘" }
-        return text + glyph(shortcut.key)
+        let glyphs = modifiers.filter { shortcut.modifiers.contains($0.flag) }.map(\.glyph).joined()
+        return glyphs + glyph(shortcut.key)
     }
 
     private static func key(_ name: String) -> KeyEquivalent? {

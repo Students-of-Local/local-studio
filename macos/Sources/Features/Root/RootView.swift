@@ -52,11 +52,12 @@ struct RootView: View {
             .sharedBackgroundVisibility(.hidden)
         }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .alert(confirmationTitle, isPresented: confirmationShown, presenting: shell.confirmation) { confirmation in
-            Button(confirmationAction(confirmation), role: confirmationRole(confirmation)) { store.confirm(confirmation) }
+        .alert(shell.confirmation.map { Self.prompt($0).title } ?? "", isPresented: confirmationShown, presenting: shell.confirmation) { confirmation in
+            let prompt = Self.prompt(confirmation)
+            Button(prompt.action, role: prompt.role) { store.confirm(confirmation) }
             Button("Cancel", role: .cancel) { shell.confirmation = nil }
         } message: { confirmation in
-            Text(confirmationMessage(confirmation))
+            Text(Self.prompt(confirmation).message)
         }
         .sheet(isPresented: snoozeShown) {
             CustomSnoozeSheet(store: store, threads: shell.snoozeTargets)
@@ -87,7 +88,7 @@ struct RootView: View {
                         ThreadView(store: store, leadingInset: 0)
                             .focusRegionFrame(.timeline, in: shell)
                         if panels.terminalOpen {
-                            TerminalDrawerSeam(store: store)
+                            TerminalDrawerView(store: store)
                                 .focusRegionFrame(.terminal, in: shell)
                         }
                     }
@@ -96,7 +97,7 @@ struct RootView: View {
                     .frame(maxWidth: .infinity)
                 }
                 if panels.rightPanelOpen {
-                    RightPanelSeam(store: store, leadingInset: panels.rightPanelMaximized && !shell.sidebarVisible ? collapsed : 0)
+                    RightPanelView(store: store)
                         .focusRegionFrame(.rightPanel, in: shell)
                 }
             }
@@ -130,51 +131,62 @@ struct RootView: View {
     }
 
     private var onboardingShown: Binding<Bool> {
-        Binding { store.needsOnboarding } set: { if !$0 { store.shell.onboardingDismissed = true } }
+        Binding { store.needsOnboarding } set: { if !$0 { store.shell.dismissOnboarding() } }
     }
 
-    private var confirmationTitle: String {
-        guard let confirmation = store.shell.confirmation else { return "" }
+    private struct ConfirmationPrompt {
+        let title: String
+        let message: String
+        let action: String
+        let role: ButtonRole?
+    }
+
+    private static func prompt(_ confirmation: ShellConfirmation) -> ConfirmationPrompt {
         let count = confirmation.threads.count
         let noun = count == 1 ? "this thread" : "\(count) threads"
         switch confirmation {
-        case .delete: return "Delete \(noun)?"
-        case .stopAndDelete: return "Stop and delete \(noun)?"
-        case .archive: return "Archive \(noun)?"
-        case .unpin: return "Unpin \(noun)?"
-        case .restartDaemon: return "Restart the Eukhe daemon?"
-        case .undoPrompt: return "Undo the last prompt?"
-        }
-    }
-
-    private func confirmationMessage(_ confirmation: ShellConfirmation) -> String {
-        switch confirmation {
-        case .delete: "The conversation history is removed permanently. This can't be undone."
-        case .stopAndDelete: "A running thread is stopped first, then its conversation history is removed permanently. This can't be undone."
-        case .archive: "Archived threads leave the inbox. You can restore them from Archive."
-        case .unpin: "The thread moves back to the Active list."
+        case .delete:
+            return ConfirmationPrompt(
+                title: "Delete \(noun)?",
+                message: "The conversation history is removed permanently. This can't be undone.",
+                action: "Delete",
+                role: .destructive
+            )
+        case .stopAndDelete:
+            return ConfirmationPrompt(
+                title: "Stop and delete \(noun)?",
+                message: "A running thread is stopped first, then its conversation history is removed permanently. This can't be undone.",
+                action: "Stop and Delete",
+                role: .destructive
+            )
+        case .archive:
+            return ConfirmationPrompt(
+                title: "Archive \(noun)?",
+                message: "Archived threads leave the inbox. You can restore them from Archive.",
+                action: "Archive",
+                role: nil
+            )
+        case .unpin:
+            return ConfirmationPrompt(
+                title: "Unpin \(noun)?",
+                message: "The thread moves back to the Active list.",
+                action: "Unpin",
+                role: nil
+            )
         case .restartDaemon(let busy):
-            "\(busy) Eukhe sessions are running. Restarting stops their runs; their threads stay saved and reopen on the new daemon."
+            return ConfirmationPrompt(
+                title: "Restart the Eukhe daemon?",
+                message: "\(busy) Eukhe sessions are running. Restarting stops their runs; their threads stay saved and reopen on the new daemon.",
+                action: "Restart",
+                role: .destructive
+            )
         case .undoPrompt:
-            "Every file in the project goes back to how it was when the newest prompt not yet undone started. That takes back the agent’s changes and also anything you or another thread changed in the project since then; Diff shows exactly what. Steps listed in a run report stay done."
-        }
-    }
-
-    private func confirmationAction(_ confirmation: ShellConfirmation) -> String {
-        switch confirmation {
-        case .delete: "Delete"
-        case .stopAndDelete: "Stop and Delete"
-        case .archive: "Archive"
-        case .unpin: "Unpin"
-        case .restartDaemon: "Restart"
-        case .undoPrompt: "Undo"
-        }
-    }
-
-    private func confirmationRole(_ confirmation: ShellConfirmation) -> ButtonRole? {
-        switch confirmation {
-        case .delete, .stopAndDelete, .restartDaemon, .undoPrompt: .destructive
-        case .archive, .unpin: nil
+            return ConfirmationPrompt(
+                title: "Undo the last prompt?",
+                message: "Every file in the project goes back to how it was when the newest prompt not yet undone started. That takes back the agent’s changes and also anything you or another thread changed in the project since then; Diff shows exactly what. Steps listed in a run report stay done.",
+                action: "Undo",
+                role: .destructive
+            )
         }
     }
 }
@@ -202,7 +214,7 @@ struct WindowChrome: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            ChromeIconButton(hint(store.shell.sidebarVisible ? "Hide Sidebar" : "Show Sidebar", "sidebar.toggle"), symbol: "sidebar.leading", fitted: true) {
+            ChromeIconButton(store.hint(store.shell.sidebarVisible ? "Hide Sidebar" : "Show Sidebar", "sidebar.toggle"), symbol: "sidebar.leading", fitted: true) {
                 store.toggleSidebar()
             }
             .background(ChromeTrailingProbe { trailing in
@@ -211,19 +223,15 @@ struct WindowChrome: View {
                 }
             })
             if store.shell.sidebarVisible {
-                ChromeIconButton(hint("New Thread", "chat.new"), symbol: "square.and.pencil", fitted: true) {
+                ChromeIconButton(store.hint("New Thread", "chat.new"), symbol: "square.and.pencil", fitted: true) {
                     store.newThreadCommand(currentProject: NSEvent.modifierFlags.contains(.shift))
                 }
                 .disabled(store.inbox.projects.isEmpty && store.connection != .ready)
-                ChromeIconButton(hint("Command Palette", "commandPalette.toggle"), symbol: "command", fitted: true) {
+                ChromeIconButton(store.hint("Command Palette", "commandPalette.toggle"), symbol: "command", fitted: true) {
                     store.shell.palette = store.shell.palette == nil ? .root : nil
                 }
             }
         }
-    }
-
-    private func hint(_ title: String, _ command: String) -> String {
-        store.shortcutText(command).map { "\(title) (\($0))" } ?? title
     }
 }
 
@@ -280,6 +288,18 @@ struct NoticeStack: View {
     }
 }
 
+extension View {
+    func noticeCard(maxWidth: CGFloat) -> some View {
+        padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: maxWidth)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(Theme.overlay, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
+            .shadow(color: Theme.shadow, radius: 14, y: 6)
+    }
+}
+
 struct ToastLayer: View {
     let store: StudioStore
     @State private var shown: StudioNotice?
@@ -326,7 +346,7 @@ struct ToastView: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol)
+            Image(systemName: notice.level.symbol)
                 .icon(.control)
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
@@ -337,25 +357,11 @@ struct ToastView: View {
             Spacer(minLength: 8)
             CloseIconButton(title: "Dismiss", action: dismiss)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(maxWidth: 520)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(Theme.overlay, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
-        .shadow(color: Theme.shadow, radius: 14, y: 6)
+        .noticeCard(maxWidth: 520)
         .task(id: notice.id) {
             guard notice.level != .error else { return }
             try? await Task.sleep(for: .seconds(5))
             if !Task.isCancelled { dismiss() }
-        }
-    }
-
-    private var symbol: String {
-        switch notice.level {
-        case .info: "info.circle.fill"
-        case .warning: "exclamationmark.triangle.fill"
-        case .error: "xmark.octagon.fill"
         }
     }
 

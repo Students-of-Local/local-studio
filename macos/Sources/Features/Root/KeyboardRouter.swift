@@ -8,9 +8,9 @@ struct NavInput: Equatable {
     }
 
     let key: Key
-    var command = false
-    var control = false
-    var option = false
+    let command: Bool
+    let control: Bool
+    let option: Bool
 
     init(_ key: Key, command: Bool = false, control: Bool = false, option: Bool = false) {
         self.key = key
@@ -47,6 +47,11 @@ struct NavInput: Equatable {
     }
 }
 
+private enum CursorList {
+    case sidebar
+    case timeline
+}
+
 extension StudioStore {
     var vimKeys: Bool {
         pages.settings?.vimMode == true
@@ -60,30 +65,28 @@ extension StudioStore {
         case .timeline: return timelineKey(input)
         case .rightPanel:
             guard input.plain, input.key == .escape, responder == nil || responder is NSWindow else { return false }
-            focus(conversation.thread == nil ? .composer : .timeline)
+            focus(.timeline)
             return true
         case .composer, .terminal: return false
         }
     }
 
-    private func vimListKey(_ text: String, region: FocusRegion) -> Bool? {
-        guard vimKeys else { return nil }
+    private func vimListKey(_ text: String, list: CursorList) {
         let keys = shell.keys
         let pending = keys.pendingG
         keys.pendingG = false
         switch text {
-        case "j": moveCursor(region, 1)
-        case "k": moveCursor(region, -1)
-        case "G": cursorEdge(region, top: false)
+        case "j": moveCursor(list, 1)
+        case "k": moveCursor(list, -1)
+        case "G": cursorEdge(list, top: false)
         case "g":
-            if pending { cursorEdge(region, top: true) } else { keys.pendingG = true }
+            if pending { cursorEdge(list, top: true) } else { keys.pendingG = true }
         case "h": cycleFocus(-1)
         case "l": cycleFocus(1)
         case "/": focusSidebarSearch()
         case "i", "a": focus(.composer)
-        default: return nil
+        default: break
         }
-        return true
     }
 
     private func sidebarKey(_ input: NavInput) -> Bool {
@@ -98,10 +101,12 @@ extension StudioStore {
         case .enter: openSidebarCursor(peek: false)
         case .space: openSidebarCursor(peek: true)
         case .delete: archiveSidebarCursor()
-        case .escape: focus(conversation.thread == nil ? .composer : .timeline)
+        case .escape: focus(.timeline)
         case .text(let text):
-            if let handled = vimListKey(text, region: .sidebar) { return handled }
-            if vimKeys { return true }
+            if vimKeys {
+                vimListKey(text, list: .sidebar)
+                return true
+            }
             if text == "/" {
                 focus(.composer)
             } else {
@@ -128,8 +133,10 @@ extension StudioStore {
         case .escape: focus(.composer)
         case .delete: return false
         case .text(let text):
-            if let handled = vimListKey(text, region: .timeline) { return handled }
-            if vimKeys { return true }
+            if vimKeys {
+                vimListKey(text, list: .timeline)
+                return true
+            }
             focus(.composer)
             if text != "/", let composer = mainWindow?.firstResponder as? ComposerNSTextView {
                 composer.insertText(text, replacementRange: composer.selectedRange())
@@ -144,37 +151,30 @@ extension StudioStore {
         shell.searchFocusRequest += 1
     }
 
-    func moveCursor(_ region: FocusRegion, _ offset: Int) {
-        switch region {
+    private func moveCursor(_ list: CursorList, _ offset: Int) {
+        switch list {
         case .sidebar:
             let order = inbox.visibleOrder
             guard !order.isEmpty else { return }
-            guard let cursor = shell.sidebarCursor, let index = order.firstIndex(of: cursor) else {
-                shell.sidebarCursor = offset > 0 ? order.first : order.last
-                return
-            }
-            shell.sidebarCursor = order[min(max(index + offset, 0), order.count - 1)]
+            shell.sidebarCursor = Self.step(order, from: shell.sidebarCursor, by: offset, unplaced: offset > 0 ? order.first : order.last)
         case .timeline:
-            let rows = conversation.rows
-            guard !rows.isEmpty else { return }
-            guard let cursor = shell.timelineCursor, let index = rows.firstIndex(where: { $0.id == cursor }) else {
-                shell.timelineCursor = rows.last?.id
-                return
-            }
-            shell.timelineCursor = rows[min(max(index + offset, 0), rows.count - 1)].id
-        case .composer, .rightPanel, .terminal:
-            return
+            let ids = conversation.rows.map(\.id)
+            guard !ids.isEmpty else { return }
+            shell.timelineCursor = Self.step(ids, from: shell.timelineCursor, by: offset, unplaced: ids.last)
         }
     }
 
-    func cursorEdge(_ region: FocusRegion, top: Bool) {
-        switch region {
+    private static func step<ID: Equatable>(_ ids: [ID], from cursor: ID?, by offset: Int, unplaced: ID?) -> ID? {
+        guard let cursor, let index = ids.firstIndex(of: cursor) else { return unplaced }
+        return ids[min(max(index + offset, 0), ids.count - 1)]
+    }
+
+    private func cursorEdge(_ list: CursorList, top: Bool) {
+        switch list {
         case .sidebar:
             shell.sidebarCursor = top ? inbox.visibleOrder.first : inbox.visibleOrder.last
         case .timeline:
             shell.timelineCursor = top ? conversation.rows.first?.id : conversation.rows.last?.id
-        case .composer, .rightPanel, .terminal:
-            return
         }
     }
 
@@ -193,17 +193,18 @@ extension StudioStore {
         shell.confirmation = .archive([row.id])
     }
 
+    private var timelineCursorRow: TimelineRow? {
+        shell.timelineCursor.flatMap { cursor in conversation.rows.first { $0.id == cursor } }
+    }
+
     func activateTimelineCursor() {
-        guard let cursor = shell.timelineCursor, let row = conversation.rows.first(where: { $0.id == cursor }) else { return }
-        if case .fold(let entry, _) = row {
+        if case .fold(let entry, _) = timelineCursorRow {
             conversation.toggleFold(entry.id)
         }
     }
 
     func copyTimelineMessage() -> Bool {
-        guard let cursor = shell.timelineCursor, let row = conversation.rows.first(where: { $0.id == cursor }) else { return false }
-        let text = row.copyText
-        guard !text.isEmpty else { return false }
+        guard let text = timelineCursorRow?.copyText, !text.isEmpty else { return false }
         copy(text)
         return true
     }

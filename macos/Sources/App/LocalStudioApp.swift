@@ -17,7 +17,7 @@ struct LocalStudioApp: App {
             StudioCommands(store: appDelegate.store, refresh: appDelegate.commandRefresh)
         }
         Settings {
-            SettingsSeam(store: appDelegate.store)
+            SettingsView(store: appDelegate.store)
         }
     }
 }

@@ -41,13 +41,7 @@ struct ComputerUseBar: View {
                 Button("Stop", role: .destructive) { store.core.run { $0.abort(thread: thread) } }
                     .help("Stop using the computer")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(maxWidth: 520)
-            .fixedSize(horizontal: false, vertical: true)
-            .background(Theme.overlay, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
-            .shadow(color: Theme.shadow, radius: 14, y: 6)
+            .noticeCard(maxWidth: 520)
         }
     }
 }

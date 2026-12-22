@@ -17,17 +17,10 @@ enum IconSize {
         }
     }
 
-    var weight: Font.Weight {
+    func weight(heavy: Bool) -> Font.Weight {
         switch self {
-        case .tile: .semibold
-        case .inline, .control, .toolbar, .display: .regular
-        }
-    }
-
-    var heavyWeight: Font.Weight {
-        switch self {
-        case .tile: .bold
-        case .inline, .control, .toolbar, .display: .medium
+        case .tile: heavy ? .bold : .semibold
+        case .inline, .control, .toolbar, .display: heavy ? .medium : .regular
         }
     }
 }
@@ -45,7 +38,7 @@ struct IconStyle: ViewModifier {
 
     func body(content: Content) -> some View {
         let styled = content
-            .font(.system(size: size.points, weight: heavy ? size.heavyWeight : size.weight))
+            .font(.system(size: size.points, weight: size.weight(heavy: heavy)))
             .symbolRenderingMode(.monochrome)
             .imageScale(.medium)
         if let tone {

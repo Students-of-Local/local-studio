@@ -313,7 +313,7 @@ final class ThemeStore {
         let text = palette[.text]
         var colors = palette.colors
         for token in ThemeToken.allCases {
-            guard var value = colors[token] else { continue }
+            var value = palette[token]
             switch token.contrastRole {
             case .text:
                 let alpha = value.alpha

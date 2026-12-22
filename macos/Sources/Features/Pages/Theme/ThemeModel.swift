@@ -45,23 +45,13 @@ struct ThemeDefinition: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-struct ThemeFile: Codable {
-    var version: Int?
-    var id: String?
-    var name: String?
-    var label: String?
-    var appearance: ThemeAppearance?
-    var colors: [String: String]
-    var variants: [String: [String: String]]?
-
-    init(version: Int?, id: String?, name: String?, appearance: ThemeAppearance?, colors: [String: String], variants: [String: [String: String]]?) {
-        self.version = version
-        self.id = id
-        self.name = name
-        self.appearance = appearance
-        self.colors = colors
-        self.variants = variants
-    }
+struct ThemeFile: Encodable {
+    let version: Int
+    let id: String
+    let name: String
+    let appearance: ThemeAppearance
+    let colors: [String: String]
+    let variants: [String: [String: String]]?
 }
 
 struct RGBA: Equatable, Sendable {

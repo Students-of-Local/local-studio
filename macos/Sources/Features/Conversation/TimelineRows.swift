@@ -794,7 +794,7 @@ struct DiffStat: View {
 
 private struct ChangedFilesCard: View {
     let files: [FileChange]
-    let openDiff: ((String) -> Void)?
+    let openDiff: (String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -809,7 +809,7 @@ private struct ChangedFilesCard: View {
             Rectangle().fill(Theme.hairline).frame(height: 1)
             VStack(spacing: 0) {
                 ForEach(files, id: \.path) { file in
-                    ChangedFileRow(file: file, open: openDiff.map { open in { open(file.path) } })
+                    ChangedFileRow(file: file) { openDiff(file.path) }
                 }
             }
             .padding(4)
@@ -821,18 +821,14 @@ private struct ChangedFilesCard: View {
 
 private struct ChangedFileRow: View {
     let file: FileChange
-    let open: (() -> Void)?
+    let open: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        if let open {
-            Button(action: open) { content }
-                .buttonStyle(.plain)
-                .onHover { hovering = $0 }
-                .help("Open diff")
-        } else {
-            content
-        }
+        Button(action: open) { content }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .help("Open diff")
     }
 
     private var content: some View {

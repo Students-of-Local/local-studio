@@ -139,39 +139,38 @@ struct GitActionsButton: View {
 @MainActor
 enum GitRunner {
     static func push(_ store: StudioStore, _ project: String) {
-        let request = store.requests.issue { outcome in
-            report(store, outcome)
-        }
+        let request = issue(store) { _ in }
         store.core.run { $0.push(request: request, project: project) }
     }
 
     static func pull(_ store: StudioStore, _ project: String, thenPush: Bool) {
-        let request = store.requests.issue { outcome in
-            report(store, outcome)
-            if thenPush, case .done = outcome { push(store, project) }
+        let request = issue(store) { success in
+            if thenPush, success { push(store, project) }
         }
         store.core.run { $0.pull(request: request, project: project) }
     }
 
     static func publish(_ store: StudioStore, _ project: String, name: String, isPrivate: Bool, done: @escaping (Bool) -> Void) {
-        let request = store.requests.issue { outcome in
-            report(store, outcome)
-            if case .done = outcome { done(true) } else { done(false) }
-        }
+        let request = issue(store, then: done)
         store.core.run { $0.publishRepository(request: request, project: project, name: name, private: isPrivate) }
     }
 
     static func commit(_ store: StudioStore, _ project: String, message: String?, thenPush: Bool, done: @escaping (Bool) -> Void) {
-        let request = store.requests.issue { outcome in
-            report(store, outcome)
-            if case .done = outcome {
-                if thenPush { push(store, project) }
-                done(true)
-            } else {
-                done(false)
-            }
+        let request = issue(store) { success in
+            if thenPush, success { push(store, project) }
+            done(success)
         }
         store.core.run { $0.commit(request: request, project: project, message: message) }
+    }
+
+    private static func issue(_ store: StudioStore, then follow: @escaping (Bool) -> Void) -> String {
+        store.requests.issue { outcome in
+            report(store, outcome)
+            switch outcome {
+            case .done: follow(true)
+            case .failed: follow(false)
+            }
+        }
     }
 
     static func openURL(_ url: String) {

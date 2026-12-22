@@ -116,9 +116,9 @@ final class ShellSmoke {
                 smoke.store.newThread(in: smoke.project)
                 smoke.store.conversation.send(Self.prompt, project: smoke.project, steer: false)
             }, done: { smoke in
-                guard let id = smoke.store.focusedThread, smoke.store.inbox.thread(id) != nil else { return false }
+                guard let id = smoke.store.focusedThread, let row = smoke.store.inbox.thread(id) else { return false }
                 smoke.thread = id
-                return smoke.store.inbox.thread(id)?.project == smoke.project
+                return row.project == smoke.project
             }),
             Step(name: "turn settles", act: { _ in }, done: { smoke in
                 guard let row = smoke.row, row.status != .working,
@@ -142,7 +142,7 @@ final class ShellSmoke {
                 smoke.store.inbox.query = "smoke-ok"
                 smoke.store.inbox.searchMessages()
             }, done: { smoke in
-                smoke.store.inbox.searchEntries.contains { $0.id == smoke.thread && !($0.snippet ?? "").isEmpty }
+                smoke.store.inbox.searchEntries.contains { $0.id == smoke.thread && $0.snippet?.isEmpty == false }
             }),
             Step(name: "clear search", act: { $0.store.inbox.query = "" }, done: { $0.store.inbox.searchEntries.isEmpty }),
             Step(name: "auto-settle off", act: { $0.store.inbox.setAutoSettle($0.thread, false) }, done: { $0.row?.autoSettle == false }),
@@ -174,7 +174,7 @@ final class ShellSmoke {
             }),
             Step(name: "unpin both", act: { $0.store.inbox.setPinned([$0.thread, $0.second], false) }, done: { $0.store.inbox.sections.pinned.isEmpty }),
             Step(name: "archive", act: { $0.store.inbox.setArchived([$0.thread], true) }, done: { $0.store.inbox.receivedThreads && $0.row == nil }),
-            Step(name: "unarchive", act: { $0.store.inbox.setArchived([$0.thread], false) }, done: { $0.row != nil && $0.row?.archived == false }),
+            Step(name: "unarchive", act: { $0.store.inbox.setArchived([$0.thread], false) }, done: { $0.row?.archived == false }),
             Step(name: "delete", act: { smoke in
                 smoke.store.requestDelete([smoke.thread, smoke.second])
                 if let confirmation = smoke.store.shell.confirmation {

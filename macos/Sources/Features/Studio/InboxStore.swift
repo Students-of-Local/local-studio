@@ -3,14 +3,20 @@ import LocalStudioKit
 import Observation
 
 struct InboxSections: Equatable {
-    var pinned: [ThreadRow] = []
-    var active: [ThreadRow] = []
-    var working: [ThreadRow] = []
-    var snoozed: [ThreadRow] = []
-    var settled: [ThreadRow] = []
+    private let rows: [Shelf: [ThreadRow]]
+
+    init(_ rows: [ThreadRow] = []) {
+        self.rows = Dictionary(grouping: rows, by: \.shelf)
+    }
+
+    var pinned: [ThreadRow] { rows[.pinned, default: []] }
+    var active: [ThreadRow] { rows[.active, default: []] }
+    var working: [ThreadRow] { rows[.working, default: []] }
+    var snoozed: [ThreadRow] { rows[.snoozed, default: []] }
+    var settled: [ThreadRow] { rows[.settled, default: []] }
 
     var isEmpty: Bool {
-        pinned.isEmpty && active.isEmpty && working.isEmpty && snoozed.isEmpty && settled.isEmpty
+        rows.isEmpty
     }
 
     subscript(shelf: InboxShelf) -> [ThreadRow] {
@@ -36,18 +42,30 @@ enum InboxShelf: String, CaseIterable {
     }
 }
 
+enum InboxChange: Equatable {
+    case pinned(Bool)
+    case settled(Bool)
+    case archived(Bool)
+    case snoozed(until: Int64?)
+    case restoredSnooze([String: Int64?])
+    case unread(Bool)
+
+    func apply(to studio: Studio, thread: String) {
+        switch self {
+        case .pinned(let value): studio.setPinned(thread: thread, pinned: value)
+        case .settled(let value): studio.setSettled(thread: thread, settled: value)
+        case .archived(let value): studio.setArchived(thread: thread, archived: value)
+        case .snoozed(let until): studio.snooze(thread: thread, until: until)
+        case .restoredSnooze(let previous): studio.snooze(thread: thread, until: previous[thread] ?? nil)
+        case .unread(let value): studio.markUnread(thread: thread, unread: value)
+        }
+    }
+}
+
 struct InboxUndo: Equatable {
     let label: String
     let threads: [String]
-    let revert: Revert
-
-    enum Revert: Equatable {
-        case pinned(Bool)
-        case settled(Bool)
-        case archived(Bool)
-        case snoozed([String: Int64?])
-        case unread(Bool)
-    }
+    let revert: InboxChange
 }
 
 struct InboxSearchEntry: Identifiable, Equatable {
@@ -73,7 +91,6 @@ final class InboxStore {
     private(set) var threads: [ThreadRow] = []
     private(set) var sections = InboxSections()
     private(set) var visibleOrder: [String] = []
-    private(set) var searchResults: [ThreadRow] = []
     private(set) var threadSearch: [ThreadSearchHit] = []
     private(set) var currentProject: String?
     private(set) var undo: InboxUndo?
@@ -113,6 +130,7 @@ final class InboxStore {
     @ObservationIgnored private let requests: RequestCenter
     @ObservationIgnored private var projectChosen = false
     @ObservationIgnored private var index: [String: ThreadRow] = [:]
+    @ObservationIgnored private var titleMatches: [ThreadRow] = []
     @ObservationIgnored private var search: (request: String, query: String)?
     @ObservationIgnored private(set) var threadsRevision = 0
     @ObservationIgnored private var pendingRows: [ThreadRow] = []
@@ -208,8 +226,7 @@ final class InboxStore {
             local.append(moved)
         }
         let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        let pinned = local.filter { rank[$0.id] != nil }.sorted { (rank[$0.id] ?? 0) < (rank[$1.id] ?? 0) }
-        apply(pinned + local.filter { rank[$0.id] == nil })
+        apply(local.sorted { (rank[$0.id] ?? .max) < (rank[$1.id] ?? .max) })
         core.run { studio in
             if !wasPinned { studio.setPinned(thread: id, pinned: true) }
             studio.reorderPinned(threads: order)
@@ -234,12 +251,8 @@ final class InboxStore {
         self.threads = threads
         index = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         selection.formIntersection(index.keys)
-        var groups: [String: [ThreadRow]] = [:]
-        for row in threads {
-            if let group = row.fanOut { groups[group, default: []].append(row) }
-        }
         var positions: [String: FanOutPosition] = [:]
-        for members in groups.values where members.count > 1 {
+        for (group, members) in Dictionary(grouping: threads, by: \.fanOut) where group != nil && members.count > 1 {
             for (offset, row) in members.sorted(by: { $0.id < $1.id }).enumerated() {
                 positions[row.id] = FanOutPosition(index: offset + 1, count: members.count)
             }
@@ -279,12 +292,7 @@ final class InboxStore {
     }
 
     func setComputerUse(thread: String, state: ComputerUse) {
-        switch state {
-        case .idle:
-            computer[thread] = nil
-        case .driving:
-            computer[thread] = state
-        }
+        computer[thread] = state
     }
 
     var driving: (thread: String, state: ComputerUse)? {
@@ -353,37 +361,25 @@ final class InboxStore {
     }
 
     func setPinned(_ ids: [String], _ pinned: Bool) {
-        let changed = ids.filter { index[$0]?.pinned != pinned }
-        guard !changed.isEmpty else { return }
-        core.run { studio in changed.forEach { studio.setPinned(thread: $0, pinned: pinned) } }
-        remember(pinned ? "Pinned" : "Unpinned", changed, .pinned(!pinned))
+        commit(ids.filter { index[$0]?.pinned != pinned }, .pinned(pinned), pinned ? "Pinned" : "Unpinned", revert: .pinned(!pinned))
     }
 
     func setSettled(_ ids: [String], _ settled: Bool) {
-        let changed = ids.filter { (index[$0]?.shelf == .settled) != settled }
-        guard !changed.isEmpty else { return }
-        core.run { studio in changed.forEach { studio.setSettled(thread: $0, settled: settled) } }
-        remember(settled ? "Settled" : "Un-settled", changed, .settled(!settled))
+        commit(ids.filter { (index[$0]?.shelf == .settled) != settled }, .settled(settled), settled ? "Settled" : "Un-settled", revert: .settled(!settled))
     }
 
     func snooze(_ ids: [String], until: Int64?) {
-        guard !ids.isEmpty else { return }
         let previous = Dictionary(ids.map { ($0, index[$0]?.snoozedUntil) }, uniquingKeysWith: { first, _ in first })
-        core.run { studio in ids.forEach { studio.snooze(thread: $0, until: until) } }
-        remember(until == nil ? "Woke" : "Snoozed", ids, .snoozed(previous))
+        commit(ids, .snoozed(until: until), until == nil ? "Woke" : "Snoozed", revert: .restoredSnooze(previous))
     }
 
     func markUnread(_ ids: [String], _ unread: Bool) {
-        guard !ids.isEmpty else { return }
-        core.run { studio in ids.forEach { studio.markUnread(thread: $0, unread: unread) } }
-        remember(unread ? "Marked unread" : "Marked read", ids, .unread(!unread))
+        commit(ids, .unread(unread), unread ? "Marked unread" : "Marked read", revert: .unread(!unread))
     }
 
     func setArchived(_ ids: [String], _ archived: Bool) {
-        guard !ids.isEmpty else { return }
-        core.run { studio in ids.forEach { studio.setArchived(thread: $0, archived: archived) } }
         selection.subtract(ids)
-        remember(archived ? "Archived" : "Unarchived", ids, .archived(!archived))
+        commit(ids, .archived(archived), archived ? "Archived" : "Unarchived", revert: .archived(!archived))
     }
 
     func delete(_ ids: [String]) {
@@ -403,18 +399,7 @@ final class InboxStore {
     func performUndo() {
         guard let undo else { return }
         self.undo = nil
-        let ids = undo.threads
-        core.run { studio in
-            for id in ids {
-                switch undo.revert {
-                case .pinned(let value): studio.setPinned(thread: id, pinned: value)
-                case .settled(let value): studio.setSettled(thread: id, settled: value)
-                case .archived(let value): studio.setArchived(thread: id, archived: value)
-                case .unread(let value): studio.markUnread(thread: id, unread: value)
-                case .snoozed(let previous): studio.snooze(thread: id, until: previous[id] ?? nil)
-                }
-            }
-        }
+        send(undo.revert, to: undo.threads)
     }
 
     func dismissUndo() {
@@ -434,17 +419,18 @@ final class InboxStore {
     }
 
     func neighbor(of id: String?, offset: Int) -> String? {
-        guard !visibleOrder.isEmpty else { return nil }
         guard let id, let position = visibleOrder.firstIndex(of: id) else {
             return offset > 0 ? visibleOrder.first : visibleOrder.last
         }
-        let target = position + offset
-        return visibleOrder.indices.contains(target) ? visibleOrder[target] : nil
+        return visibleThread(at: position + offset)
     }
 
     func jumpTarget(_ number: Int) -> String? {
-        let position = number - 1
-        return visibleOrder.indices.contains(position) ? visibleOrder[position] : nil
+        visibleThread(at: number - 1)
+    }
+
+    private func visibleThread(at position: Int) -> String? {
+        visibleOrder.indices.contains(position) ? visibleOrder[position] : nil
     }
 
     func extendSelection(to id: String) {
@@ -475,7 +461,13 @@ final class InboxStore {
         selection.count > 1 && selection.contains(id) ? visibleOrder.filter { selection.contains($0) } : [id]
     }
 
-    private func remember(_ label: String, _ ids: [String], _ revert: InboxUndo.Revert) {
+    private func send(_ change: InboxChange, to ids: [String]) {
+        core.run { studio in ids.forEach { change.apply(to: studio, thread: $0) } }
+    }
+
+    private func commit(_ ids: [String], _ change: InboxChange, _ label: String, revert: InboxChange) {
+        guard !ids.isEmpty else { return }
+        send(change, to: ids)
         let noun = ids.count == 1 ? "thread" : "\(ids.count) threads"
         undo = InboxUndo(label: "\(label) \(noun)", threads: ids, revert: revert)
     }
@@ -485,21 +477,12 @@ final class InboxStore {
     }
 
     private func rebuild() {
-        var next = InboxSections()
-        for row in pendingRows + threads where passesFilter(row.project) {
-            switch row.shelf {
-            case .pinned: next.pinned.append(row)
-            case .active: next.active.append(row)
-            case .working: next.working.append(row)
-            case .snoozed: next.snoozed.append(row)
-            case .settled: next.settled.append(row)
-            }
-        }
+        let next = InboxSections((pendingRows + threads).filter { passesFilter($0.project) })
         if next != sections {
             sections = next
         }
         let needle = trimmedQuery
-        searchResults = needle.isEmpty ? [] : threads.filter { row in
+        titleMatches = needle.isEmpty ? [] : threads.filter { row in
             passesFilter(row.project)
                 && (row.title.localizedCaseInsensitiveContains(needle)
                     || projectName(row.project).localizedCaseInsensitiveContains(needle)
@@ -512,7 +495,7 @@ final class InboxStore {
     private func rebuildSearch() {
         let hits = threadSearch
         let snippets = Dictionary(hits.map { ($0.thread, $0.snippet) }, uniquingKeysWith: { first, _ in first })
-        var entries = searchResults.map { row in
+        var entries = titleMatches.map { row in
             InboxSearchEntry(id: row.id, title: row.title, project: row.project, branch: row.branch, snippet: snippets[row.id], updatedAt: row.updatedAt)
         }
         let titled = Set(entries.map(\.id))
@@ -526,10 +509,11 @@ final class InboxStore {
     }
 
     private func rebuildOrder() {
-        var order = sections.pinned.map(\.id) + sections.active.map(\.id)
-            + InboxShelf.allCases.filter { !collapsed.contains($0) }.flatMap { expandedRows($0).map(\.id) }
-        if !trimmedQuery.isEmpty {
-            order = searchEntries.map(\.id)
+        let order: [String] = if trimmedQuery.isEmpty {
+            sections.pinned.map(\.id) + sections.active.map(\.id)
+                + InboxShelf.allCases.filter { !collapsed.contains($0) }.flatMap { expandedRows($0).map(\.id) }
+        } else {
+            searchEntries.map(\.id)
         }
         if order != visibleOrder {
             visibleOrder = order

@@ -45,8 +45,9 @@ struct SidebarView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if !store.inbox.query.trimmingCharacters(in: .whitespaces).isEmpty {
-            SearchResultsList(store: store, highlighted: highlighted)
+        let needle = store.inbox.query.trimmingCharacters(in: .whitespaces)
+        if !needle.isEmpty {
+            SearchResultsList(store: store, needle: needle, highlighted: highlighted)
         } else if store.inbox.projects.isEmpty, store.inbox.sections.isEmpty, store.connection == .ready || store.inbox.receivedThreads {
             NoProjectsSidebar(store: store)
         } else {
@@ -200,10 +201,10 @@ struct SidebarSearchField: View {
                 .font(.system(size: 13))
                 .focused(focused)
                 .accessibilityLabel("Search threads")
-                .onKeyPress(.downArrow) { onKey(.down) ? .handled : .ignored }
-                .onKeyPress(.upArrow) { onKey(.up) ? .handled : .ignored }
-                .onKeyPress(.return) { onKey(.enter) ? .handled : .ignored }
-                .onKeyPress(.escape) { onKey(.escape) ? .handled : .ignored }
+                .onKeyPress(.downArrow) { handle(.down) }
+                .onKeyPress(.upArrow) { handle(.up) }
+                .onKeyPress(.return) { handle(.enter) }
+                .onKeyPress(.escape) { handle(.escape) }
                 .onChange(of: text) { _ = onKey(.changed) }
             if !text.isEmpty {
                 CloseIconButton(title: "Clear Search") { text = "" }
@@ -213,10 +214,15 @@ struct SidebarSearchField: View {
         .frame(height: 28)
         .background(Theme.hover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
+
+    private func handle(_ key: SearchKey) -> KeyPress.Result {
+        onKey(key) ? .handled : .ignored
+    }
 }
 
 struct SearchResultsList: View {
     let store: StudioStore
+    let needle: String
     let highlighted: Int
 
     var body: some View {
@@ -225,7 +231,7 @@ struct SearchResultsList: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(results.enumerated()), id: \.element.id) { offset, entry in
-                        SearchResultRow(store: store, entry: entry, query: store.inbox.query, highlighted: offset == highlighted)
+                        SearchResultRow(store: store, entry: entry, needle: needle, highlighted: offset == highlighted)
                             .id(entry.id)
                     }
                     if store.inbox.searchingMessages {
@@ -263,7 +269,7 @@ struct SearchResultsList: View {
 struct SearchResultRow: View {
     let store: StudioStore
     let entry: InboxSearchEntry
-    let query: String
+    let needle: String
     let highlighted: Bool
     @State private var hovering = false
 
@@ -273,7 +279,7 @@ struct SearchResultRow: View {
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(Self.highlight(entry.title.isEmpty ? "Untitled thread" : entry.title, query, size: 13))
+                    Text(Self.highlight(entry.title.threadTitle, needle, size: 13))
                         .font(.system(size: 13))
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -285,7 +291,7 @@ struct SearchResultRow: View {
                     }
                 }
                 if let snippet = entry.snippet, !snippet.isEmpty {
-                    Text(Self.highlight(Self.excerpt(snippet, around: query), query, size: 11.5))
+                    Text(Self.highlight(Self.excerpt(snippet, around: needle), needle, size: 11.5))
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.secondaryText)
                         .lineLimit(2)
@@ -316,9 +322,8 @@ struct SearchResultRow: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    static func highlight(_ text: String, _ query: String, size: CGFloat) -> AttributedString {
+    static func highlight(_ text: String, _ needle: String, size: CGFloat) -> AttributedString {
         var result = AttributedString(text)
-        let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return result }
         var searchStart = result.startIndex
         while searchStart < result.endIndex, let range = result[searchStart...].range(of: needle, options: .caseInsensitive) {
@@ -329,10 +334,9 @@ struct SearchResultRow: View {
         return result
     }
 
-    static func excerpt(_ snippet: String, around query: String) -> String {
+    static func excerpt(_ snippet: String, around needle: String) -> String {
         let flat = snippet.split(whereSeparator: \.isNewline).joined(separator: " ")
-        let needle = query.trimmingCharacters(in: .whitespaces)
-        guard !needle.isEmpty, let range = flat.range(of: needle, options: .caseInsensitive) else { return flat }
+        guard let range = flat.range(of: needle, options: .caseInsensitive) else { return flat }
         let lead = flat.distance(from: flat.startIndex, to: range.lowerBound)
         guard lead > 32 else { return flat }
         let start = flat.index(range.lowerBound, offsetBy: -24)

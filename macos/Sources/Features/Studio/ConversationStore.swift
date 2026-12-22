@@ -770,12 +770,9 @@ final class ConversationStore {
         let settingsModel = settings.flatMap { settings in
             settings.defaultProvider.flatMap { provider in settings.defaultModel.map { ModelKey(provider: provider, model: $0) } }
         }
-        for key in [newThread.model, settingsModel, daemonModel].compactMap(\.self) {
-            if let model = selectable.first(where: { $0.modelKey == key }) {
-                return model
-            }
-        }
-        return selectable.first(where: isFavorite) ?? selectable.first
+        let preferred = [newThread.model, settingsModel, daemonModel].compactMap(\.self)
+        let chosen = preferred.lazy.compactMap { key in selectable.first { $0.modelKey == key } }.first
+        return chosen ?? selectable.first(where: isFavorite) ?? selectable.first
     }
 
     func thinkingLevel(settings: Settings?) -> String? {

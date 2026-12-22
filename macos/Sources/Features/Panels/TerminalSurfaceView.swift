@@ -181,10 +181,8 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         }
         let first = max(0, Int((dirtyRect.minY / fonts.cellHeight).rounded(.down)))
         let last = min(grid.rows.count - 1, Int((dirtyRect.maxY / fonts.cellHeight).rounded(.up)) - 1)
-        if first <= last {
-            for index in first...last {
-                drawRow(index, grid: grid, in: context)
-            }
+        for index in stride(from: first, through: last, by: 1) {
+            drawRow(index, grid: grid, in: context)
         }
         drawCursor(grid, in: context)
         drawIndicator(grid, in: context)

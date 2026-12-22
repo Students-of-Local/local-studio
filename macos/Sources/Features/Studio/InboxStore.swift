@@ -306,8 +306,7 @@ final class InboxStore {
     }
 
     func thread(_ id: String?) -> ThreadRow? {
-        guard let id else { return nil }
-        return index[id] ?? pendingIndex[id]
+        id.flatMap { index[$0] ?? pendingIndex[$0] }
     }
 
     func isPending(_ id: String) -> Bool {
@@ -332,8 +331,7 @@ final class InboxStore {
     }
 
     func project(_ id: String?) -> Project? {
-        guard let id else { return nil }
-        return projects.first { $0.id == id }
+        projects.first { $0.id == id }
     }
 
     func projectName(_ id: String?) -> String {

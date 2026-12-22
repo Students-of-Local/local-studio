@@ -409,7 +409,7 @@ final class PanelState {
     }
 
     private func closePanel() {
-        if case .browser(let model) = activeContent?.content, model.current != nil {
+        if let model = activeContent?.content.browserModel, model.current != nil {
             miniPlayer = model
         }
         rightPanelOpen = false
@@ -417,7 +417,7 @@ final class PanelState {
     }
 
     private var dockedBrowser: BrowserModel? {
-        guard rightPanelOpen, case .browser(let model) = activeContent?.content else { return nil }
+        guard rightPanelOpen, let model = activeContent?.content.browserModel else { return nil }
         return model
     }
 
@@ -429,14 +429,14 @@ final class PanelState {
     func float(_ model: BrowserModel) {
         userRevision += 1
         miniPlayer = model
-        if case .browser(let active) = activeContent?.content, active === model {
+        if activeContent?.content.browserModel === model {
             rightPanelOpen = false
             rightPanelMaximized = false
         }
     }
 
     func dock(_ model: BrowserModel) {
-        guard let surface = surfaces.first(where: { if case .browser(let other) = $0.content { other === model } else { false } }) else { return }
+        guard let surface = surfaces.first(where: { $0.content.browserModel === model }) else { return }
         show(surface.id)
     }
 
@@ -587,7 +587,7 @@ final class PanelState {
         guard let index = surfaces.firstIndex(where: { $0.id == surface }) else { return }
         userRevision += 1
         let removed = surfaces.remove(at: index)
-        if case .browser(let model) = removed.content, model === miniPlayer {
+        if let model = removed.content.browserModel, model === miniPlayer {
             miniPlayer = nil
         }
         removed.dispose()
@@ -750,5 +750,12 @@ final class PanelState {
         case .file:
             return nil
         }
+    }
+}
+
+private extension PanelSurfaceContent {
+    var browserModel: BrowserModel? {
+        guard case .browser(let model) = self else { return nil }
+        return model
     }
 }

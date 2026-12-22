@@ -66,10 +66,7 @@ struct DiffSurfaceView: View {
             }
             Spacer(minLength: 4)
             if !model.files.isEmpty {
-                PanelDiffStat(additions: model.additions, deletions: model.deletions, colors: settings?.diffColors)
-                Text("\(model.files.count) \(model.files.count == 1 ? "file" : "files")")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.secondaryText)
+                DiffTotals(model: model, colors: settings?.diffColors)
             }
             if !model.skipped.isEmpty {
                 Text("\(model.skipped.count) not compared")
@@ -181,6 +178,18 @@ struct DiffMetrics {
 
     var gutter: CGFloat {
         CGFloat(digits) * fontSize * 0.62 + 14
+    }
+}
+
+struct DiffTotals: View {
+    let model: DiffModel
+    let colors: DiffColors?
+
+    var body: some View {
+        PanelDiffStat(additions: model.additions, deletions: model.deletions, colors: colors)
+        Text("\(model.files.count) \(model.files.count == 1 ? "file" : "files")")
+            .font(.system(size: 11.5))
+            .foregroundStyle(Theme.secondaryText)
     }
 }
 

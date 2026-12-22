@@ -224,14 +224,11 @@ enum ThemeLibrary {
     static let defaultId = "local-studio"
 
     struct Bundle: Decodable {
-        let roles: [String]
         let standard: [String: [String: String]]
         let themes: [ThemeDefinition]
     }
 
     static let bundle: Bundle? = try? JSONDecoder().decode(Bundle.self, from: Data(BuiltInThemeData.json.utf8))
-
-    static var roles: [String] { bundle?.roles ?? [] }
 
     static var standard: ThemeDefinition {
         ThemeDefinition(

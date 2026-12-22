@@ -210,13 +210,14 @@ struct TerminalGroupView: View {
     let actions: TerminalActions
 
     var body: some View {
-        let layout = group.axis == .sideBySide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        let arrangement = self.arrangement
+        let layout = arrangement.layout
         layout {
             ForEach(group.sessions) { session in
                 if session.id != group.sessions.first?.id {
                     Rectangle()
                         .fill(Theme.hairline)
-                        .frame(width: group.axis == .sideBySide ? 1 : nil, height: group.axis == .stacked ? 1 : nil)
+                        .frame(width: arrangement.divider.width, height: arrangement.divider.height)
                 }
                 TerminalPaneView(
                     session: session,
@@ -228,6 +229,13 @@ struct TerminalGroupView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+    }
+
+    private var arrangement: (layout: AnyLayout, divider: (width: CGFloat?, height: CGFloat?)) {
+        switch group.axis {
+        case .sideBySide: (AnyLayout(HStackLayout(spacing: 0)), (1, nil))
+        case .stacked: (AnyLayout(VStackLayout(spacing: 0)), (nil, 1))
         }
     }
 }
@@ -252,12 +260,12 @@ struct TerminalPaneView: View {
             )
             .padding(.leading, 8)
             .padding(.top, 4)
-            if let message = session.status.message {
+            if let banner = session.status.banner {
                 HStack(spacing: 6) {
-                    Image(systemName: session.status == .closed ? "xmark" : "stop.fill")
+                    Image(systemName: banner.symbol)
                         .icon(.inline)
                         .accessibilityHidden(true)
-                    Text(statusText(message))
+                    Text(banner.text)
                         .font(.system(size: 11.5))
                     Spacer()
                 }
@@ -279,13 +287,6 @@ struct TerminalPaneView: View {
         if let font = settings?.terminalFont, !font.isEmpty { return font }
         return settings?.codeFont ?? ""
     }
-
-    private func statusText(_ message: String) -> String {
-        if case .exited(let code?) = session.status, code != 0 {
-            return "\(message) with code \(code)"
-        }
-        return message
-    }
 }
 
 private struct TerminalPane: NSViewRepresentable {
@@ -306,8 +307,7 @@ private struct TerminalPane: NSViewRepresentable {
         let view = TerminalSurfaceView(palette: palette, fontName: fontName, fontSize: fontSize)
         view.onFocus = onFocus
         view.blinkEnabled = blink
-        context.coordinator.scheme = colorScheme
-        context.coordinator.revision = revision
+        context.coordinator.paletteKey = paletteKey
         context.coordinator.actions = actions
         context.coordinator.attach(view)
         view.menu = context.coordinator.contextMenu(for: view)
@@ -321,15 +321,18 @@ private struct TerminalPane: NSViewRepresentable {
         if view.blinkEnabled != blink {
             view.blinkEnabled = blink
         }
-        if context.coordinator.scheme != colorScheme || context.coordinator.revision != revision {
+        if context.coordinator.paletteKey != paletteKey {
             view.setPalette(palette)
         }
-        context.coordinator.scheme = colorScheme
-        context.coordinator.revision = revision
+        context.coordinator.paletteKey = paletteKey
     }
 
     static func dismantleNSView(_ view: TerminalSurfaceView, coordinator: TerminalPaneCoordinator) {
         coordinator.detach()
+    }
+
+    private var paletteKey: TerminalPaletteKey {
+        TerminalPaletteKey(scheme: colorScheme, revision: revision)
     }
 
     private var palette: ThemePalette {
@@ -338,12 +341,16 @@ private struct TerminalPane: NSViewRepresentable {
     }
 }
 
+struct TerminalPaletteKey: Equatable {
+    let scheme: SwiftUI.ColorScheme
+    let revision: Int
+}
+
 @MainActor
 final class TerminalPaneCoordinator: NSObject {
     let session: TerminalSession
     var actions: TerminalActions?
-    var scheme: SwiftUI.ColorScheme?
-    var revision: Int?
+    var paletteKey: TerminalPaletteKey?
     private weak var view: TerminalSurfaceView?
 
     init(session: TerminalSession) {
@@ -352,23 +359,18 @@ final class TerminalPaneCoordinator: NSObject {
 
     func contextMenu(for view: TerminalSurfaceView) -> NSMenu {
         let menu = NSMenu()
-        let copy = NSMenuItem(title: "Copy", action: #selector(TerminalSurfaceView.copy(_:)), keyEquivalent: "")
-        copy.target = view
-        menu.addItem(copy)
-        let paste = NSMenuItem(title: "Paste", action: #selector(TerminalSurfaceView.paste(_:)), keyEquivalent: "")
-        paste.target = view
-        menu.addItem(paste)
-        let all = NSMenuItem(title: "Select All", action: #selector(TerminalSurfaceView.selectAll(_:)), keyEquivalent: "")
-        all.target = view
-        menu.addItem(all)
+        func add(_ title: String, _ action: Selector, to target: AnyObject) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = target
+            menu.addItem(item)
+        }
+        add("Copy", #selector(TerminalSurfaceView.copy(_:)), to: view)
+        add("Paste", #selector(TerminalSurfaceView.paste(_:)), to: view)
+        add("Select All", #selector(TerminalSurfaceView.selectAll(_:)), to: view)
         menu.addItem(.separator())
-        let recent = NSMenuItem(title: "Copy Recent Output", action: #selector(TerminalSurfaceView.copyRecentOutput(_:)), keyEquivalent: "")
-        recent.target = view
-        menu.addItem(recent)
+        add("Copy Recent Output", #selector(TerminalSurfaceView.copyRecentOutput(_:)), to: view)
         menu.addItem(.separator())
-        let chat = NSMenuItem(title: "Add to Chat", action: #selector(addToChat), keyEquivalent: "")
-        chat.target = self
-        menu.addItem(chat)
+        add("Add to Chat", #selector(addToChat), to: self)
         return menu
     }
 

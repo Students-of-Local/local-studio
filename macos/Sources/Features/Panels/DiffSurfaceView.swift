@@ -33,15 +33,10 @@ struct DiffSurfaceView: View {
     private func toolbar(_ settings: LocalStudioKit.Settings?) -> some View {
         PanelToolbar {
             Picker("Scope", selection: $model.scope) {
-                Text("Working tree").tag(DiffScopeChoice.workingTree)
-                Text("Branch changes").tag(DiffScopeChoice.branch)
+                scopeOptions([.workingTree, .branch])
                 if model.thread != nil {
                     Divider()
-                    Text("Since last prompt").tag(DiffScopeChoice.sincePrompt)
-                    Text("Latest turn").tag(DiffScopeChoice.latestTurn)
-                    ForEach(panels.settledTurns, id: \.self) { turn in
-                        Text("Turn \(turn)").tag(DiffScopeChoice.turn(turn))
-                    }
+                    scopeOptions([DiffScopeChoice.sincePrompt, .latestTurn] + panels.settledTurns.map(DiffScopeChoice.turn))
                 }
             }
             .labelsHidden()
@@ -66,10 +61,7 @@ struct DiffSurfaceView: View {
             }
             Spacer(minLength: 4)
             if !model.files.isEmpty {
-                PanelDiffStat(additions: model.additions, deletions: model.deletions, colors: settings?.diffColors)
-                Text("\(model.files.count) \(model.files.count == 1 ? "file" : "files")")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.secondaryText)
+                DiffTotals(model: model, colors: settings?.diffColors)
             }
             if !model.skipped.isEmpty {
                 Text("\(model.skipped.count) not compared")
@@ -97,17 +89,23 @@ struct DiffSurfaceView: View {
         }
     }
 
+    private func scopeOptions(_ choices: [DiffScopeChoice]) -> some View {
+        ForEach(choices, id: \.self) { choice in
+            Text(choice.label).tag(choice)
+        }
+    }
+
     @ViewBuilder
     private func content(_ settings: LocalStudioKit.Settings?) -> some View {
         if !panels.isGit(model.project) {
             PanelMessage(symbol: "plusminus", title: "This project is not a git repository.")
-        } else if case .failed(let message) = model.phase, model.files.isEmpty {
-            PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t load the diff.", detail: message, actionTitle: "Try Again") { model.load() }
         } else if model.files.isEmpty {
             switch model.phase {
             case .idle, .loading:
                 PanelMessage.loading("Loading changes…")
-            case .loaded, .failed:
+            case .failed(let message):
+                PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t load the diff.", detail: message, actionTitle: "Try Again") { model.load() }
+            case .loaded:
                 PanelMessage(symbol: "checkmark", title: model.emptyMessage)
             }
         } else {
@@ -120,11 +118,20 @@ struct DiffLayoutButtons: View {
     let model: DiffModel
 
     var body: some View {
-        PanelIconButton(model.layout == .split ? "Stacked Layout" : "Split Layout", symbol: model.layout == .split ? "rectangle" : "rectangle.split.2x1") {
-            model.layout = model.layout == .split ? .stacked : .split
+        let layout = layoutToggle
+        let folding = model.allCollapsed ? (title: "Expand All Files", symbol: "chevron.down") : (title: "Collapse All Files", symbol: "chevron.up")
+        PanelIconButton(layout.title, symbol: layout.symbol) {
+            model.layout = layoutToggle.next
         }
-        PanelIconButton(model.allCollapsed ? "Expand All Files" : "Collapse All Files", symbol: model.allCollapsed ? "chevron.down" : "chevron.up", enabled: !model.files.isEmpty) {
+        PanelIconButton(folding.title, symbol: folding.symbol, enabled: !model.files.isEmpty) {
             model.setAllCollapsed(!model.allCollapsed)
+        }
+    }
+
+    private var layoutToggle: (title: String, symbol: String, next: DiffLayout) {
+        switch model.layout {
+        case .split: ("Stacked Layout", "rectangle", .stacked)
+        case .stacked: ("Split Layout", "rectangle.split.2x1", .split)
         }
     }
 }
@@ -139,19 +146,20 @@ struct DiffList: View {
     var body: some View {
         let wrap = model.wrap || model.layout == .split
         let metrics = DiffMetrics(fontSize: fontSize, digits: model.gutterDigits)
+        let width: (min: CGFloat?, max: CGFloat?) = wrap ? (nil, .infinity) : (viewport, nil)
         ScrollView(wrap ? [.vertical] : [.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 ForEach(model.sections) { section in
                     Section {
                         ForEach(section.rows) { row in
                             DiffRowView(row: row, palette: palette, metrics: metrics, wrap: wrap)
-                                .frame(minWidth: wrap ? nil : viewport, maxWidth: wrap ? .infinity : nil, alignment: .leading)
+                                .frame(minWidth: width.min, maxWidth: width.max, alignment: .leading)
                         }
                     } header: {
                         DiffFileHeaderView(header: section.header, palette: palette, project: model.project, panels: panels) {
                             model.toggle(section.header.path)
                         }
-                        .frame(minWidth: wrap ? nil : viewport, maxWidth: wrap ? .infinity : nil)
+                        .frame(minWidth: width.min, maxWidth: width.max)
                     }
                 }
             }
@@ -171,6 +179,18 @@ struct DiffMetrics {
 
     var gutter: CGFloat {
         CGFloat(digits) * fontSize * 0.62 + 14
+    }
+}
+
+struct DiffTotals: View {
+    let model: DiffModel
+    let colors: DiffColors?
+
+    var body: some View {
+        PanelDiffStat(additions: model.additions, deletions: model.deletions, colors: colors)
+        Text("\(model.files.count) \(model.files.count == 1 ? "file" : "files")")
+            .font(.system(size: 11.5))
+            .foregroundStyle(Theme.secondaryText)
     }
 }
 
@@ -201,6 +221,7 @@ private struct DiffFileHeaderView: View {
     var body: some View {
         let directory = (header.path as NSString).deletingLastPathComponent
         let name = (header.path as NSString).lastPathComponent
+        let toggleTitle = header.collapsed ? "Expand" : "Collapse"
         VStack(spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: header.collapsed ? "chevron.right" : "chevron.down")
@@ -249,7 +270,7 @@ private struct DiffFileHeaderView: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(header.path)
         .accessibilityValue("\(header.status), \(header.additions) additions, \(header.deletions) deletions, \(header.collapsed ? "collapsed" : "expanded")")
-        .accessibilityAction(named: header.collapsed ? "Expand" : "Collapse", toggle)
+        .accessibilityAction(named: toggleTitle, toggle)
         .accessibilityAction { toggle() }
         .contextMenu {
             Button("Copy Path") {
@@ -263,7 +284,7 @@ private struct DiffFileHeaderView: View {
                 .disabled(header.status == "deleted")
             }
             Divider()
-            Button(header.collapsed ? "Expand" : "Collapse", action: toggle)
+            Button(toggleTitle, action: toggle)
         }
     }
 
@@ -323,21 +344,23 @@ private struct DiffRowView: View {
         }
     }
 
+    @ViewBuilder
     private func cell(_ cell: DiffCell?) -> some View {
-        HStack(alignment: .top, spacing: 0) {
-            if let cell {
-                let style = DiffLineStyle(cell.kind, palette: palette)
+        if let cell {
+            let style = DiffLineStyle(cell.kind, palette: palette)
+            HStack(alignment: .top, spacing: 0) {
                 number(cell.number, style)
                 Text(style.sign)
                     .foregroundStyle(style.text)
                     .frame(width: 16)
                 code(cell.text, cell.segments)
-            } else {
-                Color.clear
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(style.line)
+        } else {
+            Theme.diffHunk
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(cell.map { DiffLineStyle($0.kind, palette: palette).line } ?? Theme.diffHunk)
     }
 
     private func number(_ value: UInt32?, _ style: DiffLineStyle) -> some View {

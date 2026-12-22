@@ -12,7 +12,7 @@ struct DeviceSurfaceView: View {
                 Text("Devices")
                     .font(.system(size: 12.5, weight: .medium))
                 if model.phase == .loaded, !model.devices.isEmpty {
-                    let booted = model.devices.filter { $0.state == "Booted" }.count
+                    let booted = model.devices.filter(\.booted).count
                     Text(booted > 0 ? "\(booted) running" : "\(model.devices.count) available")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.secondaryText)
@@ -22,7 +22,7 @@ struct DeviceSurfaceView: View {
                 PanelIconButton("Refresh Devices", symbol: "arrow.clockwise") { model.load() }
             }
             if let status = model.status {
-                let style = Self.style(status)
+                let style = status.style(done: Theme.secondaryText)
                 HStack(spacing: 6) {
                     Image(systemName: style.symbol)
                         .icon(.inline)
@@ -50,18 +50,9 @@ struct DeviceSurfaceView: View {
         }
     }
 
-    private static func style(_ status: ActionNotice) -> (text: String, symbol: String, tint: Color) {
-        switch status {
-        case .done(let text): (text, "checkmark", Theme.secondaryText)
-        case .failed(let text): (text, "exclamationmark.triangle.fill", Theme.diffRemoved)
-        }
-    }
-
     @ViewBuilder private var content: some View {
         switch model.phase {
-        case .idle:
-            PanelMessage.loading("Looking for devices…")
-        case .loading where model.devices.isEmpty:
+        case .idle, .loading where model.devices.isEmpty:
             PanelMessage.loading("Looking for devices…")
         case .failed(let message) where model.devices.isEmpty:
             PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t list devices.", detail: message, actionTitle: "Try Again") { model.load() }
@@ -120,7 +111,6 @@ private struct DeviceRow: View {
     @State private var hovering = false
 
     var body: some View {
-        let booted = device.state == "Booted"
         HStack(spacing: 10) {
             Image(systemName: "iphone")
                 .icon(.control, .secondary)
@@ -132,7 +122,7 @@ private struct DeviceRow: View {
                     .lineLimit(1)
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(booted ? Theme.diffAdded : Theme.secondaryText.opacity(0.5))
+                        .fill(device.booted ? Theme.diffAdded : Theme.secondaryText.opacity(0.5))
                         .frame(width: 6, height: 6)
                         .accessibilityHidden(true)
                     Text(meta)
@@ -142,7 +132,7 @@ private struct DeviceRow: View {
                 .foregroundStyle(Theme.secondaryText)
             }
             Spacer(minLength: 8)
-            action(booted: booted)
+            action
         }
         .padding(.horizontal, 10)
         .frame(height: 46)
@@ -178,12 +168,12 @@ private struct DeviceRow: View {
     }
 
     @ViewBuilder
-    private func action(booted: Bool) -> some View {
+    private var action: some View {
         if busy {
-            Text(booted ? "Stopping…" : "Starting…")
+            Text(device.booted ? "Stopping…" : "Starting…")
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.secondaryText)
-        } else if booted {
+        } else if device.booted {
             if device.platform != .androidDevice {
                 Button("Shut Down", action: shutDown)
                     .controlSize(.small)

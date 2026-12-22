@@ -60,12 +60,14 @@ struct ResizeHandle<G: Gesture>: View {
     let gesture: G
 
     var body: some View {
+        let line = across(1)
+        let grip = across(9)
         Rectangle()
             .fill(Theme.hairline)
-            .frame(width: axis == .horizontal ? 1 : nil, height: axis == .vertical ? 1 : nil)
+            .frame(width: line.width, height: line.height)
             .overlay {
                 Color.clear
-                    .frame(width: axis == .horizontal ? 9 : nil, height: axis == .vertical ? 9 : nil)
+                    .frame(width: grip.width, height: grip.height)
                     .contentShape(Rectangle())
                     .onHover { inside in
                         if inside { cursor.push() } else { NSCursor.pop() }
@@ -74,6 +76,10 @@ struct ResizeHandle<G: Gesture>: View {
             }
             .zIndex(1)
     }
+
+    private func across(_ thickness: CGFloat) -> (width: CGFloat?, height: CGFloat?) {
+        axis == .horizontal ? (thickness, nil) : (nil, thickness)
+    }
 }
 
 private struct PanelTabStrip: View {
@@ -81,6 +87,9 @@ private struct PanelTabStrip: View {
     let leadingInset: CGFloat
 
     var body: some View {
+        let maximize = panels.rightPanelMaximized
+            ? (title: "Restore Panel", symbol: "arrow.down.right.and.arrow.up.left")
+            : (title: "Maximize Panel", symbol: "arrow.up.left.and.arrow.down.right")
         HStack(spacing: 4) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
@@ -120,10 +129,7 @@ private struct PanelTabStrip: View {
                 .help("Open a surface")
                 .accessibilityLabel("Open a surface")
             }
-            ChromeIconButton(
-                panels.rightPanelMaximized ? "Restore Panel" : "Maximize Panel",
-                symbol: panels.rightPanelMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-            ) {
+            ChromeIconButton(maximize.title, symbol: maximize.symbol) {
                 panels.rightPanelMaximized.toggle()
             }
         }
@@ -302,7 +308,7 @@ private struct LauncherRow: View {
                     .background(Theme.input.opacity(0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             }
             .padding(.horizontal, 10)
-            .frame(height: action.available && action.kind.description == nil ? 34 : 44)
+            .frame(height: copy.detail == nil ? 34 : 44)
             .rowSurface(selected: false, hovering: hovering && action.available)
             .contentShape(Rectangle())
         }
@@ -613,8 +619,10 @@ private struct AgentRow: View {
     }
 
     @ViewBuilder private var meta: some View {
-        let parts = [agent.model, agent.tokens > 0 ? "\(Self.tokens(agent.tokens)) tokens" : nil].compactMap { $0 }
-        let suffix = parts.isEmpty ? "" : " · " + parts.joined(separator: " · ")
+        let suffix = [agent.model, agent.tokens > 0 ? "\(Self.tokens(agent.tokens)) tokens" : nil]
+            .compactMap { $0 }
+            .map { " · \($0)" }
+            .joined()
         if agent.running, let start = agent.startedAt {
             Text("\(agent.status) · \(Date(timeIntervalSince1970: TimeInterval(start) / 1000), style: .relative)\(suffix)")
         } else if let duration = agent.durationMs {

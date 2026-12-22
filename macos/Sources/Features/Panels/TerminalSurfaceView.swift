@@ -85,11 +85,14 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         resizeGrid()
     }
 
+    private func matchWindowScale() {
+        guard let scale = window?.backingScaleFactor, scale != fonts.scale else { return }
+        rebuildFonts()
+    }
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        if let scale = window?.backingScaleFactor, scale != fonts.scale {
-            rebuildFonts()
-        }
+        matchWindowScale()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -108,9 +111,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         }
         NotificationCenter.default.addObserver(self, selector: #selector(windowKeyChanged(_:)), name: NSWindow.didBecomeKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(windowKeyChanged(_:)), name: NSWindow.didResignKeyNotification, object: window)
-        if window.backingScaleFactor != fonts.scale {
-            rebuildFonts()
-        }
+        matchWindowScale()
         focusChanged()
     }
 
@@ -404,8 +405,9 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         session?.mouse(TerminalMouse(action: action, button: button, x: Double(location.x), y: Double(location.y), mods: mods(event.modifierFlags)))
     }
 
-    private func reportsMouse(_ event: NSEvent) -> Bool {
-        (session?.grid.mouseTracking ?? false) && !event.modifierFlags.contains(.shift)
+    private func rightMouse(_ action: TerminalMouseAction, _ event: NSEvent, otherwise forward: () -> Void) {
+        guard session?.grid.mouseTracking ?? false, !event.modifierFlags.contains(.shift) else { return forward() }
+        mouse(action, .right, event)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -428,19 +430,11 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        guard reportsMouse(event) else {
-            super.rightMouseDown(with: event)
-            return
-        }
-        mouse(.press, .right, event)
+        rightMouse(.press, event) { super.rightMouseDown(with: event) }
     }
 
     override func rightMouseUp(with event: NSEvent) {
-        guard reportsMouse(event) else {
-            super.rightMouseUp(with: event)
-            return
-        }
-        mouse(.release, .right, event)
+        rightMouse(.release, event) { super.rightMouseUp(with: event) }
     }
 
     override func otherMouseDown(with event: NSEvent) {
@@ -541,7 +535,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
     }
 
     func insertText(_ string: Any, replacementRange: NSRange) {
-        let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        let text = Self.attributed(string).string
         unmarkText()
         guard !text.isEmpty else { return }
         if keyTexts != nil {
@@ -552,12 +546,12 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
     }
 
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        if let attributed = string as? NSAttributedString {
-            marked = NSMutableAttributedString(attributedString: attributed)
-        } else {
-            marked = NSMutableAttributedString(string: (string as? String) ?? "")
-        }
+        marked = NSMutableAttributedString(attributedString: Self.attributed(string))
         invalidateCursorRow()
+    }
+
+    private static func attributed(_ string: Any) -> NSAttributedString {
+        (string as? NSAttributedString) ?? NSAttributedString(string: (string as? String) ?? "")
     }
 
     func unmarkText() {

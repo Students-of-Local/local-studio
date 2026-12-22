@@ -10,12 +10,13 @@ enum TerminalStatus: Equatable {
     case closed
     case failed(String)
 
-    var message: String? {
+    var banner: (symbol: String, text: String)? {
         switch self {
         case .starting, .running: nil
-        case .exited: "Process exited"
-        case .closed: "Terminal closed"
-        case .failed(let message): message
+        case .exited(let code?) where code != 0: ("stop.fill", "Process exited with code \(code)")
+        case .exited: ("stop.fill", "Process exited")
+        case .closed: ("xmark", "Terminal closed")
+        case .failed(let message): ("stop.fill", message)
         }
     }
 }
@@ -353,17 +354,19 @@ final class TerminalDeck {
 
     @discardableResult
     func newTerminal() -> TerminalSession? {
-        let group = TerminalGroup(deck: self)
-        guard let session = group.add(axis: nil) else { return nil }
-        groups.append(group)
-        active = group.id
+        guard let session = makeSession() else { return nil }
+        addGroup(with: session)
         return session
     }
 
     func adopt(_ make: (Int) -> TerminalSession) {
         ordinal += 1
+        addGroup(with: make(ordinal))
+    }
+
+    private func addGroup(with session: TerminalSession) {
         let group = TerminalGroup(deck: self)
-        group.insert(make(ordinal))
+        group.insert(session)
         groups.append(group)
         active = group.id
     }

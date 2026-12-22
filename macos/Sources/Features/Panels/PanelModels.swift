@@ -344,7 +344,7 @@ final class DiffModel {
         phase = .loaded
         if let path = pendingFocus {
             pendingFocus = nil
-            collapsed = Set(files.map(\.path)).subtracting([path])
+            collapseAll(except: path)
         }
         let current = Dictionary(files.map { ($0.path, $0) }) { first, _ in first }
         highlights = highlights.filter { path, highlight in current[path]?.hunks == highlight.hunks }
@@ -413,8 +413,12 @@ final class DiffModel {
             pendingFocus = path
             return
         }
-        collapsed = Set(files.map(\.path)).subtracting([path])
+        collapseAll(except: path)
         rebuild()
+    }
+
+    private func collapseAll(except path: String) {
+        collapsed = Set(files.map(\.path)).subtracting([path])
     }
 
     private func rebuild() {
@@ -597,13 +601,9 @@ final class FilesModel {
     func activate(_ entry: FileEntry) {
         selection = entry.relative
         if entry.directory {
-            if expanded.contains(entry.relative) {
-                expanded.remove(entry.relative)
-            } else {
-                expanded.insert(entry.relative)
-                if children[entry.relative] == nil {
-                    load(entry.relative)
-                }
+            expanded.formSymmetricDifference([entry.relative])
+            if expanded.contains(entry.relative), children[entry.relative] == nil {
+                load(entry.relative)
             }
             rebuild()
         } else {
@@ -898,11 +898,10 @@ final class DeviceModel {
     }
 
     private static func ordered(_ devices: [Device]) -> [Device] {
-        devices.enumerated().sorted { left, right in
-            let leftBooted = left.element.state == "Booted"
-            let rightBooted = right.element.state == "Booted"
-            return leftBooted != rightBooted ? leftBooted : left.offset < right.offset
-        }
-        .map(\.element)
+        devices.filter(\.booted) + devices.filter { !$0.booted }
     }
+}
+
+extension Device {
+    var booted: Bool { state == "Booted" }
 }

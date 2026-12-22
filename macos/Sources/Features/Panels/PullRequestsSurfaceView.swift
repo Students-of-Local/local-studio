@@ -23,9 +23,7 @@ struct PullRequestsSurfaceView: View {
                 PanelIconButton("Refresh", symbol: "arrow.clockwise") { model.load() }
             }
             switch model.phase {
-            case .idle:
-                PanelMessage.loading("Loading pull requests…")
-            case .loading where model.pulls.isEmpty:
+            case .idle, .loading where model.pulls.isEmpty:
                 PanelMessage.loading("Loading pull requests…")
             case .failed(let message) where model.pulls.isEmpty:
                 PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t load pull requests.", detail: message, actionTitle: "Try Again") { model.load() }
@@ -192,10 +190,7 @@ struct PullRequestDetailView: View {
                     } else {
                         VStack(spacing: 0) {
                             PanelToolbar {
-                                PanelDiffStat(additions: model.code.additions, deletions: model.code.deletions, colors: settings?.diffColors)
-                                Text("\(detail.files.count) \(detail.files.count == 1 ? "file" : "files")")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(Theme.secondaryText)
+                                DiffTotals(model: model.code, colors: settings?.diffColors)
                                 Spacer()
                                 DiffLayoutButtons(model: model.code)
                             }

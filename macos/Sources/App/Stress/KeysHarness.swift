@@ -61,14 +61,14 @@ final class KeysHarness {
         try await reset(window)
         let plan = try await prepare(binding.command, window)
         let resolved = store.chordCommand(shortcut, responder: window.firstResponder)
-        var outcome: Outcome
+        let outcome = { (result: String, passed: Bool) in
+            Outcome(command: binding.command, chord: display, when: when, result: result, passed: passed)
+        }
+        let checked: Outcome
         switch plan {
         case .resolveOnly(let reason):
             let live = resolved == binding.command
-            outcome = Outcome(
-                command: binding.command, chord: display, when: when,
-                result: live ? "live, not invoked (\(reason))" : "DEAD: resolves to \(resolved ?? "nothing") (\(reason))", passed: live
-            )
+            checked = outcome(live ? "live, not invoked (\(reason))" : "DEAD: resolves to \(resolved ?? "nothing") (\(reason))", live)
         case .run(let context), .disabled(let context):
             let before = store.shell.probe.dispatches
             KeyDriver.press(chord, in: window)
@@ -76,19 +76,16 @@ final class KeysHarness {
             let probe = store.shell.probe
             let ran = probe.dispatched.suffix(min(probe.dispatches - before, probe.dispatched.count)).compactMap(\.self)
             if ran.contains(binding.command) {
-                outcome = Outcome(command: binding.command, chord: display, when: when, result: "ran (\(context))", passed: true)
+                checked = outcome("ran (\(context))", true)
             } else if case .disabled = plan, resolved != binding.command {
-                outcome = Outcome(command: binding.command, chord: display, when: when, result: "disabled: \(context)", passed: true)
+                checked = outcome("disabled: \(context)", true)
             } else {
                 let detail = ran.isEmpty ? "no handler ran" : "ran \(ran.joined(separator: ", ")) instead"
-                outcome = Outcome(
-                    command: binding.command, chord: display, when: when,
-                    result: "DEAD: \(detail), resolved \(resolved ?? "nothing") (\(context))", passed: false
-                )
+                checked = outcome("DEAD: \(detail), resolved \(resolved ?? "nothing") (\(context))", false)
             }
         }
         try await cleanup(binding.command, window)
-        return outcome
+        return checked
     }
 
     private func reset(_ window: NSWindow) async throws {

@@ -33,13 +33,13 @@ final class UserSender {
     func send(_ text: String, in window: NSWindow, to target: String?, failing: Bool = false) async throws -> Int? {
         context("open \(target ?? "draft")")
         let rendered = { [store] in store.shell.probe.header?.thread == target && store.shell.probe.header?.pending == nil }
-        if try await !wait(2, rendered) {
+        if try await !waitFor(2, rendered) {
             let header = store.shell.probe.header
             record("view not shown", "before typing “\(text)” the header still shows \(header?.thread ?? header?.pending ?? "a draft"), expected \(target ?? "a draft")")
         }
         try await Task.sleep(for: .milliseconds(150 + jitter(100)))
         context("focus composer")
-        if try await !wait(1, { Screen.composerFocused(in: window) }) {
+        if try await !waitFor(1, { Screen.composerFocused(in: window) }) {
             record("composer focus", "before typing “\(text)” the composer is not the first responder (\(Screen.responder(in: window))); clicking it")
             guard let composer = Screen.composer(in: window) else {
                 record("composer focus", "no composer on screen to type “\(text)” into")
@@ -47,7 +47,7 @@ final class UserSender {
             }
             let frame = composer.convert(composer.visibleRect, to: nil)
             KeyDriver.click(at: NSPoint(x: frame.midX, y: frame.midY), in: window)
-            guard try await wait(1, { Screen.composerFocused(in: window) }) else {
+            guard try await waitFor(1, { Screen.composerFocused(in: window) }) else {
                 record("composer focus", "clicking the composer did not focus it (\(Screen.responder(in: window)))")
                 return nil
             }
@@ -78,10 +78,10 @@ final class UserSender {
         let index = turns.count - 1
         context("send")
         press("return", window)
-        if try await !wait(2, { Screen.composer(in: window)?.string.isEmpty == true }) {
+        if try await !waitFor(2, { Screen.composer(in: window)?.string.isEmpty == true }) {
             record("composer kept text", "after Return the composer still shows “\(Screen.composer(in: window)?.string ?? "")”")
         }
-        if try await !wait(10, { Screen.bubbleShown(text, in: window, probe: store.shell.probe) }) {
+        if try await !waitFor(10, { Screen.bubbleShown(text, in: window, probe: store.shell.probe) }) {
             record("bubble missing", "after sending “\(text)” no user message with that text is on screen in the timeline (\(Screen.describeBubble(text, in: window, probe: store.shell.probe)))")
         } else {
             let latency = Date.now.timeIntervalSince(turns[index].sentAt)
@@ -220,14 +220,5 @@ final class UserSender {
     private func press(_ spec: String, _ window: NSWindow) {
         guard let chord = KeyChord.parse(spec) else { return }
         KeyDriver.press(chord, in: window)
-    }
-
-    private func wait(_ seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
-        let deadline = Date.now.addingTimeInterval(seconds)
-        while !condition() {
-            guard Date.now < deadline else { return false }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        return true
     }
 }

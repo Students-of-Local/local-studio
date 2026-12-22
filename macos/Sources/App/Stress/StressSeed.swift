@@ -52,12 +52,44 @@ struct StressSeed {
 
     typealias Sender = (_ text: String, _ project: String, _ thread: String?) async throws -> String
 
-    mutating func run(send: Sender? = nil) async throws {
+    static func projectPath(_ name: String) -> String {
         let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let path = (home as NSString).appendingPathComponent("stress/\(name)")
+        try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        return path
+    }
+
+    static func addProject(_ name: String, at path: String, to store: StudioStore) async throws -> String? {
+        store.inbox.addProject(path: path)
+        let target = Self.canonical(path)
+        let match = { store.inbox.projects.first { Self.canonical($0.path) == target } }
+        try await until("project \(name)", 20) { match() != nil }
+        return match()?.id
+    }
+
+    static func submitNewThread(_ text: String, project: String, to store: StudioStore) async throws {
+        let conversation = store.conversation
+        let known = Set(store.inbox.threads.map(\.id))
+        conversation.composer(project: project).text = text
+        conversation.submit(project: project, alternate: false, settings: store.pages.settings)
+        try await until("a thread for “\(text)”", 30) {
+            guard let thread = conversation.thread, !known.contains(thread) else { return false }
+            return true
+        }
+    }
+
+    static func requireHaiku(_ store: StudioStore) async throws {
+        store.conversation.loadModels()
+        try await until("models", 20) { store.conversation.modelsLoaded }
+        guard store.conversation.models.contains(where: { $0.provider == "anthropic" && $0.id == "claude-haiku-5-5" && $0.configured }) else {
+            throw StressFailure("anthropic/claude-haiku-5-5 is not configured")
+        }
+    }
+
+    mutating func run(send: Sender? = nil) async throws {
         var projects: [String: String] = [:]
         for name in ["alpha", "beta", "gamma"] {
-            let path = (home as NSString).appendingPathComponent("stress/\(name)")
-            try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            let path = Self.projectPath(name)
             if !FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent("README.md")) {
                 try? "# \(name)\n\nScratch project for the Local Studio stress harness.\n".write(toFile: (path as NSString).appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
             }
@@ -65,18 +97,9 @@ struct StressSeed {
                 Self.git(["init", "-q"], in: path)
                 Self.git(["-c", "user.name=Stress", "-c", "user.email=stress@local", "commit", "-q", "--allow-empty", "-m", "init"], in: path)
             }
-            store.inbox.addProject(path: path)
-            let canonical = Self.canonical(path)
-            try await until("project \(name)", 20) {
-                store.inbox.projects.contains { Self.canonical($0.path) == canonical }
-            }
-            projects[name] = store.inbox.projects.first { Self.canonical($0.path) == canonical }?.id
+            projects[name] = try await Self.addProject(name, at: path, to: store)
         }
-        store.conversation.loadModels()
-        try await until("models", 20) { store.conversation.modelsLoaded }
-        guard store.conversation.models.contains(where: { $0.provider == "anthropic" && $0.id == "claude-haiku-5-5" && $0.configured }) else {
-            throw StressFailure("anthropic/claude-haiku-5-5 is not configured")
-        }
+        try await Self.requireHaiku(store)
         store.conversation.newThread.model = ModelKey(provider: "anthropic", model: "claude-haiku-5-5")
         store.conversation.newThread.thinkingLevel = "low"
         var sent = 0
@@ -107,13 +130,7 @@ struct StressSeed {
     private func apiSend(_ text: String, project: String, thread: String?) async throws -> String {
         let conversation = store.conversation
         if thread == nil {
-            let known = Set(store.inbox.threads.map(\.id))
-            conversation.composer(project: project).text = text
-            conversation.submit(project: project, alternate: false, settings: store.pages.settings)
-            try await until("a thread for “\(text)”", 30) {
-                guard let thread = conversation.thread, !known.contains(thread) else { return false }
-                return true
-            }
+            try await Self.submitNewThread(text, project: project, to: store)
         } else {
             conversation.send(text, project: project, steer: false)
         }
@@ -148,12 +165,18 @@ struct StressSeed {
 }
 
 @MainActor
-func until(_ label: String, _ timeout: TimeInterval, _ condition: () -> Bool) async throws {
-    let deadline = Date.now.addingTimeInterval(timeout)
+func waitFor(_ seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
+    let deadline = Date.now.addingTimeInterval(seconds)
     while !condition() {
-        guard Date.now < deadline else { throw StressFailure("timed out waiting for \(label)") }
+        guard Date.now < deadline else { return false }
         try await Task.sleep(for: .milliseconds(20))
     }
+    return true
+}
+
+@MainActor
+func until(_ label: String, _ timeout: TimeInterval, _ condition: () -> Bool) async throws {
+    guard try await waitFor(timeout, condition) else { throw StressFailure("timed out waiting for \(label)") }
 }
 
 @MainActor
@@ -164,9 +187,7 @@ func launchedMainWindow(_ store: StudioStore) async throws -> NSWindow {
         let windows = NSApp.windows.map { "\($0.identifier?.rawValue ?? "-") “\($0.title)” visible=\($0.isVisible) \(Int($0.frame.width))×\(Int($0.frame.height))" }
         throw StressFailure("no main window at launch (active=\(NSApp.isActive), windows: \(windows.joined(separator: "; ")))")
     }
-    guard let window = visibleMainWindow(store) else { throw StressFailure("no main window at launch") }
-    window.orderFront(nil)
-    return window
+    return try frontMainWindow(store, missing: "no main window at launch")
 }
 
 @MainActor
@@ -189,12 +210,17 @@ func reopenMainWindow(_ store: StudioStore) async throws -> NSWindow {
         _ = try? reopen.sendEvent(options: [.noReply], timeout: 2)
     }
     try await until("the main window to reopen", 20) { visibleMainWindow(store) != nil }
-    guard let window = visibleMainWindow(store) else { throw StressFailure("no main window after reopen") }
+    return try frontMainWindow(store, missing: "no main window after reopen")
+}
+
+@MainActor
+private func frontMainWindow(_ store: StudioStore, missing: String) throws -> NSWindow {
+    guard let window = visibleMainWindow(store) else { throw StressFailure(missing) }
     window.orderFront(nil)
     return window
 }
 
 @MainActor
-private func visibleMainWindow(_ store: StudioStore) -> NSWindow? {
+func visibleMainWindow(_ store: StudioStore) -> NSWindow? {
     store.mainWindow.flatMap { $0.isVisible ? $0 : nil }
 }

@@ -97,13 +97,13 @@ final class StressHarness: NSObject {
     private var created = 0
     private var followUps = 0
     private var failing = 0
-    private var finished = false
     private var expectClose = false
     private var closes = 0
     private var reopenLatencies: [TimeInterval] = []
     private var watched: NSWindow?
     private var pendingSeen: [String: TimeInterval] = [:]
     private var pendingReported: Set<String> = []
+    private var failedCounted: Set<String> = []
     private var pendingOutcomes: [String: Int] = [:]
     private var knownRows: Set<String> = []
     private var rowsRevision = -1
@@ -168,7 +168,7 @@ final class StressHarness: NSObject {
             startUpdates = store.appliedUpdates
             let end = monitor.elapsed() + duration
             while monitor.elapsed() < end {
-                guard let window = visibleMainWindow else { throw StressFailure("the main window disappeared") }
+                guard let window = visibleMainWindow(store) else { throw StressFailure("the main window disappeared") }
                 try await perform(pick(), in: window)
                 monitor.progress(ticks: store.ticks)
                 try await pause()
@@ -180,7 +180,7 @@ final class StressHarness: NSObject {
                 monitor.progress(ticks: store.ticks)
                 return sender.turns.allSatisfy(\.done)
             }
-            if let window = visibleMainWindow {
+            if let window = visibleMainWindow(store) {
                 KeyDriver.release(in: window)
             }
             monitor.stop()
@@ -198,10 +198,6 @@ final class StressHarness: NSObject {
         guard let index = try await sender.send(text, in: window, to: thread) else { throw StressFailure("“\(text)” could not be sent through the composer") }
         try await sender.reply(to: index)
         return try await sender.thread(of: index)
-    }
-
-    private var visibleMainWindow: NSWindow? {
-        store.mainWindow.flatMap { $0.isVisible ? $0 : nil }
     }
 
     private func watch(_ window: NSWindow) -> NSWindow {
@@ -434,7 +430,7 @@ final class StressHarness: NSObject {
         expectClose = true
         defer { expectClose = false }
         press("cmd+w", window)
-        try await until("⌘W on an empty draft to close the main window", 3) { visibleMainWindow == nil }
+        try await until("⌘W on an empty draft to close the main window", 3) { visibleMainWindow(store) == nil }
         guard NSApp.isRunning else { throw StressFailure("⌘W on an empty draft quit the app") }
         let start = monitor.elapsed()
         let reopened = watch(try await reopenMainWindow(store))
@@ -487,15 +483,6 @@ final class StressHarness: NSObject {
         _ = try await sender.send(text, in: window, to: thread)
         try await Task.sleep(for: .milliseconds(random.int(40)))
         jump(window)
-    }
-
-    private func waitFor(_ seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
-        let deadline = Date.now.addingTimeInterval(seconds)
-        while !condition() {
-            guard Date.now < deadline else { return false }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        return true
     }
 
     private func resolveFailedStart() {
@@ -619,8 +606,9 @@ final class StressHarness: NSObject {
         }
         guard store.conversation.followsEnd, store.conversation.info?.thread == thread else { return }
         let probe = store.shell.probe.working
-        let started = probe?.thread == thread && probe?.shown == true ? probe?.started : nil
-        streak("working row", started == nil, "\(thread) is Working in the sidebar but its timeline shows \(probe?.thread == thread && probe?.shown == true ? "a working row without a start time" : "no working row"), after \(monitor.context)")
+        let shown = probe?.thread == thread && probe?.shown == true
+        let started = shown ? probe?.started : nil
+        streak("working row", started == nil, "\(thread) is Working in the sidebar but its timeline shows \(shown ? "a working row without a start time" : "no working row"), after \(monitor.context)")
         guard let started else { return }
         if let previous = workStarts[thread], started > previous {
             record("working reset", "\(thread) working row restarted its elapsed time \(started - previous) ms later mid-turn, after \(monitor.context)")
@@ -652,9 +640,8 @@ final class StressHarness: NSObject {
             if store.inbox.thread(start.draft) == nil {
                 record("pending row missing", "pending “\(start.info.title)” has no sidebar row")
             }
-            guard start.failure == nil, now - first > Self.pendingDeadline, !pendingReported.contains(start.draft) else { continue }
-            pendingReported.insert(start.draft)
-            let state = start.thread == nil ? "neither started nor failed" : "started as \(start.thread ?? "") but never listed"
+            guard start.failure == nil, now - first > Self.pendingDeadline, pendingReported.insert(start.draft).inserted else { continue }
+            let state = start.thread.map { "started as \($0) but never listed" } ?? "neither started nor failed"
             record("pending stuck", "pending “\(start.info.title)” \(state) after \(Int(Self.pendingDeadline)) s")
         }
     }
@@ -675,8 +662,7 @@ final class StressHarness: NSObject {
             record("row vanished", "sidebar row \(gone) disappeared without an archive or delete")
         }
         knownRows = current
-        for start in store.conversation.pendings where start.failure != nil && !pendingReported.contains("failed:\(start.draft)") {
-            pendingReported.insert("failed:\(start.draft)")
+        for start in store.conversation.pendings where start.failure != nil && failedCounted.insert(start.draft).inserted {
             pendingOutcomes["failed", default: 0] += 1
         }
     }
@@ -767,8 +753,6 @@ final class StressHarness: NSObject {
     }
 
     private func finish() {
-        guard !finished else { return }
-        finished = true
         let interval = monitor.interval
         let ms = { (value: TimeInterval) in String(format: "%.1f ms", value * 1000) }
         let p99 = monitor.percentile(0.99)

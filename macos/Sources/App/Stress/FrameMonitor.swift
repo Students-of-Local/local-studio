@@ -5,21 +5,15 @@ import QuartzCore
 
 @MainActor
 final class FrameMonitor: NSObject {
-    struct Stall {
-        let at: TimeInterval
-        let duration: TimeInterval
-        let context: String
-    }
-
-    struct Hitch {
+    struct Lag {
         let at: TimeInterval
         let duration: TimeInterval
         let context: String
     }
 
     private(set) var frames: [TimeInterval] = []
-    private(set) var hitches: [Hitch] = []
-    private(set) var stalls: [Stall] = []
+    private(set) var hitches: [Lag] = []
+    private(set) var stalls: [Lag] = []
     private(set) var interval: TimeInterval = 1.0 / 60.0
     var recording = false
     var context = ""
@@ -37,7 +31,7 @@ final class FrameMonitor: NSObject {
         attach(window: window)
         watchdog.start { [weak self] posted, latency in
             guard let self, recording, latency > Self.stallThreshold else { return }
-            stalls.append(Stall(at: posted - origin, duration: latency, context: context))
+            stalls.append(Lag(at: posted - origin, duration: latency, context: context))
         }
     }
 
@@ -73,7 +67,7 @@ final class FrameMonitor: NSObject {
             let delta = link.timestamp - last
             frames.append(delta)
             if delta > interval * 1.5 {
-                hitches.append(Hitch(at: elapsed(), duration: delta, context: context))
+                hitches.append(Lag(at: elapsed(), duration: delta, context: context))
             }
         }
         last = link.timestamp

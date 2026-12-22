@@ -101,13 +101,13 @@ struct DiffSurfaceView: View {
     private func content(_ settings: LocalStudioKit.Settings?) -> some View {
         if !panels.isGit(model.project) {
             PanelMessage(symbol: "plusminus", title: "This project is not a git repository.")
-        } else if case .failed(let message) = model.phase, model.files.isEmpty {
-            PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t load the diff.", detail: message, actionTitle: "Try Again") { model.load() }
         } else if model.files.isEmpty {
             switch model.phase {
             case .idle, .loading:
                 PanelMessage.loading("Loading changes…")
-            case .loaded, .failed:
+            case .failed(let message):
+                PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t load the diff.", detail: message, actionTitle: "Try Again") { model.load() }
+            case .loaded:
                 PanelMessage(symbol: "checkmark", title: model.emptyMessage)
             }
         } else {

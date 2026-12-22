@@ -497,8 +497,8 @@ impl Transcript {
     fn tool_started(&mut self, call_id: &str, name: &str, args: &serde_json::Value) -> Vec<TranscriptOp> {
         let arguments = arguments_text(args);
         let parsed = Args::read(args);
-        match self.live_card(call_id) {
-            Some(index) => self
+        if let Some(index) = self.live_card(call_id) {
+            return self
                 .modify(index, |kind| {
                     if let ItemKind::Tool { arguments: slot, summary, kind: tool_kind, name, state, .. } = kind {
                         if !args.is_null() {
@@ -510,24 +510,24 @@ impl Transcript {
                     }
                 })
                 .into_iter()
-                .collect(),
-            None => vec![self.push(
-                ItemKind::Tool {
-                    call_id: call_id.to_string(),
-                    name: name.to_string(),
-                    kind: classify(name, &parsed),
-                    summary: summarize(name, &parsed),
-                    arguments,
-                    state: ToolState::Running,
-                    output: String::new(),
-                    images: Vec::new(),
-                    file_change: None,
-                    started_at: None,
-                    ended_at: None,
-                },
-                None,
-            )],
+                .collect();
         }
+        vec![self.push(
+            ItemKind::Tool {
+                call_id: call_id.to_string(),
+                name: name.to_string(),
+                kind: classify(name, &parsed),
+                summary: summarize(name, &parsed),
+                arguments,
+                state: ToolState::Running,
+                output: String::new(),
+                images: Vec::new(),
+                file_change: None,
+                started_at: None,
+                ended_at: None,
+            },
+            None,
+        )]
     }
 
     fn tool_result(&mut self, result: &ToolResultMessage) -> Vec<TranscriptOp> {
@@ -542,16 +542,15 @@ impl Transcript {
                 if !open.absolute.contains(&absolute) {
                     open.absolute.push(absolute);
                 }
-                match open.files.iter_mut().find(|file| file.path == change.path) {
-                    Some(file) => {
-                        file.additions = file.additions.saturating_add(change.additions);
-                        file.deletions = file.deletions.saturating_add(change.deletions);
-                        if !file.diff.is_empty() {
-                            file.diff.push('\n');
-                        }
-                        file.diff.push_str(&change.diff);
+                if let Some(file) = open.files.iter_mut().find(|file| file.path == change.path) {
+                    file.additions = file.additions.saturating_add(change.additions);
+                    file.deletions = file.deletions.saturating_add(change.deletions);
+                    if !file.diff.is_empty() {
+                        file.diff.push('\n');
                     }
-                    None => open.files.push(change),
+                    file.diff.push_str(&change.diff);
+                } else {
+                    open.files.push(change);
                 }
             }
         }
@@ -619,7 +618,7 @@ impl Transcript {
     }
 
     fn card(&self, call: &str) -> Option<usize> {
-        self.items.iter().rposition(|item| matches!(&item.kind, ItemKind::Tool { call_id, .. } if call_id == call))
+        self.card_in(call, |_| true)
     }
 
     fn assistant(&mut self, assistant: &AssistantMessage, streaming: bool) -> Vec<TranscriptOp> {
@@ -689,9 +688,7 @@ impl Transcript {
             .enumerate()
             .rev()
             .find(|(index, item)| {
-                in_turn(item)
-                    && last_tool.is_none_or(|tool| *index > tool)
-                    && matches!(&item.kind, ItemKind::Assistant { blocks, .. } if blocks.iter().any(|block| matches!(block, Block::Text { .. })))
+                in_turn(item) && last_tool.is_none_or(|tool| *index > tool) && item.kind.answer_texts().next().is_some()
             })
             .map(|(index, _)| index);
         let mut ops = Vec::new();
@@ -734,32 +731,32 @@ impl Transcript {
         }
         let parsed = Args::read(&call.arguments);
         let arguments = arguments_text(&call.arguments);
-        match self.live_card(&call.id) {
-            Some(index) => self.modify(index, |kind| {
+        if let Some(index) = self.live_card(&call.id) {
+            return self.modify(index, |kind| {
                 if let ItemKind::Tool { arguments: slot, summary, kind: tool_kind, name, started_at, .. } = kind {
                     *slot = arguments;
                     *tool_kind = classify(name, &parsed);
                     *summary = summarize(name, &parsed);
                     started_at.get_or_insert(at);
                 }
-            }),
-            None => Some(self.push(
-                ItemKind::Tool {
-                    call_id: call.id.clone(),
-                    name: call.name.clone(),
-                    kind: classify(&call.name, &parsed),
-                    summary: summarize(&call.name, &parsed),
-                    arguments,
-                    state: ToolState::Pending,
-                    output: String::new(),
-                    images: Vec::new(),
-                    file_change: None,
-                    started_at: Some(at),
-                    ended_at: None,
-                },
-                Some(at),
-            )),
+            });
         }
+        Some(self.push(
+            ItemKind::Tool {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                kind: classify(&call.name, &parsed),
+                summary: summarize(&call.name, &parsed),
+                arguments,
+                state: ToolState::Pending,
+                output: String::new(),
+                images: Vec::new(),
+                file_change: None,
+                started_at: Some(at),
+                ended_at: None,
+            },
+            Some(at),
+        ))
     }
 
     fn abort_pending_cards(&mut self) -> Vec<TranscriptOp> {
@@ -788,8 +785,9 @@ impl Transcript {
             else {
                 return None;
             };
-            let tool = Tool::parse(name).filter(|tool| tool.drives())?;
-            Some((call_id.as_str(), tool.target(&Args::parse(arguments)), started_at.or(item.created_at)))
+            Tool::parse(name)
+                .filter(|tool| tool.drives())
+                .map(|tool| (call_id.as_str(), tool.target(&Args::parse(arguments)), started_at.or(item.created_at)))
         })
     }
 
@@ -806,8 +804,9 @@ impl Transcript {
             else {
                 return None;
             };
-            let tool = Tool::parse(name).filter(|tool| *started >= at && tool.drives())?;
-            Some(computer::label(tool.target(&Args::parse(arguments)).as_deref()))
+            Tool::parse(name)
+                .filter(|tool| *started >= at && tool.drives())
+                .map(|tool| computer::label(tool.target(&Args::parse(arguments)).as_deref()))
         })
     }
 
@@ -821,25 +820,24 @@ impl Transcript {
     }
 
     fn live_card(&self, call_id: &str) -> Option<usize> {
-        self.items.iter().rposition(|item| {
-            matches!(&item.kind, ItemKind::Tool { call_id: id, state, .. } if id == call_id && *state != ToolState::Aborted)
-        })
+        self.card_in(call_id, |state| state != ToolState::Aborted)
     }
 
     fn pending_card(&self, call_id: &str) -> Option<usize> {
-        self.items.iter().rposition(|item| {
-            matches!(&item.kind, ItemKind::Tool { call_id: id, state: ToolState::Pending | ToolState::Running, .. } if id == call_id)
-        })
+        self.card_in(call_id, |state| matches!(state, ToolState::Pending | ToolState::Running))
+    }
+
+    fn card_in(&self, call: &str, wanted: impl Fn(ToolState) -> bool) -> Option<usize> {
+        self.items.iter().rposition(
+            |item| matches!(&item.kind, ItemKind::Tool { call_id, state, .. } if call_id == call && wanted(*state)),
+        )
     }
 
     fn modify(&mut self, index: usize, change: impl FnOnce(&mut ItemKind)) -> Option<TranscriptOp> {
         let item = self.items.get_mut(index)?;
         let before = item.kind.clone();
         change(&mut item.kind);
-        if item.kind == before {
-            return None;
-        }
-        Some(TranscriptOp::Update { index: to_u64(index), item: item.clone() })
+        (item.kind != before).then(|| TranscriptOp::Update { index: to_u64(index), item: item.clone() })
     }
 
     fn push(&mut self, kind: ItemKind, created_at: Option<i64>) -> TranscriptOp {
@@ -922,9 +920,11 @@ fn edited_paths(input: &str) -> String {
         .filter_map(|rest| rest.split_once('#').map(|(path, _)| path))
         .filter(|path| !path.is_empty());
     let Some(first) = paths.next() else { return String::new() };
-    match paths.count() {
-        0 => first.to_owned(),
-        rest => format!("{first} +{rest}"),
+    let rest = paths.count();
+    if rest == 0 {
+        first.to_owned()
+    } else {
+        format!("{first} +{rest}")
     }
 }
 
@@ -961,24 +961,22 @@ fn file_changes<'a>(details: Option<impl Deserializer<'a>>) -> Vec<(FileChange, 
 }
 
 fn combine(changes: &[(FileChange, String)]) -> Option<FileChange> {
-    match changes {
-        [] => None,
-        [(only, _)] => Some(only.clone()),
-        [(first, _), rest @ ..] => {
-            let mut diff = String::with_capacity(changes.iter().map(|(change, _)| change.diff.len() + 1).sum());
-            diff.push_str(&first.diff);
-            for (change, _) in rest {
-                diff.push('\n');
-                diff.push_str(&change.diff);
-            }
-            Some(FileChange {
-                path: format!("{} +{}", first.path, rest.len()),
-                additions: changes.iter().map(|(change, _)| change.additions).sum(),
-                deletions: changes.iter().map(|(change, _)| change.deletions).sum(),
-                diff,
-            })
-        }
+    let ((first, _), rest) = changes.split_first()?;
+    if rest.is_empty() {
+        return Some(first.clone());
     }
+    let mut diff = String::with_capacity(changes.iter().map(|(change, _)| change.diff.len() + 1).sum());
+    diff.push_str(&first.diff);
+    for (change, _) in rest {
+        diff.push('\n');
+        diff.push_str(&change.diff);
+    }
+    Some(FileChange {
+        path: format!("{} +{}", first.path, rest.len()),
+        additions: changes.iter().map(|(change, _)| change.additions).sum(),
+        deletions: changes.iter().map(|(change, _)| change.deletions).sum(),
+        diff,
+    })
 }
 
 fn count_lines(diff: &str) -> (u32, u32) {
@@ -1027,23 +1025,11 @@ fn ordered_for_display(messages: &[AgentMessage]) -> Vec<&AgentMessage> {
     };
     let summary = ordered.remove(position);
     let target = compaction.retained_message_count.map_or_else(
-        || ordered.iter().filter(|message| timestamp(message) < compaction.timestamp).count(),
+        || ordered.iter().filter(|message| message.timestamp() < compaction.timestamp).count(),
         |count| usize::try_from(count).unwrap_or(usize::MAX),
     );
     ordered.insert(target.min(ordered.len()), summary);
     ordered
-}
-
-fn timestamp(message: &AgentMessage) -> u64 {
-    match message {
-        AgentMessage::User(user) => user.timestamp,
-        AgentMessage::Assistant(assistant) => assistant.timestamp,
-        AgentMessage::ToolResult(result) => result.timestamp,
-        AgentMessage::BashExecution(bash) => bash.timestamp,
-        AgentMessage::Custom(custom) => custom.timestamp,
-        AgentMessage::BranchSummary(summary) => summary.timestamp,
-        AgentMessage::CompactionSummary(summary) => summary.timestamp,
-    }
 }
 
 fn assistant_parts(assistant: &AssistantMessage) -> AssistantParts<'_> {

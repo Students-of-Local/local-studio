@@ -35,6 +35,8 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 const ENDPOINT_HEADER: &str = "x-local-studio-endpoint";
 const EXCERPT: usize = 200;
 
+type Authorize = fn(reqwest::RequestBuilder, &str) -> reqwest::RequestBuilder;
+
 struct BuiltIn {
     id: &'static str,
     name: &'static str,
@@ -293,10 +295,7 @@ pub(super) fn resolve_reference(key: &str) -> Option<String> {
     if key.is_empty() || key.starts_with('!') {
         return None;
     }
-    match std::env::var(key) {
-        Ok(value) => Some(value).filter(|value| !value.is_empty()),
-        Err(_) => Some(key.to_string()),
-    }
+    std::env::var(key).map_or_else(|_| Some(key.to_string()), |value| Some(value).filter(|value| !value.is_empty()))
 }
 
 fn stored_key(auth: &Object, id: &str) -> Option<String> {
@@ -451,18 +450,21 @@ fn engines(fleet: &[LocalController], providers: &Object) -> Vec<LocalEngine> {
 #[expect(clippy::disallowed_types, reason = "reads Eukhe's JSON file whole, to keep what Local Studio does not know")]
 fn read_object(path: &Path) -> Result<Object, String> {
     let name = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
-    match fs::read(path) {
-        Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Ok(Map::new()),
-        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(Value::Object(object)) => Ok(object),
-            Ok(_) => Err(format!("{name} is not a JSON object.")),
-            Err(_) => Err(format!(
-                "{name} is not plain JSON (comments or trailing commas?), so Local Studio will not rewrite it. Edit {} by hand.",
-                path.display()
-            )),
-        },
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Map::new()),
-        Err(error) => Err(format!("Could not read {}: {error}", path.display())),
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+    };
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Map::new());
+    }
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Object(object)) => Ok(object),
+        Ok(_) => Err(format!("{name} is not a JSON object.")),
+        Err(_) => Err(format!(
+            "{name} is not plain JSON (comments or trailing commas?), so Local Studio will not rewrite it. Edit {} by hand.",
+            path.display()
+        )),
     }
 }
 
@@ -783,20 +785,19 @@ async fn discover(base_url: &str, api: ProviderApi, key: Option<&str>) -> Result
     let key = key.map(str::trim).filter(|key| !key.is_empty() && *key != NO_KEY);
     let versioned = (api != ProviderApi::Anthropic && !base.ends_with("/v1")).then(|| format!("{base}/v1"));
     let mut missing = String::new();
-    let suffix = match api {
-        ProviderApi::Anthropic => "/v1/models",
-        ProviderApi::OpenAiCompatible | ProviderApi::OpenAiResponses => "/models",
+    let (suffix, authorize): (&str, Authorize) = match api {
+        ProviderApi::Anthropic => ("/v1/models", |request, key| {
+            request.header("x-api-key", key).header("anthropic-version", ANTHROPIC_VERSION)
+        }),
+        ProviderApi::OpenAiCompatible | ProviderApi::OpenAiResponses => {
+            ("/models", |request, key| request.bearer_auth(key))
+        }
     };
     for candidate in std::iter::once(base).chain(versioned) {
         let url = format!("{candidate}{suffix}");
         let mut request = client.get(&url).timeout(DISCOVERY_TIMEOUT);
         if let Some(key) = key {
-            request = match api {
-                ProviderApi::Anthropic => {
-                    request.header("x-api-key", key).header("anthropic-version", ANTHROPIC_VERSION)
-                }
-                ProviderApi::OpenAiCompatible | ProviderApi::OpenAiResponses => request.bearer_auth(key),
-            };
+            request = authorize(request, key);
         }
         let response = request.send().await.map_err(|error| {
             if error.is_timeout() {

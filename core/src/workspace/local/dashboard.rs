@@ -167,8 +167,7 @@ fn day_number(day: &str) -> Option<i64> {
 
 fn token_history(days: &[Lax<Day>], now: i64) -> TokenHistory {
     let days = days.iter().filter_map(|Lax(day)| {
-        let number = day_number(&day.date.0)?;
-        Some(DayTokens { day: number, read: day.prompt.0, written: day.generation.0 })
+        day_number(&day.date.0).map(|number| DayTokens { day: number, read: day.prompt.0, written: day.generation.0 })
     });
     history::token_history(days, None, now)
 }

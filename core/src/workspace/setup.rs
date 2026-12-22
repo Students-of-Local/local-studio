@@ -57,15 +57,15 @@ impl Setups {
 
     fn finish(&self, draft: &str) {
         self.controls.lock().unwrap_or_else(PoisonError::into_inner).remove(draft);
-        self.pids.lock().unwrap_or_else(PoisonError::into_inner).remove(draft);
+        self.untrack(draft);
     }
 
-    fn track(&self, draft: &str, pid: Option<u32>) {
-        let mut pids = self.pids.lock().unwrap_or_else(PoisonError::into_inner);
-        match pid {
-            Some(pid) => pids.insert(draft.to_string(), pid),
-            None => pids.remove(draft),
-        };
+    fn track(&self, draft: &str, pid: u32) {
+        self.pids.lock().unwrap_or_else(PoisonError::into_inner).insert(draft.to_string(), pid);
+    }
+
+    fn untrack(&self, draft: &str) {
+        self.pids.lock().unwrap_or_else(PoisonError::into_inner).remove(draft);
     }
 
     pub(crate) fn stop_all(&self) {
@@ -213,7 +213,9 @@ async fn run_script(
     command.process_group(0);
     let mut child = command.spawn().map_err(|error| format!("could not run {}: {error}", script.name))?;
     let pid = child.id();
-    setups.track(&progress.draft, pid);
+    if let Some(pid) = pid {
+        setups.track(&progress.draft, pid);
+    }
     let (lines, mut received) = mpsc::unbounded_channel();
     if let Some(stdout) = child.stdout.take() {
         forward_lines(stdout, lines.clone());
@@ -242,7 +244,7 @@ async fn run_script(
             }
         }
     };
-    setups.track(&progress.draft, None);
+    setups.untrack(&progress.draft);
     Ok(end)
 }
 

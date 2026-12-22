@@ -70,14 +70,9 @@ pub(crate) async fn status(project: &Path) -> Result<GitStatus, String> {
             branch = (value != "(detached)").then(|| value.to_string());
         } else if let Some(value) = line.strip_prefix("# branch.upstream ") {
             upstream = Some(value.to_string());
-        } else if let Some(value) = line.strip_prefix("# branch.ab ") {
-            for part in value.split(' ') {
-                if let Some(count) = part.strip_prefix('+') {
-                    ahead = count.parse().unwrap_or(0);
-                } else if let Some(count) = part.strip_prefix('-') {
-                    behind = count.parse().unwrap_or(0);
-                }
-            }
+        } else if let Some((plus, minus)) = line.strip_prefix("# branch.ab ").and_then(|value| value.split_once(' ')) {
+            ahead = plus.strip_prefix('+').and_then(|count| count.parse().ok()).unwrap_or(0);
+            behind = minus.strip_prefix('-').and_then(|count| count.parse().ok()).unwrap_or(0);
         } else if !line.starts_with('#') && !line.is_empty() {
             changed = changed.saturating_add(1);
         }
@@ -128,8 +123,7 @@ pub(crate) async fn branches(project: &Path, query: &str, limit: u32) -> Result<
     .await?;
     #[expect(clippy::disallowed_methods, reason = "a case-insensitive search key")]
     let needle = query.trim().to_lowercase();
-    let mut local = Vec::new();
-    let mut remote = Vec::new();
+    let mut found = Vec::new();
     for line in out.lines() {
         let mut fields = line.split('\0');
         let reference = fields.next().unwrap_or_default();
@@ -142,24 +136,16 @@ pub(crate) async fn branches(project: &Path, query: &str, limit: u32) -> Result<
         };
         #[expect(clippy::disallowed_methods, reason = "a case-insensitive search key")]
         let hit = needle.is_empty() || name.to_lowercase().contains(&needle);
-        if !hit {
-            continue;
-        }
-        let branch = Branch { name: name.to_string(), remote: is_remote, current, worktree };
-        if is_remote {
-            remote.push(branch);
-        } else if current {
-            local.insert(0, branch);
-        } else {
-            local.push(branch);
+        if hit {
+            found.push(Branch { name: name.to_string(), remote: is_remote, current, worktree });
         }
     }
-    local.extend(remote);
-    let total = u32::try_from(local.len()).unwrap_or(u32::MAX);
+    found.sort_by_key(|branch| (branch.remote, !branch.current));
+    let total = u32::try_from(found.len()).unwrap_or(u32::MAX);
     if limit > 0 {
-        local.truncate(limit as usize);
+        found.truncate(limit as usize);
     }
-    Ok((local, total))
+    Ok((found, total))
 }
 
 pub(crate) fn slug(branch: &str) -> String {
@@ -355,12 +341,12 @@ pub(crate) async fn generated_message(project: &Path, style: WritingStyle) -> Re
         [one] => format!("{verb} {one}"),
         [first, second] => format!("{verb} {first} and {second}"),
         [first, second, third] => format!("{verb} {first}, {second} and {third}"),
-        [first, second, ..] => match directories.iter().next() {
-            Some(directory) if directories.len() == 1 && !directory.is_empty() => {
-                format!("{verb} {directory} ({} files)", names.len())
-            }
-            _ => format!("{verb} {first}, {second} and {} more files", names.len() - 2),
-        },
+        [first, second, ..] => {
+            directories.first().filter(|directory| directories.len() == 1 && !directory.is_empty()).map_or_else(
+                || format!("{verb} {first}, {second} and {} more files", names.len() - 2),
+                |directory| format!("{verb} {directory} ({} files)", names.len()),
+            )
+        }
         [] => return Err("Nothing to commit.".to_string()),
     };
     let conventional = match style {
@@ -427,11 +413,12 @@ pub(crate) async fn push(project: &Path) -> Result<String, String> {
     }
     let remotes = git(project, &["remote"], QUICK).await?;
     let remotes: Vec<&str> = remotes.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    let remote = if remotes.contains(&"origin") {
-        "origin"
-    } else {
-        remotes.first().copied().ok_or("This repository has no remote to push to.")?
-    };
+    let remote = remotes
+        .iter()
+        .find(|remote| **remote == "origin")
+        .or_else(|| remotes.first())
+        .copied()
+        .ok_or("This repository has no remote to push to.")?;
     git(project, &["push", "--set-upstream", remote, &branch], NETWORK).await?;
     Ok(format!("Pushed {branch} to {remote}/{branch}"))
 }
@@ -565,10 +552,8 @@ pub(crate) async fn create_pull_request(
 
 pub(crate) async fn watch_dirs(project: &Path) -> Option<(PathBuf, PathBuf)> {
     let out = git(project, &["rev-parse", "--absolute-git-dir", "--git-common-dir"], QUICK).await.ok()?;
-    let mut lines = out.lines();
-    let git_dir = PathBuf::from(lines.next()?.trim());
-    let common = project.join(lines.next()?.trim());
-    Some((git_dir, common))
+    let (git_dir, common) = out.trim_end().split_once('\n')?;
+    Some((PathBuf::from(git_dir.trim()), project.join(common.trim())))
 }
 
 pub(crate) async fn fetch(project: &Path, auto_pull: bool) -> bool {
@@ -694,15 +679,13 @@ struct MergeMethods {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct HeadRef<'a> {
-    #[serde(borrow)]
-    head_ref_name: Option<Cow<'a, str>>,
+struct HeadRef {
+    head_ref_name: Option<String>,
 }
 
 pub(crate) async fn checkout_pull_request(project: &Path, root: &Path, number: u64) -> Result<PathBuf, String> {
     let number_text = number.to_string();
-    let view = run_ok("gh", ["pr", "view", number_text.as_str(), "--json", "headRefName"], project, SLOW).await?;
-    let head: HeadRef<'_> = serde_json::from_str(&view).map_err(|error| format!("unexpected gh output: {error}"))?;
+    let head: HeadRef = gh(project, &["pr", "view", number_text.as_str(), "--json", "headRefName"], SLOW).await?;
     let branch = head.head_ref_name.as_deref().unwrap_or_default();
     let path = worktree_path(project, root, &format!("pr-{number}-{}", slug(branch))).await?;
     let path_text = path.to_string_lossy().into_owned();
@@ -740,11 +723,12 @@ pub(crate) async fn clone_project(url: &str, parent: &Path) -> Result<PathBuf, S
     let shorthand =
         !url.contains("://") && !url.contains('@') && !Path::new(url).exists() && url.matches('/').count() == 1;
     let github = shorthand || url.contains("github.com");
-    if github && process::which("gh").is_some() {
-        run_ok("gh", ["repo", "clone", url, destination_text.as_str()], parent, CLONE).await?;
+    let (program, args): (&str, &[&str]) = if github && process::which("gh").is_some() {
+        ("gh", &["repo", "clone", url, destination_text.as_str()])
     } else {
-        run_ok("git", ["clone", "--quiet", "--", url, destination_text.as_str()], parent, CLONE).await?;
-    }
+        ("git", &["clone", "--quiet", "--", url, destination_text.as_str()])
+    };
+    run_ok(program, args, parent, CLONE).await?;
     destination.canonicalize().map_err(|error| error.to_string())
 }
 

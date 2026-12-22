@@ -51,31 +51,31 @@ fn serving(controller: &mut LocalController, now: i64) {
     let loaded: Vec<&LocalEndpoint> =
         controller.endpoints.iter().filter(|endpoint| endpoint.state == LocalEngineState::Loaded).collect();
     let Some(first) = loaded.first() else { return };
+    let names = models(loaded.iter().copied());
     let mut detail = String::new();
     let _ = write!(detail, "{} · {}", controller.name, place(first));
-    if first.stale {
+    let summary = if first.stale {
         let since = confirmed(first, now);
         let since = since.as_deref().unwrap_or("not confirmed yet");
         let _ = write!(detail, " · last {since}");
         if let Some(error) = &first.error {
             let _ = write!(detail, "; the latest check failed: {error}");
         }
-    } else if let Some(latency) = first.latency_ms.filter(|_| first.controller_id.is_empty()) {
-        let _ = write!(detail, " · answered /models in {latency} ms");
-    }
-    if loaded.len() > 1 {
-        let more = loaded.len() - 1;
-        let _ = write!(detail, " · {more} more engine{} running", if more == 1 { "" } else { "s" });
-    }
-    let names = models(loaded.iter().copied());
-    controller.summary = if first.stale {
         format!(
             "{names} · not confirmed for {}",
             first.confirmed_at_ms.map_or_else(|| "a while".to_string(), |at| age(now - at))
         )
     } else {
+        if let Some(latency) = first.latency_ms.filter(|_| first.controller_id.is_empty()) {
+            let _ = write!(detail, " · answered /models in {latency} ms");
+        }
         names.clone()
     };
+    if loaded.len() > 1 {
+        let more = loaded.len() - 1;
+        let _ = write!(detail, " · {more} more engine{} running", if more == 1 { "" } else { "s" });
+    }
+    controller.summary = summary;
     controller.headline = names;
     controller.detail = detail;
 }

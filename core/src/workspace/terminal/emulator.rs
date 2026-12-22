@@ -289,12 +289,9 @@ impl Emulator {
 
     pub(super) fn mouse(&mut self, input: &TerminalMouse) -> Result<Vec<u8>, Error> {
         let mods = mods(input.mods);
-        if let Some(button) = input.button {
-            match input.action {
-                TerminalMouseAction::Press => self.buttons.set(button, true),
-                TerminalMouseAction::Release => self.buttons.set(button, false),
-                TerminalMouseAction::Motion => {}
-            }
+        if let (Some(button), TerminalMouseAction::Press | TerminalMouseAction::Release) = (input.button, input.action)
+        {
+            self.buttons.set(button, input.action == TerminalMouseAction::Press);
         }
         if self.vt.is_mouse_tracking()? && !mods.contains(Mods::SHIFT) {
             let action = match input.action {
@@ -392,13 +389,7 @@ impl Emulator {
         let first = self.vt.grid_ref(Point::Screen(PointCoordinate { x: 0, y: screen_row(start) }))?;
         let last = self.vt.grid_ref(Point::Screen(PointCoordinate { x: last_column, y: screen_row(end) }))?;
         let selection = Selection::new(first, last, false);
-        let options = FormatOptions::new()
-            .with_emit_format(Format::Plain)
-            .with_unwrap(true)
-            .with_trim(true)
-            .with_selection(&selection);
-        let text = self.vt.format_selection_alloc(None, options)?;
-        let text = text.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+        let text = self.plain_text(FormatOptions::new().with_selection(&selection))?;
         let kept: Vec<&str> = text.lines().collect();
         let begin = kept.iter().position(|line| !line.trim().is_empty()).unwrap_or(kept.len());
         let finish = kept.iter().rposition(|line| !line.trim().is_empty()).map_or(begin, |index| index + 1);
@@ -625,18 +616,14 @@ fn row_record(
         };
         let width = if wide { 2 } else { 1 };
         let single = cluster.len() == 1;
-        match runs.last_mut() {
-            Some(run)
-                if extendable
-                    && single
-                    && run.style == style
-                    && run.wide == wide
-                    && run.column.saturating_add(run.cells) == at =>
-            {
-                run.text.extend(cluster);
-                run.cells += width;
-            }
-            _ => runs.push(TerminalRun { column: at, cells: width, wide, text: cluster.iter().collect(), style }),
+        let extended = runs.last_mut().filter(|run| {
+            extendable && single && run.style == style && run.wide == wide && run.column.saturating_add(run.cells) == at
+        });
+        if let Some(run) = extended {
+            run.text.extend(cluster);
+            run.cells += width;
+        } else {
+            runs.push(TerminalRun { column: at, cells: width, wide, text: cluster.iter().collect(), style });
         }
         extendable = single;
     }
@@ -645,10 +632,7 @@ fn row_record(
 }
 
 fn trim(runs: &mut Vec<TerminalRun>) {
-    while let Some(run) = runs.last_mut() {
-        if run.wide || !blank(&run.style) {
-            return;
-        }
+    while let Some(run) = runs.last_mut().filter(|run| !run.wide && blank(&run.style)) {
         let kept = run.text.trim_end_matches(' ').len();
         let removed = u16::try_from(run.text.len() - kept).unwrap_or(run.cells).min(run.cells);
         run.text.truncate(kept);

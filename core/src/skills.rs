@@ -346,9 +346,7 @@ fn substitute_args(content: &str, args: &[String]) -> String {
             after
         } else if digits > 0 {
             let (number, after) = after_dollar.split_at(digits);
-            if let Some(value) = number.parse::<usize>().ok().and_then(|n| args.get(n.saturating_sub(1))) {
-                out.push_str(value);
-            }
+            out.extend(number.parse::<usize>().ok().and_then(|n| args.get(n.saturating_sub(1))).map(String::as_str));
             after
         } else {
             out.push('$');

@@ -79,12 +79,13 @@ struct ComposerSuggestionSource {
             for command in conversation.commands where showsSkills || command.kind != .skill {
                 let name = Self.bare(command.name)
                 guard name != "model", name != "compact" || conversation.thread == nil else { continue }
+                let label = Self.label(command.kind)
                 items.append(ComposerSuggestion(
                     id: "command:\(command.source):\(name)",
                     title: "/" + name,
                     detail: command.description,
-                    symbol: command.kind == .skill ? "book" : command.kind == .template ? "text.alignleft" : "command",
-                    badge: Self.kind(command.kind),
+                    symbol: label.symbol,
+                    badge: label.badge,
                     action: .insert("/" + name + " ")
                 ))
             }
@@ -152,11 +153,11 @@ struct ComposerSuggestionSource {
         name.hasPrefix("/") ? String(name.dropFirst()) : name
     }
 
-    private static func kind(_ kind: CommandKind) -> String {
+    private static func label(_ kind: CommandKind) -> (badge: String, symbol: String) {
         switch kind {
-        case .command: "Command"
-        case .template: "Template"
-        case .skill: "Skill"
+        case .command: ("Command", "command")
+        case .template: ("Template", "text.alignleft")
+        case .skill: ("Skill", "book")
         }
     }
 

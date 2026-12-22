@@ -382,10 +382,11 @@ final class ConversationSmoke {
     private func finish(passed: Bool, _ detail: String) {
         phase = .finished
         subscription = nil
-        print(passed ? "PASS conversation smoke: \(detail)" : "FAIL conversation smoke: \(detail)")
         if passed {
+            print("PASS conversation smoke: \(detail)")
             NSApp.terminate(nil)
         } else {
+            print("FAIL conversation smoke: \(detail)")
             store.stop()
             exit(1)
         }

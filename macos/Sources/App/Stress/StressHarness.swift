@@ -671,11 +671,13 @@ final class StressHarness: NSObject {
         let row = store.inbox.thread(thread)
         let title = row?.title.isEmpty == false ? row?.title : store.conversation.info.flatMap { $0.thread == thread && !$0.title.isEmpty ? $0.title : nil }
         let project = row?.project ?? projects[thread]
-        if project != nil, header.project == "No project" {
-            record("no project", "header shows “No project” for \(thread) in \(project ?? "")")
-        }
-        if project != nil, header.title == "Untitled thread" {
-            record("untitled", "header shows “Untitled thread” for \(thread)")
+        if let project {
+            if header.project == "No project" {
+                record("no project", "header shows “No project” for \(thread) in \(project)")
+            }
+            if header.title == "Untitled thread" {
+                record("untitled", "header shows “Untitled thread” for \(thread)")
+            }
         }
         if let title, header.title != title, header.title != "Untitled thread" {
             streak("header title", true, "header shows “\(header.title)” for \(thread) titled “\(title)”")

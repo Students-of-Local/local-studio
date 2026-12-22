@@ -563,14 +563,16 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         } else {
             marked = NSMutableAttributedString(string: (string as? String) ?? "")
         }
-        if let session {
-            setNeedsDisplay(rowRect(Int(session.grid.cursor.row)))
-        }
+        invalidateCursorRow()
     }
 
     func unmarkText() {
         guard marked.length > 0 else { return }
         marked = NSMutableAttributedString()
+        invalidateCursorRow()
+    }
+
+    private func invalidateCursorRow() {
         if let session {
             setNeedsDisplay(rowRect(Int(session.grid.cursor.row)))
         }

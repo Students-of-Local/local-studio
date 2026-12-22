@@ -104,7 +104,7 @@ struct DiffSurfaceView: View {
             case .idle, .loading:
                 PanelMessage.loading("Loading changes…")
             case .failed(let message):
-                PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t load the diff.", detail: message, actionTitle: "Try Again") { model.load() }
+                PanelMessage.failure("Couldn’t load the diff.", detail: message) { model.load() }
             case .loaded:
                 PanelMessage(symbol: "checkmark", title: model.emptyMessage)
             }

@@ -191,7 +191,7 @@ struct BrowserContent: View {
                 .opacity(model.current == nil ? 0 : 1)
             if let failure = model.failure {
                 Theme.canvas
-                PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t open this page.", detail: failure, actionTitle: "Try Again") { model.reload() }
+                PanelMessage.failure("Couldn’t open this page.", detail: failure) { model.reload() }
             } else if model.current == nil {
                 if model.loading {
                     PanelMessage.loading("Loading \(model.address)…")

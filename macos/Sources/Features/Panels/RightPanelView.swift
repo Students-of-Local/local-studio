@@ -399,6 +399,10 @@ struct PanelMessage: View {
         PanelMessage(symbol: nil, title: title)
     }
 
+    static func failure(_ title: String, detail: String, retry: @escaping () -> Void) -> PanelMessage {
+        PanelMessage(symbol: "exclamationmark.triangle.fill", title: title, detail: detail, actionTitle: "Try Again", action: retry)
+    }
+
     var body: some View {
         VStack(spacing: 8) {
             Group {

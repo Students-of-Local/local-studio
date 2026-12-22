@@ -26,7 +26,7 @@ struct PullRequestsSurfaceView: View {
             case .idle, .loading where model.pulls.isEmpty:
                 PanelMessage.loading("Loading pull requests…")
             case .failed(let message) where model.pulls.isEmpty:
-                PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t load pull requests.", detail: message, actionTitle: "Try Again") { model.load() }
+                PanelMessage.failure("Couldn’t load pull requests.", detail: message) { model.load() }
             default:
                 if model.pulls.isEmpty {
                     PanelMessage(symbol: "arrow.triangle.pull", title: "No pull requests for this repository.")
@@ -178,7 +178,7 @@ struct PullRequestDetailView: View {
         case .idle, .loading:
             PanelMessage.loading("Loading pull request…")
         case .failed(let message):
-            PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t load this pull request.", detail: message, actionTitle: "Try Again") { model.load() }
+            PanelMessage.failure("Couldn’t load this pull request.", detail: message) { model.load() }
         case .loaded:
             if let detail = model.detail {
                 switch model.tab {

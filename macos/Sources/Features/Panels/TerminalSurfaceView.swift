@@ -207,36 +207,36 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         return shaped
     }
 
-    private func drawRow(_ index: Int, grid: TerminalGrid, in context: CGContext, foreground override: CGColor? = nil) {
+    private func drawRow(_ index: Int, grid: TerminalGrid, in context: CGContext) {
         let row = grid.rows[index]
         let top = CGFloat(index) * fonts.cellHeight
-        if override == nil {
-            for run in row.runs {
-                guard let background = palette.colors(for: run.style).background else { continue }
-                context.setFillColor(background)
-                context.fill(CGRect(x: CGFloat(run.column) * fonts.cellWidth, y: top, width: CGFloat(run.cells) * fonts.cellWidth, height: fonts.cellHeight))
-            }
-            if let selection = row.selection {
-                context.setFillColor(palette.selection)
-                let width = CGFloat(Int(selection.end) - Int(selection.start) + 1) * fonts.cellWidth
-                context.fill(CGRect(x: CGFloat(selection.start) * fonts.cellWidth, y: top, width: width, height: fonts.cellHeight))
-            }
+        for run in row.runs {
+            guard let background = palette.colors(for: run.style).background else { continue }
+            context.setFillColor(background)
+            context.fill(CGRect(x: CGFloat(run.column) * fonts.cellWidth, y: top, width: CGFloat(run.cells) * fonts.cellWidth, height: fonts.cellHeight))
         }
+        if let selection = row.selection {
+            context.setFillColor(palette.selection)
+            let width = CGFloat(Int(selection.end) - Int(selection.start) + 1) * fonts.cellWidth
+            context.fill(CGRect(x: CGFloat(selection.start) * fonts.cellWidth, y: top, width: width, height: fonts.cellHeight))
+        }
+        drawGlyphs(index, row: row, top: top, in: context) { palette.colors(for: $0).foreground }
+        drawDecorations(row, top: top, in: context)
+    }
+
+    private func drawGlyphs(_ index: Int, row: TerminalRow, top: CGFloat, in context: CGContext, foreground: (TerminalStyle) -> CGColor) {
         let shaped = glyphs(index, row: row)
         context.saveGState()
         context.textMatrix = .identity
         context.translateBy(x: 0, y: top + fonts.baseline)
         context.scaleBy(x: 1, y: -1)
         for (run, pieces) in zip(row.runs, shaped) where !run.style.invisible {
-            context.setFillColor(override ?? palette.colors(for: run.style).foreground)
+            context.setFillColor(foreground(run.style))
             for piece in pieces {
                 CTFontDrawGlyphs(piece.font, piece.glyphs, piece.positions, piece.glyphs.count, context)
             }
         }
         context.restoreGState()
-        if override == nil {
-            drawDecorations(row, top: top, in: context)
-        }
     }
 
     private func drawDecorations(_ row: TerminalRow, top: CGFloat, in context: CGContext) {
@@ -277,7 +277,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
             context.fill(rect)
             context.saveGState()
             context.clip(to: rect)
-            drawRow(Int(cursor.row), grid: grid, in: context, foreground: palette.background)
+            drawGlyphs(Int(cursor.row), row: grid.rows[Int(cursor.row)], top: rect.minY, in: context) { _ in palette.background }
             context.restoreGState()
         case .blockHollow:
             context.setLineWidth(line)

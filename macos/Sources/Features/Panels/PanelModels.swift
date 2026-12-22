@@ -479,19 +479,19 @@ final class DiffModel {
         var rows: [DiffRow] = []
         var removed: [Int] = []
         var added: [Int] = []
-        func cell(_ index: Int, _ kind: DiffLineKind) -> DiffCell {
-            let line = lines[index]
-            return kind == .removed
-                ? DiffCell(kind: kind, number: line.oldLine, text: display(line.text), segments: entry(old, index))
-                : DiffCell(kind: kind, number: line.newLine, text: display(line.text), segments: entry(new, index))
+        func removedCell(_ index: Int) -> DiffCell {
+            DiffCell(kind: .removed, number: lines[index].oldLine, text: display(lines[index].text), segments: entry(old, index))
+        }
+        func addedCell(_ index: Int) -> DiffCell {
+            DiffCell(kind: .added, number: lines[index].newLine, text: display(lines[index].text), segments: entry(new, index))
         }
         func flush() {
             for index in 0..<max(removed.count, added.count) {
                 let left = removed.indices.contains(index) ? removed[index] : nil
                 let right = added.indices.contains(index) ? added[index] : nil
                 rows.append(DiffRow(id: "\(prefix):s\(rows.count)", kind: .split(
-                    left: left.map { cell($0, .removed) },
-                    right: right.map { cell($0, .added) }
+                    left: left.map(removedCell),
+                    right: right.map(addedCell)
                 )))
             }
             removed.removeAll()

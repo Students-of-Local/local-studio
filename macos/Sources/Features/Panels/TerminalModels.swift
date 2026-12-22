@@ -101,8 +101,7 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored var focusOnAttach = true
     @ObservationIgnored let grid = TerminalGrid()
     @ObservationIgnored private(set) var size = TerminalSize(cols: 100, rows: 24, cellWidth: 16, cellHeight: 32)
-    @ObservationIgnored private var sink: ((TerminalDamage) -> Void)?
-    @ObservationIgnored private var sinkOwner: ObjectIdentifier?
+    @ObservationIgnored private var sink: (owner: ObjectIdentifier, deliver: (TerminalDamage) -> Void)?
     @ObservationIgnored private var pendingInput = Data()
     @ObservationIgnored private var sizeDirty = false
     @ObservationIgnored private(set) var appliedFrames = 0
@@ -150,7 +149,7 @@ final class TerminalSession: Identifiable {
         if frame.bell {
             NSSound.beep()
         }
-        sink?(damage)
+        sink?.deliver(damage)
     }
 
     func write(_ data: Data) {
@@ -228,13 +227,11 @@ final class TerminalSession: Identifiable {
     }
 
     func attach(_ owner: AnyObject, sink: @escaping (TerminalDamage) -> Void) {
-        sinkOwner = ObjectIdentifier(owner)
-        self.sink = sink
+        self.sink = (owner: ObjectIdentifier(owner), deliver: sink)
     }
 
     func detach(_ owner: AnyObject) {
-        guard sinkOwner == ObjectIdentifier(owner) else { return }
-        sinkOwner = nil
+        guard sink?.owner == ObjectIdentifier(owner) else { return }
         sink = nil
     }
 

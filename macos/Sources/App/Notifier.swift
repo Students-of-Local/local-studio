@@ -25,7 +25,6 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     var toast: (NoticeLevel, String) -> Void = { _, _ in }
 
     private var authorization: Task<Bool, Never>?
-    private var installed = false
 
     func deliver(thread: String, kind: NotificationKind, title: String, body: String) {
         let context = context()
@@ -62,10 +61,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     private func post(thread: String, heading: String, body: String) {
         guard Bundle.main.bundleIdentifier != nil else { return }
         let center = UNUserNotificationCenter.current()
-        if !installed {
-            center.delegate = self
-            installed = true
-        }
+        center.delegate = self
         let authorization = authorization ?? Task {
             (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
         }

@@ -120,8 +120,7 @@ private struct ArchiveRow: View {
     }
 
     private var detail: String {
-        let age = PageFormat.relative(thread.updatedAt)
-        var parts: [String] = [age == "now" ? "Updated just now" : "Updated \(age) ago"]
+        var parts = ["Updated \(PageFormat.ago(thread.updatedAt))"]
         if let branch = thread.branch { parts.append(branch) }
         if thread.additions + thread.deletions > 0 { parts.append("+\(thread.additions) −\(thread.deletions)") }
         if let model = thread.model { parts.append(model) }

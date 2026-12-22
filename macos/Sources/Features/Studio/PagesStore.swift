@@ -54,8 +54,8 @@ final class PagesStore {
     private(set) var archiveLoaded = false
     private(set) var usage: UsageReport?
     private(set) var usagePeriod: UsagePeriod = .week
-    private(set) var usageLoading = false
     private(set) var usageError: String?
+    private var usageRequest: String?
     private(set) var local: LocalSnapshot?
     private(set) var localError: String?
     private(set) var localActionError: String?
@@ -84,7 +84,6 @@ final class PagesStore {
     @ObservationIgnored var onOptimizeFailure: (String) -> Void = { _ in }
     @ObservationIgnored private let core: CoreHandle
     @ObservationIgnored private let requests: RequestCenter
-    @ObservationIgnored private var usageRequest: String?
     @ObservationIgnored private var localRequest: String?
     @ObservationIgnored private var dashboardTarget: String?
     @ObservationIgnored private var discoveries: [String: (DiscoveryOutcome) -> Void] = [:]
@@ -93,6 +92,10 @@ final class PagesStore {
     init(core: CoreHandle, requests: RequestCenter) {
         self.core = core
         self.requests = requests
+    }
+
+    var usageLoading: Bool {
+        usageRequest != nil
     }
 
     private static let notConnected = "Local Studio is not connected to the agent daemon."
@@ -116,7 +119,6 @@ final class PagesStore {
     func setUsage(request: String, report: UsageReport) {
         if request == usageRequest {
             usageRequest = nil
-            usageLoading = false
             usageError = nil
         }
         guard report.period == usagePeriod else { return }
@@ -285,10 +287,8 @@ final class PagesStore {
         }
         guard live else { return }
         usageError = nil
-        usageLoading = true
         let request = issue { pages, message in
             pages.usageRequest = nil
-            pages.usageLoading = false
             pages.usageError = message
         }
         usageRequest = request

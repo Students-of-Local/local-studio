@@ -44,14 +44,10 @@ struct KeybindingsSettings: View {
     }
 
     private var areas: [(name: String, bindings: [Keybinding])] {
-        var order: [String] = []
-        var grouped: [String: [Keybinding]] = [:]
-        for binding in pages.keybindings where Self.matches(binding, query) {
-            let area = Self.area(of: binding)
-            if grouped[area] == nil { order.append(area) }
-            grouped[area, default: []].append(binding)
-        }
-        return order.map { ($0, grouped[$0] ?? []) }
+        pages.keybindings
+            .filter { Self.matches($0, query) }
+            .groupedInOrder(by: Self.area(of:))
+            .map { (name: $0.key, bindings: $0.items) }
     }
 
     static func area(of binding: Keybinding) -> String {

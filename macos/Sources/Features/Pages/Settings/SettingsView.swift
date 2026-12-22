@@ -226,14 +226,10 @@ struct ModelChoicePicker: View {
     }
 
     private var groups: [(provider: String, models: [ModelOption])] {
-        let configured = models.filter(\.configured)
-        var order: [String] = []
-        var grouped: [String: [ModelOption]] = [:]
-        for option in configured {
-            if grouped[option.provider] == nil { order.append(option.provider) }
-            grouped[option.provider, default: []].append(option)
-        }
-        return order.map { ($0, grouped[$0] ?? []) }
+        models
+            .filter(\.configured)
+            .groupedInOrder(by: \.provider)
+            .map { (provider: $0.key, models: $0.items) }
     }
 }
 

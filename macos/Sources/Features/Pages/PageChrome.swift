@@ -163,3 +163,16 @@ enum PageFormat {
         }
     }
 }
+
+extension Sequence {
+    func groupedInOrder<Key: Hashable>(by key: (Element) -> Key) -> [(key: Key, items: [Element])] {
+        var order: [Key] = []
+        var groups: [Key: [Element]] = [:]
+        for element in self {
+            let value = key(element)
+            if groups[value] == nil { order.append(value) }
+            groups[value, default: []].append(element)
+        }
+        return order.map { ($0, groups[$0] ?? []) }
+    }
+}

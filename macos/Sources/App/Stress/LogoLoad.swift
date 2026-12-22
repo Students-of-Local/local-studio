@@ -78,9 +78,11 @@ final class LogoLoad {
     private static func cpuTime() -> TimeInterval {
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)
-        let user = TimeInterval(usage.ru_utime.tv_sec) + TimeInterval(usage.ru_utime.tv_usec) / 1_000_000
-        let system = TimeInterval(usage.ru_stime.tv_sec) + TimeInterval(usage.ru_stime.tv_usec) / 1_000_000
-        return user + system
+        return seconds(usage.ru_utime) + seconds(usage.ru_stime)
+    }
+
+    private static func seconds(_ time: timeval) -> TimeInterval {
+        TimeInterval(time.tv_sec) + TimeInterval(time.tv_usec) / 1_000_000
     }
 
     private static func threadTimes() -> [String: TimeInterval] {

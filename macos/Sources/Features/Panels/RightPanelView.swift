@@ -87,6 +87,9 @@ private struct PanelTabStrip: View {
     let leadingInset: CGFloat
 
     var body: some View {
+        let maximize = panels.rightPanelMaximized
+            ? (title: "Restore Panel", symbol: "arrow.down.right.and.arrow.up.left")
+            : (title: "Maximize Panel", symbol: "arrow.up.left.and.arrow.down.right")
         HStack(spacing: 4) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
@@ -126,10 +129,7 @@ private struct PanelTabStrip: View {
                 .help("Open a surface")
                 .accessibilityLabel("Open a surface")
             }
-            ChromeIconButton(
-                panels.rightPanelMaximized ? "Restore Panel" : "Maximize Panel",
-                symbol: panels.rightPanelMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-            ) {
+            ChromeIconButton(maximize.title, symbol: maximize.symbol) {
                 panels.rightPanelMaximized.toggle()
             }
         }

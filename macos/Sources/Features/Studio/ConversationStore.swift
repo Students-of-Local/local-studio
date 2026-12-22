@@ -134,7 +134,7 @@ final class ConversationStore {
         guard let index = pendings.firstIndex(where: { $0.draft == draft }), case .failed = pendings[index].phase else { return }
         pendings[index].phase = .launching
         pendings[index].info.busy = true
-        pendings[index].info.runStartedAt = Int64(Date.now.timeIntervalSince1970 * 1000)
+        pendings[index].info.runStartedAt = Date.now.epochMillis
         let start = pendings[index]
         publishPending(start)
         launch(start)
@@ -180,7 +180,7 @@ final class ConversationStore {
 
     func pendingRows() -> [ThreadRow] {
         pendings.map { start in
-            let at = Int64(start.at.timeIntervalSince1970 * 1000)
+            let at = start.at.epochMillis
             return ThreadRow(
                 id: start.draft, project: start.project, title: start.info.title, shelf: .active,
                 status: start.failure == nil ? .working : .failed, statusSince: at, updatedAt: at, snoozedUntil: nil,
@@ -854,7 +854,7 @@ final class ConversationStore {
             self?.restoreFailedSend(request, thread: thread, message: message)
         }
         let message = OutgoingMessage(
-            id: request, shape: shown, thumbnails: Self.thumbnails(shown.images), createdAt: Int64(Date.now.timeIntervalSince1970 * 1000),
+            id: request, shape: shown, thumbnails: Self.thumbnails(shown.images), createdAt: Date.now.epochMillis,
             sameBefore: same + ahead.filter { $0.text == shown.text }.count, allBefore: all + ahead.count
         )
         outgoing[thread, default: []].append(message)
@@ -914,7 +914,7 @@ final class ConversationStore {
 
     private static func pendingEntry(text: String, images: [ComposerImage]) -> TimelineEntry {
         let kind = ItemKind.user(text: text, images: UInt32(images.count), entry: nil, thumbnails: thumbnails(images))
-        return TimelineEntry(item: Item(id: pendingItem, turn: 1, createdAt: Int64(Date.now.timeIntervalSince1970 * 1000), kind: kind))
+        return TimelineEntry(item: Item(id: pendingItem, turn: 1, createdAt: Date.now.epochMillis, kind: kind))
     }
 
     private static func thumbnails(_ images: [ComposerImage]) -> [ImageThumbnail] {
@@ -931,7 +931,7 @@ final class ConversationStore {
             thread: draft, project: project, title: String(line.prefix(80)), cwd: "",
             model: model.map { ModelRef(provider: $0.provider, id: $0.id, name: $0.name, reasoning: $0.reasoning) },
             thinkingLevel: thinkingLevel(settings: settings) ?? "", thinkingLevels: thinkingLevels(settings: settings),
-            busy: true, runStartedAt: Int64(Date.now.timeIntervalSince1970 * 1000),
+            busy: true, runStartedAt: Date.now.epochMillis,
             compacting: false, retryAttempt: 0, queued: 0, context: nil, branch: nil, worktree: nil,
             serviceTier: serviceTier(settings: settings), serviceTiers: serviceTiers(settings: settings),
             computer: .unknown
@@ -1354,5 +1354,11 @@ struct ComposerContext: Identifiable, Equatable, Codable {
 
     var promptBlock: String {
         "\(source):\n```\n\(text)\n```"
+    }
+}
+
+private extension Date {
+    var epochMillis: Int64 {
+        Int64(timeIntervalSince1970 * 1000)
     }
 }

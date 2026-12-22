@@ -84,8 +84,7 @@ extension StudioStore {
         let regions = availableRegions
         guard !regions.isEmpty else { return }
         let current = regions.firstIndex(of: currentRegion) ?? (offset > 0 ? -1 : regions.count)
-        let next = ((current + offset) % regions.count + regions.count) % regions.count
-        focus(regions[next])
+        focus(regions[Self.wrapped(current + offset, count: regions.count)])
     }
 
     var currentRegion: FocusRegion {
@@ -158,14 +157,9 @@ extension StudioStore {
 
     func cycleRecent(_ step: Int) {
         let keys = shell.keys
-        if keys.recentCycle == nil {
-            let threads = shell.recent.filter { inbox.thread($0) != nil }
-            guard threads.count > 1 else { return }
-            keys.recentCycle = (threads, 0)
-        }
-        guard var cycle = keys.recentCycle else { return }
-        let count = cycle.threads.count
-        cycle.index = ((cycle.index + step) % count + count) % count
+        var cycle = keys.recentCycle ?? (threads: shell.recent.filter { inbox.thread($0) != nil }, index: 0)
+        guard cycle.threads.count > 1 else { return }
+        cycle.index = Self.wrapped(cycle.index + step, count: cycle.threads.count)
         keys.recentCycle = cycle
         open(cycle.threads[cycle.index])
     }
@@ -180,8 +174,11 @@ extension StudioStore {
         let surfaces = panels.surfaces
         guard !surfaces.isEmpty else { return }
         let current = surfaces.firstIndex { $0.id == panels.activeSurface } ?? 0
-        let next = ((current + offset) % surfaces.count + surfaces.count) % surfaces.count
-        panels.show(surfaces[next].id)
+        panels.show(surfaces[Self.wrapped(current + offset, count: surfaces.count)].id)
+    }
+
+    private static func wrapped(_ index: Int, count: Int) -> Int {
+        (index % count + count) % count
     }
 }
 

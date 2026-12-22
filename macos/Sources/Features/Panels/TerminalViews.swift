@@ -300,7 +300,7 @@ private struct TerminalPane: NSViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
 
     func makeCoordinator() -> TerminalPaneCoordinator {
-        TerminalPaneCoordinator(session: session)
+        TerminalPaneCoordinator(session: session, actions: actions)
     }
 
     func makeNSView(context: Context) -> TerminalSurfaceView {
@@ -308,7 +308,6 @@ private struct TerminalPane: NSViewRepresentable {
         view.onFocus = onFocus
         view.blinkEnabled = blink
         context.coordinator.paletteKey = paletteKey
-        context.coordinator.actions = actions
         context.coordinator.attach(view)
         view.menu = context.coordinator.contextMenu(for: view)
         return view
@@ -349,12 +348,13 @@ struct TerminalPaletteKey: Equatable {
 @MainActor
 final class TerminalPaneCoordinator: NSObject {
     let session: TerminalSession
-    var actions: TerminalActions?
+    var actions: TerminalActions
     var paletteKey: TerminalPaletteKey?
     private weak var view: TerminalSurfaceView?
 
-    init(session: TerminalSession) {
+    init(session: TerminalSession, actions: TerminalActions) {
         self.session = session
+        self.actions = actions
     }
 
     func contextMenu(for view: TerminalSurfaceView) -> NSMenu {
@@ -375,7 +375,7 @@ final class TerminalPaneCoordinator: NSObject {
     }
 
     @objc private func addToChat() {
-        actions?.attach(session)
+        actions.attach(session)
     }
 
     func attach(_ view: TerminalSurfaceView) {
@@ -393,18 +393,18 @@ final class TerminalPaneCoordinator: NSObject {
 
     func detach() {
         view?.detach()
-        actions?.commands?.unregister(owner: self)
+        actions.commands?.unregister(owner: self)
     }
 
     func registerCommands() {
-        guard let commands = actions?.commands else { return }
+        guard let commands = actions.commands else { return }
         let focused: @MainActor () -> Bool = { [weak self] in
             guard let view = self?.view else { return false }
             return view.window?.firstResponder === view
         }
-        commands.register("terminal.new", owner: self, enabled: focused) { [weak self] in self?.actions?.new() }
-        commands.register("terminal.split", owner: self, enabled: focused) { [weak self] in self?.actions?.splitSideBySide() }
-        commands.register("terminal.splitVertical", owner: self, enabled: focused) { [weak self] in self?.actions?.splitStacked() }
-        commands.register("terminal.close", owner: self, enabled: focused) { [weak self] in self?.actions?.close() }
+        commands.register("terminal.new", owner: self, enabled: focused) { [weak self] in self?.actions.new() }
+        commands.register("terminal.split", owner: self, enabled: focused) { [weak self] in self?.actions.splitSideBySide() }
+        commands.register("terminal.splitVertical", owner: self, enabled: focused) { [weak self] in self?.actions.splitStacked() }
+        commands.register("terminal.close", owner: self, enabled: focused) { [weak self] in self?.actions.close() }
     }
 }

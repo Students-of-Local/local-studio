@@ -169,17 +169,14 @@ fn prose(piece: &str) -> bool {
     let core = piece
         .trim_start_matches(['(', '[', '"', '\''])
         .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '"', '\'']);
-    if core.contains("://") || core.starts_with("www.") || core.chars().count() > 32 {
-        return false;
-    }
-    let mut lower = false;
-    for character in core.chars() {
-        if !(word_char(character) || character == '-') || (lower && character.is_uppercase()) {
-            return false;
-        }
-        lower = character.is_lowercase();
-    }
-    true
+    !core.contains("://")
+        && !core.starts_with("www.")
+        && core.chars().count() <= 32
+        && core.chars().all(|character| word_char(character) || character == '-')
+        && !core
+            .chars()
+            .zip(core.chars().skip(1))
+            .any(|(before, character)| before.is_lowercase() && character.is_uppercase())
 }
 
 fn scan(text: &str) -> Scan {
@@ -199,22 +196,18 @@ fn scan(text: &str) -> Scan {
         code = false;
         for piece in line.split_whitespace() {
             let ticks = piece.matches('`').count();
-            if code || ticks > 0 {
+            if code || ticks > 0 || !prose(piece) {
                 code ^= ticks % 2 == 1;
                 tokens.push(Token::Gap);
                 continue;
             }
-            if !prose(piece) {
-                tokens.push(Token::Gap);
-                continue;
-            }
-            for word in piece.split(|character: char| !word_char(character)) {
-                let word = word.trim_matches('\'');
-                if word.is_empty() {
-                    continue;
-                }
-                tokens.push(if word.chars().count() > LONGEST { Token::Gap } else { Token::Word(fold(word)) });
-            }
+            tokens.extend(
+                piece
+                    .split(|character: char| !word_char(character))
+                    .map(|word| word.trim_matches('\''))
+                    .filter(|word| !word.is_empty())
+                    .map(|word| if word.chars().count() > LONGEST { Token::Gap } else { Token::Word(fold(word)) }),
+            );
             if piece.ends_with(['.', '!', '?', ':', ';']) {
                 tokens.push(Token::Start);
             }
@@ -300,7 +293,7 @@ impl Counts {
     fn weight(&self, context: &[&str], triple: Option<&str>, word: &str, with_word: bool) -> u64 {
         let pair = context.last().map_or(0, |last| count(self.pairs.get(*last), word));
         let triple = triple.map_or(0, |key| count(self.triples.get(key), word));
-        let alone = if with_word { count(Some(&self.words), word) } else { 0 };
+        let alone = count(with_word.then_some(&self.words), word);
         weight(triple, pair, alone, count(Some(&self.refused), word))
     }
 
@@ -369,12 +362,10 @@ impl Engine {
 
     fn suggest(&mut self, composer: &str, before: &str, after: &str) -> Option<Suggestion> {
         self.judge(composer, before);
-        let suggestion = self.complete(before, after);
-        if let Some((suggestion, typed, words)) = suggestion {
+        self.complete(before, after).map(|(suggestion, typed, words)| {
             self.shown.insert(composer.to_owned(), Shown { before: before.to_owned(), typed, words });
-            return Some(suggestion);
-        }
-        None
+            suggestion
+        })
     }
 
     fn complete(&self, before: &str, after: &str) -> Option<(Suggestion, String, Vec<String>)> {
@@ -447,11 +438,10 @@ impl Engine {
             return;
         }
         self.counts.version = VERSION;
-        match save_json(&self.path, &self.counts) {
-            Ok(()) => self.dirty = false,
-            Err(error) => {
-                mailbox.notice(NoticeLevel::Warning, format!("Autocomplete could not save what it learned: {error}"));
-            }
+        if let Err(error) = save_json(&self.path, &self.counts) {
+            mailbox.notice(NoticeLevel::Warning, format!("Autocomplete could not save what it learned: {error}"));
+        } else {
+            self.dirty = false;
         }
     }
 }
@@ -459,10 +449,7 @@ impl Engine {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 #[must_use]
 pub fn ghost_text(suggestion: &Suggestion, before: &str, after: &str) -> Option<String> {
-    if !after.is_empty() {
-        return None;
-    }
-    let typed = before.strip_prefix(suggestion.before.as_str())?;
+    let typed = before.strip_prefix(suggestion.before.as_str()).filter(|_| after.is_empty())?;
     let rest = suggestion.text.strip_prefix(typed)?;
     (!rest.is_empty()).then(|| rest.to_owned())
 }

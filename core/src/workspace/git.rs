@@ -373,10 +373,8 @@ pub(crate) async fn generated_message(project: &Path, style: WritingStyle) -> Re
         let mut chars = subject.chars();
         message.push_str(kind);
         message.push_str(": ");
-        if let Some(first) = chars.next() {
-            message.extend(first.to_lowercase());
-            message.push_str(chars.as_str());
-        }
+        message.extend(chars.next().into_iter().flat_map(char::to_lowercase));
+        message.push_str(chars.as_str());
         return Ok(message);
     }
     Ok(subject)

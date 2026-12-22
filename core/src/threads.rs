@@ -392,13 +392,11 @@ pub(crate) fn row(
         .map(|order| (Shelf::Pinned, facts.activity_at, -order))
         .or_else(|| snoozed.map(|until| (Shelf::Snoozed, facts.activity_at, -until)))
         .or_else(|| settled_at.filter(|_| !busy).map(|at| (Shelf::Settled, at, at)))
-        .unwrap_or_else(|| {
-            if prefs.working_section && busy {
-                (Shelf::Working, facts.activity_at, facts.run_started_at.unwrap_or(facts.activity_at))
-            } else {
-                (Shelf::Active, facts.activity_at, facts.activity_at)
-            }
-        });
+        .or_else(|| {
+            (prefs.working_section && busy)
+                .then(|| (Shelf::Working, facts.activity_at, facts.run_started_at.unwrap_or(facts.activity_at)))
+        })
+        .unwrap_or((Shelf::Active, facts.activity_at, facts.activity_at));
     let project = project_for(&facts.cwd, flags.project.as_deref(), projects).map(str::to_owned);
     (
         ThreadRow {
@@ -481,7 +479,7 @@ pub(crate) fn parse_rfc3339(text: &str) -> Option<i64> {
 }
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
+    let year = year - i64::from(month <= 2);
     let era = year.div_euclid(400);
     let year_of_era = year - era * 400;
     let month_index = (month + 9) % 12;

@@ -23,15 +23,14 @@ pub(crate) struct Devices {
 }
 
 fn android_tool(name: &str, subdir: &str) -> Option<PathBuf> {
-    if let Some(path) = process::which(name) {
-        return Some(path);
-    }
-    let sdks = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
-        .iter()
-        .filter_map(|key| std::env::var_os(key).filter(|value| !value.is_empty()).map(PathBuf::from));
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let homes = home.iter().flat_map(|home| [home.join("Library/Android/sdk"), home.join("Android/Sdk")]);
-    sdks.chain(homes).map(|root| root.join(subdir).join(name)).find(|path| path.is_file())
+    process::which(name).or_else(|| {
+        let sdks = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+            .iter()
+            .filter_map(|key| std::env::var_os(key).filter(|value| !value.is_empty()).map(PathBuf::from));
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let homes = home.iter().flat_map(|home| [home.join("Library/Android/sdk"), home.join("Android/Sdk")]);
+        sdks.chain(homes).map(|root| root.join(subdir).join(name)).find(|path| path.is_file())
+    })
 }
 
 fn runtime_name(key: &str) -> String {
@@ -66,25 +65,23 @@ struct Simulator {
 
 fn parse_simulators(json: &str) -> Vec<Device> {
     let Ok(list) = serde_json::from_str::<SimulatorList>(json) else { return Vec::new() };
-    let mut devices = Vec::new();
-    for (key, Lax(simulators)) in list.devices.0 .0 {
-        let runtime = runtime_name(&key);
-        if !runtime.starts_with("iOS") {
-            continue;
-        }
-        for Lax(simulator) in simulators {
-            if simulator.is_available.value() == Some(false) {
-                continue;
-            }
-            devices.push(Device {
-                id: simulator.udid.0,
-                name: simulator.name.0,
-                platform: DevicePlatform::IosSimulator,
-                state: simulator.state.0,
-                runtime: Some(runtime.clone()),
-            });
-        }
-    }
+    let Entries(runtimes) = list.devices.0;
+    let mut devices: Vec<Device> = runtimes
+        .into_iter()
+        .map(|(key, Lax(simulators))| (runtime_name(&key), simulators))
+        .filter(|(runtime, _)| runtime.starts_with("iOS"))
+        .flat_map(|(runtime, simulators)| {
+            simulators.into_iter().filter(|Lax(simulator)| simulator.is_available.value() != Some(false)).map(
+                move |Lax(simulator)| Device {
+                    id: simulator.udid.0,
+                    name: simulator.name.0,
+                    platform: DevicePlatform::IosSimulator,
+                    state: simulator.state.0,
+                    runtime: Some(runtime.clone()),
+                },
+            )
+        })
+        .collect();
     devices.sort_by(|left, right| right.runtime.cmp(&left.runtime).then_with(|| left.name.cmp(&right.name)));
     devices
 }
@@ -161,10 +158,11 @@ impl Devices {
         }
         if let Some(emulator) = android_tool("emulator", "emulator") {
             if let Ok(out) = run_ok(&emulator.to_string_lossy(), ["-list-avds"], root, QUICK).await {
-                for avd in out.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("INFO")) {
-                    if running_avds.contains(avd) {
-                        continue;
-                    }
+                let shut_down = out
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty() && !line.starts_with("INFO") && !running_avds.contains(*line));
+                for avd in shut_down {
                     devices.push(Device {
                         id: format!("{AVD_PREFIX}{avd}"),
                         name: avd.replace('_', " "),

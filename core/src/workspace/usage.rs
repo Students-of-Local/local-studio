@@ -371,11 +371,10 @@ impl Transcript {
     }
 
     fn model_index(&mut self, provider: &str, model: &str) -> usize {
-        if let Some(index) = self.models.iter().position(|(known, id)| known == provider && id == model) {
-            return index;
-        }
-        self.models.push((provider.to_string(), model.to_string()));
-        self.models.len() - 1
+        self.models.iter().position(|(known, id)| known == provider && id == model).unwrap_or_else(|| {
+            self.models.push((provider.to_string(), model.to_string()));
+            self.models.len() - 1
+        })
     }
 }
 
@@ -421,12 +420,10 @@ impl Ledger {
                     let Some((provider, model)) = transcript.models.get(call.model) else { continue };
                     tally.add(if call.at > 0 { call.at } else { fallback }, provider, model, call.spend);
                 }
-            } else if let Some(spend) = row_spend(&row.usage) {
-                let (provider, model) = row_model(row);
-                tally.add(fallback, provider, model, spend);
             }
-            if let Some(spend) = row_spend(&row.deleted_descendant_usage) {
-                let (provider, model) = row_model(row);
+            let (provider, model) = row_model(row);
+            let own = transcript.is_none().then_some(&row.usage);
+            for spend in own.into_iter().chain([&row.deleted_descendant_usage]).filter_map(row_spend) {
                 tally.add(fallback, provider, model, spend);
             }
             if tally.touched {

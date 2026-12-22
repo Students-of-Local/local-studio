@@ -227,24 +227,23 @@ const KNOWN_NAMES: [(&str, &str); 11] = [
 ];
 
 fn display_name(id: &str) -> String {
-    let known = BUILT_INS
+    BUILT_INS
         .iter()
         .map(|built_in| (built_in.id, built_in.name))
         .chain(KNOWN_NAMES)
-        .find(|(known, _)| *known == id);
-    if let Some((_, name)) = known {
-        return name.to_string();
-    }
+        .find(|(known, _)| *known == id)
+        .map_or_else(|| title_case(id), |(_, name)| name.to_string())
+}
+
+fn title_case(id: &str) -> String {
     let mut name = String::with_capacity(id.len());
     let mut separator = "";
     for word in id.split(['-', '_']).filter(|word| !word.is_empty()) {
         name.push_str(separator);
         separator = " ";
         let mut chars = word.chars();
-        if let Some(first) = chars.next() {
-            name.extend(first.to_uppercase());
-            name.push_str(chars.as_str());
-        }
+        name.extend(chars.next().into_iter().flat_map(char::to_uppercase));
+        name.push_str(chars.as_str());
     }
     name
 }
@@ -406,14 +405,10 @@ fn unique_id(name: &str, providers: &Object, taken: &BTreeSet<String>) -> String
     if free(&base) {
         return base;
     }
-    let mut index = 2_u32;
-    loop {
-        let candidate = format!("{base}-{index}");
-        if free(&candidate) {
-            return candidate;
-        }
-        index = index.saturating_add(1);
-    }
+    let found = std::iter::successors(Some(2_u32), |index| Some(index.saturating_add(1)))
+        .map(|index| format!("{base}-{index}"))
+        .find(|candidate| free(candidate));
+    found.unwrap_or(base)
 }
 
 fn gateway(controller: &LocalController) -> String {

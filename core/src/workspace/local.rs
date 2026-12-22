@@ -476,11 +476,8 @@ struct Endpoint {
 }
 
 fn ratio(part: u64, whole: u64) -> f64 {
-    if whole == 0 {
-        return 0.0;
-    }
-    let scaled = part.saturating_mul(10_000) / whole;
-    f64::from(u32::try_from(scaled).unwrap_or(u32::MAX)) / 100.0
+    let scaled = part.saturating_mul(10_000).checked_div(whole);
+    scaled.map_or(0.0, |scaled| f64::from(u32::try_from(scaled).unwrap_or(u32::MAX)) / 100.0)
 }
 
 fn pretty(value: &Loose<Shown>) -> String {
@@ -970,6 +967,14 @@ fn parsed<T: DeserializeOwned + Default>(body: &[u8]) -> T {
     serde_json::from_slice(body).unwrap_or_default()
 }
 
+fn authorized(request: reqwest::RequestBuilder, key: Option<&str>) -> reqwest::RequestBuilder {
+    if let Some(key) = key {
+        request.bearer_auth(key)
+    } else {
+        request
+    }
+}
+
 impl Local {
     pub(crate) fn new(data_dir: &Path, agent_dir: Option<PathBuf>, controller_main: Option<PathBuf>) -> Self {
         Self {
@@ -997,12 +1002,11 @@ impl Local {
     }
 
     fn fleet_key(&self, settings: &Settings) -> Option<Arc<str>> {
-        if !settings.fleet_key.is_empty() {
-            return Some(Arc::from(settings.fleet_key.as_str()));
-        }
-        let config: ControllerConfig =
-            serde_json::from_slice(&std::fs::read(self.data_root.join("config.json")).ok()?).ok()?;
-        config.fleet_key.get().filter(|key| !key.is_empty()).map(|key| Arc::from(key.as_str()))
+        Some(settings.fleet_key.as_str()).filter(|key| !key.is_empty()).map(Arc::from).or_else(|| {
+            let config: ControllerConfig =
+                serde_json::from_slice(&std::fs::read(self.data_root.join("config.json")).ok()?).ok()?;
+            config.fleet_key.get().filter(|key| !key.is_empty()).map(|key| Arc::from(key.as_str()))
+        })
     }
 
     async fn request<T: DeserializeOwned + Default>(
@@ -1014,10 +1018,7 @@ impl Local {
         timeout: Duration,
     ) -> Result<T, String> {
         let url = endpoint.base.join(path).map_err(|error| error.to_string())?;
-        let mut request = self.client.request(method, url).timeout(timeout);
-        if let Some(key) = &endpoint.key {
-            request = request.bearer_auth(key);
-        }
+        let mut request = authorized(self.client.request(method, url).timeout(timeout), endpoint.key.as_deref());
         if let Some(body) = body {
             request = request.json(body);
         }
@@ -1183,10 +1184,7 @@ impl Local {
                     let key = endpoint.key.as_ref().map(Arc::clone);
                     async move {
                         let url = url.map_err(|error| error.to_string())?;
-                        let mut request = client.get(url).timeout(timeout);
-                        if let Some(key) = key {
-                            request = request.bearer_auth(key);
-                        }
+                        let request = authorized(client.get(url).timeout(timeout), key.as_deref());
                         let response = request.send().await.map_err(|error| {
                             if error.is_timeout() {
                                 format!("no answer within {} s", timeout.as_secs())

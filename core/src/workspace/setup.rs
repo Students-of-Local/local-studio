@@ -119,9 +119,7 @@ impl Progress {
 
     fn output(&mut self, index: usize, line: String) {
         self.tail.push_back(line);
-        while self.tail.len() > TAIL_LINES {
-            self.tail.pop_front();
-        }
+        self.tail.drain(..self.tail.len().saturating_sub(TAIL_LINES));
         let mut text = String::new();
         for line in &self.tail {
             if !text.is_empty() {

@@ -137,11 +137,8 @@ impl Engines {
 
 async fn ask(client: &reqwest::Client, target: &Target) -> Result<(Vec<String>, u32), String> {
     let started = Instant::now();
-    let mut request = client.get(format!("{}/models", target.base)).timeout(PROBE_TIMEOUT);
-    if let Some(secret) = &target.secret {
-        request = request.bearer_auth(secret);
-    }
-    let response = request.send().await.map_err(|error| {
+    let request = client.get(format!("{}/models", target.base)).timeout(PROBE_TIMEOUT);
+    let response = super::authorized(request, target.secret.as_deref()).send().await.map_err(|error| {
         if error.is_timeout() {
             format!("No answer to /models within {} s.", PROBE_TIMEOUT.as_secs())
         } else if error.is_connect() {

@@ -196,18 +196,11 @@ impl Stale {
         found.sort_unstable_by(|left, right| left.0.cmp(right.0));
         let mut words = String::with_capacity(found.len() * 6);
         let mut ends: Vec<(u32, Fields)> = Vec::new();
-        let mut last: Option<&str> = None;
-        for (word, field) in found {
-            if last == Some(word) {
-                if let Some((_, fields)) = ends.last_mut() {
-                    *fields = fields.with(field);
-                }
-                continue;
-            }
-            last = Some(word);
+        for group in found.chunk_by(|left, right| left.0 == right.0) {
+            let Some(&(word, _)) = group.first() else { continue };
             words.push_str(word);
             let Ok(end) = u32::try_from(words.len()) else { break };
-            ends.push((end, Fields::default().with(field)));
+            ends.push((end, group.iter().fold(Fields::default(), |fields, &(_, field)| fields.with(field))));
         }
         Fresh { stale: self, words, ends }
     }
@@ -267,9 +260,7 @@ impl Index {
             let Some(word) = words.get(start..end) else { break };
             start = end;
             let id = self.word(word);
-            if let Some(list) = self.postings.get_mut(id.at()) {
-                list.push(Posting { slot, weight: fields.weight() });
-            }
+            post(&mut self.postings, id, slot, fields);
             ids.push((id, fields));
         }
         if let Some((id, name)) = &stale.project {
@@ -333,9 +324,7 @@ impl Index {
             let (Some(doc), Ok(slot)) = (doc, u32::try_from(at).map(Slot)) else { continue };
             self.by_thread.insert(Arc::clone(&doc.thread), slot);
             for &(word, fields) in &doc.words {
-                if let Some(list) = self.postings.get_mut(word.at()) {
-                    list.push(Posting { slot, weight: fields.weight() });
-                }
+                post(&mut self.postings, word, slot, fields);
             }
             if let Some(group) = doc.project.as_deref().and_then(|id| self.groups.get_mut(id)) {
                 group.slots.push(slot);
@@ -461,6 +450,12 @@ impl Index {
                 Some((Arc::clone(id), best))
             })
             .collect()
+    }
+}
+
+fn post(postings: &mut [Vec<Posting>], word: Word, slot: Slot, fields: Fields) {
+    if let Some(list) = postings.get_mut(word.at()) {
+        list.push(Posting { slot, weight: fields.weight() });
     }
 }
 

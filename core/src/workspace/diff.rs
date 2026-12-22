@@ -3,10 +3,10 @@ use super::model::{DiffHunk, DiffLine, DiffLineKind, FileDiff};
 pub(crate) fn parse(text: &str) -> Vec<FileDiff> {
     let mut files: Vec<Builder> = Vec::new();
     for line in text.split('\n') {
-        match (line.strip_prefix("diff --git "), files.last_mut()) {
-            (Some(header), _) => files.push(Builder::new(header)),
-            (None, Some(builder)) => builder.line(line),
-            (None, None) => {}
+        if let Some(header) = line.strip_prefix("diff --git ") {
+            files.push(Builder::new(header));
+        } else if let Some(builder) = files.last_mut() {
+            builder.line(line);
         }
     }
     files.into_iter().map(Builder::finish).collect()
@@ -33,19 +33,15 @@ impl Status {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Side {
-    Old,
-    New,
-}
-
 const MODES: [(&str, Status); 2] = [("new file mode", Status::Added), ("deleted file mode", Status::Deleted)];
 
-const MOVES: [(&str, Status, Side); 4] = [
-    ("rename from ", Status::Renamed, Side::Old),
-    ("rename to ", Status::Renamed, Side::New),
-    ("copy from ", Status::Copied, Side::Old),
-    ("copy to ", Status::Copied, Side::New),
+type PathOf = fn(&mut Builder) -> &mut Option<String>;
+
+const MOVES: [(&str, Status, PathOf); 4] = [
+    ("rename from ", Status::Renamed, |builder| &mut builder.old_path),
+    ("rename to ", Status::Renamed, |builder| &mut builder.new_path),
+    ("copy from ", Status::Copied, |builder| &mut builder.old_path),
+    ("copy to ", Status::Copied, |builder| &mut builder.new_path),
 ];
 
 struct Builder {
@@ -91,11 +87,11 @@ impl Builder {
             self.hunks.push(DiffHunk { header: line.to_string(), lines: Vec::new() });
         } else if let Some(&(_, status)) = MODES.iter().find(|&&(prefix, _)| line.starts_with(prefix)) {
             self.status = status;
-        } else if let Some((status, side, path)) =
-            MOVES.iter().find_map(|&(prefix, status, side)| Some((status, side, line.strip_prefix(prefix)?)))
+        } else if let Some((status, field, path)) =
+            MOVES.iter().find_map(|&(prefix, status, field)| Some((status, field, line.strip_prefix(prefix)?)))
         {
             self.status = status;
-            *self.path(side) = Some(unquote(path));
+            *field(self) = Some(unquote(path));
         } else if let Some(path) = line.strip_prefix("--- ").and_then(|path| strip_side(path, "a/")) {
             self.old_path = Some(path);
         } else if let Some(path) = line.strip_prefix("+++ ").and_then(|path| strip_side(path, "b/")) {
@@ -121,13 +117,6 @@ impl Builder {
         self.deletions += u32::from(new_line.is_none());
         let text = line.get(1..).unwrap_or_default().to_string();
         self.hunks.last_mut().map(|hunk| hunk.lines.push(DiffLine { kind, old_line, new_line, text })).is_some()
-    }
-
-    fn path(&mut self, side: Side) -> &mut Option<String> {
-        match side {
-            Side::Old => &mut self.old_path,
-            Side::New => &mut self.new_path,
-        }
     }
 
     fn finish(self) -> FileDiff {

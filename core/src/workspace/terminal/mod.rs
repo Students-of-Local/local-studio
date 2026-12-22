@@ -64,13 +64,12 @@ fn pty_size(size: TerminalSize) -> PtySize {
 }
 
 fn shell() -> String {
-    std::env::var("SHELL").ok().filter(|shell| !shell.is_empty() && Path::new(shell).is_file()).unwrap_or_else(|| {
-        if Path::new("/bin/zsh").is_file() {
-            "/bin/zsh".to_string()
-        } else {
-            "/bin/sh".to_string()
-        }
-    })
+    std::env::var("SHELL")
+        .ok()
+        .into_iter()
+        .chain(["/bin/zsh".to_string()])
+        .find(|shell| Path::new(shell).is_file())
+        .unwrap_or_else(|| "/bin/sh".to_string())
 }
 
 impl Terminals {
@@ -206,17 +205,9 @@ impl Session {
             if let Err(RecvTimeoutError::Disconnected) = received {
                 break;
             }
-            let mut exited = None;
-            if let Ok(message) = received {
-                match self.or_notice(self.handle(&mut emulator, message)) {
-                    Some(Outcome::Idle) | None => {}
-                    Some(Outcome::Changed) => pending = true,
-                    Some(Outcome::Exited(code)) => {
-                        pending = true;
-                        exited = Some(code);
-                    }
-                }
-            }
+            let outcome = received.ok().and_then(|message| self.or_notice(self.handle(&mut emulator, message)));
+            pending |= matches!(outcome, Some(Outcome::Changed | Outcome::Exited(_)));
+            let exited = if let Some(Outcome::Exited(code)) = outcome { Some(code) } else { None };
             let due = last.is_none_or(|last| last.elapsed() >= FRAME);
             if pending && (due || exited.is_some()) {
                 if let Some(frame) = self.or_notice(emulator.frame(false)).flatten() {

@@ -248,11 +248,7 @@ impl Transcript {
     }
 
     fn turn_of_call(&self, call: &str) -> Option<u64> {
-        self.items
-            .iter()
-            .rev()
-            .find(|item| matches!(&item.kind, ItemKind::Tool { call_id, .. } if call_id == call))
-            .map(|item| item.turn)
+        self.card(call).and_then(|index| self.items.get(index)).map(|item| item.turn)
     }
 
     fn retire(&mut self) -> Vec<TranscriptOp> {

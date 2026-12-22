@@ -651,9 +651,6 @@ fn trim(runs: &mut Vec<TerminalRun>) {
         }
         let kept = run.text.trim_end_matches(' ').len();
         let removed = u16::try_from(run.text.len() - kept).unwrap_or(run.cells).min(run.cells);
-        if removed == 0 {
-            return;
-        }
         run.text.truncate(kept);
         run.cells -= removed;
         if !run.text.is_empty() {

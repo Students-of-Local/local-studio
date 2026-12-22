@@ -23,9 +23,7 @@ struct PullRequestsSurfaceView: View {
                 PanelIconButton("Refresh", symbol: "arrow.clockwise") { model.load() }
             }
             switch model.phase {
-            case .idle:
-                PanelMessage.loading("Loading pull requests…")
-            case .loading where model.pulls.isEmpty:
+            case .idle, .loading where model.pulls.isEmpty:
                 PanelMessage.loading("Loading pull requests…")
             case .failed(let message) where model.pulls.isEmpty:
                 PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t load pull requests.", detail: message, actionTitle: "Try Again") { model.load() }

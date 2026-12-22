@@ -59,9 +59,7 @@ struct DeviceSurfaceView: View {
 
     @ViewBuilder private var content: some View {
         switch model.phase {
-        case .idle:
-            PanelMessage.loading("Looking for devices…")
-        case .loading where model.devices.isEmpty:
+        case .idle, .loading where model.devices.isEmpty:
             PanelMessage.loading("Looking for devices…")
         case .failed(let message) where model.devices.isEmpty:
             PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t list devices.", detail: message, actionTitle: "Try Again") { model.load() }

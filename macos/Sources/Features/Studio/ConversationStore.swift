@@ -223,27 +223,24 @@ final class ConversationStore {
     }
 
     func loadMessageImage(entry: String, index: Int) -> String? {
-        guard let thread else { return nil }
-        let request = imageRequest()
-        core.run { $0.loadMessageImage(request: request, thread: thread, entry: entry, index: UInt32(index)) }
-        return request
+        requestImage { $0.loadMessageImage(request: $1, thread: $2, entry: entry, index: UInt32(index)) }
     }
 
     func loadToolImage(call: String, index: Int) -> String? {
-        guard let thread else { return nil }
-        let request = imageRequest()
-        core.run { $0.loadToolImage(request: request, thread: thread, call: call, index: UInt32(index)) }
-        return request
+        requestImage { $0.loadToolImage(request: $1, thread: $2, call: call, index: UInt32(index)) }
     }
 
-    private func imageRequest() -> String {
+    private func requestImage(_ load: (Studio, String, String) -> Void) -> String? {
+        guard let thread else { return nil }
         var request = ""
         request = requests.issue { [weak self] outcome in
             if case .failed(let message) = outcome {
                 self?.messageImageErrors[request] = message
             }
         }
-        return request
+        let issued = request
+        core.run { load($0, issued, thread) }
+        return issued
     }
 
     func openGallery(entry: String, thumbnails: [ImageThumbnail], index: Int) {

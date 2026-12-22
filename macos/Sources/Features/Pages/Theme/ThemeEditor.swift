@@ -111,12 +111,12 @@ struct ThemeEditorView: View {
                     TextField("Name", text: $model.draft.label)
                     Picker("Editing", selection: $model.editing) {
                         ForEach(model.draft.modes, id: \.self) { mode in
-                            Text(mode == .light ? "Light" : "Dark").tag(mode)
+                            Text(mode.title).tag(mode)
                         }
                     }
                     .pickerStyle(.segmented)
                     ForEach(ThemeAppearance.allCases.filter { !model.draft.modes.contains($0) }, id: \.self) { mode in
-                        Button(mode == .light ? "Add a Light Variant" : "Add a Dark Variant") { model.addVariant(mode) }
+                        Button("Add a \(mode.title) Variant") { model.addVariant(mode) }
                     }
                 } footer: {
                     Text("Changes preview live across Local Studio. Save to keep them as a theme.")

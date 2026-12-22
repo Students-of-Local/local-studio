@@ -53,7 +53,7 @@ struct ThemeCard: View {
                         .lineLimit(1)
                     Spacer(minLength: 2)
                     if theme.modes.count == 1, let only = theme.modes.first {
-                        Text(only == .light ? "Light only" : "Dark only")
+                        Text("\(only.title) only")
                             .font(.system(size: 10.5))
                             .foregroundStyle(Theme.secondaryText)
                             .lineLimit(1)

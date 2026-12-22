@@ -5,6 +5,13 @@ enum ThemeAppearance: String, Codable, CaseIterable, Sendable {
     case light
     case dark
 
+    var title: String {
+        switch self {
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
     var ink: RGBA {
         switch self {
         case .light: .black

@@ -207,9 +207,9 @@ private struct DiffFileHeaderView: View {
                     .icon(.inline, .secondary)
                     .frame(width: 16)
                     .accessibilityHidden(true)
-                Text(statusLetter)
+                Text(status.letter)
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(statusColor)
+                    .foregroundStyle(status.color)
                     .frame(width: 12)
                     .accessibilityHidden(true)
                 HStack(spacing: 0) {
@@ -267,21 +267,13 @@ private struct DiffFileHeaderView: View {
         }
     }
 
-    private var statusLetter: String {
+    private var status: (letter: String, color: Color) {
         switch header.status {
-        case "added": "A"
-        case "deleted": "D"
-        case "renamed": "R"
-        case "copied": "C"
-        default: "M"
-        }
-    }
-
-    private var statusColor: Color {
-        switch header.status {
-        case "added": palette.addedText
-        case "deleted": palette.removedText
-        default: Theme.secondaryText
+        case "added": ("A", palette.addedText)
+        case "deleted": ("D", palette.removedText)
+        case "renamed": ("R", Theme.secondaryText)
+        case "copied": ("C", Theme.secondaryText)
+        default: ("M", Theme.secondaryText)
         }
     }
 }

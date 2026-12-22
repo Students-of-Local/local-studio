@@ -36,18 +36,30 @@ enum InboxShelf: String, CaseIterable {
     }
 }
 
+enum InboxChange: Equatable {
+    case pinned(Bool)
+    case settled(Bool)
+    case archived(Bool)
+    case snoozed(until: Int64?)
+    case restoredSnooze([String: Int64?])
+    case unread(Bool)
+
+    func apply(to studio: Studio, thread: String) {
+        switch self {
+        case .pinned(let value): studio.setPinned(thread: thread, pinned: value)
+        case .settled(let value): studio.setSettled(thread: thread, settled: value)
+        case .archived(let value): studio.setArchived(thread: thread, archived: value)
+        case .snoozed(let until): studio.snooze(thread: thread, until: until)
+        case .restoredSnooze(let previous): studio.snooze(thread: thread, until: previous[thread] ?? nil)
+        case .unread(let value): studio.markUnread(thread: thread, unread: value)
+        }
+    }
+}
+
 struct InboxUndo: Equatable {
     let label: String
     let threads: [String]
-    let revert: Revert
-
-    enum Revert: Equatable {
-        case pinned(Bool)
-        case settled(Bool)
-        case archived(Bool)
-        case snoozed([String: Int64?])
-        case unread(Bool)
-    }
+    let revert: InboxChange
 }
 
 struct InboxSearchEntry: Identifiable, Equatable {
@@ -353,37 +365,25 @@ final class InboxStore {
     }
 
     func setPinned(_ ids: [String], _ pinned: Bool) {
-        let changed = ids.filter { index[$0]?.pinned != pinned }
-        guard !changed.isEmpty else { return }
-        core.run { studio in changed.forEach { studio.setPinned(thread: $0, pinned: pinned) } }
-        remember(pinned ? "Pinned" : "Unpinned", changed, .pinned(!pinned))
+        commit(ids.filter { index[$0]?.pinned != pinned }, .pinned(pinned), pinned ? "Pinned" : "Unpinned", revert: .pinned(!pinned))
     }
 
     func setSettled(_ ids: [String], _ settled: Bool) {
-        let changed = ids.filter { (index[$0]?.shelf == .settled) != settled }
-        guard !changed.isEmpty else { return }
-        core.run { studio in changed.forEach { studio.setSettled(thread: $0, settled: settled) } }
-        remember(settled ? "Settled" : "Un-settled", changed, .settled(!settled))
+        commit(ids.filter { (index[$0]?.shelf == .settled) != settled }, .settled(settled), settled ? "Settled" : "Un-settled", revert: .settled(!settled))
     }
 
     func snooze(_ ids: [String], until: Int64?) {
-        guard !ids.isEmpty else { return }
         let previous = Dictionary(ids.map { ($0, index[$0]?.snoozedUntil) }, uniquingKeysWith: { first, _ in first })
-        core.run { studio in ids.forEach { studio.snooze(thread: $0, until: until) } }
-        remember(until == nil ? "Woke" : "Snoozed", ids, .snoozed(previous))
+        commit(ids, .snoozed(until: until), until == nil ? "Woke" : "Snoozed", revert: .restoredSnooze(previous))
     }
 
     func markUnread(_ ids: [String], _ unread: Bool) {
-        guard !ids.isEmpty else { return }
-        core.run { studio in ids.forEach { studio.markUnread(thread: $0, unread: unread) } }
-        remember(unread ? "Marked unread" : "Marked read", ids, .unread(!unread))
+        commit(ids, .unread(unread), unread ? "Marked unread" : "Marked read", revert: .unread(!unread))
     }
 
     func setArchived(_ ids: [String], _ archived: Bool) {
-        guard !ids.isEmpty else { return }
-        core.run { studio in ids.forEach { studio.setArchived(thread: $0, archived: archived) } }
         selection.subtract(ids)
-        remember(archived ? "Archived" : "Unarchived", ids, .archived(!archived))
+        commit(ids, .archived(archived), archived ? "Archived" : "Unarchived", revert: .archived(!archived))
     }
 
     func delete(_ ids: [String]) {
@@ -403,18 +403,7 @@ final class InboxStore {
     func performUndo() {
         guard let undo else { return }
         self.undo = nil
-        let ids = undo.threads
-        core.run { studio in
-            for id in ids {
-                switch undo.revert {
-                case .pinned(let value): studio.setPinned(thread: id, pinned: value)
-                case .settled(let value): studio.setSettled(thread: id, settled: value)
-                case .archived(let value): studio.setArchived(thread: id, archived: value)
-                case .unread(let value): studio.markUnread(thread: id, unread: value)
-                case .snoozed(let previous): studio.snooze(thread: id, until: previous[id] ?? nil)
-                }
-            }
-        }
+        send(undo.revert, to: undo.threads)
     }
 
     func dismissUndo() {
@@ -475,7 +464,13 @@ final class InboxStore {
         selection.count > 1 && selection.contains(id) ? visibleOrder.filter { selection.contains($0) } : [id]
     }
 
-    private func remember(_ label: String, _ ids: [String], _ revert: InboxUndo.Revert) {
+    private func send(_ change: InboxChange, to ids: [String]) {
+        core.run { studio in ids.forEach { change.apply(to: studio, thread: $0) } }
+    }
+
+    private func commit(_ ids: [String], _ change: InboxChange, _ label: String, revert: InboxChange) {
+        guard !ids.isEmpty else { return }
+        send(change, to: ids)
         let noun = ids.count == 1 ? "thread" : "\(ids.count) threads"
         undo = InboxUndo(label: "\(label) \(noun)", threads: ids, revert: revert)
     }

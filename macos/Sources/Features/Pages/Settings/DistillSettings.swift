@@ -109,8 +109,7 @@ struct DistillSheet: View {
     let models: [ModelOption]
     @State private var teacher: ModelKey?
     @State private var task = ""
-    @State private var starting = false
-    @State private var error: String?
+    @State private var submit = Submit.idle
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -130,7 +129,7 @@ struct DistillSheet: View {
                 }
             }
             .pickerStyle(.menu)
-            if let error {
+            if case .failed(let error) = submit {
                 IconLabel(error, symbol: "xmark.octagon.fill")
                     .foregroundStyle(Theme.danger)
                     .textSelection(.enabled)
@@ -139,13 +138,19 @@ struct DistillSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(starting ? "Starting…" : "Distill", action: start)
+                Button(submit == .starting ? "Starting…" : "Distill", action: start)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(teacher == nil || trimmed.isEmpty || starting)
+                    .disabled(teacher == nil || trimmed.isEmpty || submit == .starting)
             }
         }
         .padding(20)
         .frame(width: 480)
+    }
+
+    private enum Submit: Equatable {
+        case idle
+        case starting
+        case failed(String)
     }
 
     private var teachers: [ModelOption] {
@@ -157,17 +162,16 @@ struct DistillSheet: View {
     }
 
     private func start() {
-        guard let teacher, !trimmed.isEmpty, !starting else { return }
-        starting = true
-        error = nil
+        guard let teacher, !trimmed.isEmpty, submit != .starting else { return }
+        submit = .starting
         let request = DistillRequest(student: student.modelKey, teacher: teacher, task: trimmed)
         pages.distillSkill(request) { outcome in
-            starting = false
             switch outcome {
             case .done:
+                submit = .idle
                 dismiss()
             case .failed(let message):
-                error = message
+                submit = .failed(message)
             }
         }
     }

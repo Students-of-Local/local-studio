@@ -35,7 +35,7 @@ pub fn browser_use_reason(state: BrowserUse) -> Option<String> {
         BrowserUse::Off | BrowserUse::On => return None,
         BrowserUse::NoBrowser => "No Chromium or Google Chrome was found on PATH.",
         BrowserUse::NoBun => "bun is not installed, so Local Studio cannot start the browser server.",
-        BrowserUse::NoServer => "The browser server is not installed: run `bun install` in `browser/`.",
+        BrowserUse::NoServer => "The browser server is not installed: run bun install in its browser folder.",
         BrowserUse::NoEukhe => "This Local Studio has no bundled eukhe binary to add the browser server with.",
     };
     Some(reason.to_owned())

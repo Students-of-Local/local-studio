@@ -58,7 +58,7 @@ struct UsageDashboard: View {
             DailyHeatmap(
                 values: metric == .cost ? report.dailyCostUsd : report.lifetime.daily.map { Double($0) },
                 lastDay: report.lifetime.lastDay,
-                label: metric == .cost ? "Cost per day, last year" : "Tokens per day, last year",
+                label: "\(metric.title) per day, last year",
                 format: metric == .cost ? PageFormat.cost : LocalFormat.tokens
             )
             Rectangle()

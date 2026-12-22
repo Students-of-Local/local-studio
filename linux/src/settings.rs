@@ -425,6 +425,30 @@ fn combo(
     group.add(&row);
 }
 
+fn choice<T: Copy + PartialEq + Default + 'static>(
+    group: &adw::PreferencesGroup,
+    app: &Weak<App>,
+    title: &str,
+    subtitle: &str,
+    options: &'static [(&'static str, T)],
+    get: fn(&Settings) -> T,
+    set: fn(&mut Settings, T),
+) {
+    let labels: Vec<&str> = options.iter().map(|(label, _)| *label).collect();
+    combo(
+        group,
+        app,
+        title,
+        subtitle,
+        &labels,
+        move |settings| {
+            let current = get(settings);
+            options.iter().position(|(_, value)| *value == current).unwrap_or(0)
+        },
+        move |settings, index| set(settings, options.get(index).map_or_else(T::default, |(_, value)| *value)),
+    );
+}
+
 fn spin(
     group: &adw::PreferencesGroup,
     app: &Weak<App>,
@@ -529,17 +553,14 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
             settings.default_model = model;
         },
     );
-    combo(
+    choice(
         &defaults,
         app,
         "New threads",
         "Where new threads work",
-        &["Local checkout", "New worktree"],
-        |settings| usize::from(settings.new_thread_workspace == NewThreadWorkspace::Worktree),
-        |settings, index| {
-            settings.new_thread_workspace =
-                if index == 1 { NewThreadWorkspace::Worktree } else { NewThreadWorkspace::Local };
-        },
+        &[("Local checkout", NewThreadWorkspace::Local), ("New worktree", NewThreadWorkspace::Worktree)],
+        |settings| settings.new_thread_workspace,
+        |settings, value| settings.new_thread_workspace = value,
     );
     switch(
         &defaults,
@@ -614,26 +635,19 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
     );
 
     let behavior = group(&page, "Behavior");
-    combo(
+    choice(
         &behavior,
         app,
         "Thread notifications",
         "When a turn finishes or fails",
-        &["Off", "Notifications", "Sound", "Notifications and sound"],
-        |settings| match settings.notifications {
-            NotificationMode::Off => 0,
-            NotificationMode::Notifications => 1,
-            NotificationMode::Sound => 2,
-            NotificationMode::NotificationsAndSound => 3,
-        },
-        |settings, index| {
-            settings.notifications = match index {
-                1 => NotificationMode::Notifications,
-                2 => NotificationMode::Sound,
-                3 => NotificationMode::NotificationsAndSound,
-                _ => NotificationMode::Off,
-            };
-        },
+        &[
+            ("Off", NotificationMode::Off),
+            ("Notifications", NotificationMode::Notifications),
+            ("Sound", NotificationMode::Sound),
+            ("Notifications and sound", NotificationMode::NotificationsAndSound),
+        ],
+        |settings| settings.notifications,
+        |settings, value| settings.notifications = value,
     );
     switch(
         &behavior,
@@ -645,43 +659,27 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
             settings.in_app_notifications = value;
         },
     );
-    combo(
+    choice(
         &behavior,
         app,
         "Time format",
         "",
-        &["System", "12-hour", "24-hour"],
-        |settings| match settings.time_format {
-            TimeFormat::Locale => 0,
-            TimeFormat::TwelveHour => 1,
-            TimeFormat::TwentyFourHour => 2,
-        },
-        |settings, index| {
-            settings.time_format = match index {
-                1 => TimeFormat::TwelveHour,
-                2 => TimeFormat::TwentyFourHour,
-                _ => TimeFormat::Locale,
-            };
-        },
+        &[("System", TimeFormat::Locale), ("12-hour", TimeFormat::TwelveHour), ("24-hour", TimeFormat::TwentyFourHour)],
+        |settings| settings.time_format,
+        |settings, value| settings.time_format = value,
     );
-    combo(
+    choice(
         &behavior,
         app,
         "Response streaming",
         "How replies appear while they stream",
-        &["Whole turn", "By paragraph", "By token"],
-        |settings| match settings.response_streaming {
-            ResponseStreaming::Turn => 0,
-            ResponseStreaming::Paragraph => 1,
-            ResponseStreaming::Token => 2,
-        },
-        |settings, index| {
-            settings.response_streaming = match index {
-                0 => ResponseStreaming::Turn,
-                2 => ResponseStreaming::Token,
-                _ => ResponseStreaming::Paragraph,
-            };
-        },
+        &[
+            ("Whole turn", ResponseStreaming::Turn),
+            ("By paragraph", ResponseStreaming::Paragraph),
+            ("By token", ResponseStreaming::Token),
+        ],
+        |settings| settings.response_streaming,
+        |settings, value| settings.response_streaming = value,
     );
     switch(
         &behavior,
@@ -703,14 +701,14 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
             settings.diff_files_collapsed = value;
         },
     );
-    combo(
+    choice(
         &behavior,
         app,
         "Diff layout",
         "",
-        &["Stacked", "Split"],
-        |settings| usize::from(settings.diff_layout == DiffLayout::Split),
-        |settings, index| settings.diff_layout = if index == 1 { DiffLayout::Split } else { DiffLayout::Stacked },
+        &[("Stacked", DiffLayout::Stacked), ("Split", DiffLayout::Split)],
+        |settings| settings.diff_layout,
+        |settings, value| settings.diff_layout = value,
     );
     switch(
         &behavior,
@@ -762,35 +760,27 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
             settings.collapse_composer_on_scroll = value;
         },
     );
-    combo(
+    choice(
         &behavior,
         app,
         "Send shortcut",
         "",
-        &["Enter (Shift+Enter for a new line)", "Ctrl+Enter, Enter for a new line", "Ctrl+Enter only"],
-        |settings| match settings.send_shortcut {
-            SendShortcut::Enter => 0,
-            SendShortcut::ModEnterMultiline => 1,
-            SendShortcut::ModEnter => 2,
-        },
-        |settings, index| {
-            settings.send_shortcut = match index {
-                1 => SendShortcut::ModEnterMultiline,
-                2 => SendShortcut::ModEnter,
-                _ => SendShortcut::Enter,
-            };
-        },
+        &[
+            ("Enter (Shift+Enter for a new line)", SendShortcut::Enter),
+            ("Ctrl+Enter, Enter for a new line", SendShortcut::ModEnterMultiline),
+            ("Ctrl+Enter only", SendShortcut::ModEnter),
+        ],
+        |settings| settings.send_shortcut,
+        |settings, value| settings.send_shortcut = value,
     );
-    combo(
+    choice(
         &behavior,
         app,
         "Follow-up behavior",
         "What sending does while a turn runs",
-        &["Queue", "Steer"],
-        |settings| usize::from(settings.follow_up_behavior == FollowUpBehavior::Steer),
-        |settings, index| {
-            settings.follow_up_behavior = if index == 1 { FollowUpBehavior::Steer } else { FollowUpBehavior::Queue };
-        },
+        &[("Queue", FollowUpBehavior::Queue), ("Steer", FollowUpBehavior::Steer)],
+        |settings| settings.follow_up_behavior,
+        |settings, value| settings.follow_up_behavior = value,
     );
     switch(
         &behavior,
@@ -854,24 +844,18 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
             settings.confirm_delete = value;
         },
     );
-    combo(
+    choice(
         &confirmations,
         app,
         "Quit shortcut",
         "",
-        &["Quit immediately", "Hold to quit", "Press twice to quit"],
-        |settings| match settings.quit_confirmation {
-            QuitConfirmation::Direct => 0,
-            QuitConfirmation::Hold => 1,
-            QuitConfirmation::DoubleClick => 2,
-        },
-        |settings, index| {
-            settings.quit_confirmation = match index {
-                0 => QuitConfirmation::Direct,
-                2 => QuitConfirmation::DoubleClick,
-                _ => QuitConfirmation::Hold,
-            };
-        },
+        &[
+            ("Quit immediately", QuitConfirmation::Direct),
+            ("Hold to quit", QuitConfirmation::Hold),
+            ("Press twice to quit", QuitConfirmation::DoubleClick),
+        ],
+        |settings| settings.quit_confirmation,
+        |settings, value| settings.quit_confirmation = value,
     );
 
     let generation = group(&page, "Text generation");
@@ -942,24 +926,14 @@ fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
     }
     themes.add(&actions);
     let interface = group(&page, "Interface");
-    combo(
+    choice(
         &interface,
         app,
         "Color scheme",
         "",
-        &["System", "Light", "Dark"],
-        |settings| match settings.color_scheme {
-            ColorScheme::System => 0,
-            ColorScheme::Light => 1,
-            ColorScheme::Dark => 2,
-        },
-        |settings, index| {
-            settings.color_scheme = match index {
-                1 => ColorScheme::Light,
-                2 => ColorScheme::Dark,
-                _ => ColorScheme::System,
-            };
-        },
+        &[("System", ColorScheme::System), ("Light", ColorScheme::Light), ("Dark", ColorScheme::Dark)],
+        |settings| settings.color_scheme,
+        |settings, value| settings.color_scheme = value,
     );
     spin(
         &interface,
@@ -970,33 +944,23 @@ fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
         |settings| settings.contrast,
         |settings, value| settings.contrast = value,
     );
-    combo(
+    choice(
         &interface,
         app,
         "Diff colors",
         "",
-        &["Red and green", "Blue and orange"],
-        |settings| usize::from(settings.diff_colors == DiffColors::BlueOrange),
-        |settings, index| settings.diff_colors = if index == 1 { DiffColors::BlueOrange } else { DiffColors::RedGreen },
+        &[("Red and green", DiffColors::RedGreen), ("Blue and orange", DiffColors::BlueOrange)],
+        |settings| settings.diff_colors,
+        |settings, value| settings.diff_colors = value,
     );
-    combo(
+    choice(
         &interface,
         app,
         "Chat width",
         "",
-        &["Normal", "Wide", "Full"],
-        |settings| match settings.chat_width {
-            ChatWidth::Normal => 0,
-            ChatWidth::Wide => 1,
-            ChatWidth::Full => 2,
-        },
-        |settings, index| {
-            settings.chat_width = match index {
-                1 => ChatWidth::Wide,
-                2 => ChatWidth::Full,
-                _ => ChatWidth::Normal,
-            };
-        },
+        &[("Normal", ChatWidth::Normal), ("Wide", ChatWidth::Wide), ("Full", ChatWidth::Full)],
+        |settings| settings.chat_width,
+        |settings, value| settings.chat_width = value,
     );
     spin(
         &interface,
@@ -1155,14 +1119,14 @@ fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
         },
     );
     let integrations = group(&page, "Integrations");
-    combo(
+    choice(
         &integrations,
         app,
         "Open links in",
         "",
-        &["System browser", "Local Studio"],
-        |settings| usize::from(settings.open_links_in == LinkTarget::App),
-        |settings, index| settings.open_links_in = if index == 1 { LinkTarget::App } else { LinkTarget::System },
+        &[("System browser", LinkTarget::System), ("Local Studio", LinkTarget::App)],
+        |settings| settings.open_links_in,
+        |settings, value| settings.open_links_in = value,
     );
     page
 }
@@ -1191,46 +1155,33 @@ fn source_control_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
             settings.git_fetch_interval_seconds = value;
         },
     );
-    combo(
+    choice(
         &sync,
         app,
         "Default merge method",
         "",
-        &["Repository default", "Merge", "Squash", "Rebase"],
-        |settings| match settings.merge_method {
-            MergeMethod::RepositoryDefault => 0,
-            MergeMethod::Merge => 1,
-            MergeMethod::Squash => 2,
-            MergeMethod::Rebase => 3,
-        },
-        |settings, index| {
-            settings.merge_method = match index {
-                1 => MergeMethod::Merge,
-                2 => MergeMethod::Squash,
-                3 => MergeMethod::Rebase,
-                _ => MergeMethod::RepositoryDefault,
-            };
-        },
+        &[
+            ("Repository default", MergeMethod::RepositoryDefault),
+            ("Merge", MergeMethod::Merge),
+            ("Squash", MergeMethod::Squash),
+            ("Rebase", MergeMethod::Rebase),
+        ],
+        |settings| settings.merge_method,
+        |settings, value| settings.merge_method = value,
     );
     let writing = group(&page, "Writing");
-    combo(
+    choice(
         &writing,
         app,
         "Writing style",
         "Commit messages and pull requests",
-        &["Repository conventions", "Conventional commits", "Custom"],
-        |settings| match settings.writing_style {
-            WritingStyle::RepoConventions => 0,
-            WritingStyle::ConventionalCommits => 1,
-            WritingStyle::Custom => 2,
-        },
-        |settings, index| {
-            settings.writing_style = match index {
-                1 => WritingStyle::ConventionalCommits,
-                2 => WritingStyle::Custom,
-                _ => WritingStyle::RepoConventions,
-            };
-        },
+        &[
+            ("Repository conventions", WritingStyle::RepoConventions),
+            ("Conventional commits", WritingStyle::ConventionalCommits),
+            ("Custom", WritingStyle::Custom),
+        ],
+        |settings| settings.writing_style,
+        |settings, value| settings.writing_style = value,
     );
     entry(
         &writing,

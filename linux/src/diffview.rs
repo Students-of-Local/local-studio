@@ -446,14 +446,7 @@ impl DiffView {
                 self.show(files);
                 if !skipped.is_empty() {
                     self.summary.set_label(&format!("{} · {} not compared", self.summary.label(), skipped.len()));
-                    let mut tooltip = String::from("Not compared: ");
-                    for (index, path) in skipped.iter().enumerate() {
-                        if index > 0 {
-                            tooltip.push_str(", ");
-                        }
-                        tooltip.push_str(path);
-                    }
-                    self.summary.set_tooltip_text(Some(&tooltip));
+                    self.summary.set_tooltip_text(Some(&format!("Not compared: {}", skipped.join(", "))));
                 }
             }
             TurnDiffOutcome::NothingToDiff => self.message("No prompt to compare with yet."),
@@ -668,11 +661,7 @@ fn push_line(view: &gtk::TextView, text: &str, tag: Option<&str>) {
 
 fn push(view: &gtk::TextView, text: &str, tag: Option<&str>) {
     let buffer = view.buffer();
-    let mut end = buffer.end_iter();
-    match tag {
-        Some(tag) => buffer.insert_with_tags_by_name(&mut end, text, &[tag]),
-        None => buffer.insert(&mut end, text),
-    }
+    buffer.insert_with_tags_by_name(&mut buffer.end_iter(), text, tag.as_slice());
 }
 
 fn comment_popover(app: &Rc<App>, view: &gtk::TextView, path: &str, line: &str, at: (f64, f64)) {

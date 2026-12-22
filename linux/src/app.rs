@@ -357,11 +357,8 @@ impl App {
             }
             Update::Projects { projects } => {
                 let mut state = self.state.borrow_mut();
-                if let Some(filter) = &state.filter {
-                    if !projects.iter().any(|project| &project.id == filter) {
-                        state.filter = None;
-                    }
-                }
+                state.filter =
+                    state.filter.take().filter(|filter| projects.iter().any(|project| &project.id == filter));
                 state.projects = projects;
                 for project in state.projects.iter().filter(|project| !state.scripts.contains_key(&project.id)) {
                     self.core.run(|studio| studio.load_project_settings(project.id.clone()));
@@ -410,9 +407,7 @@ impl App {
             Update::Transcript { thread, op } => {
                 let focused = self.state.borrow().selected.as_deref() == Some(thread.as_str());
                 if focused {
-                    if matches!(op, TranscriptOp::Reset { .. }) {
-                        dirty.page = true;
-                    }
+                    dirty.page |= matches!(op, TranscriptOp::Reset { .. });
                     self.timeline.apply(op);
                     self.timeline.refresh_minimap();
                     dirty.composer |= self.render_pending();
@@ -957,10 +952,8 @@ impl App {
         let weak = Rc::downgrade(self);
         dialog.select_folder(Some(&self.window), None::<&gio::Cancellable>, move |result| {
             let Some(app) = weak.upgrade() else { return };
-            if let Ok(folder) = result {
-                if let Some(path) = folder.path() {
-                    app.core.run(|studio| studio.add_project(path.to_string_lossy().into_owned()));
-                }
+            if let Some(path) = result.ok().and_then(|folder| folder.path()) {
+                app.core.run(|studio| studio.add_project(path.to_string_lossy().into_owned()));
             }
         });
     }
@@ -1174,22 +1167,21 @@ impl Hero {
     }
 
     fn render(&self, state: &State) {
-        let project = state.draft_project.as_deref().and_then(|project| state.project_name(Some(project)));
         if state.projects.is_empty() {
             self.title.set_label("What should we work on?");
             self.subtitle.set_label("Add a project, or start without one.");
             self.subtitle.set_visible(true);
             self.actions.set_visible(true);
+            self.project.button.set_visible(false);
         } else {
+            let project = state.draft_project.as_deref().and_then(|project| state.project_name(Some(project)));
             match project {
                 Some(name) => self.title.set_label(&format!("What should we build in {name}?")),
                 None => self.title.set_label("What should we work on?"),
             }
             self.subtitle.set_visible(false);
             self.actions.set_visible(false);
-        }
-        self.project.button.set_visible(!state.projects.is_empty());
-        if !state.projects.is_empty() {
+            self.project.button.set_visible(true);
             crate::picker::render_projects(&self.project, state);
         }
     }

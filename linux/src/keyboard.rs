@@ -195,21 +195,19 @@ fn has_thread(app: &App) -> bool {
 }
 
 pub fn current(app: &App) -> Option<Region> {
-    if let Some(widget) = gtk::prelude::GtkWindowExt::focus(&app.window) {
-        let areas: [(Region, &gtk::Widget); 5] = [
-            (Region::Composer, app.composer.root.upcast_ref()),
-            (Region::Terminal, app.drawer.root.upcast_ref()),
-            (Region::Panel, app.panel.root.upcast_ref()),
-            (Region::Sidebar, app.sidebar.root.upcast_ref()),
-            (Region::Timeline, app.timeline.root.upcast_ref()),
-        ];
-        for (region, area) in areas {
-            if widget == *area || widget.is_ancestor(area) {
-                return Some(region);
-            }
-        }
-    }
-    app.keys.region.get()
+    gtk::prelude::GtkWindowExt::focus(&app.window)
+        .and_then(|widget| {
+            let areas: [(Region, &gtk::Widget); 5] = [
+                (Region::Composer, app.composer.root.upcast_ref()),
+                (Region::Terminal, app.drawer.root.upcast_ref()),
+                (Region::Panel, app.panel.root.upcast_ref()),
+                (Region::Sidebar, app.sidebar.root.upcast_ref()),
+                (Region::Timeline, app.timeline.root.upcast_ref()),
+            ];
+            let contains = |area: &gtk::Widget| widget == *area || widget.is_ancestor(area);
+            areas.into_iter().find_map(|(region, area)| contains(area).then_some(region))
+        })
+        .or_else(|| app.keys.region.get())
 }
 
 pub fn available(app: &App) -> Vec<Region> {
@@ -315,12 +313,9 @@ fn close_thread(app: &Rc<App>) {
         }
         return;
     }
-    if !has_thread(app) {
-        return;
+    if has_thread(app) {
+        new_thread_here(app);
     }
-    let project = app.state.borrow().current_project().map(str::to_owned);
-    app.new_thread(project);
-    focus(app, Region::Composer);
 }
 
 pub fn cycle_recent(app: &Rc<App>, step: isize) {
@@ -391,34 +386,15 @@ fn matches_binding(app: &App, command: &str, fallback: &str, key: gdk::Key, modi
     key.to_lower() == keyval.to_lower() && (modifiers & mask) == wanted
 }
 
-fn move_cursor(app: &Rc<App>, region: Region, offset: isize) {
-    match region {
-        Region::Sidebar => app.sidebar.move_cursor(offset),
-        Region::Timeline => app.timeline.move_cursor(offset),
-        Region::Composer | Region::Panel | Region::Terminal => {}
-    }
-}
-
-fn cursor_edge(app: &Rc<App>, region: Region, top: bool) {
-    match region {
-        Region::Sidebar => app.sidebar.cursor_edge(top),
-        Region::Timeline => app.timeline.cursor_edge(top),
-        Region::Composer | Region::Panel | Region::Terminal => {}
-    }
-}
-
-fn vim_list_key(app: &Rc<App>, input: char, region: Region) -> bool {
-    if !vim_on(app) {
-        return false;
-    }
+fn vim_list_key(app: &Rc<App>, input: char, step: fn(&Rc<App>, isize), edge: fn(&Rc<App>, bool)) {
     let pending = app.keys.pending_g.replace(false);
     match input {
-        'j' => move_cursor(app, region, 1),
-        'k' => move_cursor(app, region, -1),
-        'G' => cursor_edge(app, region, false),
+        'j' => step(app, 1),
+        'k' => step(app, -1),
+        'G' => edge(app, false),
         'g' => {
             if pending {
-                cursor_edge(app, region, true);
+                edge(app, true);
             } else {
                 app.keys.pending_g.set(true);
             }
@@ -427,9 +403,8 @@ fn vim_list_key(app: &Rc<App>, input: char, region: Region) -> bool {
         'l' => cycle_focus(app, 1),
         '/' => focus_search(app),
         'i' | 'a' => focus(app, Region::Composer),
-        _ => return false,
+        _ => {}
     }
-    true
 }
 
 pub fn sidebar_key(app: &Rc<App>, nav: Nav) -> glib::Propagation {
@@ -445,12 +420,17 @@ pub fn sidebar_key(app: &Rc<App>, nav: Nav) -> glib::Propagation {
         Nav::Delete => archive_sidebar_cursor(app),
         Nav::Escape => focus(app, if has_thread(app) { Region::Timeline } else { Region::Composer }),
         Nav::Text(input) => {
-            if !vim_list_key(app, input, Region::Sidebar) && !vim_on(app) {
-                if input == '/' {
-                    focus(app, Region::Composer);
-                } else {
-                    app.sidebar.type_search(input);
-                }
+            if vim_on(app) {
+                vim_list_key(
+                    app,
+                    input,
+                    |app, offset| app.sidebar.move_cursor(offset),
+                    |app, top| app.sidebar.cursor_edge(top),
+                );
+            } else if input == '/' {
+                focus(app, Region::Composer);
+            } else {
+                app.sidebar.type_search(input);
             }
         }
     }
@@ -488,7 +468,7 @@ fn archive_sidebar_cursor(app: &Rc<App>) {
 
 pub fn timeline_key(app: &Rc<App>, key: gdk::Key, modifiers: gdk::ModifierType) -> glib::Propagation {
     if matches_binding(app, "timeline.copyMessage", "cmd+c", key, modifiers) {
-        return if copy_message(app) { glib::Propagation::Stop } else { glib::Propagation::Proceed };
+        return glib::Propagation::from(copy_message(app));
     }
     let Some(nav) = nav(key, modifiers) else { return glib::Propagation::Proceed };
     match nav {
@@ -501,7 +481,14 @@ pub fn timeline_key(app: &Rc<App>, key: gdk::Key, modifiers: gdk::ModifierType) 
         Nav::Enter | Nav::Space => app.timeline.activate_cursor(),
         Nav::Escape => focus(app, Region::Composer),
         Nav::Text(input) => {
-            if !vim_list_key(app, input, Region::Timeline) && !vim_on(app) {
+            if vim_on(app) {
+                vim_list_key(
+                    app,
+                    input,
+                    |app, offset| app.timeline.move_cursor(offset),
+                    |app, top| app.timeline.cursor_edge(top),
+                );
+            } else {
                 focus(app, Region::Composer);
                 if input != '/' {
                     let view = app.composer.view();

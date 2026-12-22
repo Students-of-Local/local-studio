@@ -275,12 +275,8 @@ fn power_figure(dashboard: Option<&LocalDashboard>) -> Figure {
         return Figure::new(None, "W", None);
     };
     let limit = dashboard.power_limit_watts.map(|limit| format!("limit {} W", numbers::whole(limit)));
-    match gpu_flag(&dashboard.gpus) {
-        Some((text, tone)) => {
-            Figure { value: Some(numbers::whole(watts)), unit: Cow::Borrowed("W"), hint: Some(text), tone }
-        }
-        None => Figure::new(Some(numbers::whole(watts)), "W", limit),
-    }
+    let (hint, tone) = gpu_flag(&dashboard.gpus).map_or((limit, Tone::Plain), |(text, tone)| (Some(text), tone));
+    Figure { value: Some(numbers::whole(watts)), unit: Cow::Borrowed("W"), hint, tone }
 }
 
 #[derive(Clone, Copy)]

@@ -254,10 +254,7 @@ impl TerminalView {
             let start = text.len();
             let mut column = 0;
             for run in line.iter().flat_map(|line| line.runs.iter()) {
-                while column < run.column {
-                    text.push(' ');
-                    column += 1;
-                }
+                text.extend(std::iter::repeat_n(' ', usize::from(run.column.saturating_sub(column))));
                 text.push_str(&run.text);
                 column = run.column + run.cells;
             }

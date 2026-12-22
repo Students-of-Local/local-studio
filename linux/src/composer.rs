@@ -454,17 +454,10 @@ impl Composer {
         self.set_text("");
         let mut prompt = String::new();
         for (label, body) in &contexts {
-            if !prompt.is_empty() {
-                prompt.push_str("\n\n");
-            }
-            write!(prompt, "{label}:\n```\n{body}\n```").ok();
+            write!(prompt, "{label}:\n```\n{body}\n```\n\n").ok();
         }
-        if !text.is_empty() {
-            if !prompt.is_empty() {
-                prompt.push_str("\n\n");
-            }
-            prompt.push_str(&text);
-        }
+        prompt.push_str(&text);
+        prompt.truncate(prompt.trim_end().len());
         app.send(PromptDraft { text: prompt, images, files }, text);
     }
 
@@ -479,25 +472,24 @@ impl Composer {
         let info = state.selected.as_ref().and(state.info.as_ref());
         let busy = info.is_some_and(|info| info.busy);
         self.stop.set_visible(busy);
+        let run_started = info
+            .filter(|info| info.busy && !info.compacting && info.retry_attempt == 0)
+            .map(|info| info.run_started_at.unwrap_or_else(format::now_ms));
+        self.run_started.set(run_started);
         let status = info.and_then(|info| {
             if info.compacting {
                 Some(Cow::Borrowed("Compacting…"))
             } else if info.retry_attempt > 0 {
                 Some(Cow::Owned(format!("Retrying (attempt {})…", info.retry_attempt)))
-            } else if info.busy {
-                let started = info.run_started_at.unwrap_or_else(format::now_ms);
-                Some(Cow::Owned(format!(
-                    "Working for {}",
-                    format::duration(u64::try_from(format::now_ms() - started).unwrap_or(0))
-                )))
             } else {
-                None
+                run_started.map(|started| {
+                    Cow::Owned(format!(
+                        "Working for {}",
+                        format::duration(u64::try_from(format::now_ms() - started).unwrap_or(0))
+                    ))
+                })
             }
         });
-        self.run_started.set(
-            info.filter(|info| info.busy && !info.compacting && info.retry_attempt == 0)
-                .map(|info| info.run_started_at.unwrap_or_else(format::now_ms)),
-        );
         self.working.set_visible(status.is_some());
         self.working.set_label(status.as_deref().unwrap_or_default());
 

@@ -605,6 +605,8 @@ fn history<'a>(items: &'a [Item], own: &'a [String]) -> Vec<&'a str> {
     history
 }
 
+const PREFIXES: [(char, Kind); 3] = [('#', Kind::Pull), ('$', Kind::Skill), ('@', Kind::Mention)];
+
 fn trigger_at(before: &str) -> Option<Trigger> {
     let token_start =
         before.char_indices().rev().find(|(_, ch)| ch.is_whitespace()).map_or(0, |(index, ch)| index + ch.len_utf8());
@@ -614,13 +616,9 @@ fn trigger_at(before: &str) -> Option<Trigger> {
         let line_start = head.is_empty() || head.ends_with('\n');
         return line_start.then(|| Trigger { kind: Kind::Command, start, query: query.to_string() });
     }
-    if let Some(query) = token.strip_prefix('#') {
-        return Some(Trigger { kind: Kind::Pull, start, query: query.to_string() });
-    }
-    if let Some(query) = token.strip_prefix('$') {
-        return Some(Trigger { kind: Kind::Skill, start, query: query.to_string() });
-    }
-    token.strip_prefix('@').map(|query| Trigger { kind: Kind::Mention, start, query: query.to_string() })
+    PREFIXES.into_iter().find_map(|(prefix, kind)| {
+        token.strip_prefix(prefix).map(|query| Trigger { kind, start, query: query.to_string() })
+    })
 }
 
 fn image_mime(path: &Path) -> Option<&'static str> {

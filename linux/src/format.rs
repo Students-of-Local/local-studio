@@ -133,6 +133,26 @@ pub fn shortcut_label(binding: &str) -> String {
         .map_or(accelerator, |(key, modifiers)| gtk::accelerator_get_label(key, modifiers).to_string())
 }
 
+const KEY_NAMES: &[(&str, &str)] = &[
+    ("return", "Return"),
+    ("enter", "Return"),
+    ("up", "Up"),
+    ("down", "Down"),
+    ("left", "Left"),
+    ("right", "Right"),
+    ("escape", "Escape"),
+    ("tab", "Tab"),
+    ("space", "space"),
+    ("delete", "Delete"),
+    ("[", "bracketleft"),
+    ("]", "bracketright"),
+    ("=", "equal"),
+    ("-", "minus"),
+    (",", "comma"),
+    (".", "period"),
+    ("/", "slash"),
+];
+
 pub fn accelerator(binding: &str) -> String {
     let mut accelerator = String::new();
     let mut key = "";
@@ -149,25 +169,7 @@ pub fn accelerator(binding: &str) -> String {
     if binding.ends_with("++") {
         key = "plus";
     }
-    let key = match key {
-        "return" | "enter" => "Return",
-        "up" => "Up",
-        "down" => "Down",
-        "left" => "Left",
-        "right" => "Right",
-        "escape" => "Escape",
-        "tab" => "Tab",
-        "space" => "space",
-        "delete" => "Delete",
-        "[" => "bracketleft",
-        "]" => "bracketright",
-        "=" => "equal",
-        "-" => "minus",
-        "," => "comma",
-        "." => "period",
-        "/" => "slash",
-        other => other,
-    };
+    let key = KEY_NAMES.iter().find(|(name, _)| *name == key).map_or(key, |&(_, gtk_key)| gtk_key);
     if let Some(number) = function_number(key) {
         accelerator.push('F');
         accelerator.push_str(number);
@@ -212,21 +214,15 @@ pub fn markdown(text: &str) -> Vec<Markdown> {
     let mut blocks = Vec::new();
     let mut paragraph = String::new();
     let mut table: Vec<Vec<Vec<Span>>> = Vec::new();
-    let mut code: Option<(Option<String>, Option<String>)> = None;
+    let mut code: Option<(Option<String>, Vec<&str>)> = None;
     for line in text.lines() {
         let trimmed = line.trim_start();
         if let Some((language, lines)) = code.as_mut() {
             if trimmed.starts_with("```") {
-                blocks.push(Markdown::Code(language.take(), lines.take().unwrap_or_default()));
+                blocks.push(Markdown::Code(language.take(), lines.join("\n")));
                 code = None;
             } else {
-                match lines {
-                    Some(lines) => {
-                        lines.push('\n');
-                        lines.push_str(line);
-                    }
-                    None => *lines = Some(line.to_owned()),
-                }
+                lines.push(line);
             }
             continue;
         }
@@ -237,7 +233,7 @@ pub fn markdown(text: &str) -> Vec<Markdown> {
         if let Some(fence) = trimmed.strip_prefix("```") {
             flush(&mut paragraph, &mut blocks);
             let language = Some(fence.trim()).filter(|language| !language.is_empty()).map(str::to_owned);
-            code = Some((language, None));
+            code = Some((language, Vec::new()));
             continue;
         }
         if trimmed.is_empty() {
@@ -279,7 +275,7 @@ pub fn markdown(text: &str) -> Vec<Markdown> {
         paragraph.push_str(trimmed);
     }
     if let Some((language, lines)) = code {
-        blocks.push(Markdown::Code(language, lines.unwrap_or_default()));
+        blocks.push(Markdown::Code(language, lines.join("\n")));
     }
     if !table.is_empty() {
         blocks.push(Markdown::Table(table));

@@ -330,11 +330,8 @@ impl Sidebar {
     }
 
     fn with_order<R>(&self, read: impl FnOnce(&[&str]) -> R) -> R {
-        let entries = self.entries.try_borrow();
-        let order: Vec<&str> = match &entries {
-            Ok(entries) => entries.iter().filter_map(entry_thread).collect(),
-            Err(_) => Vec::new(),
-        };
+        let Ok(entries) = self.entries.try_borrow() else { return read(&[]) };
+        let order: Vec<&str> = entries.iter().filter_map(entry_thread).collect();
         read(&order)
     }
 
@@ -404,16 +401,7 @@ impl Sidebar {
     }
 
     pub fn thread_at(&self, index: usize) -> Option<String> {
-        self.entries
-            .borrow()
-            .iter()
-            .filter_map(|entry| match entry {
-                Entry::Thread(card) => Some(card.row.id.as_str()),
-                Entry::Hit { hit, .. } => Some(hit.thread.as_str()),
-                _ => None,
-            })
-            .nth(index)
-            .map(str::to_owned)
+        self.entries.borrow().iter().filter_map(entry_thread).nth(index).map(str::to_owned)
     }
 
     pub fn visible_threads(&self) -> Vec<String> {
@@ -489,25 +477,23 @@ impl Sidebar {
         let now = format::now_ms();
         let query: Rc<str> = folded(state.search.trim()).into();
         let selected = |id: &str| state.page == Page::Thread && state.selected.as_deref() == Some(id);
-        if !query.is_empty() {
-            if let Some((searched, hits)) = &*self.hits.borrow() {
-                if **searched == *query {
-                    let mut entries: Vec<Entry> = hits
-                        .iter()
-                        .filter(|hit| state.filter.is_none() || hit.project == state.filter)
-                        .map(|hit| Entry::Hit {
-                            hit: hit.clone(),
-                            project: state.project_name(hit.project.as_deref()).map(Cow::into_owned),
-                            query: Rc::clone(&query),
-                            selected: selected(&hit.thread),
-                        })
-                        .collect();
-                    if entries.is_empty() {
-                        entries.push(Entry::Empty(Cow::Borrowed("No threads found")));
-                    }
-                    return entries;
-                }
+        if let Some((_, hits)) =
+            self.hits.borrow().as_ref().filter(|(searched, _)| !query.is_empty() && **searched == *query)
+        {
+            let mut entries: Vec<Entry> = hits
+                .iter()
+                .filter(|hit| state.filter.is_none() || hit.project == state.filter)
+                .map(|hit| Entry::Hit {
+                    hit: hit.clone(),
+                    project: state.project_name(hit.project.as_deref()).map(Cow::into_owned),
+                    query: Rc::clone(&query),
+                    selected: selected(&hit.thread),
+                })
+                .collect();
+            if entries.is_empty() {
+                entries.push(Entry::Empty(Cow::Borrowed("No threads found")));
             }
+            return entries;
         }
         let collapsed = self.collapsed.borrow();
         let marked = self.marked.borrow();
@@ -818,7 +804,7 @@ fn activate(app: &Rc<App>, entry: &Entry, modifiers: gdk::ModifierType) {
                 let (Some(from), Some(to)) = (from, order.iter().position(|known| *known == id)) else {
                     return;
                 };
-                let (low, high) = if from <= to { (from, to) } else { (to, from) };
+                let (low, high) = (from.min(to), from.max(to));
                 app.sidebar.marked.replace(order.into_iter().skip(low).take(high - low + 1).collect());
                 app.render(Dirty { sidebar: true, ..Dirty::default() });
                 return;
@@ -832,11 +818,10 @@ fn activate(app: &Rc<App>, entry: &Entry, modifiers: gdk::ModifierType) {
         Entry::Shelf { shelf, .. } => {
             {
                 let mut collapsed = app.sidebar.collapsed.borrow_mut();
-                match collapsed.iter().position(|known| known == shelf) {
-                    Some(index) => {
-                        collapsed.swap_remove(index);
-                    }
-                    None => collapsed.push(*shelf),
+                if let Some(index) = collapsed.iter().position(|known| known == shelf) {
+                    collapsed.swap_remove(index);
+                } else {
+                    collapsed.push(*shelf);
                 }
             }
             app.render(Dirty { sidebar: true, ..Dirty::default() });

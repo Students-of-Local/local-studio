@@ -74,10 +74,9 @@ impl Views {
         if self.entries.insert(key, entry).is_none() {
             self.order.push_back(key);
         }
-        while self.order.len() > CACHE {
-            if let Some(old) = self.order.pop_front() {
-                self.entries.remove(&old);
-            }
+        let excess = self.order.len().saturating_sub(CACHE);
+        for old in self.order.drain(..excess) {
+            self.entries.remove(&old);
         }
         view
     }
@@ -310,12 +309,8 @@ impl<'a> Builder<'a> {
     }
 
     fn item_tag(&self, depth: usize) -> &'static str {
-        let name = match depth {
-            0 => "item-0",
-            1 => "item-1",
-            2 => "item-2",
-            _ => "item-3",
-        };
+        const ITEMS: [&str; 4] = ["item-0", "item-1", "item-2", "item-3"];
+        let name = ITEMS.get(depth).copied().unwrap_or("item-3");
         let table = self.buffer.tag_table();
         if table.lookup(name).is_none() {
             let tag = gtk::TextTag::new(Some(name));

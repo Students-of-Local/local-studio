@@ -669,10 +669,10 @@ impl Dialog {
         if self.saving.borrow().is_some() || self.name.text().trim().is_empty() || self.base.text().trim().is_empty() {
             return false;
         }
-        match self.discovered.borrow().as_ref() {
-            Some(found) => !found.is_empty() && !self.selected.borrow().is_empty(),
-            None => self.editing.is_some(),
-        }
+        self.discovered
+            .borrow()
+            .as_ref()
+            .map_or(self.editing.is_some(), |found| !found.is_empty() && !self.selected.borrow().is_empty())
     }
 
     fn sync(&self) {
@@ -686,13 +686,15 @@ impl Dialog {
             self.footer.set_label("Only enabled models appear in the model picker.");
         } else {
             self.count.set_label("");
-            self.footer.set_label(&match &self.editing {
-                Some(provider) => Cow::Owned(format!(
-                    "Test the connection to change which models are enabled; otherwise the current {} stay.",
-                    models_text(provider.model_count)
-                )),
-                None => Cow::Borrowed("Test the connection to list the endpoint's models."),
-            });
+            self.footer.set_label(&self.editing.as_ref().map_or(
+                Cow::Borrowed("Test the connection to list the endpoint's models."),
+                |provider| {
+                    Cow::Owned(format!(
+                        "Test the connection to change which models are enabled; otherwise the current {} stay.",
+                        models_text(provider.model_count)
+                    ))
+                },
+            ));
         }
     }
 

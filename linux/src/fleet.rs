@@ -213,13 +213,11 @@ impl Inner {
     }
 
     fn controller_row(self: &Rc<Self>, controller: &LocalController) -> adw::ExpanderRow {
-        let dot = match controller.status {
-            LocalMachineStatus::Offline => "offline",
-            LocalMachineStatus::Loading => "loading",
-            LocalMachineStatus::Serving if controller.endpoints.iter().any(|endpoint| endpoint.stale) => "unreachable",
-            LocalMachineStatus::Serving => "serving",
-            LocalMachineStatus::EngineUnreachable => "unreachable",
-            LocalMachineStatus::NoModel => "idle",
+        let stale = controller.endpoints.iter().any(|endpoint| endpoint.stale);
+        let dot = if stale && controller.status == LocalMachineStatus::Serving {
+            "unreachable"
+        } else {
+            crate::dashboard_engines::status_class(controller.status)
         };
         let subtitle = &controller.summary;
         let mut title = format::escape(&controller.name);
@@ -691,15 +689,11 @@ fn record_group(record: &LocalRecord) -> adw::PreferencesGroup {
         group.add(&frame);
     }
     if let Some(repo) = &record.weights_repo {
-        group.add(
-            &adw::ActionRow::builder()
-                .title("Weights")
-                .subtitle(match record.weights_revision.as_deref() {
-                    Some(revision) => format::escape(&format!("{repo} @ {revision}")),
-                    None => format::escape(repo),
-                })
-                .build(),
-        );
+        let weights = record
+            .weights_revision
+            .as_deref()
+            .map_or_else(|| format::escape(repo), |revision| format::escape(&format!("{repo} @ {revision}")));
+        group.add(&adw::ActionRow::builder().title("Weights").subtitle(weights).build());
     }
     for (title, json) in [
         ("Recipe", &record.recipe_json),

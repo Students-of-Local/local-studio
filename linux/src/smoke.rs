@@ -168,10 +168,7 @@ fn send_kernel_prompt(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
 fn turn_done(app: &Rc<App>) -> Option<Ref<'_, Vec<local_studio_core::Item>>> {
     let busy = app.state.borrow().info.as_ref().is_none_or(|info| info.busy);
     let items = app.timeline.items();
-    let answered = items.last().is_some_and(|item| {
-        matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
-            if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
-    });
+    let answered = items.last().is_some_and(has_reply);
     if busy || !answered {
         return None;
     }
@@ -179,6 +176,11 @@ fn turn_done(app: &Rc<App>) -> Option<Ref<'_, Vec<local_studio_core::Item>>> {
         println!("     item {:?}", item.kind);
     }
     Some(items)
+}
+
+fn has_reply(item: &local_studio_core::Item) -> bool {
+    matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
+        if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
 }
 
 fn kernel_reply(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
@@ -316,19 +318,13 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
 }
 
 fn button(root: &gtk::Widget, label: &str) -> Option<gtk::Button> {
-    if let Some(found) = root.downcast_ref::<gtk::Button>() {
-        if found.is_mapped() && found.label().as_deref() == Some(label) {
-            return Some(found.clone());
-        }
-    }
-    let mut child = root.first_child();
-    while let Some(widget) = child {
-        if let Some(found) = button(&widget, label) {
-            return Some(found);
-        }
-        child = widget.next_sibling();
-    }
-    None
+    root.downcast_ref::<gtk::Button>()
+        .filter(|found| found.is_mapped() && found.label().as_deref() == Some(label))
+        .cloned()
+        .or_else(|| {
+            std::iter::successors(root.first_child(), gtk::prelude::WidgetExt::next_sibling)
+                .find_map(|widget| button(&widget, label))
+        })
 }
 
 fn undo(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, project: &str) {
@@ -428,12 +424,7 @@ fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, pr
                 let asked = items
                     .iter()
                     .rposition(|item| matches!(&item.kind, ItemKind::User { text, .. } if text.trim() == FOLLOW_UP));
-                asked.and_then(|asked| items.get(asked..)).is_some_and(|after| {
-                    after.iter().any(|item| {
-                        matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
-                            if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
-                    })
-                })
+                asked.and_then(|asked| items.get(asked..)).is_some_and(|after| after.iter().any(has_reply))
             };
             if !replied {
                 return;

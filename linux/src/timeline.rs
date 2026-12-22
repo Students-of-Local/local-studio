@@ -278,10 +278,11 @@ impl Timeline {
     pub fn move_cursor(&self, offset: isize) {
         let ids = self.visible_ids();
         let Some(last) = ids.len().checked_sub(1) else { return };
-        let next = match self.cursor.get().and_then(|cursor| ids.iter().position(|id| *id == cursor)) {
-            Some(index) => index.saturating_add_signed(offset).min(last),
-            None => last,
-        };
+        let next = self
+            .cursor
+            .get()
+            .and_then(|cursor| ids.iter().position(|id| *id == cursor))
+            .map_or(last, |index| index.saturating_add_signed(offset).min(last));
         if let Some(id) = ids.get(next) {
             self.set_cursor(*id, &ids);
         }
@@ -397,21 +398,17 @@ impl Timeline {
             }
         }
         let id = key & !THINKING_KEY;
-        let position = self.items.borrow().iter().position(|item| item.id == id);
         let summary = self
             .items
             .borrow()
-            .get(position.unwrap_or(usize::MAX))
+            .iter()
+            .find(|item| item.id == id)
             .is_some_and(|item| matches!(item.kind, ItemKind::TurnSummary { .. }));
         if summary {
             self.follow.set(false);
             self.refold(false);
         }
-        let item =
-            position.and_then(|position| self.items.borrow().get(position).cloned().map(|item| (position, item)));
-        if let Some((position, item)) = item {
-            self.store.splice(u32::try_from(position).unwrap_or(u32::MAX), 1, &[glib::BoxedAnyObject::new(item)]);
-        }
+        self.refresh_item(Some(id));
     }
 
     fn refold(&self, quiet: bool) {
@@ -551,10 +548,7 @@ fn tool_widget(app: &Weak<App>, item: &Item, open: bool) -> gtk::Widget {
         column.append(&screenshots(app, call_id, images));
     }
     if open {
-        let mut detail = String::new();
-        if !arguments.is_empty() {
-            detail.push_str(arguments.trim());
-        }
+        let mut detail = arguments.trim().to_owned();
         if let Some(change) = file_change.as_ref().filter(|change| !change.diff.is_empty()) {
             detail.push_str("\n\n");
             detail.push_str(change.diff.trim_end());
@@ -737,11 +731,12 @@ fn assistant_widget(
     column.add_css_class("ls-assistant");
     let mut has_text = false;
     for (index, block) in blocks.iter().enumerate() {
+        let (Block::Thinking { text } | Block::Text { text }) = block;
+        if text.trim().is_empty() {
+            continue;
+        }
         match block {
-            Block::Thinking { text } => {
-                if text.trim().is_empty() {
-                    continue;
-                }
+            Block::Thinking { .. } => {
                 let key = id | THINKING_KEY;
                 let open = expanded.contains(&key);
                 let preview = if streaming && !has_text {
@@ -760,10 +755,7 @@ fn assistant_widget(
                     column.append(&label);
                 }
             }
-            Block::Text { text } => {
-                if text.trim().is_empty() {
-                    continue;
-                }
+            Block::Text { .. } => {
                 has_text = true;
                 let view = views
                     .try_borrow_mut()

@@ -34,22 +34,11 @@ enum Operator {
     Yank,
 }
 
+const OPERATORS: [(char, Operator); 3] = [('d', Operator::Delete), ('c', Operator::Change), ('y', Operator::Yank)];
+
 impl Operator {
     fn parse(input: char) -> Option<Self> {
-        match input {
-            'd' => Some(Self::Delete),
-            'c' => Some(Self::Change),
-            'y' => Some(Self::Yank),
-            _ => None,
-        }
-    }
-
-    fn key(self) -> char {
-        match self {
-            Self::Delete => 'd',
-            Self::Change => 'c',
-            Self::Yank => 'y',
-        }
+        OPERATORS.iter().find_map(|&(key, operator)| (key == input).then_some(operator))
     }
 }
 
@@ -70,23 +59,27 @@ enum Motion {
     DocumentEnd,
 }
 
+const MOTIONS: [(char, Motion); 15] = [
+    ('h', Motion::Left),
+    (BACKSPACE, Motion::Left),
+    ('l', Motion::Right),
+    (' ', Motion::Right),
+    ('j', Motion::Down),
+    ('k', Motion::Up),
+    (RETURN, Motion::NextLine),
+    ('+', Motion::NextLine),
+    ('w', Motion::WordForward),
+    ('b', Motion::WordBackward),
+    ('e', Motion::WordEnd),
+    ('0', Motion::LineStart),
+    ('^', Motion::FirstNonBlank),
+    ('$', Motion::LineEnd),
+    ('G', Motion::DocumentEnd),
+];
+
 impl Motion {
     fn parse(input: char) -> Option<Self> {
-        match input {
-            'h' | BACKSPACE => Some(Self::Left),
-            'l' | ' ' => Some(Self::Right),
-            'j' => Some(Self::Down),
-            'k' => Some(Self::Up),
-            RETURN | '+' => Some(Self::NextLine),
-            'w' => Some(Self::WordForward),
-            'b' => Some(Self::WordBackward),
-            'e' => Some(Self::WordEnd),
-            '0' => Some(Self::LineStart),
-            '^' => Some(Self::FirstNonBlank),
-            '$' => Some(Self::LineEnd),
-            'G' => Some(Self::DocumentEnd),
-            _ => None,
-        }
+        MOTIONS.iter().find_map(|&(key, motion)| (key == input).then_some(motion))
     }
 
     fn vertical(self) -> bool {
@@ -141,19 +134,13 @@ impl Text {
         let start = before.iter().rposition(|ch| *ch == '\n').map_or(0, |index| index + 1);
         let after = self.chars.get(start..).unwrap_or_default();
         let contents_end = after.iter().position(|ch| *ch == '\n').map_or(self.length(), |index| start + index);
-        let end = if contents_end < self.length() { contents_end + 1 } else { contents_end };
+        let end = self.next(contents_end);
         Line { start, end, contents_end }
     }
 
     fn line_number(&self, number: usize) -> Line {
-        let mut current = self.line(0);
-        let mut remaining = number.saturating_sub(1);
-        while remaining > 0 {
-            let Some(below) = self.below(current) else { break };
-            current = below;
-            remaining -= 1;
-        }
-        current
+        let first = self.line(0);
+        self.vertical(first, number.saturating_sub(1), true).unwrap_or(first)
     }
 
     fn last_line(&self) -> Line {
@@ -169,19 +156,11 @@ impl Text {
     }
 
     fn next(&self, location: usize) -> usize {
-        if location >= self.length() {
-            self.length()
-        } else {
-            location + 1
-        }
+        location.saturating_add(1).min(self.length())
     }
 
     fn previous(&self, location: usize) -> usize {
-        if location == 0 {
-            0
-        } else {
-            location.min(self.length()) - 1
-        }
+        location.min(self.length()).saturating_sub(1)
     }
 
     fn rest(&self, location: usize) -> usize {
@@ -208,11 +187,9 @@ impl Text {
     }
 
     fn first_non_blank(&self, line: Line) -> usize {
-        let mut location = line.start;
-        while location < line.contents_end && self.kind(location) == Kind::Space {
-            location = self.next(location);
-        }
-        location
+        (line.start..line.contents_end)
+            .find(|location| self.kind(*location) != Kind::Space)
+            .unwrap_or(line.contents_end)
     }
 
     fn advance(&self, location: usize, count: usize, limit: usize) -> usize {
@@ -238,10 +215,8 @@ impl Text {
     fn word_forward(&self, location: usize) -> usize {
         let mut position = location;
         let start = self.kind(position);
-        if start != Kind::Space {
-            while position < self.length() && self.kind(position) == start {
-                position = self.next(position);
-            }
+        while position < self.length() && self.kind(position) == start {
+            position = self.next(position);
         }
         while position < self.length() && self.kind(position) == Kind::Space {
             position = self.next(position);
@@ -363,11 +338,10 @@ impl Machine {
             }
             return true;
         }
-        if let Some(digit) = input.to_digit(10).and_then(|digit| usize::try_from(digit).ok()) {
-            if digit > 0 || self.count > 0 {
-                self.count = (self.count * 10 + digit).min(MAX_COUNT);
-                return true;
-            }
+        let digit = input.to_digit(10).and_then(|digit| usize::try_from(digit).ok());
+        if let Some(digit) = digit.filter(|digit| *digit > 0 || self.count > 0) {
+            self.count = (self.count * 10 + digit).min(MAX_COUNT);
+            return true;
         }
         let mut motion = Motion::parse(input);
         if self.prefix_g {
@@ -390,7 +364,7 @@ impl Machine {
             self.clear();
             match motion {
                 Some(motion) => self.apply(view, operator, motion, raw),
-                None if input == operator.key() => self.linewise(view, operator, raw.max(1)),
+                None if Operator::parse(input) == Some(operator) => self.linewise(view, operator, raw.max(1)),
                 None => {}
             }
             return true;
@@ -724,11 +698,7 @@ impl Vim {
         }
         let Some((input, control)) = translate(key, modifiers) else { return glib::Propagation::Proceed };
         let Ok(mut machine) = self.machine.try_borrow_mut() else { return glib::Propagation::Proceed };
-        if machine.handle(view, input, control) {
-            glib::Propagation::Stop
-        } else {
-            glib::Propagation::Proceed
-        }
+        glib::Propagation::from(machine.handle(view, input, control))
     }
 
     pub fn feed(&self, view: &gtk::TextView, keys: &str) {

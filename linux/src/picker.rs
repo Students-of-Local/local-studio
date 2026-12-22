@@ -215,13 +215,10 @@ impl Picker {
     }
 
     pub fn set_icon(&self, icon: Option<&str>) {
-        match icon {
-            Some(name) => {
-                self.icon.set_icon_name(Some(name));
-                self.icon.set_visible(true);
-            }
-            None => self.icon.set_visible(false),
+        if let Some(name) = icon {
+            self.icon.set_icon_name(Some(name));
         }
+        self.icon.set_visible(icon.is_some());
     }
 
     pub fn set_note(&self, note: Option<&str>) {

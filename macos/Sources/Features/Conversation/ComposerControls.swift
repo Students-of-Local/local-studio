@@ -571,11 +571,12 @@ struct ThinkingMenu: View, Equatable {
     var body: some View {
         if let fallback = levels.first {
             let current = current ?? fallback
+            let title = Self.title(current)
             let conversation = store.conversation
             PickerChipButton(
-                title: Self.title(current),
+                title: title,
                 help: "Thinking level",
-                label: "Thinking level: \(Self.title(current))",
+                label: "Thinking level: \(title)",
                 panelTitle: "Thinking",
                 width: 220,
                 rows: Self.rows(levels: levels, current: current) { conversation.setThinkingLevel($0) }

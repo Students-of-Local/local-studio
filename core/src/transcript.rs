@@ -302,21 +302,20 @@ impl Transcript {
     }
 
     pub(crate) fn set_entries(&mut self, entries: Vec<(String, String)>) -> Vec<TranscriptOp> {
-        let users: Vec<usize> = self
+        let matched: Vec<(usize, String)> = self
             .items
             .iter()
             .enumerate()
+            .rev()
             .filter(|(_, item)| matches!(item.kind, ItemKind::User { .. }))
-            .map(|(index, _)| index)
+            .zip(entries.into_iter().rev())
+            .take_while(|((_, item), (_, text))| {
+                matches!(&item.kind, ItemKind::User { text: shown, .. } if shown.trim() == text.trim())
+            })
+            .map(|((index, _), (entry, _))| (index, entry))
             .collect();
         let mut ops = Vec::new();
-        for (index, (entry, text)) in users.into_iter().rev().zip(entries.into_iter().rev()) {
-            let matches = self.items.get(index).is_some_and(
-                |item| matches!(&item.kind, ItemKind::User { text: shown, .. } if shown.trim() == text.trim()),
-            );
-            if !matches {
-                break;
-            }
+        for (index, entry) in matched {
             ops.extend(self.modify(index, |kind| {
                 if let ItemKind::User { entry: slot, .. } = kind {
                     *slot = Some(entry);
@@ -350,7 +349,7 @@ impl Transcript {
                 })
             }
             SessionEvent::ToolExecutionEnd { tool_call_id, result, is_error, .. } => {
-                let state = if *is_error { ToolState::Failed } else { ToolState::Succeeded };
+                let state = finished(*is_error);
                 let output = output_text(&result.content);
                 self.change_live(tool_call_id, |kind| {
                     if let ItemKind::Tool { state: slot, output: text, .. } = kind {
@@ -534,7 +533,7 @@ impl Transcript {
         let at = millis(result.timestamp);
         self.touch(at);
         let output = output_text(&result.content);
-        let state = if result.is_error { ToolState::Failed } else { ToolState::Succeeded };
+        let state = finished(result.is_error);
         let changes = file_changes(result.details.as_ref());
         let file_change = combine(&changes);
         if let Some(open) = self.open.as_mut() {
@@ -861,28 +860,27 @@ impl Transcript {
     }
 }
 
-const NAMED_KINDS: [(&[&str], ToolKind); 5] = [
+const PYTHON: &[&str] = &["python", "ipython"];
+
+const NAMED_KINDS: [(&[&str], ToolKind); 6] = [
     (&["read"], ToolKind::Read),
     (&["edit", "write"], ToolKind::Edit),
     (&["grep", "glob", "find", "search"], ToolKind::Search),
     (&["bash"], ToolKind::Command),
     (&["workflow", "worker_assign", "worker_forward", "worker_status"], ToolKind::Agent),
+    (PYTHON, ToolKind::Command),
 ];
 
 pub(crate) fn classify(name: &str, args: &Args<'_>) -> ToolKind {
     let is = |names: &[&str]| names.iter().any(|known| name.eq_ignore_ascii_case(known));
     let has =
         |part: &str| name.as_bytes().windows(part.len()).any(|window| window.eq_ignore_ascii_case(part.as_bytes()));
-    if let Some((_, kind)) = NAMED_KINDS.into_iter().find(|(names, _)| is(names)) {
+    if is(PYTHON) && args.code.get().is_some_and(|code| code.contains("rlm.spawn")) {
+        ToolKind::Agent
+    } else if let Some((_, kind)) = NAMED_KINDS.into_iter().find(|(names, _)| is(names)) {
         kind
     } else if Tool::parse(name).is_some() {
         ToolKind::Computer
-    } else if is(&["python", "ipython"]) {
-        if args.code.get().is_some_and(|code| code.contains("rlm.spawn")) {
-            ToolKind::Agent
-        } else {
-            ToolKind::Command
-        }
     } else if has("web") || has("fetch") || has("browser") {
         ToolKind::Web
     } else {
@@ -1140,4 +1138,12 @@ fn millis(timestamp: u64) -> i64 {
 
 fn to_u64(index: usize) -> u64 {
     u64::try_from(index).unwrap_or(u64::MAX)
+}
+
+fn finished(is_error: bool) -> ToolState {
+    if is_error {
+        ToolState::Failed
+    } else {
+        ToolState::Succeeded
+    }
 }

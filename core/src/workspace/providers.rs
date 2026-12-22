@@ -615,10 +615,9 @@ fn fill_entry(entry: &mut Object, name: &str, base_url: &str, api: ProviderApi, 
     let mut previous: BTreeMap<String, Object> = BTreeMap::new();
     if let Some(Value::Array(known)) = entry.get_mut("models").map(std::mem::take) {
         for model in known {
-            if let Value::Object(object) = model {
-                if let Some(Value::String(id)) = object.get("id") {
-                    previous.insert(id.clone(), object);
-                }
+            let Value::Object(object) = model else { continue };
+            if let Some(Value::String(id)) = object.get("id") {
+                previous.insert(id.clone(), object);
             }
         }
     }
@@ -647,15 +646,22 @@ fn put_entry(providers: &mut Object, id: String, entry: Object) {
     providers.insert(id, Value::Object(entry));
 }
 
+fn custom_entry<'a>(providers: &'a Object, id: &str) -> Result<ProviderView<'a>, String> {
+    providers
+        .get(id)
+        .map(ProviderView::of)
+        .filter(|entry| entry.is_custom(id))
+        .ok_or_else(|| format!("{id} is not a custom endpoint in models.json."))
+}
+
 #[expect(
     clippy::disallowed_types,
     reason = "an endpoint entry of models.json keeps the fields Local Studio does not write"
 )]
 #[expect(clippy::disallowed_macros, reason = "writes an endpoint entry in Eukhe's models.json format")]
 fn set_endpoint_header(entry: &mut Object, engine: &str) {
-    if let Value::Object(headers) = entry.entry("headers").or_insert_with(|| json!({})) {
-        headers.insert(ENDPOINT_HEADER.to_string(), json!(engine));
-    }
+    let Value::Object(headers) = entry.entry("headers").or_insert_with(|| json!({})) else { return };
+    headers.insert(ENDPOINT_HEADER.to_string(), json!(engine));
 }
 
 #[expect(clippy::disallowed_macros, reason = "writes an endpoint entry in Eukhe's models.json format")]
@@ -996,11 +1002,7 @@ impl Workspace {
             let _guard = workspace.inner.providers_lock.lock().await;
             blocking(move || {
                 edit_models(&agent, |providers| {
-                    let existing = providers
-                        .get(&id)
-                        .map(ProviderView::of)
-                        .filter(|entry| entry.is_custom(&id))
-                        .ok_or_else(|| format!("{id} is not a custom endpoint in models.json."))?;
+                    let existing = custom_entry(providers, &id)?;
                     let models =
                         provider.models.filter(|models| !models.is_empty()).unwrap_or_else(|| existing.models());
                     let mut entry = take_entry(providers, &id);
@@ -1027,10 +1029,7 @@ impl Workspace {
             let _guard = workspace.inner.providers_lock.lock().await;
             blocking(move || {
                 let name = edit_models(&agent, |providers| {
-                    let entry = providers.get(&id).map(ProviderView::of).filter(|entry| entry.is_custom(&id));
-                    let name = entry
-                        .map(|entry| entry.name().unwrap_or(&id).to_string())
-                        .ok_or_else(|| format!("{id} is not a custom endpoint in models.json."))?;
+                    let name = custom_entry(providers, &id)?.name().unwrap_or(&id).to_string();
                     providers.remove(&id);
                     Ok(name)
                 })?;
@@ -1049,12 +1048,7 @@ impl Workspace {
                 let agent = agent.clone();
                 blocking(move || Ok(read_files(Some(&agent)))).await?
             };
-            let entry = files
-                .providers
-                .get(&id)
-                .map(ProviderView::of)
-                .filter(|entry| entry.is_custom(&id))
-                .ok_or_else(|| format!("{id} is not a custom endpoint in models.json."))?;
+            let entry = custom_entry(&files.providers, &id)?;
             let api = entry.api().ok_or_else(|| format!("{id} uses an API Local Studio cannot query."))?;
             let key = stored_key(&files.auth, &id).or_else(|| entry.api_key().and_then(resolve_reference));
             let base = entry.base_url().unwrap_or_default().to_string();

@@ -1056,11 +1056,8 @@ impl Local {
 
     fn spawned_alive(&self) -> bool {
         let mut spawned = self.spawned.lock().unwrap_or_else(PoisonError::into_inner);
-        let alive = spawned.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)));
-        if !alive {
-            *spawned = None;
-        }
-        alive
+        spawned.take_if(|child| !matches!(child.try_wait(), Ok(None)));
+        spawned.is_some()
     }
 
     fn spawn_controller(&self, base: &Url) -> Result<(), String> {
@@ -1202,11 +1199,12 @@ impl Local {
                         response.bytes().await.map_err(|_error| "not JSON".to_string())
                     }
                 };
-                let snapshot = match own {
-                    Some(own) => Ok(own),
-                    None => fetch("/api/snapshot", PEER_TIMEOUT).await.and_then(|body| {
+                let snapshot = if let Some(own) = own {
+                    Ok(own)
+                } else {
+                    fetch("/api/snapshot", PEER_TIMEOUT).await.and_then(|body| {
                         serde_json::from_slice::<Snapshot>(&body).map(Arc::new).map_err(|_error| "not JSON".to_string())
-                    }),
+                    })
                 };
                 let recipes = if with_recipes {
                     fetch("/api/recipes", READ_TIMEOUT)
@@ -1336,41 +1334,46 @@ impl Local {
             LocalAction::ScanTailnet => {
                 let value = self.request(root, Method::GET, "/api/tailnet", None, ACTION_TIMEOUT).await?;
                 self.cached.lock().await.tailnet = Some(tailnet(value));
+                Ok(())
             }
             LocalAction::Deploy { ip, name } => {
                 self.post(root, "", "/api/tailnet/deploy", &Body::Deploy { ip: &ip, name: &name }).await?;
                 self.cached.lock().await.tailnet = None;
+                Ok(())
             }
             LocalAction::Connect { url } => {
                 self.post(root, "", "/api/peers", &Body::Connect { url: &url }).await?;
                 self.cached.lock().await.tailnet = None;
+                Ok(())
             }
             LocalAction::Disconnect { url } => {
-                self.post(root, "", "/api/peers", &Body::Disconnect { url: &url, remove: true }).await?;
+                self.post(root, "", "/api/peers", &Body::Disconnect { url: &url, remove: true }).await
             }
             LocalAction::Rename { controller, name } => {
-                self.post(root, &controller, "/api/name", &Body::Rename { name: &name }).await?;
+                self.post(root, &controller, "/api/name", &Body::Rename { name: &name }).await
             }
             LocalAction::RunRecipe { controller, recipe, replace } => {
                 let path = format!("/api/recipes/{}/run", encode_segment(&recipe));
-                self.post(root, &controller, &path, &Body::Run { replace }).await?;
+                self.post(root, &controller, &path, &Body::Run { replace }).await
             }
             LocalAction::StopRun { controller, run } => {
                 let path = format!("/api/runs/{}/stop", encode_segment(&run));
-                self.post(root, &controller, &path, &Body::Empty {}).await?;
+                self.post(root, &controller, &path, &Body::Empty {}).await
             }
             LocalAction::StopPort { controller, port } => {
                 let path = format!("/api/ports/{port}/stop");
-                self.post(root, &controller, &path, &Body::Empty {}).await?;
+                self.post(root, &controller, &path, &Body::Empty {}).await
             }
             LocalAction::Registry { controller, all } => {
                 let loaded = self.load_registry(root, &controller, all).await;
                 self.cached.lock().await.registry = Some(loaded);
+                Ok(())
             }
             LocalAction::Inspect { controller, record: id } => {
                 let path = format!("/api/registry/records/{}", encode_segment(&id));
                 let value = self.request_at(root, &controller, Method::GET, &path, None, READ_TIMEOUT).await?;
                 self.cached.lock().await.record = Some(record(&controller, &id, value));
+                Ok(())
             }
             LocalAction::Download { controller, record: id } => {
                 self.post(root, &controller, "/api/registry/download", &Body::Download { recipe_id: &id }).await?;
@@ -1383,11 +1386,13 @@ impl Local {
                 };
                 let loaded = self.load_registry(root, registry_controller.as_deref().unwrap_or(&controller), all).await;
                 self.cached.lock().await.registry = Some(loaded);
+                Ok(())
             }
             LocalAction::PreviewShare { controller, port } => {
                 let path = format!("/api/registry/share?port={port}");
                 let value = self.request_at(root, &controller, Method::GET, &path, None, ACTION_TIMEOUT).await?;
                 self.cached.lock().await.share = Some(share(&controller, port, value));
+                Ok(())
             }
             LocalAction::Share { controller, port } => {
                 let shared: Shared = self
@@ -1406,9 +1411,9 @@ impl Local {
                     cached.share.take().filter(|existing| existing.port == port && existing.controller == controller);
                 let shown = kept.unwrap_or_else(|| share(&controller, port, Share::default()));
                 cached.share = Some(LocalShare { pull_request_url, ..shown });
+                Ok(())
             }
         }
-        Ok(())
     }
 
     pub(crate) fn shutdown(&self) {

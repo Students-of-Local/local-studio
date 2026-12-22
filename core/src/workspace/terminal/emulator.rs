@@ -283,8 +283,7 @@ impl Emulator {
         }
         let mut out = [0u8; 8];
         let event = if focused { focus::Event::Gained } else { focus::Event::Lost };
-        let written = event.encode(&mut out)?;
-        Ok(out.get(..written).unwrap_or_default().to_vec())
+        event.encode(&mut out).map(|written| out.get(..written).unwrap_or_default().to_vec())
     }
 
     pub(super) fn mouse(&mut self, input: &TerminalMouse) -> Result<Vec<u8>, Error> {
@@ -435,8 +434,7 @@ impl Emulator {
             .set_track_last_cell(track_last_cell);
         self.mouse_event.set_action(action).set_button(button).set_mods(mods).set_position(position(x, y));
         let mut out = Vec::with_capacity(32);
-        self.mouse_encoder.encode_to_vec(&self.mouse_event, &mut out)?;
-        Ok(out)
+        self.mouse_encoder.encode_to_vec(&self.mouse_event, &mut out).map(|()| out)
     }
 
     fn press_at(&mut self, x: f64, y: f64) -> Result<(), Error> {

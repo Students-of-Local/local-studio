@@ -214,10 +214,6 @@ async fn has_head(project: &Path) -> bool {
     git(project, &["rev-parse", "--verify", "--quiet", "HEAD"], QUICK).await.is_ok()
 }
 
-async fn empty_tree(project: &Path) -> Result<String, String> {
-    Ok(git(project, &["hash-object", "-t", "tree", "/dev/null"], QUICK).await?.trim().to_string())
-}
-
 pub(crate) async fn diff_against(
     project: &Path,
     base: Option<&str>,
@@ -233,7 +229,7 @@ pub(crate) async fn diff_against(
     let base: Cow<'_, str> = match base {
         Some(base) => base.into(),
         None if has_head(project).await => "HEAD".into(),
-        None => empty_tree(project).await?.into(),
+        None => git(project, &["hash-object", "-t", "tree", "/dev/null"], QUICK).await?.trim().to_string().into(),
     };
     let mut args =
         vec!["diff", "--no-color", "--no-ext-diff", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U3"];
@@ -519,10 +515,16 @@ async fn gh<T: serde::de::DeserializeOwned>(project: &Path, args: &[&str], timeo
     serde_json::from_str(&out).map_err(|error| format!("unexpected gh output: {error}"))
 }
 
-pub(crate) async fn list_pull_requests(project: &Path) -> Result<Vec<PullRequest>, String> {
-    let pulls: Vec<GhPull> =
-        gh(project, &["pr", "list", "--state", "all", "--limit", "50", "--json", PR_FIELDS], SLOW).await?;
+async fn pull_list(project: &Path, filter: &[&str]) -> Result<Vec<PullRequest>, String> {
+    let mut args = vec!["pr", "list"];
+    args.extend(filter);
+    args.extend(["--json", PR_FIELDS]);
+    let pulls: Vec<GhPull> = gh(project, &args, SLOW).await?;
     Ok(pulls.into_iter().map(GhPull::into_pull).collect())
+}
+
+pub(crate) async fn list_pull_requests(project: &Path) -> Result<Vec<PullRequest>, String> {
+    pull_list(project, &["--state", "all", "--limit", "50"]).await
 }
 
 pub(crate) async fn branch_pull_request(project: &Path, branch: &str) -> Option<PullRequest> {
@@ -636,16 +638,21 @@ pub(crate) async fn origin_base(project: &Path) -> Option<String> {
 }
 
 pub(crate) async fn remove_worktree(project: &Path, worktree: &Path) -> Result<(), String> {
+    worktree_remove(project, worktree, &["--force"]).await
+}
+
+async fn worktree_remove(project: &Path, worktree: &Path, flags: &[&str]) -> Result<(), String> {
     let path = worktree.to_string_lossy().into_owned();
-    git(project, &["worktree", "remove", "--force", "--", &path], SLOW).await?;
+    let mut args = vec!["worktree", "remove"];
+    args.extend(flags);
+    args.extend(["--", path.as_str()]);
+    git(project, &args, SLOW).await?;
     let _ = git(project, &["worktree", "prune"], QUICK).await;
     Ok(())
 }
 
 pub(crate) async fn branch_pull_request_list(dir: &Path, branch: &str) -> Result<Option<PullRequest>, String> {
-    let pulls: Vec<GhPull> =
-        gh(dir, &["pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json", PR_FIELDS], SLOW).await?;
-    Ok(pulls.into_iter().next().map(GhPull::into_pull))
+    pull_list(dir, &["--head", branch, "--state", "all", "--limit", "1"]).await.map(|pulls| pulls.into_iter().next())
 }
 
 pub(crate) async fn merge_pull_request(project: &Path, number: u64, method: MergeMethod) -> Result<String, String> {
@@ -769,10 +776,7 @@ pub(crate) async fn current_branch(worktree: &Path) -> Option<String> {
 }
 
 pub(crate) async fn remove_clean_worktree(main: &Path, worktree: &Path) -> Result<(), String> {
-    let path = worktree.to_string_lossy().into_owned();
-    git(main, &["worktree", "remove", "--", &path], SLOW).await?;
-    let _ = git(main, &["worktree", "prune"], QUICK).await;
-    Ok(())
+    worktree_remove(main, worktree, &[]).await
 }
 
 const CONTEXT_CHARS: usize = 12_000;

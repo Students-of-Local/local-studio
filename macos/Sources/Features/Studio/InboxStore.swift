@@ -12,6 +12,14 @@ struct InboxSections: Equatable {
     var isEmpty: Bool {
         pinned.isEmpty && active.isEmpty && working.isEmpty && snoozed.isEmpty && settled.isEmpty
     }
+
+    subscript(shelf: InboxShelf) -> [ThreadRow] {
+        switch shelf {
+        case .working: working
+        case .snoozed: snoozed
+        case .settled: settled
+        }
+    }
 }
 
 enum InboxShelf: String, CaseIterable {
@@ -78,10 +86,9 @@ final class InboxStore {
     var query = "" {
         didSet {
             guard query != oldValue else { return }
-            searchRequest = nil
-            searchedQuery = nil
+            search = nil
             threadSearch = []
-            searchingMessages = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            searchingMessages = !trimmedQuery.isEmpty
             rebuild()
         }
     }
@@ -106,8 +113,7 @@ final class InboxStore {
     @ObservationIgnored private let requests: RequestCenter
     @ObservationIgnored private var projectChosen = false
     @ObservationIgnored private var index: [String: ThreadRow] = [:]
-    @ObservationIgnored private(set) var searchRequest: String?
-    @ObservationIgnored private var searchedQuery: String?
+    @ObservationIgnored private var search: (request: String, query: String)?
     @ObservationIgnored private(set) var threadsRevision = 0
     @ObservationIgnored private var pendingRows: [ThreadRow] = []
     @ObservationIgnored private var pendingIndex: [String: ThreadRow] = [:]
@@ -147,6 +153,14 @@ final class InboxStore {
     private(set) var computerBar: String?
     private(set) var computerSwitch: Bool?
 
+    var searchRequest: String? {
+        search?.request
+    }
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func setProjectScripts(project: String, scripts: [ProjectScript]) {
         projectScripts[project] = scripts
     }
@@ -163,21 +177,20 @@ final class InboxStore {
     }
 
     func searchMessages() {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needle = trimmedQuery
         guard !needle.isEmpty else {
-            searchRequest = nil
+            search = nil
             searchingMessages = false
             return
         }
-        guard needle != searchedQuery || searchRequest == nil else { return }
-        if let replaced = searchRequest {
+        guard search?.query != needle else { return }
+        if let replaced = search?.request {
             requests.settle(replaced)
         }
         let request = requests.issue { [weak self] outcome in
             if case .failed = outcome { self?.searchingMessages = false }
         }
-        searchRequest = request
-        searchedQuery = needle
+        search = (request, needle)
         searchingMessages = true
         core.run { $0.searchThreads(request: request, query: needle, limit: 40) }
     }
@@ -293,8 +306,7 @@ final class InboxStore {
     }
 
     func thread(_ id: String?) -> ThreadRow? {
-        guard let id else { return nil }
-        return index[id] ?? pendingIndex[id]
+        id.flatMap { index[$0] ?? pendingIndex[$0] }
     }
 
     func isPending(_ id: String) -> Bool {
@@ -319,8 +331,7 @@ final class InboxStore {
     }
 
     func project(_ id: String?) -> Project? {
-        guard let id else { return nil }
-        return projects.first { $0.id == id }
+        projects.first { $0.id == id }
     }
 
     func projectName(_ id: String?) -> String {
@@ -411,15 +422,15 @@ final class InboxStore {
     }
 
     func toggleShelf(_ shelf: InboxShelf) {
-        if collapsed.contains(shelf) {
-            collapsed.remove(shelf)
-        } else {
-            collapsed.insert(shelf)
-        }
+        collapsed.formSymmetricDifference([shelf])
     }
 
     func showMoreSettled() {
         settledLimit += Self.settledPage
+    }
+
+    func expandedRows(_ shelf: InboxShelf) -> [ThreadRow] {
+        Array(sections[shelf].prefix(shelf == .settled ? settledLimit : .max))
     }
 
     func neighbor(of id: String?, offset: Int) -> String? {
@@ -451,11 +462,7 @@ final class InboxStore {
         if selection.isEmpty, let focused, focused != id, index[focused] != nil {
             selection.insert(focused)
         }
-        if selection.contains(id) {
-            selection.remove(id)
-        } else {
-            selection.insert(id)
-        }
+        selection.formSymmetricDifference([id])
         selectionAnchor = id
     }
 
@@ -473,9 +480,13 @@ final class InboxStore {
         undo = InboxUndo(label: "\(label) \(noun)", threads: ids, revert: revert)
     }
 
+    private func passesFilter(_ project: String?) -> Bool {
+        projectFilter.map { project == $0 } ?? true
+    }
+
     private func rebuild() {
         var next = InboxSections()
-        for row in pendingRows + threads where projectFilter.map({ row.project == $0 }) ?? true {
+        for row in pendingRows + threads where passesFilter(row.project) {
             switch row.shelf {
             case .pinned: next.pinned.append(row)
             case .active: next.active.append(row)
@@ -487,9 +498,9 @@ final class InboxStore {
         if next != sections {
             sections = next
         }
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needle = trimmedQuery
         searchResults = needle.isEmpty ? [] : threads.filter { row in
-            (projectFilter.map { row.project == $0 } ?? true)
+            passesFilter(row.project)
                 && (row.title.localizedCaseInsensitiveContains(needle)
                     || projectName(row.project).localizedCaseInsensitiveContains(needle)
                     || (row.branch?.localizedCaseInsensitiveContains(needle) ?? false))
@@ -505,7 +516,7 @@ final class InboxStore {
             InboxSearchEntry(id: row.id, title: row.title, project: row.project, branch: row.branch, snippet: snippets[row.id], updatedAt: row.updatedAt)
         }
         let titled = Set(entries.map(\.id))
-        for hit in hits where !titled.contains(hit.thread) && (projectFilter.map { hit.project == $0 } ?? true) {
+        for hit in hits where !titled.contains(hit.thread) && passesFilter(hit.project) {
             let row = index[hit.thread]
             entries.append(InboxSearchEntry(id: hit.thread, title: hit.title, project: hit.project, branch: row?.branch, snippet: hit.snippet, updatedAt: row?.updatedAt))
         }
@@ -516,10 +527,8 @@ final class InboxStore {
 
     private func rebuildOrder() {
         var order = sections.pinned.map(\.id) + sections.active.map(\.id)
-        if !collapsed.contains(.working) { order += sections.working.map(\.id) }
-        if !collapsed.contains(.snoozed) { order += sections.snoozed.map(\.id) }
-        if !collapsed.contains(.settled) { order += sections.settled.prefix(settledLimit).map(\.id) }
-        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            + InboxShelf.allCases.filter { !collapsed.contains($0) }.flatMap { expandedRows($0).map(\.id) }
+        if !trimmedQuery.isEmpty {
             order = searchEntries.map(\.id)
         }
         if order != visibleOrder {

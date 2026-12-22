@@ -77,15 +77,39 @@ enum TimeFormatting {
     }
 }
 
-enum RelativeAge {
-    static func text(millis: Int64, now: Date = .now) -> String {
-        let seconds = max(0, now.timeIntervalSince1970 - TimeInterval(millis) / 1_000)
-        switch seconds {
-        case ..<60: return "now"
-        case ..<3_600: return "\(Int(seconds / 60))m"
-        case ..<86_400: return "\(Int(seconds / 3_600))h"
-        default: return "\(Int(seconds / 86_400))d"
+enum AgeUnit {
+    case minute, hour, day
+
+    var letter: String {
+        switch self {
+        case .minute: "m"
+        case .hour: "h"
+        case .day: "d"
         }
+    }
+
+    var word: String {
+        switch self {
+        case .minute: "minute"
+        case .hour: "hour"
+        case .day: "day"
+        }
+    }
+}
+
+enum RelativeAge {
+    static func age(millis: Int64, now: Date = .now) -> (count: Int, unit: AgeUnit)? {
+        let seconds = now.timeIntervalSince1970 - TimeInterval(millis) / 1_000
+        switch seconds {
+        case ..<60: return nil
+        case ..<3_600: return (Int(seconds / 60), .minute)
+        case ..<86_400: return (Int(seconds / 3_600), .hour)
+        default: return (Int(seconds / 86_400), .day)
+        }
+    }
+
+    static func text(millis: Int64, now: Date = .now) -> String {
+        age(millis: millis, now: now).map { "\($0.count)\($0.unit.letter)" } ?? "now"
     }
 
     static func countdown(millis: Int64, now: Date = .now) -> String {
@@ -367,5 +391,43 @@ struct ShortcutHint: View {
         Text(text)
             .font(.system(size: 11))
             .foregroundStyle(Theme.secondaryText)
+    }
+}
+
+@MainActor
+enum Desktop {
+    static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    static func open(_ link: String) {
+        if let url = URL(string: link) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    static func reveal(_ path: String) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+}
+
+struct IconMenuButton<Content: View>: View {
+    let symbol: String
+    let side: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        Menu {
+            content
+        } label: {
+            Image(systemName: symbol)
+                .icon(.control, .primary)
+                .frame(width: side, height: side)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
     }
 }

@@ -207,8 +207,7 @@ private struct LocalOfflineMachine: View {
             Image(systemName: "xmark")
                 .icon(.toolbar, .primary)
                 .frame(width: 40, height: 40)
-                .background(Theme.card, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline) }
+                .cardSurface(radius: 9)
                 .padding(.bottom, 4)
             Text(controller.headline)
                 .font(.system(size: 15, weight: .medium))
@@ -298,9 +297,7 @@ private struct LocalMachineDashboard: View {
                 .padding(.top, 32)
                 .frame(width: 244, alignment: .leading)
             }
-            Rectangle()
-                .fill(Theme.hairline)
-                .frame(height: 1)
+            Hairline()
                 .padding(.top, 36)
                 .padding(.bottom, 44)
             DailyHeatmap(
@@ -601,14 +598,7 @@ enum LocalFormat {
     }
 
     static func loaded(_ milliseconds: Int64) -> String {
-        let seconds = max(0, Date.now.timeIntervalSince1970 - TimeInterval(milliseconds) / 1000)
-        let (count, unit): (Int, String) = switch seconds {
-        case ..<60: (0, "")
-        case ..<3600: (Int(seconds / 60), "minute")
-        case ..<86_400: (Int(seconds / 3600), "hour")
-        default: (Int(seconds / 86_400), "day")
-        }
-        guard count > 0 else { return "Loaded just now" }
-        return "Loaded \(count.formatted()) \(unit)\(count == 1 ? "" : "s") ago"
+        guard let age = RelativeAge.age(millis: milliseconds) else { return "Loaded just now" }
+        return "Loaded \(age.count.formatted()) \(age.unit.word)\(age.count == 1 ? "" : "s") ago"
     }
 }

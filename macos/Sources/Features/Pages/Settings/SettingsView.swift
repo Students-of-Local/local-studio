@@ -202,11 +202,11 @@ struct ModelChoicePicker: View {
             ForEach(groups, id: \.provider) { group in
                 Section(group.provider) {
                     ForEach(group.models, id: \.self) { option in
-                        Text(option.name).tag(Optional(ModelKey(provider: option.provider, model: option.id)))
+                        Text(option.name).tag(Optional(option.modelKey))
                     }
                 }
             }
-            if let current, !models.contains(where: { $0.provider == current.provider && $0.id == current.model }) {
+            if let current, !models.contains(where: { $0.modelKey == current }) {
                 Text("\(current.model) (\(current.provider))").tag(Optional(current))
             }
         }
@@ -214,8 +214,7 @@ struct ModelChoicePicker: View {
     }
 
     private var current: ModelKey? {
-        guard let provider, let model else { return nil }
-        return ModelKey(provider: provider, model: model)
+        ModelKey.of(provider: provider, model: model)
     }
 
     private var groups: [(provider: String, models: [ModelOption])] {

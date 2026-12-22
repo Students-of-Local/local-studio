@@ -25,10 +25,10 @@ struct ProjectDefaultsSection: View {
                 }
             }
             Picker("New threads", selection: binding(settings, \.newThreadWorkspace)) {
-                Text(inherit(effective.map { Self.workspaceTitle($0.newThreadWorkspace) } ?? "Local checkout")).tag(NewThreadWorkspace?.none)
+                Text(inherit(effective.map { $0.newThreadWorkspace.title } ?? NewThreadWorkspace.local.title)).tag(NewThreadWorkspace?.none)
                 Divider()
-                Text(Self.workspaceTitle(.local)).tag(NewThreadWorkspace?.some(.local))
-                Text(Self.workspaceTitle(.worktree)).tag(NewThreadWorkspace?.some(.worktree))
+                Text(NewThreadWorkspace.local.title).tag(NewThreadWorkspace?.some(.local))
+                Text(NewThreadWorkspace.worktree.title).tag(NewThreadWorkspace?.some(.worktree))
             }
             Picker("New worktrees start from origin", selection: binding(settings, \.newWorktreesStartFromOrigin)) {
                 Text(inherit(effective.map { $0.newWorktreesStartFromOrigin ? "On" : "Off" } ?? "On")).tag(Bool?.none)
@@ -49,7 +49,7 @@ struct ProjectDefaultsSection: View {
     }
 
     private var models: [ModelKey] {
-        store.conversation.models.filter(\.configured).map { ModelKey(provider: $0.provider, model: $0.id) }
+        store.conversation.models.filter(\.configured).map(\.modelKey)
     }
 
     private var thinkingLevels: [String] {
@@ -61,13 +61,13 @@ struct ProjectDefaultsSection: View {
     }
 
     private func modelName(_ key: ModelKey) -> String {
-        let name = store.conversation.models.first { $0.provider == key.provider && $0.id == key.model }?.name ?? key.model
+        let name = store.conversation.models.option(key)?.name ?? key.model
         return "\(name) · \(key.provider)"
     }
 
     private func effectiveModel(_ settings: LocalStudioKit.Settings?) -> String {
-        if let settings, let provider = settings.defaultProvider, let model = settings.defaultModel {
-            return modelName(ModelKey(provider: provider, model: model))
+        if let key = ModelKey.of(provider: settings?.defaultProvider, model: settings?.defaultModel) {
+            return modelName(key)
         }
         return store.conversation.daemonModel.map(modelName) ?? "Eukhe's default model"
     }
@@ -78,8 +78,7 @@ struct ProjectDefaultsSection: View {
 
     private func modelBinding(_ settings: ProjectSettings) -> Binding<ModelKey?> {
         Binding {
-            guard let provider = settings.defaultProvider, let model = settings.defaultModel else { return nil }
-            return ModelKey(provider: provider, model: model)
+            ModelKey.of(provider: settings.defaultProvider, model: settings.defaultModel)
         } set: { key in
             var next = settings
             next.defaultProvider = key?.provider
@@ -93,13 +92,6 @@ struct ProjectDefaultsSection: View {
             var next = settings
             next[keyPath: path] = value
             store.inbox.updateProjectSettings(project, next)
-        }
-    }
-
-    static func workspaceTitle(_ workspace: NewThreadWorkspace) -> String {
-        switch workspace {
-        case .local: "Local checkout"
-        case .worktree: "New worktree"
         }
     }
 }

@@ -255,7 +255,7 @@ struct ModelPickerPanel: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 36)
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Hairline()
             }
             if sections.isEmpty {
                 Text(emptyText(configured: configured, hiddenCount: hiddenCount))
@@ -309,9 +309,9 @@ struct ModelPickerPanel: View {
                 }
             }
             if hiddenCount > 0 || showsHidden {
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Hairline()
                 Toggle(isOn: $showsHidden) {
-                    Text(hiddenCount == 1 ? "Show 1 hidden model" : "Show \(hiddenCount) hidden models")
+                    Text("Show \(hiddenCount.counted("hidden model"))")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.secondaryText)
                 }
@@ -321,7 +321,7 @@ struct ModelPickerPanel: View {
                 .frame(height: 34)
             }
             if conversation.thread == nil, configured.count > 1 {
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Hairline()
                 Toggle(isOn: Binding(get: { options.multiModel }, set: { setMulti($0, current: current) })) {
                     Text(multi ? "Run on \(options.fanOut.count) models (⌘-click to add)" : "Run on several models")
                         .font(.system(size: 12))
@@ -333,7 +333,7 @@ struct ModelPickerPanel: View {
                 .frame(height: 34)
                 .help("Start one thread per selected model, each in its own worktree")
             }
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Hairline()
             AddProviderRow {
                 dismiss()
                 store.openProvidersSettings()
@@ -765,7 +765,7 @@ struct WorkspaceMenu: View {
     let worktree: Bool
 
     var body: some View {
-        let title = worktree ? "New worktree" : "Local checkout"
+        let title = (worktree ? NewThreadWorkspace.worktree : .local).title
         PickerChipButton(
             title: title,
             symbol: worktree ? "arrow.triangle.branch" : "folder",
@@ -779,8 +779,8 @@ struct WorkspaceMenu: View {
 
     static func rows(worktree: Bool, choose: @escaping @MainActor (Bool) -> Void) -> [PickerRow] {
         [
-            PickerRow(id: "local", title: "Local checkout", symbol: "folder", checked: !worktree) { choose(false) },
-            PickerRow(id: "worktree", title: "New worktree", symbol: "arrow.triangle.branch", checked: worktree) { choose(true) },
+            PickerRow(id: "local", title: NewThreadWorkspace.local.title, symbol: "folder", checked: !worktree) { choose(false) },
+            PickerRow(id: "worktree", title: NewThreadWorkspace.worktree.title, symbol: "arrow.triangle.branch", checked: worktree) { choose(true) },
         ]
     }
 }

@@ -87,7 +87,7 @@ struct PickerPanel: View {
             VStack(spacing: 0) {
                 if let query {
                     searchField(query, proxy: proxy)
-                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                    Hairline()
                 }
                 if rows.isEmpty {
                     if let emptyText {
@@ -137,9 +137,7 @@ struct PickerPanel: View {
                     if let section = group.title {
                         header(section, first: group.id == 0 && title == nil)
                     } else if group.id > 0 {
-                        Rectangle()
-                            .fill(Theme.hairline)
-                            .frame(height: 1)
+                        Hairline()
                             .padding(.horizontal, 4)
                             .padding(.vertical, 5)
                     }

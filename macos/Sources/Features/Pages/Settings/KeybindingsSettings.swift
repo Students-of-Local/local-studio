@@ -86,7 +86,7 @@ private struct KeybindingRow: View {
             ) { recorded in
                 pages.setKeybinding(binding.command, shortcut: recorded)
             }
-            Menu {
+            IconMenuButton(symbol: "ellipsis", side: 28) {
                 Button("Reset to Default") {
                     pages.setKeybinding(binding.command, shortcut: binding.defaultShortcut)
                 }
@@ -97,18 +97,9 @@ private struct KeybindingRow: View {
                 .disabled(binding.shortcut == nil)
                 Divider()
                 Button("Copy Command ID") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(binding.command, forType: .string)
+                    Desktop.copy(binding.command)
                 }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .icon(.control, .primary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
             .help("Shortcut options")
             .accessibilityLabel("Shortcut options for \(binding.title)")

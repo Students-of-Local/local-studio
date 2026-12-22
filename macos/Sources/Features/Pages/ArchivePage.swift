@@ -59,7 +59,7 @@ struct ArchivePage: View {
     }
 
     private var countLabel: String {
-        PageFormat.plural(pages.archived.count, "thread")
+        pages.archived.count.counted("thread")
     }
 
     private var groups: [(id: String, name: String, threads: [ThreadRow])] {
@@ -83,7 +83,7 @@ private struct ArchiveRow: View {
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(thread.title.isEmpty ? "Untitled thread" : thread.title)
+                Text(thread.title.threadTitle)
                     .lineLimit(1)
                 Text(detail)
                     .font(.system(size: 11.5))
@@ -93,19 +93,11 @@ private struct ArchiveRow: View {
             Spacer(minLength: 8)
             Button("Unarchive", action: unarchive)
                 .controlSize(.small)
-            Menu {
+            IconMenuButton(symbol: "ellipsis", side: 28) {
                 Button("Unarchive", action: unarchive)
                 Divider()
                 Button("Delete…", role: .destructive, action: delete)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .icon(.control, .primary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
             .help("More actions")
             .accessibilityLabel("More actions for \(thread.title)")

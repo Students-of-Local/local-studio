@@ -141,10 +141,8 @@ struct StressSeed {
     private func idle(_ thread: String, _ text: String) async throws {
         let conversation = store.conversation
         try await until("the reply to “\(text)”", 120) {
-            guard conversation.thread == thread, let info = conversation.info, info.thread == thread, !info.busy,
-                  conversation.queued.isEmpty, let last = conversation.items.last,
-                  case .assistant(_, false, _, _) = last.kind,
-                  conversation.items.contains(where: { if case .user(text, _, _, _) = $0.kind { true } else { false } }) else { return false }
+            guard conversation.thread == thread, let info = SmokeModel.settled(conversation), info.thread == thread,
+                  conversation.queued.isEmpty, conversation.items.contains(where: { if case .user(text, _, _, _) = $0.kind { true } else { false } }) else { return false }
             return true
         }
     }

@@ -140,8 +140,7 @@ struct OptimizerResultRow: View {
             Spacer(minLength: 8)
             if case .measured(let config) = run.outcome {
                 Button("Copy Configuration") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(config, forType: .string)
+                    Desktop.copy(config)
                 }
                 .controlSize(.small)
             }

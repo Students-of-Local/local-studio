@@ -96,8 +96,8 @@ private struct GeneralSettingsForm: View {
             }
             SettingRow(.newThreads) {
                 Picker(SettingKey.newThreads.title, selection: bind(\.newThreadWorkspace)) {
-                    Text("Local checkout").tag(NewThreadWorkspace.local)
-                    Text("New worktree").tag(NewThreadWorkspace.worktree)
+                    Text(NewThreadWorkspace.local.title).tag(NewThreadWorkspace.local)
+                    Text(NewThreadWorkspace.worktree.title).tag(NewThreadWorkspace.worktree)
                 }
             }
             SettingRow(.startFromOrigin) {
@@ -134,7 +134,7 @@ private struct GeneralSettingsForm: View {
             SettingRow(.inactiveDays) {
                 LabeledContent(SettingKey.inactiveDays.title) {
                     HStack(spacing: 6) {
-                        Text(PageFormat.plural(settings.autoSettleInactiveDays, "day"))
+                        Text(settings.autoSettleInactiveDays.counted("day"))
                             .monospacedDigit()
                         Stepper(SettingKey.inactiveDays.title, value: bind(\.autoSettleInactiveDays), in: 1...90)
                             .labelsHidden()
@@ -260,7 +260,7 @@ private struct GeneralSettingsForm: View {
     }
 
     private var thinkingLevels: [String] {
-        store.conversation.models.first { $0.provider == settings.defaultProvider && $0.id == settings.defaultModel }?.thinkingLevels ?? []
+        ModelKey.of(provider: settings.defaultProvider, model: settings.defaultModel).flatMap { store.conversation.models.option($0) }?.thinkingLevels ?? []
     }
 
     private func chooseBaseDirectory() {

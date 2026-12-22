@@ -203,8 +203,8 @@ struct InboxRowView: View, Equatable {
         .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(highlighted ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { store.open(row.id) }
-        .accessibilityAction(named: row.pinned ? "Unpin" : "Pin") { store.togglePin([row.id]) }
-        .accessibilityAction(named: row.shelf == .settled ? "Un-settle" : "Settle") { store.toggleSettle([row.id]) }
+        .accessibilityAction(named: row.pinVerb) { store.togglePin([row.id]) }
+        .accessibilityAction(named: row.settleVerb) { store.toggleSettle([row.id]) }
         .accessibilityAction(named: "Open Pull Request") { if let pull = row.pullRequest { store.openPullRequest(pull, for: row) } }
         .help(tooltip)
     }
@@ -489,7 +489,6 @@ struct InlineRenameField: View {
 struct DraftRow: View {
     let store: StudioStore
     let selected: Bool
-    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -500,7 +499,7 @@ struct DraftRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("New thread")
                     .font(.system(size: 13, weight: .medium))
-                Text(store.inbox.currentProject.map { store.inbox.projectName($0) } ?? "No project")
+                Text(store.inbox.projectName(store.inbox.currentProject))
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -509,8 +508,7 @@ struct DraftRow: View {
         .padding(.horizontal, 10)
         .frame(height: 44)
         .contentShape(Rectangle())
-        .rowSurface(selected: selected, hovering: hovering)
-        .onHover { hovering = $0 }
+        .hoverRowSurface(selected: selected)
         .onTapGesture { store.newThread(in: store.inbox.currentProject) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
@@ -615,10 +613,11 @@ struct PullRequestBadge: View {
     }
 
     private var style: (symbol: String, tint: Color) {
-        switch pull.state.uppercased() {
-        case "MERGED": ("arrow.triangle.merge", Theme.primary)
-        case "CLOSED": ("xmark", Theme.danger)
-        default: ("arrow.triangle.pull", Theme.success)
+        let state = PullState(pull.state.uppercased()) ?? .open
+        switch state {
+        case .merged: return (state.symbol, Theme.primary)
+        case .closed: return (state.symbol, Theme.danger)
+        case .open: return (state.symbol, Theme.success)
         }
     }
 }

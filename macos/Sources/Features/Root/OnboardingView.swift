@@ -136,7 +136,7 @@ struct OnboardingView: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 16)
         .background(Theme.sidebar)
-        .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+        .overlay(alignment: .top) { Hairline() }
     }
 
     private var configuredProviders: Int {

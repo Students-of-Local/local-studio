@@ -31,7 +31,7 @@ struct AgentSpawnRow: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                         if !members.isEmpty {
-                            Text(members.count == 1 ? "1 agent" : "\(members.count) agents")
+                            Text(members.count.counted("agent"))
                                 .foregroundStyle(Theme.secondaryText.opacity(0.8))
                         }
                         if state == .failed {

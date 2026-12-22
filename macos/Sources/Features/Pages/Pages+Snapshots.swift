@@ -337,7 +337,7 @@ extension SnapshotCatalog {
     }
 
     @MainActor private static var pullEntries: [SnapshotEntry] {
-        let tabs: [(String, PullTab)] = [("summary", .summary), ("code", .code), ("timeline", .timeline), ("checks", .checks)]
+        let tabs: [(String, PullRequestTab)] = [("summary", .summary), ("code", .code), ("timeline", .timeline), ("checks", .checks)]
         return tabs.map { name, tab in
             SnapshotEntry(
                 name: "pages-pull-requests-\(name)",

@@ -155,7 +155,7 @@ private struct UserBubble: View {
                     .background(Theme.hover, in: Capsule())
                     .overlay(Capsule().strokeBorder(Theme.hairline))
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(images == 1 ? "1 image attached" : "\(images) images attached")
+                    .accessibilityLabel("\(images.counted("image")) attached")
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -438,7 +438,7 @@ private struct ToolGroupView: View {
                             .icon(.inline)
                             .frame(width: 20)
                             .accessibilityHidden(true)
-                        Text(hidden == 1 ? "1 earlier tool call" : "\(hidden) earlier tool calls")
+                        Text(hidden.counted("earlier tool call"))
                         Spacer(minLength: 0)
                     }
                     .font(.system(size: 12.5))
@@ -757,9 +757,7 @@ private struct TurnFoldRow: View {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .icon(.inline, .secondary)
                     .accessibilityHidden(true)
-                Rectangle()
-                    .fill(Theme.hairline)
-                    .frame(height: 1)
+                Hairline()
                     .padding(.leading, 6)
             }
             .font(.system(size: 12.5))
@@ -767,7 +765,7 @@ private struct TurnFoldRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(tools == 1 ? "1 tool call" : "\(tools) tool calls")
+        .help(tools.counted("tool call"))
         .onHover { hovering = $0 }
     }
 }
@@ -806,14 +804,14 @@ private struct ChangedFilesCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed")
+                Text("\(files.count.counted("file")) changed")
                     .font(.system(size: 12.5, weight: .medium))
                 DiffStat(additions: files.reduce(0) { $0 + $1.additions }, deletions: files.reduce(0) { $0 + $1.deletions })
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 12)
             .frame(height: 34)
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Hairline()
             VStack(spacing: 0) {
                 ForEach(files, id: \.path) { file in
                     ChangedFileRow(file: file) { openDiff(file.path) }
@@ -821,8 +819,7 @@ private struct ChangedFilesCard: View {
             }
             .padding(4)
         }
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
+        .cardSurface(radius: 12)
     }
 }
 
@@ -901,8 +898,7 @@ private struct RunReportRow: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
+        .cardSurface(radius: 12)
     }
 }
 
@@ -917,14 +913,14 @@ private struct CompactionDivider: View {
                 expanded.toggle()
             } label: {
                 HStack(spacing: 10) {
-                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                    Hairline()
                     IconLabel("Context compacted from \(TokenCount(tokensBefore).text) tokens", symbol: "arrow.down.right.and.arrow.up.left")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.secondaryText)
                         .fixedSize()
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Context compacted from \(TokenCount(tokensBefore).text) tokens")
-                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                    Hairline()
                 }
                 .contentShape(Rectangle())
             }

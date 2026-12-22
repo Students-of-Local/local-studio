@@ -43,8 +43,7 @@ struct WorktreeSetupCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(error == nil ? Theme.hairline : Color.red.opacity(0.3)))
+        .cardSurface(radius: 12, stroke: error == nil ? Theme.hairline : Color.red.opacity(0.3))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }

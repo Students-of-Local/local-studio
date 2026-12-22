@@ -60,7 +60,6 @@ private struct PullRequestRow: View {
     let pull: PullRequest
     let selected: Bool
     let select: () -> Void
-    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 9) {
@@ -81,22 +80,21 @@ private struct PullRequestRow: View {
                 .foregroundStyle(Theme.secondaryText)
             }
             Spacer(minLength: 6)
-            ChecksGlyph(checks: pull.checks)
+            ChecksGlyph(summary: pull.checksSummary)
         }
         .padding(.horizontal, 10)
         .frame(height: Theme.Metrics.cardRowHeight - 6)
-        .rowSurface(selected: selected, hovering: hovering)
         .contentShape(Rectangle())
+        .hoverRowSurface(selected: selected)
         .onTapGesture(perform: select)
-        .onHover { hovering = $0 }
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityLabel(pull.title)
-        .accessibilityValue("#\(pull.number), \(PullStateStyle(pull.state).label), \(ChecksStyle(pull.checks).label), \(pull.head)")
+        .accessibilityValue("#\(pull.number), \(PullStateStyle(pull.state).label), \(ChecksStyle(pull.checksSummary).label), \(pull.head)")
         .accessibilityAction { select() }
         .contextMenu {
-            Button("Open in Browser") { open(pull.url) }
-            Button("Copy Link") { copy(pull.url) }
+            Button("Open in Browser") { Desktop.open(pull.url) }
+            Button("Copy Link") { Desktop.copy(pull.url) }
         }
     }
 }
@@ -136,8 +134,8 @@ struct PullRequestDetailView: View {
                     Text(pull.base)
                         .font(.system(size: 11.5, design: .monospaced))
                     Spacer(minLength: 4)
-                    PanelIconButton("Copy Link", symbol: "link") { copy(pull.url) }
-                    PanelIconButton("Open in Browser", symbol: "arrow.up.right") { open(pull.url) }
+                    PanelIconButton("Copy Link", symbol: "link") { Desktop.copy(pull.url) }
+                    PanelIconButton("Open in Browser", symbol: "arrow.up.right") { Desktop.open(pull.url) }
                 }
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.secondaryText)
@@ -157,7 +155,7 @@ struct PullRequestDetailView: View {
             .padding(.horizontal, 14)
             .padding(.top, 12)
             .padding(.bottom, 10)
-            PanelHairline()
+            Hairline()
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -221,8 +219,8 @@ private struct PullRequestSummary: View {
                     GridRow {
                         label("Checks")
                         HStack(spacing: 5) {
-                            ChecksGlyph(checks: detail.pull.checks)
-                            Text(ChecksStyle(detail.pull.checks).label)
+                            ChecksGlyph(summary: detail.pull.checksSummary)
+                            Text(ChecksStyle(detail.pull.checksSummary).label)
                         }
                     }
                     if let created = detail.createdAt {
@@ -297,8 +295,7 @@ private struct ReviewComment: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline))
+        .cardSurface(radius: 8)
     }
 }
 
@@ -399,7 +396,6 @@ private struct PullRequestChecks: View {
 
 private struct CheckRow: View {
     let check: PrCheck
-    @State private var hovering = false
 
     var body: some View {
         let style = CheckStyle(check.state)
@@ -417,13 +413,12 @@ private struct CheckRow: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.secondaryText)
             if let url = check.url {
-                PanelIconButton("Open \(check.name)", symbol: "arrow.up.right") { open(url) }
+                PanelIconButton("Open \(check.name)", symbol: "arrow.up.right") { Desktop.open(url) }
             }
         }
         .padding(.horizontal, 10)
         .frame(height: 34)
-        .rowSurface(selected: false, hovering: hovering)
-        .onHover { hovering = $0 }
+        .hoverRowSurface(selected: false)
         .accessibilityElement(children: .combine)
     }
 }
@@ -434,15 +429,69 @@ private struct CheckStyle {
     let label: String
 
     init(_ state: String) {
-        switch state {
-        case "success":
+        switch CheckOutcome(state) {
+        case .passing:
             (symbol, tint, label) = ("checkmark", Theme.diffAdded, "Passed")
-        case "failure", "error", "timed_out", "cancelled", "action_required", "startup_failure":
+        case .failing:
             (symbol, tint, label) = ("xmark", Theme.diffRemoved, state == "cancelled" ? "Cancelled" : "Failed")
-        case "neutral", "skipped", "stale":
+        case .skipped:
             (symbol, tint, label) = ("minus", Theme.secondaryText, state == "skipped" ? "Skipped" : "Neutral")
-        default:
+        case .pending, .unknown:
             (symbol, tint, label) = ("clock", Theme.secondaryText, state.isEmpty ? "Pending" : state.replacingOccurrences(of: "_", with: " ").capitalized)
+        }
+    }
+}
+
+enum CheckOutcome {
+    case passing, failing, skipped, pending, unknown
+
+    init(_ state: String) {
+        switch state {
+        case "success": self = .passing
+        case "failure", "error", "timed_out", "cancelled", "action_required", "startup_failure": self = .failing
+        case "neutral", "skipped", "stale": self = .skipped
+        case "pending", "in_progress", "queued", "expected", "waiting", "requested": self = .pending
+        default: self = .unknown
+        }
+    }
+}
+
+enum ChecksSummary: String {
+    case passing, failing, pending, absent
+
+    init(_ outcome: CheckOutcome) {
+        switch outcome {
+        case .passing: self = .passing
+        case .failing: self = .failing
+        case .pending: self = .pending
+        case .skipped, .unknown: self = .absent
+        }
+    }
+}
+
+extension PullRequest {
+    var checksSummary: ChecksSummary {
+        ChecksSummary(rawValue: checks) ?? .absent
+    }
+}
+
+enum PullState {
+    case open, merged, closed
+
+    init?(_ raw: String) {
+        switch raw {
+        case "OPEN": self = .open
+        case "MERGED": self = .merged
+        case "CLOSED": self = .closed
+        default: return nil
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .open: "arrow.triangle.pull"
+        case .merged: "arrow.triangle.merge"
+        case .closed: "xmark"
         }
     }
 }
@@ -462,10 +511,10 @@ struct PullStateGlyph: View {
 }
 
 struct ChecksGlyph: View {
-    let checks: String
+    let summary: ChecksSummary
 
     var body: some View {
-        let style = ChecksStyle(checks)
+        let style = ChecksStyle(summary)
         if let glyph = style.glyph {
             Image(systemName: glyph.symbol)
                 .icon(.inline)
@@ -482,13 +531,12 @@ private struct PullStateStyle {
     let label: String
 
     init(_ state: String) {
-        switch state.uppercased() {
-        case "MERGED":
-            (symbol, tint, label) = ("arrow.triangle.merge", Theme.primary, "Merged")
-        case "CLOSED":
-            (symbol, tint, label) = ("xmark", Theme.diffRemoved, "Closed")
-        default:
-            (symbol, tint, label) = ("arrow.triangle.pull", Theme.diffAdded, "Open")
+        let pull = PullState(state.uppercased()) ?? .open
+        symbol = pull.symbol
+        switch pull {
+        case .merged: (tint, label) = (Theme.primary, "Merged")
+        case .closed: (tint, label) = (Theme.diffRemoved, "Closed")
+        case .open: (tint, label) = (Theme.diffAdded, "Open")
         }
     }
 }
@@ -497,18 +545,18 @@ private struct ChecksStyle {
     let glyph: (symbol: String, tint: Color)?
     let label: String
 
-    init(_ checks: String) {
-        switch checks {
-        case "passing":
+    init(_ summary: ChecksSummary) {
+        switch summary {
+        case .passing:
             glyph = ("checkmark", Theme.diffAdded)
             label = "All checks passed"
-        case "failing":
+        case .failing:
             glyph = ("xmark", Theme.diffRemoved)
             label = "Some checks failed"
-        case "pending":
+        case .pending:
             glyph = ("clock", Theme.secondaryText)
             label = "Checks running"
-        default:
+        case .absent:
             glyph = nil
             label = "No checks"
         }
@@ -517,17 +565,4 @@ private struct ChecksStyle {
 
 private func date(_ millis: Int64) -> Date {
     Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
-}
-
-@MainActor
-private func open(_ link: String) {
-    if let url = URL(string: link) {
-        NSWorkspace.shared.open(url)
-    }
-}
-
-@MainActor
-private func copy(_ text: String) {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
 }

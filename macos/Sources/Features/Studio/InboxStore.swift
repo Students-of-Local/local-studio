@@ -520,3 +520,10 @@ final class InboxStore {
         }
     }
 }
+
+extension ThreadRow {
+    var pinVerb: String { pinned ? "Unpin" : "Pin" }
+    var settleVerb: String { shelf == .settled ? "Un-settle" : "Settle" }
+    var readToggleTitle: String { unread ? "Mark as Read" : "Mark as Unread" }
+    var archivable: Bool { status != .working }
+}

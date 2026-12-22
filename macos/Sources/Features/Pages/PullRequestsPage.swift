@@ -5,7 +5,7 @@ import SwiftUI
 struct PullRequestsPage: View {
     let store: StudioStore
     var leadingInset: CGFloat = 0
-    var tab: PullTab = .summary
+    var tab: PullRequestTab = .summary
     @State private var filter: PullFilter = .open
     @State private var query = ""
     @State private var selected: UInt64?
@@ -138,9 +138,9 @@ enum PullFilter: CaseIterable {
 
     func includes(_ state: String) -> Bool {
         switch self {
-        case .open: state == "OPEN"
-        case .merged: state == "MERGED"
-        case .closed: state == "CLOSED"
+        case .open: PullState(state) == .open
+        case .merged: PullState(state) == .merged
+        case .closed: PullState(state) == .closed
         case .all: true
         }
     }
@@ -168,7 +168,7 @@ private struct PullRow: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: 4)
-                        ChecksGlyph(checks: pull.checks)
+                        ChecksGlyph(summary: pull.checksSummary)
                     }
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondaryText)
@@ -183,14 +183,10 @@ private struct PullRow: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .contextMenu {
-            Button("Open in Browser") { openPull(pull) }
-            Button("Copy Link") { copyText(pull.url) }
+            Button("Open in Browser") { Desktop.open(pull.url) }
+            Button("Copy Link") { Desktop.copy(pull.url) }
         }
     }
-}
-
-enum PullTab: Hashable {
-    case summary, code, timeline, checks
 }
 
 private struct PullDetailView: View {
@@ -199,11 +195,11 @@ private struct PullDetailView: View {
     let pull: PullRequest
     let detail: PullRequestDetail?
     let error: String?
-    @State private var tab: PullTab
+    @State private var tab: PullRequestTab
     @State private var diff: DiffModel?
     @State private var actions = PullRequestActionState()
 
-    init(store: StudioStore, project: String, pull: PullRequest, detail: PullRequestDetail?, error: String?, tab: PullTab = .summary) {
+    init(store: StudioStore, project: String, pull: PullRequest, detail: PullRequestDetail?, error: String?, tab: PullRequestTab = .summary) {
         self.store = store
         self.project = project
         self.pull = pull
@@ -219,17 +215,17 @@ private struct PullDetailView: View {
                 .padding(.top, 16)
                 .padding(.bottom, 12)
             Picker("Section", selection: $tab) {
-                Text("Summary").tag(PullTab.summary)
-                Text(detail.map { "Code (\($0.files.count))" } ?? "Code").tag(PullTab.code)
-                Text("Timeline").tag(PullTab.timeline)
-                Text(detail.map { "Checks (\($0.checks.count))" } ?? "Checks").tag(PullTab.checks)
+                Text("Summary").tag(PullRequestTab.summary)
+                Text(detail.map { "Code (\($0.files.count))" } ?? "Code").tag(PullRequestTab.code)
+                Text("Timeline").tag(PullRequestTab.timeline)
+                Text(detail.map { "Checks (\($0.checks.count))" } ?? "Checks").tag(PullRequestTab.checks)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
             .padding(.horizontal, 20)
             .padding(.bottom, 10)
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Hairline()
             body(for: tab)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -257,8 +253,8 @@ private struct PullDetailView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
-                Button("Copy Link") { copyText(pull.url) }
-                Button("Open in Browser") { openPull(pull) }
+                Button("Copy Link") { Desktop.copy(pull.url) }
+                Button("Open in Browser") { Desktop.open(pull.url) }
             }
             .controlSize(.small)
             PullRequestActionBar(store: store, project: project, pull: pull, state: actions) {
@@ -278,7 +274,7 @@ private struct PullDetailView: View {
         return parts.compactMap { $0 }.joined(separator: " · ")
     }
 
-    @ViewBuilder private func body(for tab: PullTab) -> some View {
+    @ViewBuilder private func body(for tab: PullRequestTab) -> some View {
         if let detail {
             switch tab {
             case .summary: PullSummary(detail: detail)
@@ -317,37 +313,36 @@ private struct PullSummary: View {
                     MarkdownView(text: detail.body, size: 13)
                         .textSelection(.enabled)
                 }
-                PageCard {
-                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 9) {
-                        GridRow {
-                            Text("Branch").foregroundStyle(Theme.secondaryText)
-                            Text("\(detail.pull.head) → \(detail.pull.base)").textSelection(.enabled)
-                        }
-                        GridRow {
-                            Text("Checks").foregroundStyle(Theme.secondaryText)
-                            HStack(spacing: 5) {
-                                ChecksGlyph(checks: detail.checks.isEmpty ? detail.pull.checks : PullChecks.aggregate(detail.checks))
-                                Text(PullChecks.summary(detail.checks))
-                            }
-                        }
-                        GridRow {
-                            Text("Changes").foregroundStyle(Theme.secondaryText)
-                            HStack(spacing: 6) {
-                                Text(PageFormat.plural(detail.files.count, "file"))
-                                PanelDiffStat(
-                                    additions: detail.files.reduce(0) { $0 + $1.additions },
-                                    deletions: detail.files.reduce(0) { $0 + $1.deletions },
-                                    colors: nil
-                                )
-                            }
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 9) {
+                    GridRow {
+                        Text("Branch").foregroundStyle(Theme.secondaryText)
+                        Text("\(detail.pull.head) → \(detail.pull.base)").textSelection(.enabled)
+                    }
+                    GridRow {
+                        Text("Checks").foregroundStyle(Theme.secondaryText)
+                        HStack(spacing: 5) {
+                            ChecksGlyph(summary: detail.checks.isEmpty ? detail.pull.checksSummary : PullChecks.aggregate(detail.checks))
+                            Text(PullChecks.summary(detail.checks))
                         }
                     }
-                    .font(.system(size: 12.5))
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    GridRow {
+                        Text("Changes").foregroundStyle(Theme.secondaryText)
+                        HStack(spacing: 6) {
+                            Text(detail.files.count.counted("file"))
+                            PanelDiffStat(
+                                additions: detail.files.reduce(0) { $0 + $1.additions },
+                                deletions: detail.files.reduce(0) { $0 + $1.deletions },
+                                colors: nil
+                            )
+                        }
+                    }
                 }
+                .font(.system(size: 12.5))
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .cardSurface()
                 if !detail.comments.isEmpty {
-                    Text(PageFormat.plural(detail.comments.count, "comment"))
+                    Text(detail.comments.count.counted("comment"))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Theme.secondaryText)
                     ForEach(Array(detail.comments.enumerated()), id: \.offset) { _, comment in
@@ -366,30 +361,29 @@ private struct PullComment: View {
     let comment: PrComment
 
     var body: some View {
-        PageCard {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text(comment.author.isEmpty ? "Someone" : comment.author)
-                        .font(.system(size: 12, weight: .medium))
-                    if let path = comment.path {
-                        Text(comment.line.map { "\(path):\($0)" } ?? path)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(Theme.secondaryText)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer(minLength: 4)
-                    if let created = comment.createdAt {
-                        Text(PageFormat.ago(created))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.secondaryText)
-                    }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(comment.author.isEmpty ? "Someone" : comment.author)
+                    .font(.system(size: 12, weight: .medium))
+                if let path = comment.path {
+                    Text(comment.line.map { "\(path):\($0)" } ?? path)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                MarkdownView(text: comment.body, size: 12.5)
+                Spacer(minLength: 4)
+                if let created = comment.createdAt {
+                    Text(PageFormat.ago(created))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.secondaryText)
+                }
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            MarkdownView(text: comment.body, size: 12.5)
         }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
     }
 }
 
@@ -461,22 +455,17 @@ private struct PullTimeline: View {
 private struct PullChecks: View {
     let checks: [PrCheck]
 
-    static func outcome(_ state: String) -> String {
-        switch state {
-        case "success": "passing"
-        case "failure", "error", "timed_out", "cancelled", "action_required", "startup_failure": "failing"
-        case "pending", "in_progress", "queued", "expected", "waiting", "requested": "pending"
-        default: "none"
-        }
+    static func outcome(_ state: String) -> ChecksSummary {
+        ChecksSummary(CheckOutcome(state))
     }
 
-    private static let summaryLabels: [(outcome: String, label: String)] = [
-        ("failing", "failing"), ("pending", "running"), ("passing", "passed"), ("none", "skipped"),
+    private static let summaryLabels: [(outcome: ChecksSummary, label: String)] = [
+        (.failing, "failing"), (.pending, "running"), (.passing, "passed"), (.absent, "skipped"),
     ]
 
-    static func aggregate(_ checks: [PrCheck]) -> String {
+    static func aggregate(_ checks: [PrCheck]) -> ChecksSummary {
         let outcomes = Set(checks.map { outcome($0.state) })
-        return ["failing", "pending", "passing"].first { outcomes.contains($0) } ?? "none"
+        return [ChecksSummary.failing, .pending, .passing].first { outcomes.contains($0) } ?? .absent
     }
 
     static func summary(_ checks: [PrCheck]) -> String {
@@ -496,30 +485,29 @@ private struct PullChecks: View {
                     Text(Self.summary(checks))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Theme.secondaryText)
-                    PageCard {
-                        VStack(spacing: 0) {
-                            ForEach(Array(checks.enumerated()), id: \.offset) { index, check in
-                                if index > 0 { Divider().padding(.leading, 40) }
-                                HStack(spacing: 10) {
-                                    ChecksGlyph(checks: Self.outcome(check.state))
-                                        .frame(width: 18)
-                                    Text(check.name)
-                                        .font(.system(size: 12.5))
-                                        .lineLimit(1)
-                                    Spacer(minLength: 8)
-                                    Text(check.state.replacingOccurrences(of: "_", with: " "))
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(Theme.secondaryText)
-                                    if let link = check.url, let url = URL(string: link) {
-                                        Button("Details") { NSWorkspace.shared.open(url) }
-                                            .controlSize(.small)
-                                    }
+                    VStack(spacing: 0) {
+                        ForEach(Array(checks.enumerated()), id: \.offset) { index, check in
+                            if index > 0 { Divider().padding(.leading, 40) }
+                            HStack(spacing: 10) {
+                                ChecksGlyph(summary: Self.outcome(check.state))
+                                    .frame(width: 18)
+                                Text(check.name)
+                                    .font(.system(size: 12.5))
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
+                                Text(check.state.replacingOccurrences(of: "_", with: " "))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.secondaryText)
+                                if let link = check.url, let url = URL(string: link) {
+                                    Button("Details") { NSWorkspace.shared.open(url) }
+                                        .controlSize(.small)
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
                             }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
                         }
                     }
+                    .cardSurface()
                 }
                 .padding(20)
                 .frame(maxWidth: 760, alignment: .leading)
@@ -527,14 +515,4 @@ private struct PullChecks: View {
             }
         }
     }
-}
-
-@MainActor private func openPull(_ pull: PullRequest) {
-    guard let url = URL(string: pull.url) else { return }
-    NSWorkspace.shared.open(url)
-}
-
-@MainActor private func copyText(_ text: String) {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
 }

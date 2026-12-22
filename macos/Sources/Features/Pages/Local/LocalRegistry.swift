@@ -196,8 +196,7 @@ private struct RecordView: View {
                 }
                 HStack(spacing: 8) {
                     Button(copied ? "Copied" : "Use Config") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(record.command ?? "", forType: .string)
+                        Desktop.copy(record.command ?? "")
                         copied = true
                     }
                     .disabled(record.command == nil)

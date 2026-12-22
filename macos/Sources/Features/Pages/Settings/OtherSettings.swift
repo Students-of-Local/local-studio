@@ -103,7 +103,7 @@ struct StorageSettings: View {
                         Picker(SettingKey.cleanupAfter.title, selection: bind(\.worktreeCleanupAfterDays)) {
                             Text("Never").tag(UInt32?.none)
                             ForEach(Self.retention, id: \.self) { days in
-                                Text(PageFormat.plural(days, "day")).tag(Optional(days))
+                                Text(days.counted("day")).tag(Optional(days))
                             }
                             if let days = settings.worktreeCleanupAfterDays, !Self.retention.contains(days) {
                                 Text("\(days) days").tag(Optional(days))

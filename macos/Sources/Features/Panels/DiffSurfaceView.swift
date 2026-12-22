@@ -188,7 +188,7 @@ struct DiffTotals: View {
 
     var body: some View {
         PanelDiffStat(additions: model.additions, deletions: model.deletions, colors: colors)
-        Text("\(model.files.count) \(model.files.count == 1 ? "file" : "files")")
+        Text(model.files.count.counted("file"))
             .font(.system(size: 11.5))
             .foregroundStyle(Theme.secondaryText)
     }
@@ -259,7 +259,7 @@ private struct DiffFileHeaderView: View {
             .padding(.horizontal, 10)
             .frame(height: 30)
             .background(hovering ? Theme.hover : .clear)
-            PanelHairline()
+            Hairline()
         }
         .background(Theme.card)
         .contentShape(Rectangle())
@@ -274,8 +274,7 @@ private struct DiffFileHeaderView: View {
         .accessibilityAction { toggle() }
         .contextMenu {
             Button("Copy Path") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(header.path, forType: .string)
+                Desktop.copy(header.path)
             }
             if let panels {
                 Button("Open File") {

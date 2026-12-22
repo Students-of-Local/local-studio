@@ -27,7 +27,7 @@ struct ComposerView: View {
                     highlighted: min(highlighted, max(suggestions.count - 1, 0)),
                     empty: source.emptyText(for: trigger)
                 ) { accept($0, draft: draft) }
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Hairline()
             }
             if !resting, !draft.images.isEmpty || !draft.files.isEmpty || !draft.contexts.isEmpty {
                 AttachmentStrip(draft: draft)
@@ -80,8 +80,7 @@ struct ComposerView: View {
             .padding(.horizontal, 8)
             .padding(.bottom, Self.controlsBottom)
         }
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.input))
+        .cardSurface(radius: 20, stroke: Theme.input)
         .onHover { hovering = $0 }
         .animation(Self.motion, value: resting)
         .frame(height: resting ? Self.textTop + expanded + Self.controlsBand : nil, alignment: .bottom)

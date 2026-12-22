@@ -105,7 +105,7 @@ struct ImageGalleryView: View {
                         .padding(.bottom, 12)
                 }
             }
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Hairline()
             HStack(spacing: 8) {
                 Button("Previous", systemImage: "chevron.left") { step(-1) }
                     .labelStyle(.iconOnly)

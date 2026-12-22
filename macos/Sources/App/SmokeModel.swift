@@ -8,7 +8,7 @@ enum SmokeModel {
     static let label = "\(key.provider)/\(key.model) thinking \(thinking)"
 
     static func configured(_ conversation: ConversationStore) -> Bool {
-        conversation.models.contains { $0.provider == key.provider && $0.id == key.model && $0.configured }
+        conversation.models.contains { $0.modelKey == key && $0.configured }
     }
 
     static func select(_ conversation: ConversationStore) -> Bool {
@@ -16,6 +16,12 @@ enum SmokeModel {
         conversation.newThread.model = key
         conversation.newThread.thinkingLevel = thinking
         return true
+    }
+
+    static func settled(_ conversation: ConversationStore) -> ThreadInfo? {
+        guard let info = conversation.info, !info.busy, let last = conversation.items.last,
+              case .assistant(_, false, _, _) = last.kind else { return nil }
+        return info
     }
 
     static func bash(_ command: String) -> String {

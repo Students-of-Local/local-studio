@@ -35,7 +35,7 @@ struct PageHeader<Trailing: View>: View {
                 .gesture(WindowDragGesture())
         }
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Hairline()
         }
     }
 }
@@ -89,19 +89,6 @@ struct PageEmptyState: View {
     }
 }
 
-struct PageCard<Content: View>: View {
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        content
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Metrics.rowRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: Theme.Metrics.rowRadius, style: .continuous)
-                    .strokeBorder(Theme.hairline, lineWidth: 1)
-            }
-    }
-}
-
 enum PageFormat {
     static func tokens(_ value: UInt64) -> String {
         let number = Double(value)
@@ -124,10 +111,6 @@ enum PageFormat {
         }
     }
 
-    static func plural(_ count: some BinaryInteger, _ noun: String) -> String {
-        count == 1 ? "1 \(noun)" : "\(count) \(noun)s"
-    }
-
     static func count(_ value: UInt64) -> String {
         value.formatted(.number)
     }
@@ -138,13 +121,7 @@ enum PageFormat {
     }
 
     static func ago(_ milliseconds: Int64) -> String {
-        let seconds = Date.now.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000))
-        switch seconds {
-        case ..<60: return "just now"
-        case ..<3600: return "\(Int(seconds / 60))m ago"
-        case ..<86_400: return "\(Int(seconds / 3600))h ago"
-        default: return "\(Int(seconds / 86_400))d ago"
-        }
+        RelativeAge.age(millis: milliseconds).map { "\($0.count)\($0.unit.letter) ago" } ?? "just now"
     }
 
     static func until(_ milliseconds: Int64) -> String {

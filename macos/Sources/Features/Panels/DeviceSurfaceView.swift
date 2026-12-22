@@ -39,7 +39,7 @@ struct DeviceSurfaceView: View {
                 .padding(.vertical, 7)
                 .background(Theme.card)
                 .accessibilityElement(children: .combine)
-                PanelHairline()
+                Hairline()
             }
             content
         }
@@ -108,7 +108,6 @@ private struct DeviceRow: View {
     let busy: Bool
     let boot: () -> Void
     let shutDown: () -> Void
-    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -136,14 +135,12 @@ private struct DeviceRow: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 46)
-        .rowSurface(selected: false, hovering: hovering)
-        .onHover { hovering = $0 }
+        .hoverRowSurface(selected: false)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(device.name)
         .contextMenu {
             Button("Copy Device ID") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(device.id, forType: .string)
+                Desktop.copy(device.id)
             }
         }
     }

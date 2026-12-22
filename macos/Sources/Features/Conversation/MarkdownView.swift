@@ -23,7 +23,7 @@ struct CodeBlockView: View {
         let key = HighlightKey(text: code, language: language, path: nil)
         VStack(alignment: .leading, spacing: 0) {
             CodeBlockHeader(language: language, code: code)
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Hairline()
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(rendered(key))
                     .font(.system(size: 12, design: .monospaced))
@@ -69,8 +69,7 @@ struct CopyButton: View {
     var body: some View {
         let copied = copies > 0
         MessageActionButton(copied ? "Copied" : "Copy", symbol: copied ? "checkmark" : "doc.on.doc") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            Desktop.copy(text)
             copies += 1
         }
         .motion(Motion.confirm, value: copied)

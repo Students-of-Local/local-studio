@@ -246,11 +246,11 @@ struct CommandPalette: View {
         ]
         if let row = store.focusedRow {
             items += [
-                PaletteItem(id: "pin", group: group, title: row.pinned ? "Unpin Thread" : "Pin Thread", icon: .symbol("pin"), shortcut: store.shortcutText("thread.pin")) {
+                PaletteItem(id: "pin", group: group, title: "\(row.pinVerb) Thread", icon: .symbol("pin"), shortcut: store.shortcutText("thread.pin")) {
                     store.shell.palette = nil
                     store.togglePin([row.id])
                 },
-                PaletteItem(id: "settle", group: group, title: row.shelf == .settled ? "Un-settle Thread" : "Settle Thread", icon: .symbol("checkmark"), shortcut: store.shortcutText("thread.settle")) {
+                PaletteItem(id: "settle", group: group, title: "\(row.settleVerb) Thread", icon: .symbol("checkmark"), shortcut: store.shortcutText("thread.settle")) {
                     store.shell.palette = nil
                     store.toggleSettle([row.id])
                 },

@@ -632,7 +632,7 @@ final class ConversationStore {
         let body = text.trimmingCharacters(in: .newlines)
         guard !body.isEmpty else { return }
         let lines = body.split(separator: "\n", omittingEmptySubsequences: false).count
-        let title = lines == 1 ? "\(source) · 1 line" : "\(source) · \(lines) lines"
+        let title = "\(source) · \(lines.counted("line"))"
         let kind: ComposerContext.Kind = source.lowercased().contains("terminal") ? .terminal : .text
         composer(project: draftProject).contexts.append(ComposerContext(kind: kind, title: title, source: source, text: body))
         focusRequest += 1
@@ -765,8 +765,7 @@ final class ConversationStore {
     func currentModel(settings: Settings?) -> ModelOption? {
         if thread != nil {
             guard let model = info?.model else { return nil }
-            let key = ModelKey(provider: model.provider, model: model.id)
-            return models.first { $0.modelKey == key }
+            return models.option(ModelKey(provider: model.provider, model: model.id))
                 ?? ModelOption(
                     provider: model.provider, id: model.id, name: model.name ?? model.id, reasoning: model.reasoning,
                     thinkingLevels: info?.thinkingLevels ?? [], contextWindow: info?.context?.window ?? 0, configured: true,
@@ -774,11 +773,9 @@ final class ConversationStore {
                 )
         }
         let selectable = models.filter { $0.configured && !isHidden($0) }
-        let settingsModel = settings.flatMap { settings in
-            settings.defaultProvider.flatMap { provider in settings.defaultModel.map { ModelKey(provider: provider, model: $0) } }
-        }
+        let settingsModel = ModelKey.of(provider: settings?.defaultProvider, model: settings?.defaultModel)
         let preferred = [newThread.model, settingsModel, daemonModel].compactMap(\.self)
-        let chosen = preferred.lazy.compactMap { key in selectable.first { $0.modelKey == key } }.first
+        let chosen = preferred.lazy.compactMap(selectable.option).first
         return chosen ?? selectable.first(where: isFavorite) ?? selectable.first
     }
 
@@ -1181,6 +1178,19 @@ extension ModelOption {
     }
 }
 
+extension ModelKey {
+    static func of(provider: String?, model: String?) -> ModelKey? {
+        guard let provider, let model else { return nil }
+        return ModelKey(provider: provider, model: model)
+    }
+}
+
+extension [ModelOption] {
+    func option(_ key: ModelKey) -> ModelOption? {
+        first { $0.modelKey == key }
+    }
+}
+
 extension ItemKind {
     var shape: Int {
         switch self {
@@ -1262,6 +1272,15 @@ final class NewThreadOptions {
 
     static func generatedBranch() -> String {
         "local-studio/" + UUID().uuidString.prefix(8).lowercased()
+    }
+}
+
+extension NewThreadWorkspace {
+    var title: String {
+        switch self {
+        case .local: "Local checkout"
+        case .worktree: "New worktree"
+        }
     }
 }
 

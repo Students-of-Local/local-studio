@@ -16,7 +16,7 @@ struct RightPanelView: View {
             }
             VStack(spacing: 0) {
                 PanelTabStrip(panels: panels, leadingInset: panels.rightPanelMaximized ? leadingInset : 0)
-                PanelHairline()
+                Hairline()
                 Group {
                     if let surface = panels.activeContent {
                         PanelSurfaceView(store: store, surface: surface)
@@ -43,14 +43,6 @@ struct RightPanelView: View {
                 panels.rightPanelWidth = min(max(origin - value.translation.width, range.lowerBound), range.upperBound)
             }
             .onEnded { _ in dragOrigin = nil }
-    }
-}
-
-struct PanelHairline: View {
-    var body: some View {
-        Rectangle()
-            .fill(Theme.hairline)
-            .frame(height: 1)
     }
 }
 
@@ -198,8 +190,7 @@ private struct PanelTab: View {
         .contextMenu {
             if let path = surface.copyablePath {
                 Button("Copy Path") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(path, forType: .string)
+                    Desktop.copy(path)
                 }
                 Divider()
             }
@@ -383,7 +374,7 @@ struct PanelToolbar<Content: View>: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 38)
-            PanelHairline()
+            Hairline()
         }
     }
 }
@@ -474,17 +465,9 @@ struct PanelMenuButton<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        Menu {
+        IconMenuButton(symbol: symbol, side: 26) {
             content
-        } label: {
-            Image(systemName: symbol)
-                .icon(.control, .primary)
-                .frame(width: 26, height: 26)
-                .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .frame(width: 26, height: 26)
         .help(title)
         .accessibilityLabel(title)
@@ -537,7 +520,6 @@ private struct AgentRow: View {
     let cancelling: Bool
     let toggle: () -> Void
     let cancel: () -> Void
-    @State private var hovering = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -608,10 +590,9 @@ private struct AgentRow: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .rowSurface(selected: expanded, hovering: hovering)
         .contentShape(Rectangle())
+        .hoverRowSurface(selected: expanded)
         .onTapGesture(perform: toggle)
-        .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(agent.title)
         .accessibilityValue(agent.status)

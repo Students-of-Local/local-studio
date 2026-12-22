@@ -60,7 +60,7 @@ struct ProjectSettingsPane: View {
                         Text(repositoryText(project))
                     }
                     HStack {
-                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project.path)]) }
+                        Button("Show in Finder") { Desktop.reveal(project.path) }
                         Button("New Thread in Project") { store.newThread(in: project.id) }
                     }
                 } header: {

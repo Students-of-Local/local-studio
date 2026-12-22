@@ -192,7 +192,7 @@ final class ShellSmoke {
     }
 
     private func menuShortcut(_ title: String) -> String? {
-        guard let item = Self.find(title, in: NSApp.mainMenu) else { return nil }
+        guard let item = menuItem(title) else { return nil }
         let shift = item.keyEquivalentModifierMask.contains(.shift) || item.keyEquivalent != item.keyEquivalent.lowercased()
         let command = item.keyEquivalentModifierMask.contains(.command)
         return (shift ? "⇧" : "") + (command ? "⌘" : "") + item.keyEquivalent.lowercased()
@@ -235,13 +235,13 @@ final class ShellSmoke {
         guard subscription != nil else { return }
         subscription = nil
         poll?.cancel()
-        print(passed ? "PASS macOS shell smoke: \(detail)" : "FAIL macOS shell smoke: \(detail)")
-        if passed {
-            NSApp.terminate(nil)
-        } else {
+        guard passed else {
+            print("FAIL macOS shell smoke: \(detail)")
             store.stop()
             exit(1)
         }
+        print("PASS macOS shell smoke: \(detail)")
+        NSApp.terminate(nil)
     }
 }
 

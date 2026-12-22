@@ -110,21 +110,25 @@ impl fmt::Display for Violation {
             Self::Card { shown, card } => {
                 write!(f, "the thread shows computer use {shown:?} while its running computer card is {card:?}")
             }
-            Self::Screen { shown, newest } => {
-                f.write_str("while driving, the latest screen is ")?;
-                write_bytes(f, *shown)?;
-                f.write_str(" but the newest finished computer call shows ")?;
-                write_bytes(f, *newest)
-            }
+            Self::Screen { shown, newest } => write!(
+                f,
+                "while driving, the latest screen is {} but the newest finished computer call shows {}",
+                Bytes(*shown),
+                Bytes(*newest)
+            ),
         }
     }
 }
 
-fn write_bytes(f: &mut fmt::Formatter<'_>, bytes: Option<usize>) -> fmt::Result {
-    if let Some(bytes) = bytes {
-        write!(f, "{bytes} bytes")
-    } else {
-        f.write_str("none")
+struct Bytes(Option<usize>);
+
+impl fmt::Display for Bytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(bytes) = self.0 {
+            write!(f, "{bytes} bytes")
+        } else {
+            f.write_str("none")
+        }
     }
 }
 
@@ -377,13 +381,13 @@ fn running_card(items: &[Item]) -> Option<&str> {
 }
 
 fn newest_screen(items: &[Item]) -> Option<&ImageThumbnail> {
-    let images = items.iter().rev().find_map(|item| match &item.kind {
+    let newest = items.iter().rev().find_map(|item| match &item.kind {
         ItemKind::Tool {
             kind: ToolKind::Computer, state: ToolState::Succeeded | ToolState::Failed, images, ..
-        } if !images.is_empty() => Some(images),
+        } => images.last(),
         _ => None,
     })?;
-    match images.last()? {
+    match newest {
         ToolImage::Shown { thumbnail } => Some(thumbnail),
         ToolImage::NotLoaded | ToolImage::Unreadable => None,
     }
@@ -535,6 +539,13 @@ impl Session {
         );
         Ok(loaded.data)
     }
+
+    fn load_shown(&mut self, request: &str, thread: &str, shot: &Shot, step: &str) -> anyhow::Result<()> {
+        self.load_own(request, thread, shot)?;
+        self.pump(step, |watch| {
+            matches!(watch.image(&shot.call), Some(ToolImage::Shown { thumbnail }) if *thumbnail == shot.thumbnail)
+        })
+    }
 }
 
 fn pixels(thumbnail: &ImageThumbnail) -> anyhow::Result<image::RgbaImage> {
@@ -593,9 +604,7 @@ fn tool_offered(socket: &Path, thread: &str) -> anyhow::Result<ComputerAccess> {
 }
 
 fn daemon_switch(socket: &Path, work: &Path) -> anyhow::Result<bool> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
+    let data = on_daemon(socket, async move |client| -> anyhow::Result<Json> {
         let created = client
             .request_ok(DaemonCommand::Create {
                 id: None,
@@ -621,9 +630,9 @@ fn daemon_switch(socket: &Path, work: &Path) -> anyhow::Result<bool> {
             })
             .await?;
         client.request_ok(DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() }).await?;
-        client.close();
-        Ok(Option::<ToolReply>::deserialize(&data)?.is_some_and(|reply| reply.offered))
-    })
+        Ok(data)
+    })?;
+    Ok(Option::<ToolReply>::deserialize(&data)?.is_some_and(|reply| reply.offered))
 }
 
 fn computer_entry(agent_dir: &Path) -> anyhow::Result<Json> {
@@ -833,19 +842,18 @@ fn reopened(config: StudioConfig, thread: &str, shots: &[Shot]) -> anyhow::Resul
             );
         }
         println!("ok   reopened: the daemon left both screenshots out and both items say not loaded");
-        session.load_own("image-reopened-2", thread, second)?;
-        session.pump("the loaded item shows the thumbnail it had before the restart", |watch| {
-            matches!(watch.image(&second.call), Some(ToolImage::Shown { thumbnail }) if *thumbnail == second.thumbnail)
-        })?;
+        session.load_shown(
+            "image-reopened-2",
+            thread,
+            second,
+            "the loaded item shows the thumbnail it had before the restart",
+        )?;
         ensure!(
             matches!(session.watch.image(&first.call), Some(ToolImage::NotLoaded)),
             "loading one call's screenshot changed the other call's row"
         );
         println!("ok   the other call's screenshot is still marked not loaded");
-        session.load_own("image-reopened-1", thread, first)?;
-        session.pump("the other item shows its own thumbnail after its load", |watch| {
-            matches!(watch.image(&first.call), Some(ToolImage::Shown { thumbnail }) if *thumbnail == first.thumbnail)
-        })
+        session.load_shown("image-reopened-1", thread, first, "the other item shows its own thumbnail after its load")
     })
 }
 
@@ -894,15 +902,18 @@ async fn live_session(client: &DaemonClient, thread: &str) -> anyhow::Result<Str
         .context("the daemon lists no live session for the thread")
 }
 
-fn ask_live(socket: &Path, thread: &str, command: impl FnOnce(String) -> DaemonCommand) -> anyhow::Result<Json> {
+fn on_daemon<T>(socket: &Path, body: impl AsyncFnOnce(&DaemonClient) -> anyhow::Result<T>) -> anyhow::Result<T> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
         let (client, _events) = DaemonClient::connect(socket).await?;
-        let active = live_session(&client, thread).await?;
-        let data = client.request_ok(command(active)).await?;
+        let value = body(&client).await?;
         client.close();
-        Ok(data)
+        Ok(value)
     })
+}
+
+fn ask_live(socket: &Path, thread: &str, command: impl FnOnce(String) -> DaemonCommand) -> anyhow::Result<Json> {
+    on_daemon(socket, async move |client| client.request_ok(command(live_session(client, thread).await?)).await)
 }
 
 fn daemon_streaming(socket: &Path, thread: &str) -> anyhow::Result<bool> {
@@ -945,14 +956,19 @@ fn shown_shots(watch: &Watch) -> impl Iterator<Item = &ImageThumbnail> {
     })
 }
 
-fn typed_len(items: &[Item]) -> Option<usize> {
-    items.iter().rev().find_map(|item| match &item.kind {
-        ItemKind::Tool { name, state: ToolState::Running, arguments, .. } if name == ACT => {
-            let arguments: ActArguments<'_> = serde_json::from_str(arguments).ok()?;
-            Some(arguments.steps.iter().filter_map(|step| step.text.as_deref()).map(str::len).sum())
+fn running_acts(items: &[Item]) -> impl Iterator<Item = (&str, &str)> {
+    items.iter().rev().filter_map(|item| match &item.kind {
+        ItemKind::Tool { call_id, name, state: ToolState::Running, arguments, .. } if name == ACT => {
+            Some((call_id.as_str(), arguments.as_str()))
         }
         _ => None,
     })
+}
+
+fn typed_len(items: &[Item]) -> Option<usize> {
+    running_acts(items)
+        .find_map(|(_, arguments)| serde_json::from_str::<ActArguments<'_>>(arguments).ok())
+        .map(|arguments| arguments.steps.iter().filter_map(|step| step.text.as_deref()).map(str::len).sum())
 }
 
 fn driving(watch: &Watch, thread: &str) -> bool {
@@ -1098,10 +1114,7 @@ fn stopped(config: StudioConfig, socket: &Path, gtk: &Path) -> anyhow::Result<()
             Delivery::Default,
         );
         session.pump("the computer_act call runs and the thread shows computer use", |watch| {
-            let running = watch.items.iter().rev().find_map(|item| match &item.kind {
-                ItemKind::Tool { call_id, name, state: ToolState::Running, .. } if name == ACT => Some(call_id.as_str()),
-                _ => None,
-            });
+            let running = running_acts(&watch.items).next().map(|(card, _)| card);
             matches!((running, watch.computer.get(&thread)), (Some(card), Some(ComputerUse::Driving { call, .. })) if call == card)
         })?;
         let typed = typed_len(&session.watch.items).unwrap_or(0);

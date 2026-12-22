@@ -112,7 +112,7 @@ impl View {
     }
 
     fn provider(&self, id: &str) -> Option<&ProviderStatus> {
-        self.providers.as_ref()?.iter().find(|provider| provider.id == id)
+        self.providers.iter().flatten().find(|provider| provider.id == id)
     }
 
     fn has_model(&self, provider: &str, model: &str) -> bool {
@@ -386,8 +386,7 @@ fn main() -> anyhow::Result<()> {
     let (stub, port) = start_stub()?;
     let outcome = run(&daemon, &custom, Some(port));
     let stopped_stub = stop_stub(stub);
-    outcome?;
-    stopped_stub?;
+    outcome.and(stopped_stub)?;
     println!("PASS providers smoke ({})", root.display());
     Ok(())
 }
@@ -418,8 +417,7 @@ fn run(daemon: &Path, root: &Path, stub: Option<u16>) -> anyhow::Result<()> {
         outcome
     });
     let stopped = stop_daemon(&socket);
-    outcome?;
-    stopped
+    outcome.and(stopped)
 }
 
 fn drive(

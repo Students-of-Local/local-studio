@@ -173,6 +173,13 @@ impl Harness {
         Ok(Self { studio, signal, view: View::default(), next: 0 })
     }
 
+    fn run(config: StudioConfig, steps: impl FnOnce(&mut Self) -> anyhow::Result<()>) -> anyhow::Result<()> {
+        let mut harness = Self::new(config)?;
+        let outcome = steps(&mut harness);
+        harness.studio.shutdown();
+        outcome
+    }
+
     fn request(&mut self) -> String {
         self.next += 1;
         format!("r{}", self.next)
@@ -198,6 +205,17 @@ impl Harness {
     fn answer(&mut self, step: &str, request: &str) -> anyhow::Result<()> {
         self.pump_until(step, |view| view.answered(request))?;
         self.view.failure(request).map_or(Ok(()), |message| Err(anyhow::anyhow!("{step} failed: {message}")))
+    }
+
+    fn answer_with<'a, T>(
+        &'a mut self,
+        step: &str,
+        request: &str,
+        what: &'static str,
+        take: impl FnOnce(&'a mut View) -> Option<T>,
+    ) -> anyhow::Result<T> {
+        self.answer(step, request)?;
+        take(&mut self.view).context(what)
     }
 
     fn apply(&mut self, update: Update) {
@@ -495,27 +513,19 @@ fn main() -> anyhow::Result<()> {
         controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_owned()),
     };
     let outcome = drive(config, &repo, port, &fixtures);
-    let stopped = stop_daemon(&socket);
-    outcome?;
-    stopped?;
+    outcome.and(stop_daemon(&socket))?;
     println!("PASS workspace smoke ({})", root.display());
     Ok(())
 }
 
 fn drive(config: StudioConfig, repo: &Path, port: u16, fixtures: &Path) -> anyhow::Result<()> {
-    let mut harness = Harness::new(config.clone())?;
-    let outcome = first_run(&mut harness, repo, port, fixtures);
-    harness.studio.shutdown();
-    outcome?;
+    Harness::run(config.clone(), |harness| first_run(harness, repo, port, fixtures))?;
     ensure!(
         TcpStream::connect(("127.0.0.1", port)).is_err(),
         "the Local controller on port {port} is still running after shutdown"
     );
     println!("ok   controller stopped with the studio");
-    let mut restarted = Harness::new(config)?;
-    let outcome = second_run(&mut restarted, &repo.to_string_lossy());
-    restarted.studio.shutdown();
-    outcome
+    Harness::run(config, |harness| second_run(harness, &repo.to_string_lossy()))
 }
 
 fn first_run(harness: &mut Harness, repo: &Path, port: u16, fixtures: &Path) -> anyhow::Result<()> {
@@ -560,8 +570,8 @@ fn project_scripts_and_settings(harness: &mut Harness, project: &str) -> anyhow:
     })?;
     let request = harness.request();
     harness.studio.run_project_script(request.clone(), project.to_owned(), "hello".to_string());
-    harness.answer("project script runs in a new terminal", &request)?;
-    let terminal = harness.view.terminals.pop().map(|(_, terminal)| terminal).context("terminal")?;
+    let (_, terminal) = harness
+        .answer_with("project script runs in a new terminal", &request, "terminal", |view| view.terminals.pop())?;
     harness.pump_until("script output streamed", |view| view.terminal_shows(&terminal, "script-ran"))?;
     harness.studio.close_terminal(&terminal);
 
@@ -676,8 +686,8 @@ fn thread_links_and_forge(harness: &mut Harness, project: &str, fixtures: &Path)
 
     let request = harness.request();
     harness.studio.checkout_pull_request(request.clone(), project.to_owned(), 7);
-    harness.answer("PR checked out into its own worktree", &request)?;
-    let worktree = harness.view.done.pop().map(|(_, path)| path).context("pr worktree")?;
+    let (_, worktree) =
+        harness.answer_with("PR checked out into its own worktree", &request, "pr worktree", |view| view.done.pop())?;
     ensure!(worktree.contains("pr-7-feature"), "worktree named after the PR");
     harness.pump_until("PR worktree on the PR branch", |view| {
         view.status(&worktree).is_some_and(|status| status.branch.as_deref() == Some("pr-7"))
@@ -700,8 +710,8 @@ fn thread_links_and_forge(harness: &mut Harness, project: &str, fixtures: &Path)
         fixtures.join("remote.git").to_string_lossy().into_owned(),
         parent.to_string_lossy().into_owned(),
     );
-    harness.answer("clone a repository into a new project", &request)?;
-    let checkout = harness.view.done.pop().map(|(_, path)| path).context("clone path")?;
+    let (_, checkout) =
+        harness.answer_with("clone a repository into a new project", &request, "clone path", |view| view.done.pop())?;
     ensure!(Path::new(&checkout).join(".git").is_dir(), "cloned");
     harness.pump_until("cloned folder added as a project", |view| view.projects.contains(&checkout))?;
     Ok(())
@@ -798,8 +808,10 @@ fn forge(harness: &mut Harness, project: &str, fixtures: &Path) -> anyhow::Resul
 
     let request = harness.request();
     harness.studio.load_pull_request(request.clone(), project.to_owned(), 7);
-    harness.answer("pull request detail from recorded gh output", &request)?;
-    let (_, detail) = harness.view.details.pop().context("detail")?;
+    let (_, detail) =
+        harness.answer_with("pull request detail from recorded gh output", &request, "detail", |view| {
+            view.details.pop()
+        })?;
     println!(
         "     pr #{} {} checks {:?} files {:?} comments {:?} timeline {:?}",
         detail.pull.number,
@@ -869,15 +881,14 @@ fn git_basics(harness: &mut Harness, repo: &Path) -> anyhow::Result<String> {
 
     let request = harness.request();
     harness.studio.list_branches(request.clone(), project.clone(), String::new(), 10);
-    harness.answer("branch listing", &request)?;
-    let (_, branches, total) = harness.view.branches.last().context("no branches")?;
+    let (_, branches, total) =
+        harness.answer_with("branch listing", &request, "no branches", |view| view.branches.last())?;
     println!("     branches {:?} total {total}", branches.iter().map(|branch| &branch.name).collect::<Vec<_>>());
     ensure!(branches.first().is_some_and(|branch| branch.name == "feature" && branch.current), "current first");
     ensure!(branches.iter().any(|branch| branch.name == "main" && !branch.current), "main listed");
     let request = harness.request();
     harness.studio.list_branches(request.clone(), project.clone(), "MAI".to_string(), 10);
-    harness.answer("branch query", &request)?;
-    let (_, branches, _) = harness.view.branches.last().context("no branches")?;
+    let (_, branches, _) = harness.answer_with("branch query", &request, "no branches", |view| view.branches.last())?;
     ensure!(matches!(branches.as_slice(), [branch] if branch.name == "main"), "query filters branches");
     Ok(project)
 }
@@ -932,8 +943,7 @@ fn diffs_and_worktree(harness: &mut Harness, project: &str) -> anyhow::Result<()
         "smoke/worktree".to_string(),
         Some("main".into()),
     );
-    harness.answer("worktree created", &request)?;
-    let worktree = harness.view.done.pop().map(|(_, path)| path).context("worktree path")?;
+    let (_, worktree) = harness.answer_with("worktree created", &request, "worktree path", |view| view.done.pop())?;
     ensure!(Path::new(&worktree).join("README.md").is_file(), "worktree checked out");
     harness.pump_until("worktree status", |view| {
         view.status(&worktree).is_some_and(|status| status.branch.as_deref() == Some("smoke/worktree"))
@@ -953,8 +963,7 @@ fn files(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
 
     let request = harness.request();
     harness.studio.read_file(request.clone(), project.to_owned(), "src/main.rs".to_string());
-    harness.answer("read text file", &request)?;
-    let (_, path, content) = harness.view.contents.last().context("content")?;
+    let (_, path, content) = harness.answer_with("read text file", &request, "content", |view| view.contents.last())?;
     ensure!(
         path == "src/main.rs"
             && matches!(content, FileContent::Text { text, language } if text.contains("hello workspace") && language.as_deref() == Some("rust")),
@@ -1023,8 +1032,7 @@ fn click(harness: &Harness, terminal: &str, action: TerminalMouseAction, column:
 fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     let request = harness.request();
     harness.studio.open_terminal(request.clone(), project.to_owned(), 100, 30);
-    harness.answer("terminal opened", &request)?;
-    let terminal = harness.view.terminals.pop().map(|(_, terminal)| terminal).context("terminal id")?;
+    let (_, terminal) = harness.answer_with("terminal opened", &request, "terminal id", |view| view.terminals.pop())?;
     harness.pump_until("first terminal frame is a full screen", |view| {
         view.screen(&terminal).is_some_and(|screen| screen.cols == 100 && screen.rows == 30)
     })?;
@@ -1224,8 +1232,7 @@ fn settings_providers_usage(harness: &mut Harness, project: &str) -> anyhow::Res
     ensure!(finished != Some(ThreadStatus::Failed), "the usage turn failed; the real model did not answer");
     let request = harness.request();
     harness.studio.load_usage(request.clone(), UsagePeriod::Day);
-    harness.answer("usage report", &request)?;
-    let (_, report) = harness.view.usage.last().context("usage")?;
+    let (_, report) = harness.answer_with("usage report", &request, "usage", |view| view.usage.last())?;
     println!(
         "     usage requests {} sessions {} tokens {} (in {} cached {} out {}) cost {:.4} models {:?} lifetime {} since {:?} busiest {:?} active {} limits {:?}",
         report.requests,
@@ -1290,8 +1297,10 @@ fn local(harness: &mut Harness, port: u16) -> anyhow::Result<()> {
     if which("bun") {
         let request = harness.request();
         harness.studio.local_snapshot(request.clone());
-        harness.answer("Local snapshot from a controller the core started", &request)?;
-        let (_, snapshot) = harness.view.local.last().context("snapshot")?;
+        let (_, snapshot) =
+            harness.answer_with("Local snapshot from a controller the core started", &request, "snapshot", |view| {
+                view.local.last()
+            })?;
         println!(
             "     local controllers {:?} usage requests {} registry {:?}",
             snapshot
@@ -1409,8 +1418,8 @@ fn second_run(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     harness.pump_until("restarted core connected", |view| matches!(view.connection, Some(Connection::Ready)))?;
     let request = harness.request();
     harness.studio.load_usage(request.clone(), UsagePeriod::Day);
-    harness.answer("usage report for the whole run", &request)?;
-    let (_, report) = harness.view.usage.last().context("usage")?;
+    let (_, report) =
+        harness.answer_with("usage report for the whole run", &request, "usage", |view| view.usage.last())?;
     real_model::check_usage(report)
 }
 

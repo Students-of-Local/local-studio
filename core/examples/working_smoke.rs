@@ -80,8 +80,7 @@ struct Watch {
 
 impl Watch {
     fn row(&self) -> Option<&ThreadRow> {
-        let thread = self.thread.as_deref()?;
-        self.threads.iter().find(|row| row.id == thread)
+        self.thread.as_deref().and_then(|thread| self.threads.iter().find(|row| row.id == thread))
     }
 
     fn working(&self) -> bool {
@@ -131,9 +130,8 @@ fn on_info(watch: &mut Watch, thread: &str, info: &ThreadInfo) {
             watch.idle_while_working.push(Vanish::NoStartTime);
             return;
         };
-        if watch.starts.last() != Some(&start) {
-            watch.starts.push(start);
-        }
+        watch.starts.push(start);
+        watch.starts.dedup();
     } else if watch.busy_infos > 0 {
         watch.pending_idle = Some(Vanish::IdleBetween { busy_updates: watch.busy_infos, start: info.run_started_at });
     }

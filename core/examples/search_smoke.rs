@@ -328,15 +328,15 @@ impl Dice {
 }
 
 struct Vocabulary {
-    words: Vec<String>,
+    words: Vec<(String, bool)>,
     reach: Vec<u64>,
-    seen: Vec<bool>,
+    total: u64,
 }
 
 impl Vocabulary {
     fn new() -> Self {
-        let mut words: Vec<String> = Vec::with_capacity(VOCABULARY);
-        words.extend(WORDS.iter().map(|word| (*word).to_owned()));
+        let mut words: Vec<(String, bool)> = Vec::with_capacity(VOCABULARY);
+        words.extend(WORDS.iter().map(|word| ((*word).to_owned(), false)));
         for coined in 0..VOCABULARY - WORDS.len() {
             let mut word = String::with_capacity(12);
             word.push_str(cycled(&SYLLABLES, coined));
@@ -345,7 +345,7 @@ impl Vocabulary {
                 word.push_str(cycled(&SYLLABLES, coined / (SYLLABLES.len() * SYLLABLES.len())));
                 word.push_str(cycled(&SUFFIXES, coined));
             }
-            words.push(word);
+            words.push((word, false));
         }
         let mut total = 0;
         let reach = (1..)
@@ -355,21 +355,19 @@ impl Vocabulary {
                 total
             })
             .collect();
-        Self { words, reach, seen: vec![false; VOCABULARY] }
+        Self { words, reach, total }
     }
 
     fn word(&mut self, dice: &mut Dice) -> anyhow::Result<&str> {
-        let total = self.reach.last().copied().context("an empty vocabulary")?;
-        let at = dice.next() % total;
+        let at = dice.next() % self.total;
         let rank = self.reach.partition_point(|&reach| reach <= at);
-        if let Some(seen) = self.seen.get_mut(rank) {
-            *seen = true;
-        }
-        self.words.get(rank).map(String::as_str).context("a rank past the vocabulary")
+        let (word, seen) = self.words.get_mut(rank).context("a rank past the vocabulary")?;
+        *seen = true;
+        Ok(word.as_str())
     }
 
     fn distinct(&self) -> usize {
-        self.seen.iter().filter(|&&seen| seen).count()
+        self.words.iter().filter(|(_, seen)| *seen).count()
     }
 
     fn sentence(&mut self, dice: &mut Dice, out: &mut String, words: usize) -> anyhow::Result<()> {
@@ -512,8 +510,8 @@ fn write_session(
     named: bool,
     text: &str,
     at: i64,
-) -> anyhow::Result<String> {
-    let id = format!("01900000-0000-7000-8000-{number:012x}");
+) -> anyhow::Result<()> {
+    let id = session_id(number);
     let stamp = iso(at);
     let cwd = cwd.to_string_lossy();
     let mut body = Vec::with_capacity(text.len() * 2 + 1024);
@@ -554,7 +552,11 @@ fn write_session(
     std::fs::File::create(&path)?.write_all(&body)?;
     let modified = UNIX_EPOCH + Duration::from_millis(u64::try_from(last)?);
     std::fs::File::options().write(true).open(&path)?.set_modified(modified)?;
-    Ok(id)
+    Ok(())
+}
+
+fn session_id(number: usize) -> String {
+    format!("01900000-0000-7000-8000-{number:012x}")
 }
 
 const PLANTED_TITLES: [(usize, &str); 2] = [(THREADS / 3, PLANTED_TITLE), (THREADS / 5, DOOMED_TITLE)];
@@ -569,7 +571,6 @@ fn plant(sessions: &Path, work: &Path) -> anyhow::Result<Planted> {
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
     let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
     let mut vocabulary = Vocabulary::new();
-    let mut ids = Vec::with_capacity(THREADS);
     let begun = Instant::now();
     let mut bytes = 0;
     for (number, name) in (0..THREADS).zip(PROJECTS.iter().cycle()) {
@@ -601,15 +602,14 @@ fn plant(sessions: &Path, work: &Path) -> anyhow::Result<Planted> {
         }
         let at = now - i64::try_from(THREADS - number)? * 600_000;
         bytes += text.len();
-        ids.push(write_session(sessions, number, &project, &title, number % 2 == 0, &text, at)?);
+        write_session(sessions, number, &project, &title, number % 2 == 0, &text, at)?;
     }
-    let mut take = |at: usize| ids.get_mut(at).map(std::mem::take).context("planted session");
     let planted = Planted {
-        title: take(THREADS / 3)?,
-        text: take(THREADS / 2)?,
-        typed: take(THREADS / 4)?,
-        doomed: take(THREADS / 5)?,
-        inner: take(THREADS / 6)?,
+        title: session_id(THREADS / 3),
+        text: session_id(THREADS / 2),
+        typed: session_id(THREADS / 4),
+        doomed: session_id(THREADS / 5),
+        inner: session_id(THREADS / 6),
     };
     println!(
         "ok   {THREADS} saved sessions written ({} MB of message text, {} distinct words, {} ms)",
@@ -869,8 +869,7 @@ fn main() -> anyhow::Result<()> {
     };
     let outcome = first_run(config(), &work, &planted).and_then(|fresh| second_run(config(), &planted, &fresh));
     let stopped = stop_daemon(&socket);
-    outcome?;
-    stopped?;
+    outcome.and(stopped)?;
     println!("PASS search smoke");
     Ok(())
 }

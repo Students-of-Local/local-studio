@@ -101,6 +101,13 @@ impl Harness {
         Ok(Self { studio, signal, view: View::default() })
     }
 
+    fn run<T>(config: StudioConfig, body: impl FnOnce(&mut Self) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let mut harness = Self::new(config)?;
+        let outcome = body(&mut harness);
+        harness.studio.shutdown();
+        outcome
+    }
+
     fn pump_until(&mut self, step: &str, done: impl Fn(&View) -> bool) -> anyhow::Result<()> {
         let deadline = Instant::now() + STEP_TIMEOUT;
         loop {
@@ -376,7 +383,7 @@ fn main() -> anyhow::Result<()> {
         controller_main: None,
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
     };
-    let outcome = drive(config, &work);
+    let outcome = drive(config, &work, &data.join(AUTOCOMPLETE_FILE));
     let stopped = stop_daemon(&socket);
     outcome?;
     stopped?;
@@ -471,34 +478,26 @@ const IMAGE: &str = "What color fills this image? Reply with one word.";
 const GUIDED: &str = "Reply with only the word guided.";
 const FAN: &str = "Reply with only the word fan.";
 
-fn drive(config: StudioConfig, work: &Path) -> anyhow::Result<()> {
-    newer_model(&config)?;
-    std::fs::write(model_path()?, "{ broken")?;
-    let mut harness = Harness::new(config.clone())?;
-    let outcome = first_run(&mut harness, work).and_then(|mut ids| curate(&mut harness, &mut ids).map(|()| ids));
-    harness.studio.shutdown();
-    let ids = outcome?;
-    learned_only_typed_prose()?;
-    seed_model()?;
-    let mut restarted = Harness::new(config)?;
-    let outcome = second_run(&mut restarted, &ids);
-    restarted.studio.shutdown();
-    outcome
+fn drive(config: StudioConfig, work: &Path, model: &Path) -> anyhow::Result<()> {
+    newer_model(&config, model)?;
+    std::fs::write(model, "{ broken")?;
+    let ids = Harness::run(config.clone(), |harness| {
+        first_run(harness, work).and_then(|mut ids| curate(harness, &mut ids).map(|()| ids))
+    })?;
+    learned_only_typed_prose(model)?;
+    seed_model(model)?;
+    Harness::run(config, |harness| second_run(harness, &ids, model))
 }
 
-fn newer_model(config: &StudioConfig) -> anyhow::Result<()> {
-    let path = model_path()?;
+fn newer_model(config: &StudioConfig, model: &Path) -> anyhow::Result<()> {
     let mut file = ModelFile { version: 2, ..ModelFile::default() };
     for index in 0..=20_000 {
         file.words.insert(format!("filler{index}"), 1);
     }
     let written = serde_json::to_vec(&file)?;
-    std::fs::write(&path, &written)?;
-    let mut harness = Harness::new(config.clone())?;
-    let outcome = newer_model_off(&mut harness);
-    harness.studio.shutdown();
-    outcome?;
-    ensure!(std::fs::read(&path)? == written, "a model file of a newer version was rewritten");
+    std::fs::write(model, &written)?;
+    Harness::run(config.clone(), newer_model_off)?;
+    ensure!(std::fs::read(model)? == written, "a model file of a newer version was rewritten");
     println!("ok   a model file of a newer version is reported once, left as it is, and autocomplete stays off");
     Ok(())
 }
@@ -1024,9 +1023,7 @@ fn round_four_sessions(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
 
 fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
     let status = std::process::Command::new("git").args(args).current_dir(dir).status()?;
-    if !status.success() {
-        bail!("git {args:?} failed");
-    }
+    ensure!(status.success(), "git {args:?} failed");
     Ok(())
 }
 
@@ -1122,32 +1119,26 @@ impl ModelFile {
     }
 }
 
-fn model_path() -> anyhow::Result<PathBuf> {
-    let data = std::env::var_os("LOCAL_STUDIO_DATA_DIR").context("LOCAL_STUDIO_DATA_DIR is not set")?;
-    Ok(Path::new(&data).join(AUTOCOMPLETE_FILE))
-}
-
-fn seed_model() -> anyhow::Result<()> {
-    let mut file = learned_file()?;
+fn seed_model(model: &Path) -> anyhow::Result<()> {
+    let mut file = learned_file(model)?;
     for (word, count) in SEEDED {
         file.words.insert(word.to_owned(), count);
     }
     for index in 0..FILLERS {
         file.words.insert(format!("filler{index}"), 1);
     }
-    std::fs::write(model_path()?, serde_json::to_vec(&file)?)?;
+    std::fs::write(model, serde_json::to_vec(&file)?)?;
     println!("     autocomplete.json seeded with {} entries", file.words.len());
     Ok(())
 }
 
-fn inode() -> anyhow::Result<u64> {
+fn inode(model: &Path) -> anyhow::Result<u64> {
     use std::os::unix::fs::MetadataExt;
-    Ok(std::fs::metadata(model_path()?)?.ino())
+    Ok(std::fs::metadata(model)?.ino())
 }
 
-fn no_temp_files() -> anyhow::Result<()> {
-    let path = model_path()?;
-    let dir = path.parent().context("no data dir")?;
+fn no_temp_files(model: &Path) -> anyhow::Result<()> {
+    let dir = model.parent().context("no data dir")?;
     for entry in std::fs::read_dir(dir)? {
         let name = entry?.file_name();
         let name = name.to_string_lossy();
@@ -1160,8 +1151,8 @@ fn no_temp_files() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn bounded() -> anyhow::Result<()> {
-    let file = learned_file()?;
+fn bounded(model: &Path) -> anyhow::Result<()> {
+    let file = learned_file(model)?;
     let count = file.entries();
     ensure!(count <= 20_000, "autocomplete.json holds {count} entries after the restart, over 20 000");
     ensure!(!file.words.keys().any(|word| word.starts_with("filler")), "words seen once survived the bound");
@@ -1172,13 +1163,13 @@ fn bounded() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn refusal_halves(harness: &mut Harness) -> anyhow::Result<()> {
+fn refusal_halves(harness: &mut Harness, model: &Path) -> anyhow::Result<()> {
     let shown = suggestion(harness, "Alph")?.context("no ghost for the seeded words")?;
     ensure!(shown.text == "aone", "the seeded words gave {:?}, expected the heaviest, alphaone", shown.text);
-    let before = inode()?;
+    let before = inode(model)?;
     ensure!(suggestion(harness, "Alphx")?.is_none(), "a ghost showed for a word nobody sent");
-    ensure!(inode()? != before, "the refusal was written into the old file, not a new one renamed over it");
-    no_temp_files()?;
+    ensure!(inode(model)? != before, "the refusal was written into the old file, not a new one renamed over it");
+    no_temp_files(model)?;
     let after = suggestion(harness, "Alph")?;
     ensure!(
         after.is_none(),
@@ -1190,30 +1181,30 @@ fn refusal_halves(harness: &mut Harness) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn learned_file() -> anyhow::Result<ModelFile> {
-    Ok(serde_json::from_slice(&std::fs::read(model_path()?)?)?)
+fn learned_file(model: &Path) -> anyhow::Result<ModelFile> {
+    Ok(serde_json::from_slice(&std::fs::read(model)?)?)
 }
 
 fn refusals(file: &ModelFile) -> Option<u64> {
     file.refused.get("word").copied()
 }
 
-fn feedback(harness: &mut Harness) -> anyhow::Result<()> {
+fn feedback(harness: &mut Harness, model: &Path) -> anyhow::Result<()> {
     suggestion(harness, TYPED)?.context("no ghost to type past")?;
     ensure!(suggestion(harness, &format!("{TYPED}x"))?.is_none(), "a ghost showed for a word nobody sent");
-    let refused = refusals(&learned_file()?);
+    let refused = refusals(&learned_file(model)?);
     ensure!(refused == Some(1), "typing past the ghost was not saved as one refusal: {refused:?}");
     let again = suggestion(harness, TYPED)?.context("the refused word was no longer offered")?;
     harness.studio.accept_suggestion(COMPOSER.to_owned());
     suggestion(harness, &format!("{TYPED}{}", again.text))?;
-    let refused = refusals(&learned_file()?);
+    let refused = refusals(&learned_file(model)?);
     ensure!(refused.is_none(), "accepting the ghost left its refusal: {refused:?}");
     println!("ok   typing past a ghost is saved as a refusal and Tab clears it");
     Ok(())
 }
 
-fn learned_only_typed_prose() -> anyhow::Result<()> {
-    let file = learned_file()?;
+fn learned_only_typed_prose(model: &Path) -> anyhow::Result<()> {
+    let file = learned_file(model)?;
     let words = &file.words;
     ensure!(words.contains_key("word"), "autocomplete.json lost the learned word: {file:?}");
     let fan = words.get("fan").copied();
@@ -1250,7 +1241,7 @@ fn learned_only_typed_prose() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn second_run(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
+fn second_run(harness: &mut Harness, ids: &Ids, model: &Path) -> anyhow::Result<()> {
     harness.pump_until("restarted core connected", |view| matches!(view.connection, Some(Connection::Ready)))?;
     harness.pump_until("projects and thread state persisted across the restart", |view| {
         view.projects.iter().any(|project| project.id == ids.project)
@@ -1268,10 +1259,10 @@ fn second_run(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
         view.models.is_some() && view.hidden.contains(&ids.hidden)
     })?;
     let answer = learned(harness, "after a restart")?;
-    bounded()?;
-    refusal_halves(harness)?;
+    bounded(model)?;
+    refusal_halves(harness, model)?;
     no_stale_suggestion(harness, &answer)?;
-    feedback(harness)?;
+    feedback(harness, model)?;
     autocomplete_switch(harness)?;
     harness.studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
     harness.pump_until("usage report loaded", |view| view.usage.is_some())?;

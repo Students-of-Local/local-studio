@@ -122,16 +122,15 @@ impl Stub {
         let model: Arc<str> = Arc::from(model);
         let worker = thread::spawn(move || {
             while worker_alive.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        let delay = *worker_delay.lock().unwrap_or_else(PoisonError::into_inner);
-                        let model = Arc::clone(&model);
-                        thread::spawn(move || {
-                            let _ = serve(stream, &model, delay);
-                        });
-                    }
-                    Err(_) => thread::sleep(Duration::from_millis(25)),
+                if let Ok((stream, _)) = listener.accept() {
+                    let _ = stream.set_nonblocking(false);
+                    let delay = *worker_delay.lock().unwrap_or_else(PoisonError::into_inner);
+                    let model = Arc::clone(&model);
+                    thread::spawn(move || {
+                        let _ = serve(stream, &model, delay);
+                    });
+                } else {
+                    thread::sleep(Duration::from_millis(25));
                 }
             }
         });
@@ -212,9 +211,10 @@ impl fmt::Display for Described<'_> {
             endpoint.models,
             endpoint.latency_ms,
         )?;
-        match endpoint.confirmed_at_ms {
-            Some(at) => write!(f, "{} ms ago", (now_ms() - at).max(0))?,
-            None => f.write_str("never")?,
+        if let Some(at) = endpoint.confirmed_at_ms {
+            write!(f, "{} ms ago", (now_ms() - at).max(0))?;
+        } else {
+            f.write_str("never")?;
         }
         write!(f, " error={:?}", endpoint.error)
     }

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context};
+use anyhow::{bail, ensure, Context};
 use local_studio_core::{
     Connection, Delivery, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadStatus, TranscriptOp, Update,
     UsagePeriod, UsageReport, Waker, WorktreeChoice,
@@ -37,8 +37,10 @@ struct Watch {
 
 impl Watch {
     fn row(&self, name: &str) -> Option<&ThreadRow> {
-        let id = &self.names.iter().find(|(_, known)| *known == name)?.0;
-        self.threads.iter().find(|row| &row.id == id)
+        self.names
+            .iter()
+            .find(|(_, known)| *known == name)
+            .and_then(|(id, _)| self.threads.iter().find(|row| &row.id == id))
     }
 
     fn order(&self) -> Vec<&'static str> {
@@ -160,9 +162,10 @@ impl Session {
             self.signal.wait(left.min(Duration::from_millis(100)));
         }
         let seen = self.watch.orders.get(from..).unwrap_or_default();
-        if seen.iter().any(|order| order != expected) {
-            bail!("{step}: the sidebar order changed with no new user message: expected {expected:?}, saw {seen:?}");
-        }
+        ensure!(
+            seen.iter().all(|order| order == expected),
+            "{step}: the sidebar order changed with no new user message: expected {expected:?}, saw {seen:?}"
+        );
         println!("ok   {step}: order stays {expected:?}");
         Ok(())
     }

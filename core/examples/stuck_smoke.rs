@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context};
+use anyhow::{bail, ensure, Context};
 use eukhe_client::daemon_client::DaemonClient;
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
@@ -192,13 +192,12 @@ fn kill_worker(socket: &Path, thread: &str) -> anyhow::Result<u32> {
     let supervisor = view.supervisor.context("the daemon hello names no supervisor pid")?;
     let pid = view.worker.context("the roster names no worker pid for the thread")?;
     let parent = parent_of(pid)?;
-    if parent != supervisor {
-        bail!("worker {pid} is not a child of this smoke's daemon {supervisor} (parent {parent}); not killing it");
-    }
+    ensure!(
+        parent == supervisor,
+        "worker {pid} is not a child of this smoke's daemon {supervisor} (parent {parent}); not killing it"
+    );
     let status = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status()?;
-    if !status.success() {
-        bail!("kill -KILL {pid} failed: {status}");
-    }
+    ensure!(status.success(), "kill -KILL {pid} failed: {status}");
     println!("ok   killed session worker {pid} (child of this smoke's daemon {supervisor})");
     Ok(pid)
 }
@@ -234,13 +233,12 @@ fn agree(
                 return Ok(());
             }
         }
-        if Instant::now() >= deadline {
-            let (worker, streaming, gui) = last;
-            bail!(
-                "timed out after {} s: the row shows Working={gui} while the daemon runs the thread={streaming} (worker {worker:?})",
-                CRASH_BOUND.as_secs()
-            );
-        }
+        let (worker, streaming, gui) = last;
+        ensure!(
+            Instant::now() < deadline,
+            "timed out after {} s: the row shows Working={gui} while the daemon runs the thread={streaming} (worker {worker:?})",
+            CRASH_BOUND.as_secs()
+        );
         signal.wait(Duration::from_millis(100));
     }
 }
@@ -292,9 +290,7 @@ fn stop(
     pump(studio, signal, watch, &format!("{step}: the thread reports not busy"), STOP_BOUND, |watch| {
         watch.busy == Some(false)
     })?;
-    if daemon_view(socket, thread)?.1 {
-        bail!("the daemon still runs the thread after Stop");
-    }
+    ensure!(!daemon_view(socket, thread)?.1, "the daemon still runs the thread after Stop");
     println!("ok   the daemon agrees the thread stopped");
     Ok(())
 }

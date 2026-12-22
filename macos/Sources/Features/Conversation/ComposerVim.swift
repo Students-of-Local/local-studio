@@ -239,7 +239,7 @@ final class ComposerVim {
             guard let destination = vertical(from: line, count: count, down: motion == .down, text: text) else { return nil }
             let goal = column ?? caret - line.start
             column = goal
-            return goal >= destination.contentsEnd - destination.start ? destination.contentsEnd : destination.start + goal
+            return destination.start + min(goal, destination.contentsEnd - destination.start)
         case .nextLine:
             return vertical(from: line, count: count, down: true, text: text).map { text.firstNonBlank($0) }
         case .wordForward, .wordBackward, .wordEnd:

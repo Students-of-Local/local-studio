@@ -7,6 +7,10 @@ enum ComposerKey {
     case down
     case tab
     case escape
+
+    init(enterWith flags: NSEvent.ModifierFlags) {
+        self = .enter(shift: flags.contains(.shift), command: flags.contains(.command), option: flags.contains(.option))
+    }
 }
 
 struct ComposerTextView: NSViewRepresentable {
@@ -172,8 +176,7 @@ struct ComposerTextView: NSViewRepresentable {
             switch selector {
             case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
                 let flags = (textView as? ComposerNSTextView)?.keyFlags ?? NSApp.currentEvent?.modifierFlags ?? []
-                let key = ComposerKey.enter(shift: flags.contains(.shift), command: flags.contains(.command), option: flags.contains(.option))
-                if !parent.onKey(key, caret) {
+                if !parent.onKey(ComposerKey(enterWith: flags), caret) {
                     textView.insertNewlineIgnoringFieldEditor(nil)
                 }
                 return true
@@ -236,12 +239,9 @@ final class ComposerNSTextView: NSTextView {
             return
         }
         let returnKeys: Set<UInt16> = [36, 76]
-        if returnKeys.contains(event.keyCode), event.modifierFlags.contains(.command), !hasMarkedText() {
-            let flags = event.modifierFlags
-            let key = ComposerKey.enter(shift: flags.contains(.shift), command: true, option: flags.contains(.option))
-            if onKey?(key, selectedRange().location) == true {
-                return
-            }
+        if returnKeys.contains(event.keyCode), event.modifierFlags.contains(.command), !hasMarkedText(),
+           onKey?(ComposerKey(enterWith: event.modifierFlags), selectedRange().location) == true {
+            return
         }
         keyFlags = event.modifierFlags
         super.keyDown(with: event)
@@ -251,17 +251,14 @@ final class ComposerNSTextView: NSTextView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard markdownShortcuts, window?.firstResponder === self, flags == .command,
-              let key = event.charactersIgnoringModifiers?.lowercased() else {
+              let key = event.charactersIgnoringModifiers?.lowercased(), let marker = Self.markdownMarkers[key] else {
             return super.performKeyEquivalent(with: event)
         }
-        switch key {
-        case "b": wrapSelection(in: "**")
-        case "i": wrapSelection(in: "_")
-        case "e": wrapSelection(in: "`")
-        default: return super.performKeyEquivalent(with: event)
-        }
+        wrapSelection(in: marker)
         return true
     }
+
+    private static let markdownMarkers = ["b": "**", "i": "_", "e": "`"]
 
     private func wrapSelection(in marker: String) {
         let range = selectedRange()

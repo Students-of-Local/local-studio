@@ -78,12 +78,12 @@ struct ProjectMenu: View {
 
     var body: some View {
         let inbox = store.inbox
-        let current = inbox.project(inbox.currentProject)
+        let title = inbox.project(inbox.currentProject)?.name ?? "No project"
         PickerChipButton(
-            title: current?.name ?? "No project",
+            title: title,
             symbol: "folder",
             help: "Project",
-            label: "Project: \(current?.name ?? "No project")",
+            label: "Project: \(title)",
             width: 300,
             rows: Self.rows(projects: inbox.projects, current: inbox.currentProject) {
                 inbox.selectProject($0)
@@ -299,10 +299,9 @@ private struct TimelineScroll: View {
             tracker.distance = distance
             return distance
         } action: { _, _ in
-            guard current, store.conversation.selectedID == thread else { return }
+            guard focused else { return }
             let distance = tracker.distance
-            let previous = store.shell.probe.scroll
-            store.shell.probe.scroll = ScrollProbe(thread: thread, distance: distance, top: previous?.thread == thread ? previous?.top : nil)
+            store.shell.probe.scroll = ScrollProbe(thread: thread, distance: distance, top: ownScrollProbe?.top)
             if tracker.userDriven {
                 follow(distance < Self.followSlack)
             }
@@ -314,14 +313,10 @@ private struct TimelineScroll: View {
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom - geometry.containerSize.height
         } action: { _, _ in
-            if current, conversation.followsEnd, !tracker.userDriven {
-                position.scrollTo(edge: .bottom)
-            }
+            keepAtEnd()
         }
         .onChange(of: current ? ColumnLayout(store: store) : nil) { _, _ in
-            if current, conversation.followsEnd, !tracker.userDriven {
-                position.scrollTo(edge: .bottom)
-            }
+            keepAtEnd()
         }
         .onChange(of: Gated(live: current, value: current ? conversation.endRequest : nil)) { old, new in
             guard old.live, new.live else { return }
@@ -408,28 +403,38 @@ private struct TimelineScroll: View {
     }
 
     private func updateCurrentAnchor(visible ids: [UInt64]) {
-        guard current, store.conversation.selectedID == thread else { return }
+        guard focused else { return }
         let order = Dictionary(store.conversation.rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
-        guard let top = ids.filter({ order[$0] != nil }).min(by: { order[$0, default: .max] < order[$1, default: .max] }) else { return }
+        guard let visibleTop = ids.compactMap({ id in order[id].map { (id: id, rank: $0) } }).min(by: { $0.rank < $1.rank }) else { return }
+        let top = visibleTop.id
         tracker.top = top
         store.conversation.scrollTop = top
-        if let scroll = store.shell.probe.scroll, scroll.thread == thread {
-            store.shell.probe.scroll?.top = top
-        } else {
-            store.shell.probe.scroll = ScrollProbe(thread: thread, distance: -1, top: top)
-        }
+        store.shell.probe.scroll = ScrollProbe(thread: thread, distance: ownScrollProbe?.distance ?? -1, top: top)
         let anchors = store.conversation.anchors
         guard !anchors.isEmpty else { return }
-        guard let top = ids.compactMap({ order[$0] }).min() else { return }
-        let next = anchors.last { $0.order <= top }?.id ?? anchors.first?.id
+        let next = anchors.last { $0.order <= visibleTop.rank }?.id ?? anchors.first?.id
         if next != currentAnchor {
             currentAnchor = next
         }
     }
 
+    private var ownScrollProbe: ScrollProbe? {
+        store.shell.probe.scroll.flatMap { $0.thread == thread ? $0 : nil }
+    }
+
+    private var focused: Bool {
+        current && store.conversation.selectedID == thread
+    }
+
     private func follow(_ value: Bool) {
-        if current, store.conversation.selectedID == thread, store.conversation.followsEnd != value {
+        if focused, store.conversation.followsEnd != value {
             store.conversation.followsEnd = value
+        }
+    }
+
+    private func keepAtEnd() {
+        if current, store.conversation.followsEnd, !tracker.userDriven {
+            position.scrollTo(edge: .bottom)
         }
     }
 }
@@ -511,19 +516,19 @@ private struct TimelineMinimap: View, Equatable {
     var body: some View {
         if anchors.count >= 2 {
             let index = current.flatMap { id in anchors.firstIndex { $0.id == id } }
+            let previous = (index ?? anchors.count) - 1
+            let next = index.map { $0 + 1 } ?? anchors.count
             VStack(spacing: 4) {
-                MinimapStep(title: "Previous message", symbol: "chevron.up", enabled: (index ?? anchors.count) > 0) {
-                    jump(anchors[max((index ?? anchors.count) - 1, 0)].id)
+                MinimapStep(title: "Previous message", symbol: "chevron.up", enabled: previous >= 0) {
+                    jump(anchors[max(previous, 0)].id)
                 }
                 VStack(spacing: 0) {
                     ForEach(ticks, id: \.id) { anchor in
                         MinimapTick(anchor: anchor, current: anchor.id == current) { jump(anchor.id) }
                     }
                 }
-                MinimapStep(title: "Next message", symbol: "chevron.down", enabled: index.map { $0 < anchors.count - 1 } ?? false) {
-                    if let index {
-                        jump(anchors[min(index + 1, anchors.count - 1)].id)
-                    }
+                MinimapStep(title: "Next message", symbol: "chevron.down", enabled: next < anchors.count) {
+                    jump(anchors[min(next, anchors.count - 1)].id)
                 }
             }
             .padding(.vertical, 4)
@@ -587,7 +592,7 @@ private struct TimelineFooter: View {
         let conversation = store.conversation
         VStack(alignment: .leading, spacing: 14) {
             if live {
-                if let info = conversation.info, info.busy {
+                if let info = runningInfo {
                     WorkingRow(info: info, probe: store.shell.probe)
                 }
                 ForEach(conversation.queued, id: \.id) { message in
@@ -604,10 +609,13 @@ private struct TimelineFooter: View {
         }
     }
 
+    private var runningInfo: ThreadInfo? {
+        store.conversation.info.flatMap { $0.busy ? $0 : nil }
+    }
+
     private var workingProbe: WorkingProbe {
-        let conversation = store.conversation
-        guard let info = conversation.info, info.busy else { return WorkingProbe(thread: conversation.thread, shown: false, started: nil) }
-        return WorkingProbe(thread: conversation.thread, shown: true, started: info.runStartedAt)
+        let running = runningInfo
+        return WorkingProbe(thread: store.conversation.thread, shown: running != nil, started: running?.runStartedAt)
     }
 }
 

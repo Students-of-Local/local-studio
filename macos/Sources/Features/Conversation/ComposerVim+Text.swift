@@ -165,10 +165,8 @@ struct VimText {
     func wordForward(from location: Int) -> Int {
         var position = location
         let start = kind(at: position)
-        if start != .space {
-            while position < length, kind(at: position) == start {
-                position = next(position)
-            }
+        while position < length, kind(at: position) == start {
+            position = next(position)
         }
         while position < length, kind(at: position) == .space {
             position = next(position)

@@ -27,20 +27,14 @@ struct ComposerTrigger: Equatable, Hashable {
             start -= 1
         }
         let token = string.substring(with: NSRange(location: start, length: caret - start))
-        let query = String(token.dropFirst())
-        if token.hasPrefix("/"), start == 0 {
-            return ComposerTrigger(kind: .command, query: query, start: start, end: caret)
+        let kind: Kind? = switch token.first {
+        case "/"? where start == 0: .command
+        case "$"?: .skill
+        case "@"? where project: .mention
+        case "#"? where project: .pullRequest
+        default: nil
         }
-        if token.hasPrefix("$") {
-            return ComposerTrigger(kind: .skill, query: query, start: start, end: caret)
-        }
-        if project, token.hasPrefix("@") {
-            return ComposerTrigger(kind: .mention, query: query, start: start, end: caret)
-        }
-        if project, token.hasPrefix("#") {
-            return ComposerTrigger(kind: .pullRequest, query: query, start: start, end: caret)
-        }
-        return nil
+        return kind.map { ComposerTrigger(kind: $0, query: String(token.dropFirst()), start: start, end: caret) }
     }
 }
 
@@ -79,12 +73,13 @@ struct ComposerSuggestionSource {
             for command in conversation.commands where showsSkills || command.kind != .skill {
                 let name = Self.bare(command.name)
                 guard name != "model", name != "compact" || conversation.thread == nil else { continue }
+                let label = Self.label(command.kind)
                 items.append(ComposerSuggestion(
                     id: "command:\(command.source):\(name)",
                     title: "/" + name,
                     detail: command.description,
-                    symbol: command.kind == .skill ? "book" : command.kind == .template ? "text.alignleft" : "command",
-                    badge: Self.kind(command.kind),
+                    symbol: label.symbol,
+                    badge: label.badge,
                     action: .insert("/" + name + " ")
                 ))
             }
@@ -98,8 +93,7 @@ struct ComposerSuggestionSource {
             }
             return Self.ranked(items, query: query) { String($0.title.dropFirst()) }
         case .mention:
-            guard let request = conversation.mentionRequest else { return [] }
-            return (store.workspace.searchResults[request] ?? []).map { hit in
+            return (mentionHits ?? []).map { hit in
                 let name = URL(fileURLWithPath: hit.relative).lastPathComponent
                 return ComposerSuggestion(
                     id: "file:\(hit.relative)",
@@ -110,8 +104,7 @@ struct ComposerSuggestionSource {
                 )
             }
         case .pullRequest:
-            let pulls = conversation.pullsRequest.flatMap { store.workspace.pullRequests[$0] } ?? []
-            let matching = pulls.filter { pull in
+            let matching = (pulls ?? []).filter { pull in
                 query.isEmpty || String(pull.number).hasPrefix(query) || pull.title.lowercased().contains(query)
             }
             return matching.prefix(30).map { pull in
@@ -131,26 +124,34 @@ struct ComposerSuggestionSource {
         case .skill:
             return conversation.skillsLoaded ? "No matching skill." : "Loading skills…"
         case .mention:
-            return conversation.mentionRequest.flatMap { store.workspace.searchResults[$0] } == nil
+            return mentionHits == nil
                 ? "Searching workspace files…" : "No matching files or folders."
         case .pullRequest:
             if let error = conversation.pullsError {
                 return "Couldn’t load pull requests: \(error)"
             }
-            return conversation.pullsRequest.flatMap { store.workspace.pullRequests[$0] } == nil
+            return pulls == nil
                 ? "Loading pull requests…" : "No matching pull requests."
         }
+    }
+
+    private var mentionHits: [SearchHit]? {
+        store.conversation.mentionRequest.flatMap { store.workspace.searchResults[$0] }
+    }
+
+    private var pulls: [PullRequest]? {
+        store.conversation.pullsRequest.flatMap { store.workspace.pullRequests[$0] }
     }
 
     private static func bare(_ name: String) -> String {
         name.hasPrefix("/") ? String(name.dropFirst()) : name
     }
 
-    private static func kind(_ kind: CommandKind) -> String {
+    private static func label(_ kind: CommandKind) -> (badge: String, symbol: String) {
         switch kind {
-        case .command: "Command"
-        case .template: "Template"
-        case .skill: "Skill"
+        case .command: ("Command", "command")
+        case .template: ("Template", "text.alignleft")
+        case .skill: ("Skill", "book")
         }
     }
 

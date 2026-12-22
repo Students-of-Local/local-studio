@@ -61,23 +61,25 @@ private struct StageRow: View {
     let stage: SetupStage
 
     var body: some View {
+        let look = stage.state.look
         HStack(spacing: 8) {
             Group {
-                if stage.state == .running {
+                switch look.mark {
+                case .progress:
                     LogoMark()
                         .frame(width: 12, height: 12)
-                } else {
+                case .symbol(let symbol, let tint):
                     Image(systemName: symbol)
                         .icon(.inline)
-                        .foregroundStyle(stage.state == .failed ? Color.red : Theme.secondaryText)
+                        .foregroundStyle(tint)
                 }
             }
             .frame(width: 18)
             .accessibilityHidden(true)
             Text(stage.name)
                 .font(.system(size: 12.5))
-                .foregroundStyle(stage.state == .pending || stage.state == .skipped ? Theme.secondaryText : Color.primary)
-            if let line = lastLine {
+                .foregroundStyle(look.name)
+            if look.showsTail, let line = stage.outputTail.split(whereSeparator: \.isNewline).last {
                 Text(line)
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(Theme.secondaryText)
@@ -88,32 +90,31 @@ private struct StageRow: View {
         }
         .frame(minHeight: 20)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(stage.name), \(stateLabel)")
+        .accessibilityLabel("\(stage.name), \(look.label)")
         .help(stage.outputTail)
     }
+}
 
-    private var lastLine: String? {
-        guard stage.state == .running || stage.state == .failed else { return nil }
-        return stage.outputTail.split(whereSeparator: \.isNewline).last.map(String.init)
+private struct StageLook {
+    enum Mark {
+        case progress
+        case symbol(String, Color)
     }
 
-    private var symbol: String {
-        switch stage.state {
-        case .pending: "clock"
-        case .running: "hourglass"
-        case .done: "checkmark"
-        case .failed: "xmark"
-        case .skipped: "minus"
-        }
-    }
+    let mark: Mark
+    let label: String
+    let name: Color
+    let showsTail: Bool
+}
 
-    private var stateLabel: String {
-        switch stage.state {
-        case .pending: "pending"
-        case .running: "running"
-        case .done: "done"
-        case .failed: "failed"
-        case .skipped: "skipped"
+private extension SetupStageState {
+    var look: StageLook {
+        switch self {
+        case .pending: StageLook(mark: .symbol("clock", Theme.secondaryText), label: "pending", name: Theme.secondaryText, showsTail: false)
+        case .running: StageLook(mark: .progress, label: "running", name: .primary, showsTail: true)
+        case .done: StageLook(mark: .symbol("checkmark", Theme.secondaryText), label: "done", name: .primary, showsTail: false)
+        case .failed: StageLook(mark: .symbol("xmark", .red), label: "failed", name: .primary, showsTail: true)
+        case .skipped: StageLook(mark: .symbol("minus", Theme.secondaryText), label: "skipped", name: Theme.secondaryText, showsTail: false)
         }
     }
 }

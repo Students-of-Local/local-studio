@@ -18,7 +18,8 @@ struct ComposerView: View {
         let source = ComposerSuggestionSource(store: store)
         let suggestions = trigger.map { source.items(for: $0) } ?? []
         let resting = isResting(draft)
-        let textHeight = resting ? lineHeight : min(max(height, lineHeight), 220)
+        let expanded = min(max(height, lineHeight), 220)
+        let textHeight = resting ? lineHeight : expanded
         VStack(alignment: .leading, spacing: 0) {
             if let trigger, !resting {
                 SuggestionList(
@@ -83,7 +84,7 @@ struct ComposerView: View {
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.input))
         .onHover { hovering = $0 }
         .animation(Self.motion, value: resting)
-        .frame(height: resting ? Self.textTop + min(max(height, lineHeight), 220) + Self.controlsBand : nil, alignment: .bottom)
+        .frame(height: resting ? Self.textTop + expanded + Self.controlsBand : nil, alignment: .bottom)
         .task(id: project) {
             conversation.draftProject = project
         }
@@ -240,18 +241,11 @@ struct ComposerView: View {
             submit(alternate: conversation.busy)
             return true
         }
-        let intent = SubmitIntent.resolve(
+        guard let intent = SubmitIntent.resolve(
             shift: shift, command: command, running: conversation.busy,
             shortcut: store.pages.settings?.sendShortcut ?? .enter, text: draft.text
-        )
-        switch intent {
-        case nil:
-            return false
-        case .send?:
-            submit(alternate: false)
-        case .alternate?:
-            submit(alternate: true)
-        }
+        ) else { return false }
+        submit(alternate: intent == .alternate)
         return true
     }
 
@@ -259,17 +253,9 @@ struct ComposerView: View {
         let history = store.conversation.promptHistory()
         let length = (draft.text as NSString).length
         guard !history.isEmpty, caret == 0 || (recall != nil && caret == length) else { return false }
-        let index: Int
-        let stash: String
-        if let recall {
-            guard recall.index > 0 else { return true }
-            index = recall.index - 1
-            stash = recall.stash
-        } else {
-            index = history.count - 1
-            stash = draft.text
-        }
-        recall = PromptRecall(index: index, stash: stash, text: history[index])
+        let index = recall.map { $0.index - 1 } ?? history.count - 1
+        guard index >= 0 else { return true }
+        recall = PromptRecall(index: index, stash: recall?.stash ?? draft.text, text: history[index])
         draft.text = history[index]
         return true
     }

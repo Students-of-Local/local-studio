@@ -239,7 +239,7 @@ final class ComposerVim {
             guard let destination = vertical(from: line, count: count, down: motion == .down, text: text) else { return nil }
             let goal = column ?? caret - line.start
             column = goal
-            return goal >= destination.contentsEnd - destination.start ? destination.contentsEnd : destination.start + goal
+            return destination.start + min(goal, destination.contentsEnd - destination.start)
         case .nextLine:
             return vertical(from: line, count: count, down: true, text: text).map { text.firstNonBlank($0) }
         case .wordForward, .wordBackward, .wordEnd:
@@ -299,11 +299,7 @@ extension ComposerVim {
     private func linewise(_ op: VimOperator, count: Int, in textView: NSTextView) {
         let text = VimText(textView.string)
         let first = text.line(at: text.rest(textView.selectedRange().location))
-        var last = first
-        for _ in 1 ..< max(count, 1) {
-            guard let below = text.lineBelow(last) else { break }
-            last = below
-        }
+        let last = vertical(from: first, count: max(count, 1) - 1, down: true, text: text) ?? first
         lines(op, from: first, to: last, in: textView)
     }
 

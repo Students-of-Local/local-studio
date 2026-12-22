@@ -293,21 +293,20 @@ final class DiffModel {
         guard let workspace else { return }
         let project = project
         let call: (Studio, String) -> Void
-        switch scope {
-        case .workingTree:
+        switch (scope, thread) {
+        case (.workingTree, _):
             call = { studio, id in studio.loadDiff(request: id, project: project, scope: .workingTree) }
-        case .branch:
+        case (.branch, _):
             let base = base
             call = { studio, id in studio.loadDiff(request: id, project: project, scope: .branch(base: base)) }
-        case .latestTurn:
-            guard let thread else { return settleEmpty() }
+        case (.latestTurn, let thread?):
             call = { studio, id in studio.loadDiff(request: id, project: project, scope: .latestTurn(thread: thread)) }
-        case .turn(let turn):
-            guard let thread else { return settleEmpty() }
+        case (.turn(let turn), let thread?):
             call = { studio, id in studio.loadDiff(request: id, project: project, scope: .turn(thread: thread, turn: turn)) }
-        case .sincePrompt:
-            guard let thread else { return settleEmpty() }
+        case (.sincePrompt, let thread?):
             call = { studio, id in studio.turnDiff(request: id, thread: thread) }
+        case (.latestTurn, nil), (.turn, nil), (.sincePrompt, nil):
+            return settleEmpty()
         }
         phase = .loading
         pendingScope = scopeKey

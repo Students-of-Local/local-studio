@@ -102,7 +102,7 @@ private struct OptimizeSheet: View {
             Picker("Driver model", selection: $driver) {
                 Text("Default model").tag(ModelKey?.none)
                 ForEach(drivers, id: \.self) { model in
-                    Text(model.name).tag(Optional(ModelKey(provider: model.provider, model: model.id)))
+                    Text(model.name).tag(Optional(model.modelKey))
                 }
             }
             .pickerStyle(.menu)

@@ -126,7 +126,7 @@ struct DistillSheet: View {
             Picker("Teacher", selection: $teacher) {
                 Text("Choose a model").tag(ModelKey?.none)
                 ForEach(teachers, id: \.self) { model in
-                    Text(model.name).tag(Optional(ModelKey(provider: model.provider, model: model.id)))
+                    Text(model.name).tag(Optional(model.modelKey))
                 }
             }
             .pickerStyle(.menu)
@@ -149,7 +149,7 @@ struct DistillSheet: View {
     }
 
     private var teachers: [ModelOption] {
-        models.filter { $0.configured && !($0.provider == student.provider && $0.id == student.id) }
+        models.filter { $0.configured && $0.modelKey != student.modelKey }
     }
 
     private var trimmed: String {
@@ -160,7 +160,7 @@ struct DistillSheet: View {
         guard let teacher, !trimmed.isEmpty, !starting else { return }
         starting = true
         error = nil
-        let request = DistillRequest(student: ModelKey(provider: student.provider, model: student.id), teacher: teacher, task: trimmed)
+        let request = DistillRequest(student: student.modelKey, teacher: teacher, task: trimmed)
         pages.distillSkill(request) { outcome in
             starting = false
             switch outcome {

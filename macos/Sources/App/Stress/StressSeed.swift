@@ -148,12 +148,18 @@ struct StressSeed {
 }
 
 @MainActor
-func until(_ label: String, _ timeout: TimeInterval, _ condition: () -> Bool) async throws {
-    let deadline = Date.now.addingTimeInterval(timeout)
+func waitFor(_ seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
+    let deadline = Date.now.addingTimeInterval(seconds)
     while !condition() {
-        guard Date.now < deadline else { throw StressFailure("timed out waiting for \(label)") }
+        guard Date.now < deadline else { return false }
         try await Task.sleep(for: .milliseconds(20))
     }
+    return true
+}
+
+@MainActor
+func until(_ label: String, _ timeout: TimeInterval, _ condition: () -> Bool) async throws {
+    guard try await waitFor(timeout, condition) else { throw StressFailure("timed out waiting for \(label)") }
 }
 
 @MainActor

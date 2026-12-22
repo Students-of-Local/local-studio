@@ -489,15 +489,6 @@ final class StressHarness: NSObject {
         jump(window)
     }
 
-    private func waitFor(_ seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
-        let deadline = Date.now.addingTimeInterval(seconds)
-        while !condition() {
-            guard Date.now < deadline else { return false }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        return true
-    }
-
     private func resolveFailedStart() {
         let failed = store.conversation.pendings.filter { $0.failure != nil }
         guard !failed.isEmpty else { return }

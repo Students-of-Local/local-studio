@@ -24,7 +24,9 @@ final class LogoLoad {
             try await until("the core connection", 60) { store.connection == .ready }
             let window = try await launchedMainWindow(store)
             try await skipOnboarding(store, window)
-            let project = try await addProject()
+            guard let project = try await StressSeed.addProject("alpha", at: StressSeed.projectPath("alpha"), to: store) else {
+                throw StressFailure("project alpha missing")
+            }
             try await startWorking(in: project)
             try await until("\(Self.threads) working rows", 90) { working().count >= Self.threads }
             try await Task.sleep(for: .seconds(8))
@@ -63,25 +65,9 @@ final class LogoLoad {
         store.inbox.threads.filter { $0.status == .working }.map(\.id)
     }
 
-    private func addProject() async throws -> String {
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-        let path = (home as NSString).appendingPathComponent("stress/alpha")
-        try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-        store.inbox.addProject(path: path)
-        let canonical = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        let match = { [store] in store.inbox.projects.first { URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path == canonical } }
-        try await until("project alpha", 20) { match() != nil }
-        guard let project = match()?.id else { throw StressFailure("project alpha missing") }
-        return project
-    }
-
     private func startWorking(in project: String) async throws {
         let conversation = store.conversation
-        conversation.loadModels()
-        try await until("models", 20) { conversation.modelsLoaded }
-        guard conversation.models.contains(where: { $0.provider == "anthropic" && $0.id == "claude-haiku-5-5" && $0.configured }) else {
-            throw StressFailure("anthropic/claude-haiku-5-5 is not configured")
-        }
+        try await StressSeed.requireHaiku(store)
         for index in 1...Self.threads {
             store.newThread(in: project)
             conversation.newThread.model = ModelKey(provider: "anthropic", model: "claude-haiku-5-5")

@@ -52,12 +52,33 @@ struct StressSeed {
 
     typealias Sender = (_ text: String, _ project: String, _ thread: String?) async throws -> String
 
-    mutating func run(send: Sender? = nil) async throws {
+    static func projectPath(_ name: String) -> String {
         let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let path = (home as NSString).appendingPathComponent("stress/\(name)")
+        try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        return path
+    }
+
+    static func addProject(_ name: String, at path: String, to store: StudioStore) async throws -> String? {
+        store.inbox.addProject(path: path)
+        let target = Self.canonical(path)
+        let match = { store.inbox.projects.first { Self.canonical($0.path) == target } }
+        try await until("project \(name)", 20) { match() != nil }
+        return match()?.id
+    }
+
+    static func requireHaiku(_ store: StudioStore) async throws {
+        store.conversation.loadModels()
+        try await until("models", 20) { store.conversation.modelsLoaded }
+        guard store.conversation.models.contains(where: { $0.provider == "anthropic" && $0.id == "claude-haiku-5-5" && $0.configured }) else {
+            throw StressFailure("anthropic/claude-haiku-5-5 is not configured")
+        }
+    }
+
+    mutating func run(send: Sender? = nil) async throws {
         var projects: [String: String] = [:]
         for name in ["alpha", "beta", "gamma"] {
-            let path = (home as NSString).appendingPathComponent("stress/\(name)")
-            try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            let path = Self.projectPath(name)
             if !FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent("README.md")) {
                 try? "# \(name)\n\nScratch project for the Local Studio stress harness.\n".write(toFile: (path as NSString).appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
             }
@@ -65,18 +86,9 @@ struct StressSeed {
                 Self.git(["init", "-q"], in: path)
                 Self.git(["-c", "user.name=Stress", "-c", "user.email=stress@local", "commit", "-q", "--allow-empty", "-m", "init"], in: path)
             }
-            store.inbox.addProject(path: path)
-            let canonical = Self.canonical(path)
-            try await until("project \(name)", 20) {
-                store.inbox.projects.contains { Self.canonical($0.path) == canonical }
-            }
-            projects[name] = store.inbox.projects.first { Self.canonical($0.path) == canonical }?.id
+            projects[name] = try await Self.addProject(name, at: path, to: store)
         }
-        store.conversation.loadModels()
-        try await until("models", 20) { store.conversation.modelsLoaded }
-        guard store.conversation.models.contains(where: { $0.provider == "anthropic" && $0.id == "claude-haiku-5-5" && $0.configured }) else {
-            throw StressFailure("anthropic/claude-haiku-5-5 is not configured")
-        }
+        try await Self.requireHaiku(store)
         store.conversation.newThread.model = ModelKey(provider: "anthropic", model: "claude-haiku-5-5")
         store.conversation.newThread.thinkingLevel = "low"
         var sent = 0

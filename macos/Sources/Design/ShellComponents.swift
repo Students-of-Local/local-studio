@@ -10,14 +10,16 @@ struct ProjectTile: View {
 
     var body: some View {
         Group {
-            if let icon, !icon.isEmpty, NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil {
-                Image(systemName: icon)
-                    .font(.system(size: size * 0.6, weight: .semibold))
-                    .symbolRenderingMode(.monochrome)
-                    .foregroundStyle(.white)
-            } else if let icon, !icon.isEmpty {
-                Text(icon)
-                    .font(.system(size: size * 0.7))
+            if let icon, !icon.isEmpty {
+                if NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil {
+                    Image(systemName: icon)
+                        .font(.system(size: size * 0.6, weight: .semibold))
+                        .symbolRenderingMode(.monochrome)
+                        .foregroundStyle(.white)
+                } else {
+                    Text(icon)
+                        .font(.system(size: size * 0.7))
+                }
             } else {
                 Text(initials)
                     .font(.system(size: size * 0.47, weight: .bold, design: .rounded))
@@ -159,11 +161,7 @@ struct MenuNodes: View {
                     Button(role: node.destructive ? .destructive : nil) {
                         perform()
                     } label: {
-                        if let symbol = node.symbol {
-                            Label { Text(node.label) } icon: { Image(systemName: symbol).accessibilityHidden(true) }
-                        } else {
-                            Text(node.label)
-                        }
+                        Self.label(node.label, symbol: node.symbol)
                     }
                     .disabled(!node.enabled)
                 }
@@ -171,14 +169,19 @@ struct MenuNodes: View {
                 Menu {
                     MenuNodes(nodes: children)
                 } label: {
-                    if let symbol = node.symbol {
-                        Label { Text(node.title) } icon: { Image(systemName: symbol).accessibilityHidden(true) }
-                    } else {
-                        Text(node.title)
-                    }
+                    Self.label(node.title, symbol: node.symbol)
                 }
                 .disabled(!node.enabled)
             }
+        }
+    }
+
+    @ViewBuilder
+    private static func label(_ text: String, symbol: String?) -> some View {
+        if let symbol {
+            Label { Text(text) } icon: { Image(systemName: symbol).accessibilityHidden(true) }
+        } else {
+            Text(text)
         }
     }
 }
@@ -214,23 +217,21 @@ enum NativeMenu {
                 menu.addItem(.separator())
             case .action(let perform):
                 let item = ClosureMenuItem(title: node.label, handler: perform)
-                item.isEnabled = node.enabled
                 item.state = node.checked ? .on : .off
-                if let symbol = node.symbol {
-                    item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: node.title)
-                }
-                menu.addItem(item)
+                menu.addItem(decorated(item, node))
             case .submenu(let children):
                 let item = NSMenuItem(title: node.title, action: nil, keyEquivalent: "")
-                item.isEnabled = node.enabled
-                if let symbol = node.symbol {
-                    item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: node.title)
-                }
                 item.submenu = build(children)
-                menu.addItem(item)
+                menu.addItem(decorated(item, node))
             }
         }
         return menu
+    }
+
+    private static func decorated(_ item: NSMenuItem, _ node: MenuNode) -> NSMenuItem {
+        item.isEnabled = node.enabled
+        item.image = node.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: node.title) }
+        return item
     }
 
     static func popUp(_ nodes: [MenuNode], below view: NSView?) {

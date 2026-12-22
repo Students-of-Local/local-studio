@@ -25,6 +25,14 @@ enum ShellConfirmation: Equatable {
     }
 }
 
+enum GitSheet: Hashable, Identifiable {
+    case commit(project: String)
+    case pullRequest(project: String)
+    case publish(project: String)
+
+    var id: Self { self }
+}
+
 enum FocusRegion: CaseIterable {
     case sidebar
     case timeline
@@ -45,9 +53,7 @@ final class ShellState {
     var confirmation: ShellConfirmation?
     var headerRenaming = false
     var snoozeTargets: [String] = []
-    var commitProject: String?
-    var pullRequestProject: String?
-    var publishProject: String?
+    var gitSheet: GitSheet?
     var onboardingDismissed = false
     var onboardingActive = false
     var cloneShown = false

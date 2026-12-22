@@ -82,7 +82,7 @@ struct GitActionsButton: View {
         if let status = store.workspace.gitStatus[project], status.isRepo {
             let action = GitPrimaryAction.resolve(status)
             Menu {
-                Button("Commit…") { store.shell.commitProject = project }
+                Button("Commit…") { store.shell.gitSheet = .commit(project: project) }
                     .disabled(!(status.dirty || status.changedFiles > 0))
                 Button(status.upstream == nil ? "Publish Branch" : "Push") { GitRunner.push(store, project) }
                     .disabled(!GitPrimaryAction.canPush(status))
@@ -95,11 +95,11 @@ struct GitActionsButton: View {
                 if let pull = status.pullRequest {
                     Button("View Pull Request #\(pull.number)") { GitRunner.openURL(pull.url) }
                 } else {
-                    Button("Create Pull Request…") { store.shell.pullRequestProject = project }
+                    Button("Create Pull Request…") { store.shell.gitSheet = .pullRequest(project: project) }
                         .disabled(!GitPrimaryAction.canCreatePullRequest(status))
                 }
                 if !status.hasRemote {
-                    Button("Publish Repository…") { store.shell.publishProject = project }
+                    Button("Publish Repository…") { store.shell.gitSheet = .publish(project: project) }
                 }
                 Divider()
                 Button("Refresh Status") { store.core.run { $0.gitStatus(project: project) } }
@@ -124,12 +124,12 @@ struct GitActionsButton: View {
 
     private func perform(_ action: GitPrimaryAction) {
         switch action {
-        case .commit: store.shell.commitProject = project
+        case .commit: store.shell.gitSheet = .commit(project: project)
         case .pull: GitRunner.pull(store, project, thenPush: false)
         case .sync: GitRunner.pull(store, project, thenPush: true)
-        case .publish: store.shell.publishProject = project
+        case .publish: store.shell.gitSheet = .publish(project: project)
         case .push: GitRunner.push(store, project)
-        case .createPullRequest: store.shell.pullRequestProject = project
+        case .createPullRequest: store.shell.gitSheet = .pullRequest(project: project)
         case .viewPullRequest(let url): GitRunner.openURL(url)
         case .upToDate: break
         }
@@ -184,10 +184,6 @@ enum GitRunner {
         case .failed(let message): store.post(.error, message)
         }
     }
-}
-
-struct ProjectSheetID: Identifiable {
-    let id: String
 }
 
 struct CommitSheet: View {

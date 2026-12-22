@@ -43,14 +43,15 @@ struct ThreadHeaderBar: View {
         .onChange(of: probe, initial: true) { _, probe in
             store.shell.probe.header = probe
         }
-        .sheet(item: sheetBinding(\.commitProject)) { item in
-            CommitSheet(store: store, project: item.id)
-        }
-        .sheet(item: sheetBinding(\.pullRequestProject)) { item in
-            PullRequestSheet(store: store, project: item.id, suggestedTitle: store.conversation.info?.title ?? store.focusedRow?.title ?? "")
-        }
-        .sheet(item: sheetBinding(\.publishProject)) { item in
-            PublishRepositorySheet(store: store, project: item.id)
+        .sheet(item: Bindable(store.shell).gitSheet) { sheet in
+            switch sheet {
+            case .commit(let project):
+                CommitSheet(store: store, project: project)
+            case .pullRequest(let project):
+                PullRequestSheet(store: store, project: project, suggestedTitle: store.conversation.info?.title ?? store.focusedRow?.title ?? "")
+            case .publish(let project):
+                PublishRepositorySheet(store: store, project: project)
+            }
         }
     }
 
@@ -167,14 +168,6 @@ struct ThreadHeaderBar: View {
         guard let project = store.gitProject(for: store.focusedRow) else { return nil }
         guard store.inbox.project(project)?.isGit ?? true else { return nil }
         return project
-    }
-
-    private func sheetBinding(_ path: ReferenceWritableKeyPath<ShellState, String?>) -> Binding<ProjectSheetID?> {
-        Binding {
-            store.shell[keyPath: path].map(ProjectSheetID.init)
-        } set: { value in
-            store.shell[keyPath: path] = value?.id
-        }
     }
 }
 

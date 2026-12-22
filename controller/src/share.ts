@@ -122,7 +122,7 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
     const text = `${o.image ?? ""} ${argv.join(" ")}`.toLowerCase();
     const engine = ENGINES.find(([re]) => re.test(text))?.[1] ?? null;
     const served = ep.models[0] ?? "";
-    const servedName = /^[/~]/.test(served) ? (served.split("/").pop() ?? null) : served || null;
+    const servedName = /^[/~]/.test(served) ? served.slice(served.lastIndexOf("/") + 1) : served || null;
     let repo: string | null = null;
     let revision = flag(argv, ["--revision"]);
     let precision: string | null = null;
@@ -130,9 +130,9 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
     for (const c of [flag(argv, ["--model", "--model-path", "-m", "-hf", "--hf-repo", "--model-id"]), after >= 0 ? argv[after + 1] : null, served]) {
       const candidate = c ?? "";
       const cache = HF_CACHE.exec(candidate);
-      const [name, quant] = candidate.split(":");
+      const [name = "", quant] = candidate.split(":");
       if (cache) [repo, revision, precision] = [`${cache[1]}/${cache[2]}`, revision ?? cache[3] ?? null, PRECISION.exec(candidate.replace(/\.gguf$/i, ""))?.[1] ?? null];
-      else if (name && /^[\w.-]+\/[\w.-]+$/.test(name) && !name.startsWith(".")) [repo, precision] = [name, quant ?? null];
+      else if (/^[\w.-]+\/[\w.-]+$/.test(name) && !name.startsWith(".")) [repo, precision] = [name, quant ?? null];
       if (repo) break;
     }
     const match = matches.find((m) => m.hardwareId);
@@ -157,9 +157,10 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
     const url = `https://huggingface.co/${repo}`;
     const hf = { repository: repo, url, status: "unknown", link_type: "repository", reason: "not-verified-by-local-studio", provenance: prov };
     const command = [o.image && o.digest ? `${o.image}@${o.digest}` : o.image, ...argv].filter(Boolean).join(" ");
-    const container = o.image
-      ? { state: o.digest ? "digest-pinned" : "mutable", runtime: "docker", image: o.image, digest: o.digest, compose_file: null, source: prov.sources, captured_at: at, reason: o.digest ? "observed-running-container" : "image-not-pinned-by-digest" }
-      : { state: "none", runtime: null, image: null, digest: null, compose_file: null, source: prov.sources, captured_at: at, reason: "reference-only-launch" };
+    const pin = o.digest ? { state: "digest-pinned", reason: "observed-running-container" } : { state: "mutable", reason: "image-not-pinned-by-digest" };
+    const launch = o.image
+      ? { kind: "docker", container: { state: pin.state, runtime: "docker", image: o.image, digest: o.digest, compose_file: null, source: prov.sources, captured_at: at, reason: pin.reason }, observed_command: command, arguments: argv, environment: o.env }
+      : { kind: "reference", container: { state: "none", runtime: null, image: null, digest: null, compose_file: null, source: prov.sources, captured_at: at, reason: "reference-only-launch" }, observed_command: command };
     const recipe = {
       schema_version: VERSION,
       id: recipeId,
@@ -170,7 +171,7 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
       hardware_id: match?.hardwareId ?? "",
       hardware_count: count,
       engine: { name: engine ?? "unknown", version: null, graph_mode: null },
-      launch: { kind: o.image ? "docker" : "reference", container, observed_command: command, ...(o.image ? { arguments: argv, environment: o.env } : {}) },
+      launch,
       serving: { max_context_tokens: ctx, tensor_parallel: count, max_concurrency: null, kv_cache_tokens: null },
       capabilities: { chat: true, reasoning: flag(argv, ["--reasoning-parser"]) ? true : null, tools: argv.some((a) => /^--(tool-call-parser|enable-auto-tool-choice|jinja)/.test(a)) ? true : null, vision: null },
       speed_sweep_ids: [],

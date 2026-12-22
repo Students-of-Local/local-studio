@@ -106,8 +106,8 @@ export const makeScanner = (controllerId: string, jobPort: (port: number) => str
       }
       const error = outcome.kind === "failed" ? outcome.error : "answers, but not as an OpenAI-compatible server";
       const failures = (prev.failures ?? 0) + 1;
-      const loaded = prev.state !== "unreachable" && prev.state !== "empty" && prev.models.length > 0 && failures < MISSES;
-      known.set(l.port, { ...prev, ...base, live: loaded, state: loaded ? "loaded" : "unreachable", failures, error, latencyMs: prev.latencyMs ?? null });
+      const loaded = prev.state === "loaded" && failures < MISSES;
+      known.set(l.port, { ...prev, ...base, live: loaded, state: loaded ? "loaded" : "unreachable", failures, error });
     });
 
   return {

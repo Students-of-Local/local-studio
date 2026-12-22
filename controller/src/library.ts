@@ -35,6 +35,7 @@ export interface Detected {
 
 const decodeAll = <A>(schema: Schema.Codec<A, unknown>, values: unknown[]): A[] =>
   values.flatMap((v) => Option.toArray(Schema.decodeUnknownOption(schema)(v)));
+const decodeOr = <A>(schema: Schema.Codec<A, unknown>, value: unknown, fallback: NoInfer<A>): A => Option.getOrElse(Schema.decodeUnknownOption(schema)(value), () => fallback);
 const parse = (text: string): unknown => decodeJson(Schema.Unknown, text) ?? null;
 
 export const show = (lib: Library, path: string) => exec(["git", "-C", lib.dir, "show", `${lib.commit}:${path}`], 30_000).pipe(Effect.map((r) => (r.code === 0 ? parse(r.stdout) : null)));
@@ -45,10 +46,10 @@ export const loadLibrary = (dir: string, commit: string): Effect.Effect<Library>
     const all = (root: string, re: RegExp) => Effect.map(blobs(dir, commit, root, re), (ts) => ts.map(parse));
     for (const h of decodeAll(Hardware, yield* all("data/registry/hardware", /\.json$/))) lib.hardware.set(h.id, h);
     for (const i of decodeAll(Instance, yield* all("data/registry/model-instance", /\.json$/))) lib.instances.set(i.id, i);
-    const index = decodeJson(Schema.Struct({ recipes: Schema.Array(Schema.Unknown) }), JSON.stringify((yield* show(lib, "data/registry/index/recipes.json")) ?? {}));
-    lib.rows = decodeAll(Row, [...(index?.recipes ?? [])]);
-    const recs = decodeJson(Schema.Struct({ recommendations: Schema.Record(S, Schema.Struct({ recipe_id: S })) }), JSON.stringify((yield* show(lib, "data/registry/index/recommendations.json")) ?? {}));
-    lib.recommended = new Set(Object.values(recs?.recommendations ?? {}).map((r) => r.recipe_id));
+    const index = decodeOr(Schema.Struct({ recipes: Schema.Array(Schema.Unknown) }), yield* show(lib, "data/registry/index/recipes.json"), { recipes: [] });
+    lib.rows = decodeAll(Row, [...index.recipes]);
+    const recs = decodeOr(Schema.Struct({ recommendations: Schema.Record(S, Schema.Struct({ recipe_id: S })) }), yield* show(lib, "data/registry/index/recommendations.json"), { recommendations: {} });
+    lib.recommended = new Set(Object.values(recs.recommendations).map((r) => r.recipe_id));
     const ls = yield* exec(["git", "-C", dir, "ls-tree", "--name-only", commit, "data/registry/model/"], 30_000);
     lib.models = new Set(ls.stdout.split("\n").flatMap((l) => /([^/]+)\.json$/.exec(l)?.[1] ?? []));
     lib.schemas = yield* all("data/registry/schema", /\.schema\.json$/);

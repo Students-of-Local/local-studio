@@ -7,7 +7,6 @@ import { MISSES } from "./discovery.ts";
 
 const MAX_DEPTH = 4;
 const MAX_NODES = 32;
-const decodeNode = Schema.decodeUnknownOption(LocalNode);
 
 export const normUrl = (u: string): string => u.trim().replace(/\/+$/, "");
 
@@ -46,10 +45,9 @@ export const makeGraph = (config: () => Config, self: () => LocalNode) => {
 
   const fetchNode = (url: string) =>
     fetchJson(`${url}/api/node`, 8_000, { authorization: `Bearer ${config().fleetKey}` }).pipe(
-      Effect.flatMap((r) => {
-        const n = decodeNode(r.body);
-        return r.status !== 200 ? Effect.fail(`HTTP ${r.status}`) : n._tag === "Some" ? Effect.succeed(n.value) : Effect.fail("not a Local Studio controller");
-      }),
+      Effect.flatMap((r) =>
+        r.status !== 200 ? Effect.fail(`HTTP ${r.status}`) : Schema.decodeUnknownEffect(LocalNode)(r.body).pipe(Effect.mapError(() => "not a Local Studio controller")),
+      ),
       Effect.result,
     );
 

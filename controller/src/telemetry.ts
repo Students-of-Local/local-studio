@@ -48,9 +48,9 @@ interface Reading {
 export const parseMetrics = (text: string): Map<string, number> => {
   const out = new Map<string, number>();
   for (const line of text.split("\n")) {
-    const m = /^([A-Za-z_:][\w:]*)(?:\{.*\})?\s+(\S+)/.exec(line);
-    const value = m ? Number(m[2]) : Number.NaN;
-    if (m?.[1] && Number.isFinite(value)) out.set(m[1], (out.get(m[1]) ?? 0) + value);
+    const [, name, raw] = /^([A-Za-z_:][\w:]*)(?:\{.*\})?\s+(\S+)/.exec(line) ?? [];
+    const value = Number(raw);
+    if (name && Number.isFinite(value)) out.set(name, (out.get(name) ?? 0) + value);
   }
   return out;
 };
@@ -84,12 +84,9 @@ const elapsedSeconds = (s: string): number | null => {
 };
 
 const scrape = (ep: Endpoint, key: string | undefined) =>
-  Effect.tryPromise({
-    try: async () => {
-      const r = await fetch(`${ep.base}/metrics`, { headers: bearer(key), signal: AbortSignal.timeout(2_500), redirect: "manual" });
-      return r.ok ? reading(parseMetrics(await r.text())) : null;
-    },
-    catch: () => null,
+  Effect.tryPromise(async () => {
+    const r = await fetch(`${ep.base}/metrics`, { headers: bearer(key), signal: AbortSignal.timeout(2_500), redirect: "manual" });
+    return r.ok ? reading(parseMetrics(await r.text())) : null;
   }).pipe(Effect.orElseSucceed(() => null));
 
 export const makeTelemetry = () => {
@@ -128,7 +125,8 @@ export const makeTelemetry = () => {
       const key = `${ep.port}:${ep.pid ?? ""}`;
       const job = jobs.find((j) => j.id === ep.jobId);
       if (job) return job.startedAt;
-      if (loaded.has(key)) return loaded.get(key) ?? null;
+      const cached = loaded.get(key);
+      if (cached !== undefined) return cached;
       const seconds = ep.pid ? elapsedSeconds((yield* exec(["ps", "-o", "etime=", "-p", String(ep.pid)], 3_000)).stdout) : null;
       const at = seconds === null ? null : new Date(Date.now() - seconds * 1000).toISOString();
       loaded.set(key, at);
@@ -172,7 +170,7 @@ export const makeTelemetry = () => {
         const first = history[0];
         decode = (decode ?? 0) + (first && at > first.at && r.counters.generation >= first.generation ? ((r.counters.generation - first.generation) * 1000) / (at - first.at) : 0);
       }
-      minute.running = Math.max(minute.running, fold(readings.map((r) => r?.running ?? null), add) ?? 0);
+      minute.running = Math.max(minute.running, readings.reduce((s, r) => s + (r?.running ?? 0), 0));
       for (const key of counters.keys()) if (!seen.has(key) && !eps.some((e) => key.startsWith(`${e.port}:`))) counters.delete(key);
       for (const key of recent.keys()) if (!seen.has(key)) recent.delete(key);
       live = { engines: eps.map((ep, i) => ({ ep, reading: readings[i] ?? null })), decode };

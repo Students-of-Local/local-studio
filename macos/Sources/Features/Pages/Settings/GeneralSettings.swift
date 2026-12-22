@@ -96,8 +96,8 @@ private struct GeneralSettingsForm: View {
             }
             SettingRow(.newThreads) {
                 Picker(SettingKey.newThreads.title, selection: bind(\.newThreadWorkspace)) {
-                    Text("Local checkout").tag(NewThreadWorkspace.local)
-                    Text("New worktree").tag(NewThreadWorkspace.worktree)
+                    Text(NewThreadWorkspace.local.title).tag(NewThreadWorkspace.local)
+                    Text(NewThreadWorkspace.worktree.title).tag(NewThreadWorkspace.worktree)
                 }
             }
             SettingRow(.startFromOrigin) {

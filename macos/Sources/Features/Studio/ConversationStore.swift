@@ -1275,6 +1275,15 @@ final class NewThreadOptions {
     }
 }
 
+extension NewThreadWorkspace {
+    var title: String {
+        switch self {
+        case .local: "Local checkout"
+        case .worktree: "New worktree"
+        }
+    }
+}
+
 struct ImageGallery: Identifiable {
     let id = UUID()
     let entry: String

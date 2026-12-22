@@ -25,10 +25,10 @@ struct ProjectDefaultsSection: View {
                 }
             }
             Picker("New threads", selection: binding(settings, \.newThreadWorkspace)) {
-                Text(inherit(effective.map { Self.workspaceTitle($0.newThreadWorkspace) } ?? "Local checkout")).tag(NewThreadWorkspace?.none)
+                Text(inherit(effective.map { $0.newThreadWorkspace.title } ?? NewThreadWorkspace.local.title)).tag(NewThreadWorkspace?.none)
                 Divider()
-                Text(Self.workspaceTitle(.local)).tag(NewThreadWorkspace?.some(.local))
-                Text(Self.workspaceTitle(.worktree)).tag(NewThreadWorkspace?.some(.worktree))
+                Text(NewThreadWorkspace.local.title).tag(NewThreadWorkspace?.some(.local))
+                Text(NewThreadWorkspace.worktree.title).tag(NewThreadWorkspace?.some(.worktree))
             }
             Picker("New worktrees start from origin", selection: binding(settings, \.newWorktreesStartFromOrigin)) {
                 Text(inherit(effective.map { $0.newWorktreesStartFromOrigin ? "On" : "Off" } ?? "On")).tag(Bool?.none)
@@ -92,13 +92,6 @@ struct ProjectDefaultsSection: View {
             var next = settings
             next[keyPath: path] = value
             store.inbox.updateProjectSettings(project, next)
-        }
-    }
-
-    static func workspaceTitle(_ workspace: NewThreadWorkspace) -> String {
-        switch workspace {
-        case .local: "Local checkout"
-        case .worktree: "New worktree"
         }
     }
 }

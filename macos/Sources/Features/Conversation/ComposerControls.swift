@@ -765,7 +765,7 @@ struct WorkspaceMenu: View {
     let worktree: Bool
 
     var body: some View {
-        let title = worktree ? "New worktree" : "Local checkout"
+        let title = (worktree ? NewThreadWorkspace.worktree : .local).title
         PickerChipButton(
             title: title,
             symbol: worktree ? "arrow.triangle.branch" : "folder",
@@ -779,8 +779,8 @@ struct WorkspaceMenu: View {
 
     static func rows(worktree: Bool, choose: @escaping @MainActor (Bool) -> Void) -> [PickerRow] {
         [
-            PickerRow(id: "local", title: "Local checkout", symbol: "folder", checked: !worktree) { choose(false) },
-            PickerRow(id: "worktree", title: "New worktree", symbol: "arrow.triangle.branch", checked: worktree) { choose(true) },
+            PickerRow(id: "local", title: NewThreadWorkspace.local.title, symbol: "folder", checked: !worktree) { choose(false) },
+            PickerRow(id: "worktree", title: NewThreadWorkspace.worktree.title, symbol: "arrow.triangle.branch", checked: worktree) { choose(true) },
         ]
     }
 }

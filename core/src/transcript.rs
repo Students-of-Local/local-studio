@@ -17,6 +17,7 @@ use crate::model::{
     Block, FileChange, ImageThumbnail, Item, ItemKind, NoticeLevel, ReportLine, ToolImage, ToolKind, ToolState,
     TranscriptOp,
 };
+use crate::workspace::time::now_ms;
 
 const NO_REPLY: &str = "The turn ended without a reply.";
 const ABORTED: &str = "Operation aborted";
@@ -496,23 +497,28 @@ impl Transcript {
     fn tool_started(&mut self, call_id: &str, name: &str, args: &serde_json::Value) -> Vec<TranscriptOp> {
         let arguments = arguments_text(args);
         let parsed = Args::read(args);
+        let now = now_ms();
         if let Some(index) = self.live_card(call_id) {
             return self
                 .modify(index, |kind| {
-                    if let ItemKind::Tool { arguments: slot, summary, kind: tool_kind, name, state, .. } = kind {
+                    if let ItemKind::Tool {
+                        arguments: slot, summary, kind: tool_kind, name, state, started_at, ..
+                    } = kind
+                    {
                         if !args.is_null() {
                             *slot = arguments;
                             *tool_kind = classify(name, &parsed);
                             *summary = summarize(name, &parsed);
                         }
                         *state = ToolState::Running;
+                        *started_at = Some(now);
                     }
                 })
                 .into_iter()
                 .collect();
         }
         vec![self.push(
-            Self::call_card(call_id.to_string(), name.to_string(), &parsed, arguments, ToolState::Running, None),
+            Self::call_card(call_id.to_string(), name.to_string(), &parsed, arguments, ToolState::Running, now),
             None,
         )]
     }
@@ -729,7 +735,7 @@ impl Transcript {
             });
         }
         Some(self.push(
-            Self::call_card(call.id.clone(), call.name.clone(), &parsed, arguments, ToolState::Pending, Some(at)),
+            Self::call_card(call.id.clone(), call.name.clone(), &parsed, arguments, ToolState::Pending, at),
             Some(at),
         ))
     }
@@ -740,7 +746,7 @@ impl Transcript {
         parsed: &Args<'_>,
         arguments: String,
         state: ToolState,
-        started_at: Option<i64>,
+        started_at: i64,
     ) -> ItemKind {
         ItemKind::Tool {
             kind: classify(&name, parsed),
@@ -752,7 +758,7 @@ impl Transcript {
             output: String::new(),
             images: Vec::new(),
             file_change: None,
-            started_at,
+            started_at: Some(started_at),
             ended_at: None,
         }
     }

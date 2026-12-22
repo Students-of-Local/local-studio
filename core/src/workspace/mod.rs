@@ -16,7 +16,7 @@ mod providers;
 pub(crate) mod settings;
 mod setup;
 mod terminal;
-mod time;
+pub(crate) mod time;
 mod usage;
 mod watch;
 mod wire;

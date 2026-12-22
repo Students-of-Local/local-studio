@@ -134,13 +134,13 @@ struct StressSeed {
             conversation.send(text, project: project, steer: false)
         }
         guard let id = conversation.thread else { throw StressFailure("“\(text)” has no thread") }
-        try await idle(id, text, "the reply to “\(text)”")
+        try await idle(id, text)
         return id
     }
 
-    private func idle(_ thread: String, _ text: String, _ label: String) async throws {
+    private func idle(_ thread: String, _ text: String) async throws {
         let conversation = store.conversation
-        try await until(label, 120) {
+        try await until("the reply to “\(text)”", 120) {
             guard conversation.thread == thread, let info = conversation.info, info.thread == thread, !info.busy,
                   conversation.queued.isEmpty, let last = conversation.items.last,
                   case .assistant(_, false, _, _) = last.kind,

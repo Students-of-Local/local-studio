@@ -52,11 +52,12 @@ struct RootView: View {
             .sharedBackgroundVisibility(.hidden)
         }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .alert(confirmationTitle, isPresented: confirmationShown, presenting: shell.confirmation) { confirmation in
-            Button(confirmationAction(confirmation), role: confirmationRole(confirmation)) { store.confirm(confirmation) }
+        .alert(shell.confirmation.map { Self.prompt($0).title } ?? "", isPresented: confirmationShown, presenting: shell.confirmation) { confirmation in
+            let prompt = Self.prompt(confirmation)
+            Button(prompt.action, role: prompt.role) { store.confirm(confirmation) }
             Button("Cancel", role: .cancel) { shell.confirmation = nil }
         } message: { confirmation in
-            Text(confirmationMessage(confirmation))
+            Text(Self.prompt(confirmation).message)
         }
         .sheet(isPresented: snoozeShown) {
             CustomSnoozeSheet(store: store, threads: shell.snoozeTargets)
@@ -133,48 +134,59 @@ struct RootView: View {
         Binding { store.needsOnboarding } set: { if !$0 { store.shell.onboardingDismissed = true } }
     }
 
-    private var confirmationTitle: String {
-        guard let confirmation = store.shell.confirmation else { return "" }
+    private struct ConfirmationPrompt {
+        let title: String
+        let message: String
+        let action: String
+        let role: ButtonRole?
+    }
+
+    private static func prompt(_ confirmation: ShellConfirmation) -> ConfirmationPrompt {
         let count = confirmation.threads.count
         let noun = count == 1 ? "this thread" : "\(count) threads"
         switch confirmation {
-        case .delete: return "Delete \(noun)?"
-        case .stopAndDelete: return "Stop and delete \(noun)?"
-        case .archive: return "Archive \(noun)?"
-        case .unpin: return "Unpin \(noun)?"
-        case .restartDaemon: return "Restart the Eukhe daemon?"
-        case .undoPrompt: return "Undo the last prompt?"
-        }
-    }
-
-    private func confirmationMessage(_ confirmation: ShellConfirmation) -> String {
-        switch confirmation {
-        case .delete: "The conversation history is removed permanently. This can't be undone."
-        case .stopAndDelete: "A running thread is stopped first, then its conversation history is removed permanently. This can't be undone."
-        case .archive: "Archived threads leave the inbox. You can restore them from Archive."
-        case .unpin: "The thread moves back to the Active list."
+        case .delete:
+            return ConfirmationPrompt(
+                title: "Delete \(noun)?",
+                message: "The conversation history is removed permanently. This can't be undone.",
+                action: "Delete",
+                role: .destructive
+            )
+        case .stopAndDelete:
+            return ConfirmationPrompt(
+                title: "Stop and delete \(noun)?",
+                message: "A running thread is stopped first, then its conversation history is removed permanently. This can't be undone.",
+                action: "Stop and Delete",
+                role: .destructive
+            )
+        case .archive:
+            return ConfirmationPrompt(
+                title: "Archive \(noun)?",
+                message: "Archived threads leave the inbox. You can restore them from Archive.",
+                action: "Archive",
+                role: nil
+            )
+        case .unpin:
+            return ConfirmationPrompt(
+                title: "Unpin \(noun)?",
+                message: "The thread moves back to the Active list.",
+                action: "Unpin",
+                role: nil
+            )
         case .restartDaemon(let busy):
-            "\(busy) Eukhe sessions are running. Restarting stops their runs; their threads stay saved and reopen on the new daemon."
+            return ConfirmationPrompt(
+                title: "Restart the Eukhe daemon?",
+                message: "\(busy) Eukhe sessions are running. Restarting stops their runs; their threads stay saved and reopen on the new daemon.",
+                action: "Restart",
+                role: .destructive
+            )
         case .undoPrompt:
-            "Every file in the project goes back to how it was when the newest prompt not yet undone started. That takes back the agent’s changes and also anything you or another thread changed in the project since then; Diff shows exactly what. Steps listed in a run report stay done."
-        }
-    }
-
-    private func confirmationAction(_ confirmation: ShellConfirmation) -> String {
-        switch confirmation {
-        case .delete: "Delete"
-        case .stopAndDelete: "Stop and Delete"
-        case .archive: "Archive"
-        case .unpin: "Unpin"
-        case .restartDaemon: "Restart"
-        case .undoPrompt: "Undo"
-        }
-    }
-
-    private func confirmationRole(_ confirmation: ShellConfirmation) -> ButtonRole? {
-        switch confirmation {
-        case .delete, .stopAndDelete, .restartDaemon, .undoPrompt: .destructive
-        case .archive, .unpin: nil
+            return ConfirmationPrompt(
+                title: "Undo the last prompt?",
+                message: "Every file in the project goes back to how it was when the newest prompt not yet undone started. That takes back the agent’s changes and also anything you or another thread changed in the project since then; Diff shows exactly what. Steps listed in a run report stay done.",
+                action: "Undo",
+                role: .destructive
+            )
         }
     }
 }

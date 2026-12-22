@@ -4,7 +4,6 @@ import CoreGraphics
 struct KeyChord: Equatable, CustomStringConvertible {
     let keyCode: UInt16
     let characters: String
-    let ignoring: String
     let flags: NSEvent.ModifierFlags
     let spec: String
 
@@ -18,19 +17,19 @@ struct KeyChord: Equatable, CustomStringConvertible {
         if let special = special[name] {
             let text = String(Character(UnicodeScalar(special.scalar) ?? " "))
             if special.function { flags.formUnion([.function]) }
-            return KeyChord(keyCode: special.code, characters: text, ignoring: text, flags: flags, spec: spec)
+            return KeyChord(keyCode: special.code, characters: text, flags: flags, spec: spec)
         }
         let lower = name.lowercased()
         if let key = layout.first(where: { $0.plain == lower }) {
             let typed = flags.contains(.shift) ? key.shifted : lower
-            return KeyChord(keyCode: key.code, characters: typed, ignoring: typed, flags: flags, spec: spec)
+            return KeyChord(keyCode: key.code, characters: typed, flags: flags, spec: spec)
         }
         if let code = layout.first(where: { $0.shifted == lower })?.code {
-            return KeyChord(keyCode: code, characters: lower, ignoring: lower, flags: flags.union(.shift), spec: spec)
+            return KeyChord(keyCode: code, characters: lower, flags: flags.union(.shift), spec: spec)
         }
         guard let code = codes[lower] else { return nil }
         let typed = flags.contains(.shift) ? (shifted[lower] ?? lower.uppercased()) : lower
-        return KeyChord(keyCode: code, characters: typed, ignoring: typed, flags: flags, spec: spec)
+        return KeyChord(keyCode: code, characters: typed, flags: flags, spec: spec)
     }
 
     private struct LayoutKey {
@@ -51,11 +50,11 @@ struct KeyChord: Equatable, CustomStringConvertible {
     static func character(_ character: Character) -> KeyChord? {
         let text = String(character)
         if let code = codes[text] {
-            return KeyChord(keyCode: code, characters: text, ignoring: text, flags: [], spec: text)
+            return KeyChord(keyCode: code, characters: text, flags: [], spec: text)
         }
         if let base = shifted.first(where: { $0.value == text })?.key ?? (text.lowercased() != text ? text.lowercased() : nil),
            let code = codes[base] {
-            return KeyChord(keyCode: code, characters: text, ignoring: text, flags: .shift, spec: "shift+\(base)")
+            return KeyChord(keyCode: code, characters: text, flags: .shift, spec: "shift+\(base)")
         }
         return nil
     }
@@ -200,7 +199,7 @@ enum KeyDriver {
         guard let event = NSEvent.keyEvent(
             with: type, location: .zero, modifierFlags: chord.flags, timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: target.windowNumber, context: nil, characters: chord.characters,
-            charactersIgnoringModifiers: chord.ignoring, isARepeat: false, keyCode: chord.keyCode
+            charactersIgnoringModifiers: chord.characters, isARepeat: false, keyCode: chord.keyCode
         ) else { return }
         deliver(event, in: target)
     }

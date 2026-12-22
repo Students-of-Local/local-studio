@@ -144,7 +144,6 @@ final class PagesStore {
         if let controller, localDashboard?.controller != controller {
             localDashboard = nil
         }
-        guard live else { return }
         core.run { $0.watchLocalDashboard(controller: controller) }
     }
 
@@ -263,9 +262,7 @@ final class PagesStore {
     }
 
     func loadArchived() {
-        guard live else { return }
-        let request = requests.issue()
-        core.run { $0.listArchived(request: request) }
+        core.run { $0.listArchived(request: requests.issue()) }
     }
 
     func unarchive(_ thread: String) {
@@ -285,24 +282,27 @@ final class PagesStore {
             usagePeriod = period
             usage = nil
         }
-        guard live else { return }
-        usageError = nil
-        let request = issue { pages, message in
-            pages.usageRequest = nil
-            pages.usageError = message
+        core.run { studio in
+            usageError = nil
+            let request = issue { pages, message in
+                pages.usageRequest = nil
+                pages.usageError = message
+            }
+            usageRequest = request
+            studio.loadUsage(request: request, period: period)
         }
-        usageRequest = request
-        core.run { $0.loadUsage(request: request, period: period) }
     }
 
     func refreshLocal() {
-        guard live, localRequest == nil else { return }
-        let request = issue { pages, message in
-            pages.localRequest = nil
-            pages.localError = message
+        guard localRequest == nil else { return }
+        core.run { studio in
+            let request = issue { pages, message in
+                pages.localRequest = nil
+                pages.localError = message
+            }
+            localRequest = request
+            studio.localSnapshot(request: request)
         }
-        localRequest = request
-        core.run { $0.localSnapshot(request: request) }
     }
 
     private func localRequest(_ key: LocalPendingKey, onOutcome: @escaping (PagesStore, String, RequestOutcome) -> Void = { _, _, _ in }) -> String {
@@ -321,9 +321,7 @@ final class PagesStore {
     }
 
     func perform(_ action: LocalAction, pending key: LocalPendingKey) {
-        guard live else { return }
-        let request = localRequest(key)
-        core.run { $0.localAction(request: request, action: action) }
+        core.run { $0.localAction(request: localRequest(key), action: action) }
     }
 
     func isPending(_ key: LocalPendingKey) -> Bool {
@@ -336,13 +334,14 @@ final class PagesStore {
 
     func loadPullRequests(project: String) {
         pullsProject = project
-        guard live else { return }
-        pullsError = nil
-        let request = issue { pages, message in
-            pages.pullsError = message
+        core.run { studio in
+            pullsError = nil
+            let request = issue { pages, message in
+                pages.pullsError = message
+            }
+            pullsRequest = request
+            studio.listPullRequests(request: request, project: project)
         }
-        pullsRequest = request
-        core.run { $0.listPullRequests(request: request, project: project) }
     }
 
     func showPullRequests(project: String, request: String) {
@@ -353,12 +352,13 @@ final class PagesStore {
     func loadPullRequest(project: String, number: UInt64) {
         pullDetailNumber = number
         pullDetailError = nil
-        guard live else { return }
-        let request = issue { pages, message in
-            pages.pullDetailError = message
+        core.run { studio in
+            let request = issue { pages, message in
+                pages.pullDetailError = message
+            }
+            pullDetailRequest = request
+            studio.loadPullRequest(request: request, project: project, number: number)
         }
-        pullDetailRequest = request
-        core.run { $0.loadPullRequest(request: request, project: project, number: number) }
     }
 
     func showPullRequest(number: UInt64, request: String) {
@@ -426,19 +426,20 @@ final class PagesStore {
     }
 
     func optimize(_ target: OptimizeTarget) {
-        guard live else { return }
-        let request = localRequest(.optimize(target.controller, target.port)) { pages, request, outcome in
-            pages.skillStarts.remove(request)
-            switch outcome {
-            case .done(let thread):
-                pages.optimizerRuns.append(OptimizerRun(thread: thread, controller: target.controller, port: target.port))
-                pages.openThread(thread)
-            case .failed(let message):
-                pages.onOptimizeFailure("The optimizer could not start: \(message)")
+        core.run { studio in
+            let request = localRequest(.optimize(target.controller, target.port)) { pages, request, outcome in
+                pages.skillStarts.remove(request)
+                switch outcome {
+                case .done(let thread):
+                    pages.optimizerRuns.append(OptimizerRun(thread: thread, controller: target.controller, port: target.port))
+                    pages.openThread(thread)
+                case .failed(let message):
+                    pages.onOptimizeFailure("The optimizer could not start: \(message)")
+                }
             }
+            skillStarts.insert(request)
+            studio.optimizeInference(request: request, target: target)
         }
-        skillStarts.insert(request)
-        core.run { $0.optimizeInference(request: request, target: target) }
     }
 }
 

@@ -249,13 +249,11 @@ final class TerminalSession: Identifiable {
 
     func close() {
         switch status {
-        case .running, .exited:
+        case .starting, .running, .exited:
             status = .closed
             if let terminal {
                 workspace?.command { $0.closeTerminal(terminal: terminal) }
             }
-        case .starting:
-            status = .closed
         case .closed, .failed:
             break
         }

@@ -9,10 +9,8 @@ struct SnapShotSettings: View {
     @State private var trusted = AXIsProcessTrusted()
 
     var body: some View {
-        if let settings = pages.settings {
+        SettingsLoaded(pages: pages) { settings in
             form(settings)
-        } else {
-            SettingsLoading()
         }
     }
 

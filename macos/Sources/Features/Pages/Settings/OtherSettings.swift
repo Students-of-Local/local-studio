@@ -6,10 +6,8 @@ struct SourceControlSettings: View {
     let store: StudioStore
 
     var body: some View {
-        if let settings = store.pages.settings {
+        SettingsLoaded(pages: store.pages) { settings in
             SourceControlForm(settings: settings, store: store)
-        } else {
-            SettingsLoading()
         }
     }
 }
@@ -97,7 +95,7 @@ struct StorageSettings: View {
     private static let retention: [UInt32] = [1, 3, 7, 14, 30, 90]
 
     var body: some View {
-        if let settings = pages.settings {
+        SettingsLoaded(pages: pages) { settings in
             let bind = SettingsBinder(settings: settings, pages: pages)
             SettingsForm {
                 SettingsSection(.worktrees, footer: "Applies to worktrees Local Studio created for threads. Worktrees with uncommitted changes are kept unless noted.") {
@@ -129,8 +127,6 @@ struct StorageSettings: View {
                     }
                 }
             }
-        } else {
-            SettingsLoading()
         }
     }
 }
@@ -139,14 +135,12 @@ struct LocalSettings: View {
     let store: StudioStore
 
     var body: some View {
-        if let settings = store.pages.settings {
+        SettingsLoaded(pages: store.pages) { settings in
             SettingsForm {
                 LocalControllerSection(settings: settings, pages: store.pages)
                 LocalFleetSections(store: store)
             }
             .localPolling(store.pages)
-        } else {
-            SettingsLoading()
         }
     }
 }

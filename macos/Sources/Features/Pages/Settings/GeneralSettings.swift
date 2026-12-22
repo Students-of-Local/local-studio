@@ -6,10 +6,8 @@ struct GeneralSettings: View {
     let store: StudioStore
 
     var body: some View {
-        if let settings = store.pages.settings {
+        SettingsLoaded(pages: store.pages) { settings in
             GeneralSettingsForm(settings: settings, store: store)
-        } else {
-            SettingsLoading()
         }
     }
 }
@@ -295,7 +293,20 @@ struct DataFolderRow: View {
     }
 }
 
-struct SettingsLoading: View {
+struct SettingsLoaded<Content: View>: View {
+    let pages: PagesStore
+    @ViewBuilder let content: (LocalStudioKit.Settings) -> Content
+
+    var body: some View {
+        if let settings = pages.settings {
+            content(settings)
+        } else {
+            SettingsLoading()
+        }
+    }
+}
+
+private struct SettingsLoading: View {
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: "gearshape")

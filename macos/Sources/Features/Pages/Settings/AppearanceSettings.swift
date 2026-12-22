@@ -6,10 +6,8 @@ struct AppearanceSettings: View {
     let pages: PagesStore
 
     var body: some View {
-        if let settings = pages.settings {
+        SettingsLoaded(pages: pages) { settings in
             AppearanceForm(settings: settings, pages: pages)
-        } else {
-            SettingsLoading()
         }
     }
 }

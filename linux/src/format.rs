@@ -3,7 +3,7 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gtk::glib;
-use local_studio_core::{NoticeLevel, ThreadStatus, ToolKind, ToolState};
+use local_studio_core::{NoticeLevel, ThreadStatus, ToolKind};
 
 use crate::icons;
 
@@ -104,15 +104,6 @@ pub fn tool_icon(kind: ToolKind) -> &'static str {
         ToolKind::Agent => icons::AGENT,
         ToolKind::Computer => icons::COMPUTER,
         ToolKind::Other => icons::TOOL,
-    }
-}
-
-pub fn tool_state(state: ToolState) -> Option<(&'static str, Option<&'static str>)> {
-    match state {
-        ToolState::Pending | ToolState::Running => Some((icons::WORKING, Some("status-working"))),
-        ToolState::Succeeded => None,
-        ToolState::Failed => Some((icons::ERROR, Some("status-failed"))),
-        ToolState::Aborted => Some((icons::STOP, None)),
     }
 }
 

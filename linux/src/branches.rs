@@ -57,14 +57,16 @@ impl BranchBar {
     }
 
     pub fn open_mode(&self) {
-        if self.root.is_visible() {
-            self.mode.popup();
-        }
+        self.open(&self.mode);
     }
 
     pub fn open_branch(&self) {
+        self.open(&self.branch);
+    }
+
+    fn open(&self, picker: &Picker) {
         if self.root.is_visible() {
-            self.branch.popup();
+            picker.popup();
         }
     }
 
@@ -136,10 +138,10 @@ impl BranchBar {
             Row::new(LOCAL, "Local checkout").icon(icons::FOLDER).checked(!worktree),
             Row::new(WORKTREE, "New worktree").icon(icons::FOLDER_NEW).checked(worktree),
         ]);
-        self.mode.set_label(if worktree { "New worktree" } else { "Local checkout" });
-        self.mode.set_icon(Some(if worktree { icons::FOLDER_NEW } else { icons::FOLDER }));
         let current = project.and_then(|project| state.git.get(project)).and_then(|status| status.branch.as_deref());
         if worktree {
+            self.mode.set_label("New worktree");
+            self.mode.set_icon(Some(icons::FOLDER_NEW));
             self.branch.button.set_sensitive(true);
             self.branch.button.set_tooltip_text(Some("Branch for the new worktree"));
             let label = match &*self.pick.borrow() {
@@ -152,6 +154,8 @@ impl BranchBar {
             };
             self.branch.set_label(&label);
         } else {
+            self.mode.set_label("Local checkout");
+            self.mode.set_icon(Some(icons::FOLDER));
             self.branch.button.set_sensitive(false);
             self.branch.button.set_tooltip_text(Some("The local checkout stays on its current branch"));
             self.branch.set_label(current.unwrap_or("Current branch"));
@@ -243,15 +247,13 @@ fn branch_picker(app: Weak<App>) -> Picker {
     picker.set_icon(Some(icons::BRANCH));
     picker.label.add_css_class("ls-mono");
     let weak = Weak::clone(&app);
-    picker.popover.connect_show(move |_| {
-        if let Some(app) = weak.upgrade() {
-            app.branches.request(&app);
-        }
-    });
-    picker.connect_search(move || {
-        if let Some(app) = app.upgrade() {
-            app.branches.request(&app);
-        }
-    });
+    picker.popover.connect_show(move |_| refresh(&weak));
+    picker.connect_search(move || refresh(&app));
     picker
+}
+
+fn refresh(app: &Weak<App>) {
+    if let Some(app) = app.upgrade() {
+        app.branches.request(&app);
+    }
 }

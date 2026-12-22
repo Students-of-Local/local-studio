@@ -80,16 +80,8 @@ pub fn install(app: &Rc<App>) {
             }
         }),
         ("project-settings", |app, project| crate::project::present(app, &project)),
-        ("panel-open", |app, kind| {
-            if let Some(kind) = Surface::parse(&kind) {
-                app.open_surface(kind);
-            }
-        }),
-        ("panel-close", |app, kind| {
-            if let Some(kind) = Surface::parse(&kind) {
-                app.panel.close_tab(kind);
-            }
-        }),
+        ("panel-open", |app, name| with_surface(app, &name, App::open_surface)),
+        ("panel-close", |app, name| with_surface(app, &name, |app, kind| app.panel.close_tab(kind))),
         ("panel-close-others", |app, kind| {
             let kind = Surface::parse(&kind);
             app.panel.close_where(|_, open| Some(open) == kind);
@@ -158,5 +150,11 @@ fn open_in(app: &Rc<App>, id: &str) {
     match app.editors.open(id, &PathBuf::from(dir)) {
         Ok(name) => app.toast(&format!("Opened in {name}")),
         Err(error) => app.toast(&error.to_string()),
+    }
+}
+
+fn with_surface(app: &Rc<App>, name: &str, act: fn(&Rc<App>, Surface)) {
+    if let Some(kind) = Surface::parse(name) {
+        act(app, kind);
     }
 }

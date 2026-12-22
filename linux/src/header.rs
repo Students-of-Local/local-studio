@@ -18,6 +18,7 @@ pub struct Header {
     slash: gtk::Label,
     title: gtk::Label,
     chevron: gtk::Image,
+    titles: gtk::Box,
     page_title: gtk::Label,
     branch: gtk::Label,
     panel: gtk::Overlay,
@@ -113,6 +114,7 @@ impl Header {
             slash,
             title,
             chevron,
+            titles,
             page_title,
             branch,
             panel,
@@ -133,11 +135,9 @@ impl Header {
     pub fn bind_split(&self, split: &adw::OverlaySplitView) {
         split.bind_property("show-sidebar", &self.toggle, "active").bidirectional().sync_create().build();
         split.bind_property("show-sidebar", &self.toggle, "visible").invert_boolean().sync_create().build();
-        let title = self.bar.title_widget();
+        let title = self.titles.clone();
         let gap = move |split: &adw::OverlaySplitView| {
-            if let Some(title) = &title {
-                title.set_margin_start(if split.shows_sidebar() { 0 } else { 22 });
-            }
+            title.set_margin_start(if split.shows_sidebar() { 0 } else { 22 });
         };
         gap(split);
         split.connect_show_sidebar_notify(gap);

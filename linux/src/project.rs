@@ -89,6 +89,21 @@ fn scripts_of(state: &State, project: &str) -> Vec<ProjectScript> {
     state.scripts.get(project).cloned().unwrap_or_default()
 }
 
+fn change_scripts(app: &App, open: &Open, change: impl FnOnce(&mut Vec<ProjectScript>)) {
+    let mut scripts = scripts_of(&app.state.borrow(), &open.project);
+    change(&mut scripts);
+    let project = open.project.clone();
+    app.core.run(|studio| studio.set_project_scripts(project, scripts));
+}
+
+fn change_script(app: &App, open: &Open, index: usize, change: impl FnOnce(&mut ProjectScript)) {
+    change_scripts(app, open, |scripts| {
+        if let Some(script) = scripts.get_mut(index) {
+            change(script);
+        }
+    });
+}
+
 fn rebuild(app: &Rc<App>, open: &Rc<Open>) {
     for (page, group) in open.groups.borrow_mut().drain(..) {
         page.remove(&group);
@@ -383,15 +398,14 @@ fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> a
     let (weak, open_weak) = (Rc::downgrade(app), Rc::downgrade(open));
     add.connect_clicked(move |_| {
         let (Some(app), Some(open)) = (weak.upgrade(), open_weak.upgrade()) else { return };
-        let mut scripts = scripts_of(&app.state.borrow(), &open.project);
-        let number = scripts.len() + 1;
-        scripts.push(ProjectScript {
-            name: format!("Script {number}"),
-            command: "echo ready".to_string(),
-            ..ProjectScript::default()
+        change_scripts(&app, &open, |scripts| {
+            let number = scripts.len() + 1;
+            scripts.push(ProjectScript {
+                name: format!("Script {number}"),
+                command: "echo ready".to_string(),
+                ..ProjectScript::default()
+            });
         });
-        let project = open.project.clone();
-        app.core.run(|studio| studio.set_project_scripts(project, scripts));
     });
     if scripts.is_empty() {
         group.add(
@@ -434,12 +448,7 @@ fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> a
             let (weak, open) = (Rc::downgrade(app), Rc::downgrade(open));
             entry.connect_apply(move |entry| {
                 let (Some(app), Some(open)) = (weak.upgrade(), open.upgrade()) else { return };
-                let mut scripts = scripts_of(&app.state.borrow(), &open.project);
-                if let Some(script) = scripts.get_mut(index) {
-                    set(script, entry.text().trim().to_string());
-                }
-                let project = open.project.clone();
-                app.core.run(|studio| studio.set_project_scripts(project, scripts));
+                change_script(&app, &open, index, |script| set(script, entry.text().trim().to_string()));
             });
             entry
         };
@@ -457,12 +466,7 @@ fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> a
             let (weak, open) = (Rc::downgrade(app), Rc::downgrade(open));
             switch.connect_active_notify(move |switch| {
                 let (Some(app), Some(open)) = (weak.upgrade(), open.upgrade()) else { return };
-                let mut scripts = scripts_of(&app.state.borrow(), &open.project);
-                if let Some(script) = scripts.get_mut(index) {
-                    set(script, switch.is_active());
-                }
-                let project = open.project.clone();
-                app.core.run(|studio| studio.set_project_scripts(project, scripts));
+                change_script(&app, &open, index, |script| set(script, switch.is_active()));
             });
             switch
         };
@@ -477,12 +481,11 @@ fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> a
         let (weak, open_weak) = (Rc::downgrade(app), Rc::downgrade(open));
         delete.connect_activated(move |_| {
             let (Some(app), Some(open)) = (weak.upgrade(), open_weak.upgrade()) else { return };
-            let mut scripts = scripts_of(&app.state.borrow(), &open.project);
-            if index < scripts.len() {
-                scripts.remove(index);
-            }
-            let project = open.project.clone();
-            app.core.run(|studio| studio.set_project_scripts(project, scripts));
+            change_scripts(&app, &open, |scripts| {
+                if index < scripts.len() {
+                    scripts.remove(index);
+                }
+            });
         });
         row.add_row(&delete);
         group.add(&row);

@@ -172,15 +172,12 @@ impl Timeline {
     pub fn has_local(&self, wanted: impl Fn(&str) -> bool) -> bool {
         (0..self.local.n_items())
             .filter_map(|position| self.local.item(position).and_downcast::<glib::BoxedAnyObject>())
-            .any(|object| matches!(&object.borrow::<Item>().kind, ItemKind::User { text, .. } if wanted(text)))
+            .any(|object| object.borrow::<Item>().kind.user_text().is_some_and(&wanted))
     }
 
     pub fn user_count(&self, text: &str) -> usize {
         self.items.try_borrow().map_or(0, |items| {
-            items
-                .iter()
-                .filter(|item| matches!(&item.kind, ItemKind::User { text: shown, .. } if shown.trim() == text))
-                .count()
+            items.iter().filter(|item| item.kind.user_text().is_some_and(|shown| shown.trim() == text)).count()
         })
     }
 
@@ -512,11 +509,7 @@ fn tool_widget(app: &Weak<App>, item: &Item, open: bool) -> gtk::Widget {
     let title = if summary.is_empty() { name.as_str() } else { summary.as_str() };
     let elapsed = started_at.zip(*ended_at).map(|(start, end)| u64::try_from(end - start).unwrap_or(0));
     let header = toggle_row(app, item.id, format::tool_icon(*kind), title, open, "ls-tool");
-    if let Some((icon, class)) = format::tool_state(*state) {
-        let image = icons::image(icon);
-        if let Some(class) = class {
-            image.add_css_class(class);
-        }
+    if let Some(image) = state_icon(*state) {
         header.1.insert_child_after(&image, Some(&header.2));
     }
     if let Some(change) = file_change {
@@ -551,6 +544,15 @@ fn tool_widget(app: &Weak<App>, item: &Item, open: bool) -> gtk::Widget {
         column.append(&detail_box(&detail));
     }
     column.upcast()
+}
+
+fn state_icon(state: ToolState) -> Option<gtk::Image> {
+    match state {
+        ToolState::Pending | ToolState::Running => Some(icons::styled(icons::WORKING, "status-working")),
+        ToolState::Succeeded => None,
+        ToolState::Failed => Some(icons::styled(icons::ERROR, "status-failed")),
+        ToolState::Aborted => Some(icons::image(icons::STOP)),
+    }
 }
 
 fn thumb_button(
@@ -1012,12 +1014,9 @@ fn copy_text(kind: &ItemKind) -> String {
 }
 
 fn transcript_text(item: &Item) -> Option<(&'static str, impl Iterator<Item = &str>)> {
-    let (speaker, user, blocks) = match &item.kind {
-        ItemKind::User { text, .. } => ("User: ", Some(text.as_str()), &[][..]),
-        ItemKind::Assistant { blocks, .. } => ("Assistant: ", None, blocks.as_slice()),
-        _ => return None,
-    };
-    let mut texts = user.into_iter().chain(blocks.iter().filter_map(Block::text)).peekable();
+    let user = item.kind.user_text();
+    let speaker = if user.is_some() { "User: " } else { "Assistant: " };
+    let mut texts = user.into_iter().chain(item.kind.answer_texts()).peekable();
     texts.peek()?;
     Some((speaker, texts))
 }

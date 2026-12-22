@@ -222,7 +222,7 @@ impl Extras {
         self.refresh(Kind::Pull, Self::show_pulls);
     }
 
-    #[expect(clippy::disallowed_methods, reason = "folds case for a search match and a shown badge")]
+    #[expect(clippy::disallowed_methods, reason = "folds case for a search match")]
     fn show_pulls(&self, query: &str) {
         let query = query.to_lowercase();
         let items: Vec<Suggestion> = self
@@ -234,7 +234,7 @@ impl Extras {
             .map(|pull| Suggestion {
                 title: format!("#{} {}", pull.number, pull.title),
                 detail: format!("{} → {} · {}", pull.head, pull.base, pull.url),
-                badge: Cow::Owned(format::capitalize(&pull.state.to_lowercase())),
+                badge: Cow::Owned(crate::pulls::state_label(&pull.state)),
                 insert: format!("#{} ", pull.number),
                 file: None,
                 context: Some((

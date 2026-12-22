@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
-use local_studio_core::SetupStageState;
+use local_studio_core::{SetupStageState, Studio};
 
 use crate::app::App;
 use crate::icons;
@@ -28,7 +28,10 @@ impl SetupCard {
         title.add_css_class("heading");
         let thread: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        for (label, skip) in [("Work Locally", true), ("Cancel", false)] {
+        for (label, action) in [
+            ("Work Locally", Studio::skip_worktree_setup as fn(&Studio, &str)),
+            ("Cancel", Studio::cancel_worktree_setup),
+        ] {
             let button = gtk::Button::with_label(label);
             button.add_css_class("flat");
             button.add_css_class("ls-small-toggle");
@@ -36,11 +39,7 @@ impl SetupCard {
             button.connect_clicked(move |_| {
                 let thread = thread.borrow();
                 let (Some(app), Some(thread)) = (weak.upgrade(), thread.as_deref()) else { return };
-                if skip {
-                    app.core.run(|studio| studio.skip_worktree_setup(thread));
-                } else {
-                    app.core.run(|studio| studio.cancel_worktree_setup(thread));
-                }
+                app.core.run(|studio| action(studio, thread));
             });
             actions.append(&button);
         }

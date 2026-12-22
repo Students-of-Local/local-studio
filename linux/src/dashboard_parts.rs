@@ -113,21 +113,17 @@ impl FigureView {
         self.unit.set_visible(!figure.unit.is_empty());
         self.hint.set_label(figure.hint.as_deref().unwrap_or(" "));
         self.icon.set_visible(figure.tone != Tone::Plain);
-        if figure.tone == Tone::Plain {
-            self.hint.add_css_class("dim-label");
-        } else {
-            self.hint.remove_css_class("dim-label");
-        }
-        if figure.tone == Tone::Warning {
-            self.hint_row.add_css_class("warning");
-        } else {
-            self.hint_row.remove_css_class("warning");
-        }
-        if figure.tone == Tone::Danger {
-            self.hint_row.add_css_class("error");
-        } else {
-            self.hint_row.remove_css_class("error");
-        }
+        mark(&self.hint, "dim-label", figure.tone == Tone::Plain);
+        mark(&self.hint_row, "warning", figure.tone == Tone::Warning);
+        mark(&self.hint_row, "error", figure.tone == Tone::Danger);
+    }
+}
+
+fn mark(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+    if on {
+        widget.add_css_class(class);
+    } else {
+        widget.remove_css_class(class);
     }
 }
 

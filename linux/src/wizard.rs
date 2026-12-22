@@ -23,11 +23,8 @@ pub fn present(app: &Rc<App>) {
         ),
     ));
     let providers = adw::PreferencesGroup::new();
-    let configured: Vec<&local_studio_core::ProviderStatus> =
-        state.providers.iter().filter(|provider| provider.configured).collect();
-    let shown: Vec<&local_studio_core::ProviderStatus> =
-        if configured.is_empty() { state.providers.iter().collect() } else { configured };
-    for provider in shown.iter().take(5) {
+    let ready = state.providers.iter().any(|provider| provider.configured);
+    for provider in state.providers.iter().filter(|provider| provider.configured || !ready).take(5) {
         let row = adw::ActionRow::builder()
             .title(format::escape(&provider.name))
             .subtitle(format!("{} models", provider.model_count))
@@ -41,7 +38,7 @@ pub fn present(app: &Rc<App>) {
         row.add_suffix(&label);
         providers.add(&row);
     }
-    if !state.providers.iter().any(|provider| provider.configured) {
+    if !ready {
         let row = adw::ActionRow::builder()
             .title("No provider is ready yet")
             .subtitle("Paste an API key or add an OpenAI-compatible endpoint in Settings → Providers, or run eukhe in a terminal and use /login for a subscription, then check again.")

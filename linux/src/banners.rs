@@ -132,13 +132,7 @@ impl Banners {
     }
 
     pub fn render_daemon(&self, mismatch: Option<&DaemonMismatch>) {
-        match mismatch {
-            Some(mismatch) => {
-                self.daemon.set_title(&format::escape(&mismatch.message));
-                self.daemon.set_revealed(true);
-            }
-            None => self.daemon.set_revealed(false),
-        }
+        reveal(&self.daemon, mismatch.map(|mismatch| mismatch.message.as_str()));
     }
 
     pub fn render_kernel(&self, state: Option<&KernelState>, fresh: bool) {
@@ -174,14 +168,18 @@ impl Banners {
             let known = state.providers.iter().find(|provider| provider.id == key.provider)?;
             (!known.configured).then_some(known.name.as_str())
         });
-        match missing {
-            Some(name) => {
-                self.provider.set_title(&format::escape(&format!(
-                    "{name} is not signed in. Sign in with the eukhe CLI or pick another model."
-                )));
-                self.provider.set_revealed(true);
-            }
-            None => self.provider.set_revealed(false),
+        let title =
+            missing.map(|name| format!("{name} is not signed in. Sign in with the eukhe CLI or pick another model."));
+        reveal(&self.provider, title.as_deref());
+    }
+}
+
+fn reveal(banner: &adw::Banner, title: Option<&str>) {
+    match title {
+        Some(title) => {
+            banner.set_title(&format::escape(title));
+            banner.set_revealed(true);
         }
+        None => banner.set_revealed(false),
     }
 }

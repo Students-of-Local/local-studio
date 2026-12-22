@@ -348,11 +348,10 @@ fn commands(state: &State, entries: &mut Vec<Entry>) {
         None,
     ));
     for binding in &state.keybindings {
-        let action = match crate::bindings::action_for(&binding.command) {
-            Some(Cow::Borrowed(action)) => action.strip_prefix("win.").map(Cow::Borrowed),
-            Some(Cow::Owned(action)) => action.strip_prefix("win.").map(|action| Cow::Owned(action.to_owned())),
-            None => None,
-        };
+        let action = crate::bindings::action_for(&binding.command).and_then(|action| match action {
+            Cow::Borrowed(action) => action.strip_prefix("win.").map(Cow::Borrowed),
+            Cow::Owned(action) => action.strip_prefix("win.").map(|action| Cow::Owned(action.to_owned())),
+        });
         let Some(action) = action else { continue };
         let shortcut = binding.shortcut.as_deref().map(format::shortcut_label).unwrap_or_default();
         entries.push(Entry::new(COMMANDS, binding.title.clone(), shortcut, action, None));

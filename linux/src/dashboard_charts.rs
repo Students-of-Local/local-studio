@@ -53,10 +53,8 @@ impl Sparkline {
 
     pub fn set(&self, values: &[f64]) {
         let mut stored = self.values.borrow_mut();
-        if stored.as_slice() != values {
-            stored.clear();
-            stored.extend_from_slice(values);
-        }
+        stored.clear();
+        stored.extend_from_slice(values);
         drop(stored);
         self.area.queue_draw();
     }

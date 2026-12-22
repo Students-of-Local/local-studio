@@ -22,7 +22,7 @@ struct FilesSurfaceView: View {
                 PanelIconButton("Refresh", symbol: "arrow.clockwise") { model.refresh() }
             }
             if let failure = model.failure {
-                PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t list files.", detail: failure, actionTitle: "Try Again") { model.refresh() }
+                PanelMessage.failure("Couldn’t list files.", detail: failure) { model.refresh() }
             } else if model.rootLoading {
                 PanelMessage.loading("Loading files…")
             } else if model.rows.isEmpty {
@@ -145,7 +145,7 @@ struct FilePreviewView: View {
         case .idle, .loading:
             PanelMessage.loading("Loading \((model.relative as NSString).lastPathComponent)…")
         case .failed(let message):
-            PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t open this file.", detail: message, actionTitle: "Try Again") { model.load() }
+            PanelMessage.failure("Couldn’t open this file.", detail: message) { model.load() }
         case .loaded:
             switch model.content {
             case .text:

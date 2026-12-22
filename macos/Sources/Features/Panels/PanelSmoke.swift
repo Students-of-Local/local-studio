@@ -295,10 +295,11 @@ final class PanelSmoke {
     private func finish(passed: Bool, _ detail: String) {
         phase = .finished
         subscription = nil
-        print(passed ? "PASS panels smoke: \(detail)" : "FAIL panels smoke: \(detail)")
         if passed {
+            print("PASS panels smoke: \(detail)")
             NSApp.terminate(nil)
         } else {
+            print("FAIL panels smoke: \(detail)")
             store.stop()
             exit(1)
         }

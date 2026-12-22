@@ -164,6 +164,21 @@ enum MarkdownParser {
         var kind: MarkdownBlock.Kind
         var list: Int?
         var table: (row: Int, column: Int)?
+
+        mutating func append(_ fragment: AttributedString) {
+            switch kind {
+            case .paragraph(var content, let depth, let marker, let quote):
+                content += fragment
+                kind = .paragraph(content, depth: depth, marker: marker, quote: quote)
+            case .heading(let level, var content):
+                content += fragment
+                kind = .heading(level, content)
+            case .code(let language, let code):
+                kind = .code(language, code + String(fragment.characters))
+            case .rule, .table:
+                break
+            }
+        }
     }
 
     static func parse(_ text: String) -> MarkdownDocument {
@@ -199,9 +214,8 @@ enum MarkdownParser {
             var fragment = AttributedString(parsed[run.range])
             style(&fragment, inline: run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self])
             guard let leaf = components.first else {
-                if case .paragraph(var content, let depth, let marker, let quote)? = pending?.kind {
-                    content += fragment
-                    pending?.kind = .paragraph(content, depth: depth, marker: marker, quote: quote)
+                if case .paragraph? = pending?.kind {
+                    pending?.append(fragment)
                 } else {
                     flush()
                     pending = Pending(leaf: -1, kind: .paragraph(fragment, depth: 0, marker: nil, quote: 0))
@@ -217,18 +231,7 @@ enum MarkdownParser {
                 continue
             }
             if pending?.leaf == leaf.identity {
-                switch pending?.kind {
-                case .paragraph(var content, let depth, let marker, let quote)?:
-                    content += fragment
-                    pending?.kind = .paragraph(content, depth: depth, marker: marker, quote: quote)
-                case .heading(let level, var content)?:
-                    content += fragment
-                    pending?.kind = .heading(level, content)
-                case .code(let language, let code)?:
-                    pending?.kind = .code(language, code + String(fragment.characters))
-                case .rule?, .table?, nil:
-                    break
-                }
+                pending?.append(fragment)
                 continue
             }
             flush()

@@ -174,7 +174,7 @@ private struct MarkdownStringBuilder {
                 table(rows, spacing: block.spacing)
             }
         }
-        if output.length > 0, output.string.hasSuffix("\n") {
+        if output.string.hasSuffix("\n") {
             output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
         }
     }
@@ -233,9 +233,6 @@ private struct MarkdownStringBuilder {
         let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         let key = HighlightKey(text: code, language: language, path: nil)
         let segments = code.isEmpty ? [] : SyntaxHighlighter.shared.cachedSegments(key)
-        if segments == nil {
-            pending.append(key)
-        }
         let start = output.length
         for (index, line) in lines.enumerated() {
             let style = NSMutableParagraphStyle()
@@ -268,6 +265,8 @@ private struct MarkdownStringBuilder {
                 }
                 location += length
             }
+        } else {
+            pending.append(key)
         }
         codeBlocks.append(MarkdownCodeBlock(range: NSRange(location: start, length: max(output.length - start - 1, 1)), language: language, code: code))
     }
@@ -578,10 +577,8 @@ final class MarkdownNSTextView: NSTextView {
 
     override func layout() {
         super.layout()
-        let boxes = codeBoxes()
-        for (index, header) in headers.enumerated() {
-            guard index < boxes.count else { break }
-            header.frame = NSRect(x: boxes[index].minX, y: boxes[index].minY, width: boxes[index].width, height: MarkdownMetrics.codeHeader)
+        for (header, box) in zip(headers, codeBoxes()) {
+            header.frame = NSRect(x: box.minX, y: box.minY, width: box.width, height: MarkdownMetrics.codeHeader)
         }
     }
 

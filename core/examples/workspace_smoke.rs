@@ -14,8 +14,8 @@ use local_studio_core::{
     ProjectSettings, PromptDraft, ProviderStatus, PullRequestDetail, SearchHit, SendShortcut, Settings, SetupStage,
     SetupStageState, Shelf, SnapshotSound, Studio, StudioConfig, TerminalColor, TerminalFrame, TerminalKey,
     TerminalKeyAction, TerminalMods, TerminalMouse, TerminalMouseAction, TerminalMouseButton, TerminalPoint,
-    TerminalRow, TerminalScroll, TerminalSelect, TerminalSize, ThreadRow, ThreadSettings, ThreadStatus, Update,
-    UsagePeriod, UsageReport, Waker, WorktreeChoice, WritingStyle,
+    TerminalRow, TerminalScroll, TerminalSelect, TerminalSize, ThreadRow, ThreadStatus, Update, UsagePeriod,
+    UsageReport, Waker, WorktreeChoice, WritingStyle,
 };
 
 #[path = "support/daemon.rs"]
@@ -24,6 +24,7 @@ mod daemon;
 mod real_model;
 
 use daemon::{stop_daemon, Signal};
+use real_model::thread_settings;
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(90);
 const PNG: &[u8] = &[
@@ -198,6 +199,16 @@ impl Harness {
         }
     }
 
+    fn pump_find<T>(
+        &mut self,
+        step: &str,
+        what: &'static str,
+        find: impl Fn(&View) -> Option<&T>,
+    ) -> anyhow::Result<&T> {
+        self.pump_until(step, |view| find(view).is_some())?;
+        find(&self.view).context(what)
+    }
+
     fn answer(&mut self, step: &str, request: &str) -> anyhow::Result<()> {
         self.pump_until(step, |view| view.answered(request))?;
         self.view.failure(request).map_or(Ok(()), |message| Err(anyhow::anyhow!("{step} failed: {message}")))
@@ -314,15 +325,6 @@ fn write_files(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<()> {
 
 fn make_repo(repo: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(repo.join("src"))?;
-    git_each(
-        repo,
-        &[
-            &["init", "--quiet", "-b", "main"],
-            &["config", "user.name", "Local Studio Smoke"],
-            &["config", "user.email", "smoke@localhost"],
-            &["config", "commit.gpgsign", "false"],
-        ],
-    )?;
     write_files(
         repo,
         &[
@@ -334,7 +336,15 @@ fn make_repo(repo: &Path) -> anyhow::Result<()> {
     std::fs::write(repo.join("logo.png"), PNG)?;
     git_each(
         repo,
-        &[&["add", "-A"], &["commit", "--quiet", "-m", "Initial commit"], &["checkout", "--quiet", "-b", "feature"]],
+        &[
+            &["init", "--quiet", "-b", "main"],
+            &["config", "user.name", "Local Studio Smoke"],
+            &["config", "user.email", "smoke@localhost"],
+            &["config", "commit.gpgsign", "false"],
+            &["add", "-A"],
+            &["commit", "--quiet", "-m", "Initial commit"],
+            &["checkout", "--quiet", "-b", "feature"],
+        ],
     )?;
     std::fs::write(repo.join("src/lib.rs"), "pub fn feature() -> u32 {\n    42\n}\n")?;
     git_each(repo, &[&["add", "-A"], &["commit", "--quiet", "-m", "Add feature"]])?;
@@ -599,10 +609,6 @@ fn project_scripts_and_settings(harness: &mut Harness, project: &str) -> anyhow:
     })
 }
 
-fn thread_settings(worktree: WorktreeChoice) -> ThreadSettings {
-    real_model::thread_settings(worktree)
-}
-
 type SetupStop = fn(&Studio, &str);
 
 fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
@@ -784,11 +790,16 @@ fn forge(harness: &mut Harness, project: &str, fixtures: &Path) -> anyhow::Resul
 
     let clone = fixtures.join("clone");
     git(fixtures, &["clone", "--quiet", "--branch", "watched", "remote.git", "clone"])?;
-    git_each(&clone, &[&["config", "user.name", "Remote Smoke"], &["config", "user.email", "remote@localhost"]])?;
     std::fs::write(clone.join("REMOTE.md"), "from the remote\n")?;
     git_each(
         &clone,
-        &[&["add", "-A"], &["commit", "--quiet", "-m", "Remote change"], &["push", "--quiet", "origin", "watched"]],
+        &[
+            &["config", "user.name", "Remote Smoke"],
+            &["config", "user.email", "remote@localhost"],
+            &["add", "-A"],
+            &["commit", "--quiet", "-m", "Remote change"],
+            &["push", "--quiet", "origin", "watched"],
+        ],
     )?;
     let request = harness.request();
     harness.studio.pull(request.clone(), project.to_owned());
@@ -870,8 +881,7 @@ fn git_basics(harness: &mut Harness, repo: &Path) -> anyhow::Result<String> {
     let project = std::mem::take(&mut harness.view.projects).into_iter().next().context("project")?;
 
     harness.studio.git_status(project.clone());
-    harness.pump_until("git status", |view| view.status(&project).is_some())?;
-    let status = harness.view.status(&project).context("no status")?;
+    let status = harness.pump_find("git status", "no status", |view| view.status(&project))?;
     println!("     status {status:?}");
     ensure!(status.is_repo && status.branch.as_deref() == Some("feature") && status.dirty, "unexpected status");
     ensure!(status.default_branch.as_deref() == Some("main"), "default branch should be main");
@@ -1051,10 +1061,9 @@ fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     harness.pump_until("echo through the PTY shows in a frame", |view| {
         view.screen(&terminal).is_some_and(|screen| screen.row_of("hi-from-42").is_some())
     })?;
-    harness.pump_until("SGR colour arrives as a palette run", |view| {
-        view.screen(&terminal).is_some_and(|screen| screen.reds > 0 && screen.row_of("red").is_some())
+    let screen = harness.pump_find("SGR colour arrives as a palette run", "screen", |view| {
+        view.screen(&terminal).filter(|screen| screen.reds > 0 && screen.row_of("red").is_some())
     })?;
-    let screen = harness.view.screen(&terminal).context("screen")?;
     let row = screen.row_of("hi-from-42").context("echo row")?;
     println!("     {} frames, echo on row {row}", screen.frames);
 
@@ -1345,15 +1354,15 @@ fn local_dashboard(harness: &mut Harness) -> anyhow::Result<()> {
         })
     })?;
     harness.studio.watch_local_dashboard(Some(String::new()));
-    harness.pump_until("dashboard history: 24 h decode series and today's tokens", |view| {
-        view.dashboards.last().is_some_and(|dashboard| {
-            dashboard.decode_series.len() == 288
-                && dashboard.tokens.daily.last().is_some_and(|today| *today > 0)
-                && dashboard.tokens.read > dashboard.tokens.written
-                && dashboard.tokens.active_days == 1
-        })
-    })?;
-    let dashboard = harness.view.dashboards.last().context("dashboard")?;
+    let dashboard =
+        harness.pump_find("dashboard history: 24 h decode series and today's tokens", "dashboard", |view| {
+            view.dashboards.last().filter(|dashboard| {
+                dashboard.decode_series.len() == 288
+                    && dashboard.tokens.daily.last().is_some_and(|today| *today > 0)
+                    && dashboard.tokens.read > dashboard.tokens.written
+                    && dashboard.tokens.active_days == 1
+            })
+        })?;
     println!(
         "     dashboard decode {:?} tok/s, per request {:?}, first token {:?} ms (best {:?}), in flight {:?} (peak {:?}), kv {:?}% (peak {:?}), {} × {}, {} of {} bytes, {:?} W of {:?} W, tokens {} ({} read, {} written) since {:?}",
         dashboard.decode_tps,

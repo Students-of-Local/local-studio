@@ -105,14 +105,18 @@ impl Harness {
     }
 
     fn pump_until(&mut self, step: &str, done: impl Fn(&View) -> bool) -> anyhow::Result<()> {
+        self.pump_take(step, |view| done(view).then_some(()))
+    }
+
+    fn pump_take<T>(&mut self, step: &str, take: impl Fn(&mut View) -> Option<T>) -> anyhow::Result<T> {
         let deadline = Instant::now() + STEP_TIMEOUT;
         loop {
             for update in self.studio.tick() {
                 self.apply(update)?;
             }
-            if done(&self.view) {
+            if let Some(value) = take(&mut self.view) {
                 println!("ok   {step}");
-                return Ok(());
+                return Ok(value);
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 bail!("timed out waiting for: {step}");
@@ -369,11 +373,13 @@ fn main() -> anyhow::Result<()> {
     ] {
         std::fs::write(path, text)?;
     }
-    git(&work, &["init", "-q", "-b", "main"])?;
-    git(
-        &work,
+    for args in [
+        &["init", "-q", "-b", "main"][..],
         &["-c", "user.name=Smoke", "-c", "user.email=smoke@example.com", "commit", "-q", "--allow-empty", "-m", "init"],
-    )?;
+    ] {
+        let status = std::process::Command::new("git").args(args).current_dir(&work).status()?;
+        ensure!(status.success(), "git {args:?} failed");
+    }
     std::env::set_var("LOCAL_STUDIO_DATA_DIR", &data);
     std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent_dir);
     std::env::set_var("TMPDIR", &temp);
@@ -645,8 +651,7 @@ fn is_diff(changed: &[(String, Vec<String>)], expected: &[(&str, &str)]) -> bool
 
 fn undo(harness: &mut Harness, request: &str, thread: &str) -> anyhow::Result<UndoOutcome> {
     harness.studio.undo_turn(request.to_owned(), thread.to_owned());
-    harness.pump_until(&format!("undo {request} answered"), |view| view.undone.contains_key(request))?;
-    harness.view.undone.remove(request).context("no undo outcome")
+    harness.pump_take(&format!("undo {request} answered"), |view| view.undone.remove(request))
 }
 
 fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Result<()> {
@@ -1025,18 +1030,11 @@ fn round_four_sessions(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     })
 }
 
-fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
-    let status = std::process::Command::new("git").args(args).current_dir(dir).status()?;
-    ensure!(status.success(), "git {args:?} failed");
-    Ok(())
-}
-
 fn suggestion(harness: &mut Harness, before: &str) -> anyhow::Result<Option<Suggestion>> {
     harness.view.suggestions.clear();
     harness.studio.suggest(COMPOSER.to_owned(), before.to_owned(), String::new());
-    harness.pump_until(&format!("autocomplete answered {before:?}"), |view| !view.suggestions.is_empty())?;
     let (composer, answer) =
-        std::mem::take(&mut harness.view.suggestions).into_iter().next().context("no autocomplete answer")?;
+        harness.pump_take(&format!("autocomplete answered {before:?}"), |view| view.suggestions.drain(..).next())?;
     ensure!(composer == COMPOSER, "autocomplete answered another composer: {composer}");
     ensure!(
         answer.as_ref().is_none_or(|answer| answer.before == before),
@@ -1278,6 +1276,6 @@ fn second_run(harness: &mut Harness, ids: &Ids, model: &Path) -> anyhow::Result<
     feedback(harness, model)?;
     autocomplete_switch(harness)?;
     harness.studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
-    harness.pump_until("usage report loaded", |view| view.usage.is_some())?;
-    real_model::check_usage(harness.view.usage.as_ref().context("usage")?)
+    let report = harness.pump_take("usage report loaded", |view| view.usage.take())?;
+    real_model::check_usage(&report)
 }

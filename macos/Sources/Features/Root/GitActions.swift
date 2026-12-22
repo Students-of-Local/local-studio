@@ -38,13 +38,17 @@ enum GitPrimaryAction: Equatable {
     }
 
     static func resolve(_ status: GitStatus) -> GitPrimaryAction {
-        if status.dirty || status.changedFiles > 0 { return .commit }
+        if canCommit(status) { return .commit }
         if canPull(status) { return status.ahead > 0 ? .sync : .pull }
         if !status.hasRemote { return .publish }
         if canPush(status) { return .push }
         if let pull = status.pullRequest { return .viewPullRequest(pull.url) }
         if canCreatePullRequest(status) { return .createPullRequest }
         return .upToDate
+    }
+
+    static func canCommit(_ status: GitStatus) -> Bool {
+        status.dirty || status.changedFiles > 0
     }
 
     static func canPull(_ status: GitStatus) -> Bool {
@@ -82,24 +86,24 @@ struct GitActionsButton: View {
         if let status = store.workspace.gitStatus[project], status.isRepo {
             let action = GitPrimaryAction.resolve(status)
             Menu {
-                Button("Commit…") { store.shell.gitSheet = .commit(project: project) }
-                    .disabled(!(status.dirty || status.changedFiles > 0))
-                Button(status.upstream == nil ? "Publish Branch" : "Push") { GitRunner.push(store, project) }
+                Button("Commit…") { perform(.commit) }
+                    .disabled(!GitPrimaryAction.canCommit(status))
+                Button(status.upstream == nil ? "Publish Branch" : "Push") { perform(.push) }
                     .disabled(!GitPrimaryAction.canPush(status))
-                Button("Pull") { GitRunner.pull(store, project, thenPush: false) }
+                Button("Pull") { perform(.pull) }
                     .disabled(!GitPrimaryAction.canPull(status))
                 if GitPrimaryAction.canPull(status), status.ahead > 0 {
-                    Button("Sync (Pull, then Push)") { GitRunner.pull(store, project, thenPush: true) }
+                    Button("Sync (Pull, then Push)") { perform(.sync) }
                 }
                 Divider()
                 if let pull = status.pullRequest {
-                    Button("View Pull Request #\(pull.number)") { GitRunner.openURL(pull.url) }
+                    Button("View Pull Request #\(pull.number)") { perform(.viewPullRequest(pull.url)) }
                 } else {
-                    Button("Create Pull Request…") { store.shell.gitSheet = .pullRequest(project: project) }
+                    Button("Create Pull Request…") { perform(.createPullRequest) }
                         .disabled(!GitPrimaryAction.canCreatePullRequest(status))
                 }
                 if !status.hasRemote {
-                    Button("Publish Repository…") { store.shell.gitSheet = .publish(project: project) }
+                    Button("Publish Repository…") { perform(.publish) }
                 }
                 Divider()
                 Button("Refresh Status") { store.core.run { $0.gitStatus(project: project) } }

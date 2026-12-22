@@ -66,7 +66,7 @@ struct CommandPalette: View {
         let items = items
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                if page != .root {
+                if let pageTitle {
                     Button {
                         go(.root)
                     } label: {
@@ -137,9 +137,9 @@ struct CommandPalette: View {
         return true
     }
 
-    private var pageTitle: String {
+    private var pageTitle: String? {
         switch page {
-        case .root: ""
+        case .root: nil
         case .newThread: "New thread in"
         case .goToFile: "Go to file"
         case .searchProject: "Search project"

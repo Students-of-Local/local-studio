@@ -240,7 +240,7 @@ struct StudioCommands: Commands {
         button(row?.pinned == true ? "Unpin" : "Pin", "thread.pin")
         button(row?.shelf == .settled ? "Un-settle" : "Settle", "thread.settle")
         if row?.shelf == .snoozed {
-            Button("Wake") { if let id { store.inbox.snooze([id], until: nil) } }
+            rowButton("Wake", row) { store.inbox.snooze([$0.id], until: nil) }
         } else {
             Menu("Snooze") {
                 ForEach(SnoozePreset.resolve(timeFormat: state.timeFormat)) { choice in
@@ -254,18 +254,13 @@ struct StudioCommands: Commands {
             }
             .disabled(row == nil)
         }
-        Button("Rename…") { store.shell.headerRenaming = true }
-            .disabled(row == nil)
-        Button("Regenerate Title") { if let id { store.inbox.regenerateTitles([id]) } }
-            .disabled(row == nil)
-        Button("Restart Agent Session") { if let id { store.inbox.restart(id) } }
-            .disabled(row == nil)
-        Button(row?.unread == true ? "Mark as Read" : "Mark as Unread") { if let row { store.inbox.markUnread([row.id], !row.unread) } }
-            .disabled(row == nil)
-        Button("Archive") { if let id { store.archive([id]) } }
-            .disabled(row == nil || row?.status == .working)
-        Button("Delete…") { if let id { store.requestDelete([id]) } }
-            .disabled(row == nil)
+        rowButton("Rename…", row) { _ in store.shell.headerRenaming = true }
+        rowButton("Regenerate Title", row) { store.inbox.regenerateTitles([$0.id]) }
+        rowButton("Restart Agent Session", row) { store.inbox.restart($0.id) }
+        rowButton(row?.unread == true ? "Mark as Read" : "Mark as Unread", row) { store.inbox.markUnread([$0.id], !$0.unread) }
+        rowButton("Archive", row) { store.archive([$0.id]) }
+            .disabled(row?.status == .working)
+        rowButton("Delete…", row) { store.requestDelete([$0.id]) }
         Divider()
         button("Previous Thread", "thread.previous")
         button("Next Thread", "thread.next")
@@ -294,6 +289,11 @@ struct StudioCommands: Commands {
         .disabled(project == nil)
         Button("Project Settings…") { store.openProjectSettings(project) }
             .disabled(project == nil)
+    }
+
+    private func rowButton(_ title: String, _ row: ThreadRow?, action: @escaping @MainActor (ThreadRow) -> Void) -> some View {
+        Button(title) { if let row { action(row) } }
+            .disabled(row == nil)
     }
 
     private func focusMenu(_ state: MenuState) -> some View {

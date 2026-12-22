@@ -156,11 +156,6 @@ final class Smoke {
         phase = .finished
         subscription = nil
         print(passed ? "PASS macOS smoke: \(detail)" : "FAIL macOS smoke: \(detail)")
-        if passed {
-            NSApp.terminate(nil)
-        } else {
-            store.stop()
-            exit(1)
-        }
+        store.quitAutomation(passed: passed)
     }
 }

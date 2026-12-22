@@ -77,7 +77,7 @@ final class KeysHarness {
             let ran = probe.dispatched.suffix(min(probe.dispatches - before, probe.dispatched.count)).compactMap(\.self)
             if ran.contains(binding.command) {
                 outcome = Outcome(command: binding.command, chord: display, when: when, result: "ran (\(context))", passed: true)
-            } else if case .disabled = plan, resolved == nil || resolved != binding.command {
+            } else if case .disabled = plan, resolved != binding.command {
                 outcome = Outcome(command: binding.command, chord: display, when: when, result: "disabled: \(context)", passed: true)
             } else {
                 let detail = ran.isEmpty ? "no handler ran" : "ran \(ran.joined(separator: ", ")) instead"

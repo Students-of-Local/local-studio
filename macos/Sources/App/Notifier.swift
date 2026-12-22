@@ -8,6 +8,16 @@ struct NotifyContext {
     let focusedThread: String?
 }
 
+private extension NotificationMode {
+    var posts: Bool {
+        self == .notifications || self == .notificationsAndSound
+    }
+
+    var plays: Bool {
+        self == .sound || self == .notificationsAndSound
+    }
+}
+
 @MainActor
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     var context: () -> NotifyContext = { NotifyContext(mode: .off, inApp: false, focusedThread: nil) }
@@ -15,7 +25,6 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     var toast: (NoticeLevel, String) -> Void = { _, _ in }
 
     private var authorization: Task<Bool, Never>?
-    private var installed = false
 
     func deliver(thread: String, kind: NotificationKind, title: String, body: String) {
         let context = context()
@@ -27,20 +36,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             if context.inApp {
                 toast(kind == .failed ? .error : .info, body.isEmpty ? heading : "\(heading): \(body)")
             }
-            if context.mode == .sound || context.mode == .notificationsAndSound {
-                play(kind)
-            }
-            return
+        } else if context.mode.posts {
+            post(thread: thread, heading: heading, body: body)
         }
-        switch context.mode {
-        case .off:
-            return
-        case .sound:
-            play(kind)
-        case .notifications:
-            post(thread: thread, heading: heading, body: body)
-        case .notificationsAndSound:
-            post(thread: thread, heading: heading, body: body)
+        if context.mode.plays {
             play(kind)
         }
     }
@@ -51,20 +50,18 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             NSSound(named: kind == .turnDone ? "Glass" : "Ping")?.play()
             return
         }
-        sounds[name] = sounds[name] ?? NSSound(contentsOf: url, byReference: true)
-        sounds[name]?.stop()
-        sounds[name]?.play()
+        let sound = completionSound ?? NSSound(contentsOf: url, byReference: true)
+        completionSound = sound
+        sound?.stop()
+        sound?.play()
     }
 
-    private var sounds: [String: NSSound] = [:]
+    private var completionSound: NSSound?
 
     private func post(thread: String, heading: String, body: String) {
         guard Bundle.main.bundleIdentifier != nil else { return }
         let center = UNUserNotificationCenter.current()
-        if !installed {
-            center.delegate = self
-            installed = true
-        }
+        center.delegate = self
         let authorization = authorization ?? Task {
             (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
         }

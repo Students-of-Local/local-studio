@@ -6,26 +6,6 @@ enum MainRoute: Hashable {
     case local
     case pullRequests
     case archive
-
-    var title: String {
-        switch self {
-        case .thread: "Thread"
-        case .usage: "Usage"
-        case .local: "Local"
-        case .pullRequests: "Pull Requests"
-        case .archive: "Archive"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .thread: "bubble.left"
-        case .usage: "gauge.with.needle"
-        case .local: "server.rack"
-        case .pullRequests: "arrow.triangle.branch"
-        case .archive: "archivebox"
-        }
-    }
 }
 
 struct PageSeam: View {

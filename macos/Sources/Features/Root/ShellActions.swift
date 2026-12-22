@@ -205,16 +205,18 @@ extension StudioStore {
         }
     }
 
-    func setColorScheme(_ scheme: LocalStudioKit.ColorScheme) {
+    func sendSettings(_ change: (inout LocalStudioKit.Settings) -> Void) {
         guard var settings = pages.settings else { return }
-        settings.colorScheme = scheme
+        change(&settings)
         core.run { $0.updateSettings(settings: settings) }
     }
 
+    func setColorScheme(_ scheme: LocalStudioKit.ColorScheme) {
+        sendSettings { $0.colorScheme = scheme }
+    }
+
     func setVimMode(_ on: Bool) {
-        guard var settings = pages.settings else { return }
-        settings.vimMode = on
-        core.run { $0.updateSettings(settings: settings) }
+        sendSettings { $0.vimMode = on }
     }
 
     func cycleColorScheme() {

@@ -57,6 +57,7 @@ struct OpenInEditorButton: View {
 
     var body: some View {
         let favorite = EditorLauncher.favorite(favoriteID)
+        let title = favorite.map { "Open in \($0.name)" } ?? "Open in editor"
         Menu {
             if EditorLauncher.installed.isEmpty {
                 Text("No installed editors found")
@@ -89,8 +90,8 @@ struct OpenInEditorButton: View {
         .buttonStyle(.borderless)
         .fixedSize()
         .disabled(!enabled)
-        .help(favorite.map { "Open in \($0.name)" } ?? "Open in editor")
-        .accessibilityLabel(favorite.map { "Open in \($0.name)" } ?? "Open in editor")
+        .help(title)
+        .accessibilityLabel(title)
     }
 
     private func open(with app: EditorApp) {

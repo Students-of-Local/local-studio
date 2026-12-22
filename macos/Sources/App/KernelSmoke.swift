@@ -120,11 +120,6 @@ final class KernelSmoke {
         phase = .finished
         subscription = nil
         print(passed ? "PASS macOS kernel smoke: \(detail)" : "FAIL macOS kernel smoke: \(detail)")
-        if passed {
-            NSApp.terminate(nil)
-        } else {
-            store.stop()
-            exit(1)
-        }
+        store.quitAutomation(passed: passed)
     }
 }

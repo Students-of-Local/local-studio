@@ -3,27 +3,15 @@ import LocalStudioKit
 import SwiftUI
 
 struct ProjectTile: View {
-    let name: String
-    var icon: String?
+    let project: Project?
     var size: CGFloat = Theme.Metrics.tile
-    var neutral = false
 
     var body: some View {
         Group {
-            if let icon, !icon.isEmpty {
-                if NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil {
-                    Image(systemName: icon)
-                        .font(.system(size: size * 0.6, weight: .semibold))
-                        .symbolRenderingMode(.monochrome)
-                        .foregroundStyle(.white)
-                } else {
-                    Text(icon)
-                        .font(.system(size: size * 0.7))
-                }
+            if let project {
+                face(project)
             } else {
-                Text(initials)
-                    .font(.system(size: size * 0.47, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
+                symbol("minus")
             }
         }
         .frame(width: size, height: size)
@@ -31,23 +19,40 @@ struct ProjectTile: View {
         .accessibilityHidden(true)
     }
 
-    private var initials: String {
+    @ViewBuilder
+    private func face(_ project: Project) -> some View {
+        if let icon = project.icon, !icon.isEmpty {
+            if NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil {
+                symbol(icon)
+            } else {
+                Text(icon)
+                    .font(.system(size: size * 0.7))
+            }
+        } else {
+            Text(Self.initials(project.name))
+                .font(.system(size: size * 0.47, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+        }
+    }
+
+    private func symbol(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: size * 0.6, weight: .semibold))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(.white)
+    }
+
+    private static func initials(_ name: String) -> String {
         let words = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
         let letters = words.count > 1 ? words.prefix(2).compactMap(\.first) : Array(name.prefix(2))
         return String(letters).uppercased()
     }
 
     private var color: Color {
-        if neutral { return Theme.tertiaryText }
+        guard let project else { return Theme.tertiaryText }
         let palette: [Color] = [.indigo, .purple, .pink, .orange, .teal, .blue, .green, .brown]
-        let hash = name.unicodeScalars.reduce(UInt32(5381)) { ($0 &* 33) &+ $1.value }
+        let hash = project.name.unicodeScalars.reduce(UInt32(5381)) { ($0 &* 33) &+ $1.value }
         return palette[Int(hash % UInt32(palette.count))]
-    }
-}
-
-extension ProjectTile {
-    init(project: Project?, size: CGFloat = Theme.Metrics.tile) {
-        self.init(name: project?.name ?? "No project", icon: project == nil ? "minus" : project?.icon, size: size, neutral: project == nil)
     }
 }
 
@@ -271,31 +276,61 @@ struct CoreShortcut {
     private struct Modifier {
         let names: [String]
         let flag: EventModifiers
+        let eventFlag: NSEvent.ModifierFlags
         let glyph: String
     }
 
     private static let modifiers = [
-        Modifier(names: ["ctrl"], flag: .control, glyph: "⌃"),
-        Modifier(names: ["option", "alt"], flag: .option, glyph: "⌥"),
-        Modifier(names: ["shift"], flag: .shift, glyph: "⇧"),
-        Modifier(names: ["cmd"], flag: .command, glyph: "⌘"),
+        Modifier(names: ["ctrl"], flag: .control, eventFlag: .control, glyph: "⌃"),
+        Modifier(names: ["option", "alt"], flag: .option, eventFlag: .option, glyph: "⌥"),
+        Modifier(names: ["shift"], flag: .shift, eventFlag: .shift, glyph: "⇧"),
+        Modifier(names: ["cmd"], flag: .command, eventFlag: .command, glyph: "⌘"),
+    ]
+
+    private struct NamedKey {
+        let names: [String]
+        let key: KeyEquivalent
+        let glyph: String
+    }
+
+    private static let namedKeys = [
+        NamedKey(names: ["return", "enter"], key: .return, glyph: "↩"),
+        NamedKey(names: ["up"], key: .upArrow, glyph: "↑"),
+        NamedKey(names: ["down"], key: .downArrow, glyph: "↓"),
+        NamedKey(names: ["left"], key: .leftArrow, glyph: "←"),
+        NamedKey(names: ["right"], key: .rightArrow, glyph: "→"),
+        NamedKey(names: ["escape"], key: .escape, glyph: "⎋"),
+        NamedKey(names: ["tab"], key: .tab, glyph: "⇥"),
+        NamedKey(names: ["space"], key: .space, glyph: "Space"),
+        NamedKey(names: ["delete", "backspace"], key: .delete, glyph: "⌫"),
     ]
 
     static func parse(_ value: String?) -> KeyboardShortcut? {
-        guard let value, !value.isEmpty else { return nil }
-        var parts = value.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
-        if value.hasSuffix("++") {
+        guard let value, let parts = split(value), let flags = modifierFlags(parts.modifiers, \.flag), let key = key(parts.key) else { return nil }
+        return KeyboardShortcut(key, modifiers: flags)
+    }
+
+    static func split(_ spec: String) -> (modifiers: [String], key: String)? {
+        var parts = spec.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+        if spec.hasSuffix("++") {
             parts.removeLast(2)
             parts.append("+")
         }
-        guard let keyName = parts.popLast(), !keyName.isEmpty else { return nil }
-        var flags: EventModifiers = []
-        for part in parts {
-            guard let modifier = modifiers.first(where: { $0.names.contains(part) }) else { return nil }
-            flags.insert(modifier.flag)
+        guard let key = parts.popLast(), !key.isEmpty else { return nil }
+        return (parts, key)
+    }
+
+    static func eventFlags(_ names: [String]) -> NSEvent.ModifierFlags? {
+        modifierFlags(names, \.eventFlag)
+    }
+
+    private static func modifierFlags<Flags: OptionSet>(_ names: [String], _ flag: KeyPath<Modifier, Flags>) -> Flags? where Flags.Element == Flags {
+        var flags: Flags = []
+        for name in names {
+            guard let modifier = modifiers.first(where: { $0.names.contains(name) }) else { return nil }
+            flags.insert(modifier[keyPath: flag])
         }
-        guard let key = key(keyName) else { return nil }
-        return KeyboardShortcut(key, modifiers: flags)
+        return flags
     }
 
     static func display(_ value: String?) -> String? {
@@ -305,24 +340,13 @@ struct CoreShortcut {
     }
 
     private static func key(_ name: String) -> KeyEquivalent? {
-        switch name {
-        case "return", "enter": return .return
-        case "up": return .upArrow
-        case "down": return .downArrow
-        case "left": return .leftArrow
-        case "right": return .rightArrow
-        case "escape": return .escape
-        case "tab": return .tab
-        case "space": return .space
-        case "delete", "backspace": return .delete
-        default:
-            if name.count > 1, name.first == "f", let number = Int(name.dropFirst()), (1...12).contains(number),
-               let scalar = UnicodeScalar(NSF1FunctionKey + number - 1) {
-                return KeyEquivalent(Character(scalar))
-            }
-            guard name.count == 1, let character = name.first else { return nil }
-            return KeyEquivalent(character)
+        if let named = namedKeys.first(where: { $0.names.contains(name) }) { return named.key }
+        if name.count > 1, name.first == "f", let number = Int(name.dropFirst()), (1...12).contains(number),
+           let scalar = UnicodeScalar(NSF1FunctionKey + number - 1) {
+            return KeyEquivalent(Character(scalar))
         }
+        guard name.count == 1, let character = name.first else { return nil }
+        return KeyEquivalent(character)
     }
 
     private static func functionKeyName(_ key: KeyEquivalent) -> String? {
@@ -332,18 +356,7 @@ struct CoreShortcut {
     }
 
     private static func glyph(_ key: KeyEquivalent) -> String {
-        switch key {
-        case .return: "↩"
-        case .upArrow: "↑"
-        case .downArrow: "↓"
-        case .leftArrow: "←"
-        case .rightArrow: "→"
-        case .escape: "⎋"
-        case .tab: "⇥"
-        case .space: "Space"
-        case .delete: "⌫"
-        default: functionKeyName(key) ?? String(key.character).uppercased()
-        }
+        namedKeys.first { $0.key == key }?.glyph ?? functionKeyName(key) ?? String(key.character).uppercased()
     }
 }
 

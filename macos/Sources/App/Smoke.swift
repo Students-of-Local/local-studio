@@ -128,15 +128,15 @@ final class Smoke {
 
     private static func reported(_ info: ThreadInfo, models: [ModelOption]) -> ComposerProbe? {
         guard let model = info.model else { return nil }
-        let name = models.first { $0.provider == model.provider && $0.id == model.id }?.name ?? model.name ?? model.id
+        let name = models.option(ModelKey(provider: model.provider, model: model.id))?.name ?? model.name ?? model.id
         return ComposerProbe(model: name, thinking: info.thinkingLevel.isEmpty ? nil : ThinkingMenu.title(info.thinkingLevel))
     }
 
     private var expectedComposer: ComposerProbe? {
         let settings = store.pages.settings
         let conversation = store.conversation
-        if let provider = settings?.defaultProvider, let id = settings?.defaultModel {
-            let model = conversation.models.first { $0.provider == provider && $0.id == id }
+        if let key = ModelKey.of(provider: settings?.defaultProvider, model: settings?.defaultModel) {
+            let model = conversation.models.option(key)
             return model.map { ComposerProbe(model: $0.name, thinking: settings?.defaultThinkingLevel.map(ThinkingMenu.title)) }
         }
         return daemonComposer
@@ -144,7 +144,7 @@ final class Smoke {
 
     private var daemonComposer: ComposerProbe? {
         let conversation = store.conversation
-        let daemon = conversation.daemonModel.flatMap { key in conversation.models.first { $0.provider == key.provider && $0.id == key.model } }
+        let daemon = conversation.daemonModel.flatMap { conversation.models.option($0) }
         return daemon.map { ComposerProbe(model: $0.name, thinking: conversation.daemonThinkingLevel.map(ThinkingMenu.title)) }
     }
 

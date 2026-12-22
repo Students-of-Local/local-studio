@@ -765,8 +765,7 @@ final class ConversationStore {
     func currentModel(settings: Settings?) -> ModelOption? {
         if thread != nil {
             guard let model = info?.model else { return nil }
-            let key = ModelKey(provider: model.provider, model: model.id)
-            return models.first { $0.modelKey == key }
+            return models.option(ModelKey(provider: model.provider, model: model.id))
                 ?? ModelOption(
                     provider: model.provider, id: model.id, name: model.name ?? model.id, reasoning: model.reasoning,
                     thinkingLevels: info?.thinkingLevels ?? [], contextWindow: info?.context?.window ?? 0, configured: true,
@@ -774,11 +773,9 @@ final class ConversationStore {
                 )
         }
         let selectable = models.filter { $0.configured && !isHidden($0) }
-        let settingsModel = settings.flatMap { settings in
-            settings.defaultProvider.flatMap { provider in settings.defaultModel.map { ModelKey(provider: provider, model: $0) } }
-        }
+        let settingsModel = ModelKey.of(provider: settings?.defaultProvider, model: settings?.defaultModel)
         let preferred = [newThread.model, settingsModel, daemonModel].compactMap(\.self)
-        let chosen = preferred.lazy.compactMap { key in selectable.first { $0.modelKey == key } }.first
+        let chosen = preferred.lazy.compactMap(selectable.option).first
         return chosen ?? selectable.first(where: isFavorite) ?? selectable.first
     }
 
@@ -1178,6 +1175,19 @@ enum TimelineLayout {
 extension ModelOption {
     var modelKey: ModelKey {
         ModelKey(provider: provider, model: id)
+    }
+}
+
+extension ModelKey {
+    static func of(provider: String?, model: String?) -> ModelKey? {
+        guard let provider, let model else { return nil }
+        return ModelKey(provider: provider, model: model)
+    }
+}
+
+extension [ModelOption] {
+    func option(_ key: ModelKey) -> ModelOption? {
+        first { $0.modelKey == key }
     }
 }
 

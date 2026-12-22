@@ -8,7 +8,7 @@ enum SmokeModel {
     static let label = "\(key.provider)/\(key.model) thinking \(thinking)"
 
     static func configured(_ conversation: ConversationStore) -> Bool {
-        conversation.models.contains { $0.provider == key.provider && $0.id == key.model && $0.configured }
+        conversation.models.contains { $0.modelKey == key && $0.configured }
     }
 
     static func select(_ conversation: ConversationStore) -> Bool {

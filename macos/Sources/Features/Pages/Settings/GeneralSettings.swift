@@ -260,7 +260,7 @@ private struct GeneralSettingsForm: View {
     }
 
     private var thinkingLevels: [String] {
-        store.conversation.models.first { $0.provider == settings.defaultProvider && $0.id == settings.defaultModel }?.thinkingLevels ?? []
+        ModelKey.of(provider: settings.defaultProvider, model: settings.defaultModel).flatMap { store.conversation.models.option($0) }?.thinkingLevels ?? []
     }
 
     private func chooseBaseDirectory() {

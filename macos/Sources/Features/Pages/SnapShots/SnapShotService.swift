@@ -12,6 +12,7 @@ enum SnapShotMode {
 @MainActor
 final class SnapShotService {
     static let shared = SnapShotService()
+    static let command = "snapshot.capture"
 
     weak var studio: StudioStore?
     private var settings: LocalStudioKit.Settings?
@@ -25,12 +26,16 @@ final class SnapShotService {
 
     func update(settings: LocalStudioKit.Settings?, keybindings: [Keybinding]) {
         self.settings = settings
-        let shortcut = settings?.snapshotEnabled == true ? keybindings.first { $0.command == "snapshot.capture" }?.shortcut : nil
+        let shortcut = settings?.snapshotEnabled == true ? Self.shortcut(in: keybindings) : nil
         guard shortcut != registered else { return }
         unregister()
         if let shortcut, register(shortcut) {
             registered = shortcut
         }
+    }
+
+    static func shortcut(in keybindings: [Keybinding]) -> String? {
+        keybindings.first { $0.command == command }?.shortcut
     }
 
     func requestPermission() {

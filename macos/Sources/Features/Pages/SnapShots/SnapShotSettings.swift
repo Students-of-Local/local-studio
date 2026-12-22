@@ -18,7 +18,7 @@ struct SnapShotSettings: View {
 
     private func form(_ settings: LocalStudioKit.Settings) -> some View {
         let bind = SettingsBinder(settings: settings, pages: pages)
-        let shortcut = pages.keybindings.first { $0.command == "snapshot.capture" }?.shortcut
+        let shortcut = SnapShotService.shortcut(in: pages.keybindings)
         return SettingsForm {
             SettingsSection(.snapshotCapture, footer: "A SnapShot captures the frontmost window of another app and attaches it to the composer as an image, so you can ask about what you are looking at.") {
                 SettingRow(.snapshotEnabled) {

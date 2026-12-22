@@ -291,12 +291,7 @@ final class InboxStore {
     }
 
     func setComputerUse(thread: String, state: ComputerUse) {
-        switch state {
-        case .idle:
-            computer[thread] = nil
-        case .driving:
-            computer[thread] = state
-        }
+        computer[thread] = state
     }
 
     var driving: (thread: String, state: ComputerUse)? {

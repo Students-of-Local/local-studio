@@ -89,19 +89,6 @@ struct PageEmptyState: View {
     }
 }
 
-struct PageCard<Content: View>: View {
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        content
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Metrics.rowRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: Theme.Metrics.rowRadius, style: .continuous)
-                    .strokeBorder(Theme.hairline, lineWidth: 1)
-            }
-    }
-}
-
 enum PageFormat {
     static func tokens(_ value: UInt64) -> String {
         let number = Double(value)

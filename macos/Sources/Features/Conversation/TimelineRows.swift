@@ -821,8 +821,7 @@ private struct ChangedFilesCard: View {
             }
             .padding(4)
         }
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
+        .cardSurface(radius: 12)
     }
 }
 
@@ -901,8 +900,7 @@ private struct RunReportRow: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
+        .cardSurface(radius: 12)
     }
 }
 

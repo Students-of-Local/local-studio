@@ -405,8 +405,7 @@ struct UndoNotice: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 34)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Metrics.rowRadius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Metrics.rowRadius, style: .continuous).strokeBorder(Theme.hairline))
+        .cardSurface()
         .padding(.horizontal, Theme.Metrics.sidebarInset)
         .padding(.top, 6)
         .task(id: undo) {

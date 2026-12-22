@@ -207,8 +207,7 @@ private struct LocalOfflineMachine: View {
             Image(systemName: "xmark")
                 .icon(.toolbar, .primary)
                 .frame(width: 40, height: 40)
-                .background(Theme.card, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline) }
+                .cardSurface(radius: 9)
                 .padding(.bottom, 4)
             Text(controller.headline)
                 .font(.system(size: 15, weight: .medium))

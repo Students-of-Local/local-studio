@@ -317,35 +317,34 @@ private struct PullSummary: View {
                     MarkdownView(text: detail.body, size: 13)
                         .textSelection(.enabled)
                 }
-                PageCard {
-                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 9) {
-                        GridRow {
-                            Text("Branch").foregroundStyle(Theme.secondaryText)
-                            Text("\(detail.pull.head) → \(detail.pull.base)").textSelection(.enabled)
-                        }
-                        GridRow {
-                            Text("Checks").foregroundStyle(Theme.secondaryText)
-                            HStack(spacing: 5) {
-                                ChecksGlyph(summary: detail.checks.isEmpty ? detail.pull.checksSummary : PullChecks.aggregate(detail.checks))
-                                Text(PullChecks.summary(detail.checks))
-                            }
-                        }
-                        GridRow {
-                            Text("Changes").foregroundStyle(Theme.secondaryText)
-                            HStack(spacing: 6) {
-                                Text(detail.files.count.counted("file"))
-                                PanelDiffStat(
-                                    additions: detail.files.reduce(0) { $0 + $1.additions },
-                                    deletions: detail.files.reduce(0) { $0 + $1.deletions },
-                                    colors: nil
-                                )
-                            }
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 9) {
+                    GridRow {
+                        Text("Branch").foregroundStyle(Theme.secondaryText)
+                        Text("\(detail.pull.head) → \(detail.pull.base)").textSelection(.enabled)
+                    }
+                    GridRow {
+                        Text("Checks").foregroundStyle(Theme.secondaryText)
+                        HStack(spacing: 5) {
+                            ChecksGlyph(summary: detail.checks.isEmpty ? detail.pull.checksSummary : PullChecks.aggregate(detail.checks))
+                            Text(PullChecks.summary(detail.checks))
                         }
                     }
-                    .font(.system(size: 12.5))
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    GridRow {
+                        Text("Changes").foregroundStyle(Theme.secondaryText)
+                        HStack(spacing: 6) {
+                            Text(detail.files.count.counted("file"))
+                            PanelDiffStat(
+                                additions: detail.files.reduce(0) { $0 + $1.additions },
+                                deletions: detail.files.reduce(0) { $0 + $1.deletions },
+                                colors: nil
+                            )
+                        }
+                    }
                 }
+                .font(.system(size: 12.5))
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .cardSurface()
                 if !detail.comments.isEmpty {
                     Text(detail.comments.count.counted("comment"))
                         .font(.system(size: 12, weight: .medium))
@@ -366,30 +365,29 @@ private struct PullComment: View {
     let comment: PrComment
 
     var body: some View {
-        PageCard {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text(comment.author.isEmpty ? "Someone" : comment.author)
-                        .font(.system(size: 12, weight: .medium))
-                    if let path = comment.path {
-                        Text(comment.line.map { "\(path):\($0)" } ?? path)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(Theme.secondaryText)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer(minLength: 4)
-                    if let created = comment.createdAt {
-                        Text(PageFormat.ago(created))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.secondaryText)
-                    }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(comment.author.isEmpty ? "Someone" : comment.author)
+                    .font(.system(size: 12, weight: .medium))
+                if let path = comment.path {
+                    Text(comment.line.map { "\(path):\($0)" } ?? path)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                MarkdownView(text: comment.body, size: 12.5)
+                Spacer(minLength: 4)
+                if let created = comment.createdAt {
+                    Text(PageFormat.ago(created))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.secondaryText)
+                }
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            MarkdownView(text: comment.body, size: 12.5)
         }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
     }
 }
 
@@ -491,30 +489,29 @@ private struct PullChecks: View {
                     Text(Self.summary(checks))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Theme.secondaryText)
-                    PageCard {
-                        VStack(spacing: 0) {
-                            ForEach(Array(checks.enumerated()), id: \.offset) { index, check in
-                                if index > 0 { Divider().padding(.leading, 40) }
-                                HStack(spacing: 10) {
-                                    ChecksGlyph(summary: Self.outcome(check.state))
-                                        .frame(width: 18)
-                                    Text(check.name)
-                                        .font(.system(size: 12.5))
-                                        .lineLimit(1)
-                                    Spacer(minLength: 8)
-                                    Text(check.state.replacingOccurrences(of: "_", with: " "))
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(Theme.secondaryText)
-                                    if let link = check.url, let url = URL(string: link) {
-                                        Button("Details") { NSWorkspace.shared.open(url) }
-                                            .controlSize(.small)
-                                    }
+                    VStack(spacing: 0) {
+                        ForEach(Array(checks.enumerated()), id: \.offset) { index, check in
+                            if index > 0 { Divider().padding(.leading, 40) }
+                            HStack(spacing: 10) {
+                                ChecksGlyph(summary: Self.outcome(check.state))
+                                    .frame(width: 18)
+                                Text(check.name)
+                                    .font(.system(size: 12.5))
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
+                                Text(check.state.replacingOccurrences(of: "_", with: " "))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.secondaryText)
+                                if let link = check.url, let url = URL(string: link) {
+                                    Button("Details") { NSWorkspace.shared.open(url) }
+                                        .controlSize(.small)
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
                             }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
                         }
                     }
+                    .cardSurface()
                 }
                 .padding(20)
                 .frame(maxWidth: 760, alignment: .leading)

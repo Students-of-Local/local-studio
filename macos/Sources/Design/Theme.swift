@@ -151,6 +151,11 @@ extension View {
     func hoverRowSurface(selected: Bool) -> some View {
         modifier(HoverRowSurface(selected: selected))
     }
+
+    func cardSurface(radius: CGFloat = Theme.Metrics.rowRadius, stroke: Color = Theme.hairline) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return background(Theme.card, in: shape).overlay(shape.strokeBorder(stroke))
+    }
 }
 
 struct HoverRowSurface: ViewModifier {

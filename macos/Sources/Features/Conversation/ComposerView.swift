@@ -80,8 +80,7 @@ struct ComposerView: View {
             .padding(.horizontal, 8)
             .padding(.bottom, Self.controlsBottom)
         }
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.input))
+        .cardSurface(radius: 20, stroke: Theme.input)
         .onHover { hovering = $0 }
         .animation(Self.motion, value: resting)
         .frame(height: resting ? Self.textTop + expanded + Self.controlsBand : nil, alignment: .bottom)

@@ -120,11 +120,20 @@ struct DiffLayoutButtons: View {
     let model: DiffModel
 
     var body: some View {
-        PanelIconButton(model.layout == .split ? "Stacked Layout" : "Split Layout", symbol: model.layout == .split ? "rectangle" : "rectangle.split.2x1") {
-            model.layout = model.layout == .split ? .stacked : .split
+        let layout = layoutToggle
+        let folding = model.allCollapsed ? (title: "Expand All Files", symbol: "chevron.down") : (title: "Collapse All Files", symbol: "chevron.up")
+        PanelIconButton(layout.title, symbol: layout.symbol) {
+            model.layout = layoutToggle.next
         }
-        PanelIconButton(model.allCollapsed ? "Expand All Files" : "Collapse All Files", symbol: model.allCollapsed ? "chevron.down" : "chevron.up", enabled: !model.files.isEmpty) {
+        PanelIconButton(folding.title, symbol: folding.symbol, enabled: !model.files.isEmpty) {
             model.setAllCollapsed(!model.allCollapsed)
+        }
+    }
+
+    private var layoutToggle: (title: String, symbol: String, next: DiffLayout) {
+        switch model.layout {
+        case .split: ("Stacked Layout", "rectangle", .stacked)
+        case .stacked: ("Split Layout", "rectangle.split.2x1", .split)
         }
     }
 }

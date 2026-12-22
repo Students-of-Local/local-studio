@@ -349,7 +349,7 @@ struct CommandPalette: View {
     }
 
     private func threadItem(_ row: ThreadRow, group: String) -> PaletteItem {
-        PaletteItem(id: "\(group)-\(row.id)", group: group, title: row.title.isEmpty ? "Untitled thread" : row.title, subtitle: store.inbox.projectName(row.project), icon: .status(row)) {
+        PaletteItem(id: "\(group)-\(row.id)", group: group, title: row.title.threadTitle, subtitle: store.inbox.projectName(row.project), icon: .status(row)) {
             store.open(row.id)
         }
     }

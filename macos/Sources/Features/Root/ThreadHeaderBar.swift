@@ -126,7 +126,7 @@ struct ThreadHeaderBar: View {
                 .padding(.leading, -5)
             }
         } else if let pending = store.conversation.pending {
-            Text(pending.info.title.isEmpty ? "Untitled thread" : pending.info.title)
+            Text(pending.info.title.threadTitle)
                 .fontWeight(.medium)
                 .lineLimit(1)
         } else {
@@ -153,13 +153,13 @@ struct ThreadHeaderBar: View {
     private var titleText: String {
         let row = store.focusedRow?.title ?? ""
         let title = row.isEmpty ? store.conversation.info?.title ?? "" : row
-        return title.isEmpty ? "Untitled thread" : title
+        return title.threadTitle
     }
 
     private var probe: HeaderProbe? {
         guard store.shell.route == .thread else { return nil }
         let pending = store.conversation.pending
-        let title = store.focusedThread != nil ? titleText : pending.map { $0.info.title.isEmpty ? "Untitled thread" : $0.info.title } ?? "New thread"
+        let title = store.focusedThread != nil ? titleText : pending.map { $0.info.title.threadTitle } ?? "New thread"
         return HeaderProbe(thread: store.focusedThread, pending: pending?.draft, title: title, project: projectName)
     }
 

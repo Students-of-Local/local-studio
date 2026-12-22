@@ -193,7 +193,7 @@ struct InboxRowView: View, Equatable {
         .onTapGesture { click() }
         .contextMenu { ThreadRowMenu(store: store, row: row, pending: pending) }
         .draggable(row.id) {
-            Text(row.title.isEmpty ? "Untitled thread" : row.title)
+            Text(row.title.threadTitle)
                 .font(.system(size: 13, weight: .medium))
                 .padding(.horizontal, 10)
                 .frame(height: 28)
@@ -214,7 +214,7 @@ struct InboxRowView: View, Equatable {
     }
 
     private var accessibilityText: String {
-        var parts = [row.title.isEmpty ? "Untitled thread" : row.title, projectName]
+        var parts = [row.title.threadTitle, projectName]
         if let glyph = StatusBadge.glyph(row.status) { parts.append(glyph.title) }
         if row.pinned { parts.append("Pinned") }
         if row.unread { parts.append("Unread") }
@@ -342,7 +342,7 @@ struct InboxRowView: View, Equatable {
                 store.inbox.renaming = nil
             }
         } else {
-            Text(row.title.isEmpty ? "Untitled thread" : row.title)
+            Text(row.title.threadTitle)
                 .font(.system(size: 13, weight: weight))
                 .foregroundStyle(row.shelf == .settled && !highlighted ? Theme.secondaryText : Color.primary)
                 .lineLimit(1)
@@ -627,5 +627,11 @@ struct PullRequestBadge: View {
         case "CLOSED": Theme.danger
         default: Theme.success
         }
+    }
+}
+
+extension String {
+    var threadTitle: String {
+        isEmpty ? "Untitled thread" : self
     }
 }

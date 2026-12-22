@@ -99,6 +99,8 @@ final class PagesStore {
         self.requests = requests
     }
 
+    private static let notConnected = "Local Studio is not connected to the agent daemon."
+
     private var live: Bool {
         core.studio != nil
     }
@@ -162,7 +164,7 @@ final class PagesStore {
 
     func discoverModels(baseUrl: String, api: ProviderApi, key: String?, provider: String?, finished: @escaping (DiscoveryOutcome) -> Void) {
         guard live else {
-            finished(.failed("Local Studio is not connected to the agent daemon."))
+            finished(.failed(Self.notConnected))
             return
         }
         var request = ""
@@ -212,7 +214,7 @@ final class PagesStore {
             }
         }
         guard live else {
-            report(.failed("Local Studio is not connected to the agent daemon."))
+            report(.failed(Self.notConnected))
             return
         }
         providerActionError = nil
@@ -393,7 +395,7 @@ final class PagesStore {
 
     func distillSkill(_ distill: DistillRequest, finished: @escaping (RequestOutcome) -> Void) {
         guard live else {
-            finished(.failed("Local Studio is not connected to the agent daemon."))
+            finished(.failed(Self.notConnected))
             return
         }
         var request = ""

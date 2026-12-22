@@ -78,6 +78,7 @@ final class StressHarness: NSObject {
 
     private static let pendingDeadline: TimeInterval = 10
     private static let floodCount = 4
+    private static let trace = ProcessInfo.processInfo.environment["STRESS_TRACE"] != nil
 
     private let store: StudioStore
     private let duration: TimeInterval
@@ -260,7 +261,7 @@ final class StressHarness: NSObject {
         monitor.context = spec
         let before = store.conversation.selectedID
         KeyDriver.press(chord, in: window, hold: hold)
-        if ProcessInfo.processInfo.environment["STRESS_TRACE"] != nil {
+        if Self.trace {
             print("press \(spec) \(before ?? "nil") -> \(store.conversation.selectedID ?? "nil") key=\(window.isKeyWindow) responder=\(window.firstResponder.map { "\(type(of: $0))" } ?? "nil")")
         }
     }
@@ -273,7 +274,7 @@ final class StressHarness: NSObject {
 
     private func perform(_ action: Action, in window: NSWindow) async throws {
         actions[action, default: 0] += 1
-        if ProcessInfo.processInfo.environment["STRESS_TRACE"] != nil {
+        if Self.trace {
             print(String(format: "%7.2f action ", monitor.elapsed()) + action.rawValue)
         }
         let before = store.conversation.thread

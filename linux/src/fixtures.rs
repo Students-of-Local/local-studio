@@ -2,13 +2,13 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use local_studio_core::{
-    Block, ColorScheme, ComputerAccess, ComputerUse, Connection, ContextUsage, DiffHunk, DiffLine, DiffLineKind,
-    FileChange, FileDiff, GitStatus, Item, ItemKind, Keybinding, LocalController, LocalEndpoint, LocalEngineState,
-    LocalGpu, LocalHardware, LocalJob, LocalMachineStatus, LocalModelUsage, LocalRecipe, LocalRegistry,
-    LocalRegistryMatch, LocalSnapshot, LocalUsage, ModelKey, ModelOption, ModelRef, NoticeLevel, Project,
-    ProviderCredential, ProviderKind, ProviderStatus, QueuedMessage, RegistryModel, RegistryVariant, ReportLine,
-    Settings, Shelf, ThreadInfo, ThreadRow, ThreadStatus, TokenHistory, ToolImage, ToolKind, ToolState, TranscriptOp,
-    UndoOutcome, Update, UsageDay, UsagePeriod, UsageReport,
+    Block, BrowserUse, ColorScheme, ComputerAccess, ComputerUse, Connection, ContextUsage, DiffHunk, DiffLine,
+    DiffLineKind, FileChange, FileDiff, GitStatus, Item, ItemKind, Keybinding, LocalController, LocalEndpoint,
+    LocalEngineState, LocalGpu, LocalHardware, LocalJob, LocalMachineStatus, LocalModelUsage, LocalRecipe,
+    LocalRegistry, LocalRegistryMatch, LocalSnapshot, LocalUsage, ModelKey, ModelOption, ModelRef, NoticeLevel,
+    Project, ProviderCredential, ProviderKind, ProviderStatus, QueuedMessage, RegistryModel, RegistryVariant,
+    ReportLine, Settings, Shelf, ThreadInfo, ThreadRow, ThreadStatus, TokenHistory, ToolImage, ToolKind, ToolState,
+    TranscriptOp, UndoOutcome, Update, UsageDay, UsagePeriod, UsageReport,
 };
 
 use crate::app::{App, Dirty};
@@ -232,7 +232,10 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "10-settings-general" => {
             conversation(app, false);
             app.open_settings(Some("general"));
-            app.apply(vec![Update::Providers { providers: providers(), engines: Vec::new(), errors: Vec::new() }]);
+            app.apply(vec![
+                Update::Providers { providers: providers(), engines: Vec::new(), errors: Vec::new() },
+                Update::BrowserUse { state: BrowserUse::NoServer },
+            ]);
         }
         "11-settings-keybindings" => {
             conversation(app, false);

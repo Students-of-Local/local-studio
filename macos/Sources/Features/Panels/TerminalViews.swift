@@ -210,13 +210,14 @@ struct TerminalGroupView: View {
     let actions: TerminalActions
 
     var body: some View {
-        let layout = group.axis == .sideBySide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        let arrangement = self.arrangement
+        let layout = arrangement.layout
         layout {
             ForEach(group.sessions) { session in
                 if session.id != group.sessions.first?.id {
                     Rectangle()
                         .fill(Theme.hairline)
-                        .frame(width: group.axis == .sideBySide ? 1 : nil, height: group.axis == .stacked ? 1 : nil)
+                        .frame(width: arrangement.divider.width, height: arrangement.divider.height)
                 }
                 TerminalPaneView(
                     session: session,
@@ -228,6 +229,13 @@ struct TerminalGroupView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+    }
+
+    private var arrangement: (layout: AnyLayout, divider: (width: CGFloat?, height: CGFloat?)) {
+        switch group.axis {
+        case .sideBySide: (AnyLayout(HStackLayout(spacing: 0)), (1, nil))
+        case .stacked: (AnyLayout(VStackLayout(spacing: 0)), (nil, 1))
         }
     }
 }

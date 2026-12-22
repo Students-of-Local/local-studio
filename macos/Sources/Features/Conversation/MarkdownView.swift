@@ -118,7 +118,7 @@ struct MarkdownDocument {
     let blocks: [MarkdownBlock]
 }
 
-struct MarkdownBlock: Identifiable {
+struct MarkdownBlock {
     enum Kind {
         case paragraph(AttributedString, depth: Int, marker: String?, quote: Int)
         case heading(Int, AttributedString)
@@ -127,7 +127,6 @@ struct MarkdownBlock: Identifiable {
         case table([[AttributedString]])
     }
 
-    let id: Int
     let kind: Kind
     let spacing: CGFloat
 }
@@ -173,7 +172,7 @@ enum MarkdownParser {
             failurePolicy: .returnPartiallyParsedIfPossible
         )
         guard let parsed = try? AttributedString(markdown: text, options: options) else {
-            return MarkdownDocument(blocks: [MarkdownBlock(id: 0, kind: .paragraph(AttributedString(text), depth: 0, marker: nil, quote: 0), spacing: 0)])
+            return MarkdownDocument(blocks: [MarkdownBlock(kind: .paragraph(AttributedString(text), depth: 0, marker: nil, quote: 0), spacing: 0)])
         }
         var blocks: [MarkdownBlock] = []
         var pending: Pending?
@@ -190,7 +189,7 @@ enum MarkdownParser {
             } else {
                 spacing = 12
             }
-            blocks.append(MarkdownBlock(id: blocks.count, kind: current.kind, spacing: spacing))
+            blocks.append(MarkdownBlock(kind: current.kind, spacing: spacing))
             previousList = current.list
             pending = nil
         }
@@ -270,7 +269,7 @@ enum MarkdownParser {
             while body.hasSuffix("\n") {
                 body.removeLast()
             }
-            return MarkdownBlock(id: block.id, kind: .code(language, body), spacing: block.spacing)
+            return MarkdownBlock(kind: .code(language, body), spacing: block.spacing)
         }
         return MarkdownDocument(blocks: trimmed)
     }

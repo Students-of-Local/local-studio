@@ -58,18 +58,6 @@ extension NSResponder {
     }
 }
 
-final class MarkdownCodeMark: NSObject {
-    let index: Int
-    let language: String?
-    let code: String
-
-    init(index: Int, language: String?, code: String) {
-        self.index = index
-        self.language = language
-        self.code = code
-    }
-}
-
 final class MarkdownCellMark: NSObject {
     let table: Int
     let row: Int
@@ -106,7 +94,8 @@ final class MarkdownRendering {
 
 struct MarkdownCodeBlock {
     let range: NSRange
-    let mark: MarkdownCodeMark
+    let language: String?
+    let code: String
 }
 
 enum MarkdownMetrics {
@@ -239,7 +228,6 @@ private struct MarkdownStringBuilder {
     }
 
     private mutating func code(_ code: String, language: String?, spacing: CGFloat) {
-        let mark = MarkdownCodeMark(index: codeBlocks.count, language: language, code: code)
         let lines = (code.isEmpty ? "\u{200B}" : code).components(separatedBy: "\n")
         let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         let key = HighlightKey(text: code, language: language, path: nil)
@@ -280,7 +268,7 @@ private struct MarkdownStringBuilder {
                 location += length
             }
         }
-        codeBlocks.append(MarkdownCodeBlock(range: NSRange(location: start, length: max(output.length - start - 1, 1)), mark: mark))
+        codeBlocks.append(MarkdownCodeBlock(range: NSRange(location: start, length: max(output.length - start - 1, 1)), language: language, code: code))
     }
 
     private mutating func rule(spacing: CGFloat) {
@@ -695,7 +683,7 @@ final class MarkdownNSTextView: NSTextView {
             headers.removeLast().removeFromSuperview()
         }
         for (index, block) in blocks.enumerated() {
-            let header = CodeBlockHeader(language: block.mark.language, code: block.mark.code)
+            let header = CodeBlockHeader(language: block.language, code: block.code)
             if index < headers.count {
                 if headers[index].rootView != header {
                     headers[index].rootView = header

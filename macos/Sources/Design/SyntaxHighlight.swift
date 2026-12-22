@@ -81,16 +81,9 @@ final class SyntaxHighlighter {
     }
 
     func rendered(_ key: HighlightKey, revision: Int) -> AttributedString? {
-        if var entry = entries[key] {
-            if entry.revision == revision, let attributed = entry.attributed { return attributed }
-            let attributed = SyntaxStyle.attributed(entry.segments)
-            entry.revision = revision
-            entry.attributed = attributed
-            entries[key] = entry
-            return attributed
-        }
-        guard warmed, key.text.utf8.count <= Self.inlineLimit else { return nil }
-        let attributed = SyntaxStyle.attributed(store(key, LocalStudioKit.highlight(code: key.text, language: key.language, path: key.path)))
+        if let entry = entries[key], entry.revision == revision, let attributed = entry.attributed { return attributed }
+        guard let segments = cachedSegments(key) else { return nil }
+        let attributed = SyntaxStyle.attributed(segments)
         entries[key]?.revision = revision
         entries[key]?.attributed = attributed
         return attributed

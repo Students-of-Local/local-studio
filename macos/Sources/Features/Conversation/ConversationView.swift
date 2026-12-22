@@ -78,12 +78,12 @@ struct ProjectMenu: View {
 
     var body: some View {
         let inbox = store.inbox
-        let current = inbox.project(inbox.currentProject)
+        let title = inbox.project(inbox.currentProject)?.name ?? "No project"
         PickerChipButton(
-            title: current?.name ?? "No project",
+            title: title,
             symbol: "folder",
             help: "Project",
-            label: "Project: \(current?.name ?? "No project")",
+            label: "Project: \(title)",
             width: 300,
             rows: Self.rows(projects: inbox.projects, current: inbox.currentProject) {
                 inbox.selectProject($0)

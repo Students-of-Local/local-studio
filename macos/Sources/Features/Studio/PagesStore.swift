@@ -6,7 +6,6 @@ enum LocalPendingKey: Hashable {
     case scan
     case deploy(String)
     case connect(String)
-    case disconnect(String)
     case rename(String)
     case load(String)
     case stopRun(String, String)

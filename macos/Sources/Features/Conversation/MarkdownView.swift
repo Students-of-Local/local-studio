@@ -304,10 +304,6 @@ enum MarkdownParser {
 
     private static func style(_ fragment: inout AttributedString, inline: InlinePresentationIntent?) {
         guard let inline else { return }
-        if inline.contains(.code) {
-            fragment[AttributeScopes.SwiftUIAttributes.FontAttribute.self] = .system(size: 12.5, design: .monospaced)
-            fragment[AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = Theme.message
-        }
         if inline.contains(.lineBreak) {
             fragment = AttributedString("\n")
         } else if inline.contains(.softBreak) {

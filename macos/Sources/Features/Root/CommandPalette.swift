@@ -180,19 +180,18 @@ struct CommandPalette: View {
 
     private var rootItems: [PaletteItem] {
         let needle = query.trimmingCharacters(in: .whitespaces)
-        let matches: (String) -> Bool = { needle.isEmpty || $0.localizedCaseInsensitiveContains(needle) }
-        var result = actions.filter { matches($0.title) }
+        var result = actions.filter { Self.matches($0.title, needle) }
         let threads = store.inbox.threads
         if needle.isEmpty {
             result += threads.sorted { $0.updatedAt > $1.updatedAt }.prefix(6).map { threadItem($0, group: "Recent Threads") }
         } else {
-            result += store.inbox.projects.filter { matches($0.name) }.map { project in
+            result += store.inbox.projects.filter { Self.matches($0.name, needle) }.map { project in
                 PaletteItem(id: "project-\(project.id)", group: "Projects", title: project.name, subtitle: (project.path as NSString).abbreviatingWithTildeInPath, icon: .project(project)) {
                     store.newThread(in: project.id)
                 }
             }
-            result += threads.filter { matches($0.title) }.prefix(20).map { threadItem($0, group: "Threads") }
-            result += commandItems.filter { matches($0.title) }
+            result += threads.filter { Self.matches($0.title, needle) }.prefix(20).map { threadItem($0, group: "Threads") }
+            result += commandItems.filter { Self.matches($0.title, needle) }
         }
         return result
     }
@@ -288,12 +287,12 @@ struct CommandPalette: View {
 
     private var projectItems: [PaletteItem] {
         let needle = query.trimmingCharacters(in: .whitespaces)
-        var result = store.inbox.projects.filter { needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle) }.map { project in
+        var result = store.inbox.projects.filter { Self.matches($0.name, needle) }.map { project in
             PaletteItem(id: project.id, group: "Projects", title: project.name, subtitle: (project.path as NSString).abbreviatingWithTildeInPath, icon: .project(project), checked: project.id == store.inbox.currentProject) {
                 store.newThread(in: project.id)
             }
         }
-        if needle.isEmpty || "No project".localizedCaseInsensitiveContains(needle) {
+        if Self.matches("No project", needle) {
             result.append(PaletteItem(id: "none", group: "Other", title: "No project", icon: .symbol("minus")) { store.newThread(in: nil) })
         }
         return result
@@ -312,15 +311,29 @@ struct CommandPalette: View {
 
     private var fileItems: [PaletteItem] {
         guard let root = searchRoot, let results else { return [] }
+        let files = page == .goToFile
         return results.enumerated().map { offset, hit in
+            let id = "\(offset)-\(hit.relative)-\(hit.line ?? 0)"
+            guard files else {
+                return PaletteItem(id: id, group: hit.relative, title: "\(hit.line.map { "\($0)" } ?? "")  \(hit.preview)", icon: .symbol("text.alignleft")) {
+                    openHit(hit, in: root)
+                }
+            }
             let name = (hit.relative as NSString).lastPathComponent
             let title = hit.line.map { "\(name):\($0)" } ?? name
-            let subtitle = page == .searchProject ? hit.preview : (hit.relative as NSString).deletingLastPathComponent
-            return PaletteItem(id: "\(offset)-\(hit.relative)-\(hit.line ?? 0)", group: page == .goToFile ? "Files" : hit.relative, title: page == .goToFile ? title : "\(hit.line.map { "\($0)" } ?? "")  \(hit.preview)", subtitle: page == .goToFile ? subtitle : nil, icon: .symbol(page == .goToFile ? "doc" : "text.alignleft")) {
-                store.shell.palette = nil
-                store.panels.openFile(project: root, relative: hit.relative, line: hit.line)
+            return PaletteItem(id: id, group: "Files", title: title, subtitle: (hit.relative as NSString).deletingLastPathComponent, icon: .symbol("doc")) {
+                openHit(hit, in: root)
             }
         }
+    }
+
+    private func openHit(_ hit: SearchHit, in root: String) {
+        store.shell.palette = nil
+        store.panels.openFile(project: root, relative: hit.relative, line: hit.line)
+    }
+
+    private static func matches(_ text: String, _ needle: String) -> Bool {
+        needle.isEmpty || text.localizedCaseInsensitiveContains(needle)
     }
 
     private var searchRoot: String? {
@@ -444,12 +457,12 @@ private struct PaletteRow: View {
                 .frame(width: 18)
             Text(item.title)
                 .font(.system(size: 13))
-                .foregroundStyle(selected ? Theme.menuSelectionText : Theme.text)
+                .foregroundStyle(tone(Theme.text))
                 .lineLimit(1)
             if let subtitle = item.subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.system(size: 12))
-                    .foregroundStyle(selected ? Theme.menuSelectionText.opacity(0.8) : Theme.secondaryText)
+                    .foregroundStyle(detailTone)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -457,13 +470,13 @@ private struct PaletteRow: View {
             if item.checked {
                 Image(systemName: "checkmark")
                     .icon(.inline)
-                    .foregroundStyle(selected ? Theme.menuSelectionText : Theme.primary)
+                    .foregroundStyle(tone(Theme.primary))
                     .accessibilityLabel("Selected")
             }
             if let shortcut = item.shortcut {
                 Text(shortcut)
                     .font(.system(size: 11))
-                    .foregroundStyle(selected ? Theme.menuSelectionText.opacity(0.8) : Theme.secondaryText)
+                    .foregroundStyle(detailTone)
             }
         }
         .padding(.horizontal, 10)
@@ -476,12 +489,20 @@ private struct PaletteRow: View {
         }
     }
 
+    private func tone(_ resting: Color) -> Color {
+        selected ? Theme.menuSelectionText : resting
+    }
+
+    private var detailTone: Color {
+        selected ? Theme.menuSelectionText.opacity(0.8) : Theme.secondaryText
+    }
+
     @ViewBuilder private var icon: some View {
         switch item.icon {
         case .symbol(let name):
             Image(systemName: name)
                 .icon(.inline)
-                .foregroundStyle(selected ? Theme.menuSelectionText : Theme.secondaryText)
+                .foregroundStyle(tone(Theme.secondaryText))
                 .accessibilityHidden(true)
         case .project(let project):
             ProjectTile(project: project, size: 16)
@@ -489,12 +510,12 @@ private struct PaletteRow: View {
             if let glyph = StatusBadge.glyph(row.status) {
                 Image(systemName: glyph.symbol)
                     .icon(.inline)
-                    .foregroundStyle(selected ? Theme.menuSelectionText : glyph.tint)
+                    .foregroundStyle(tone(glyph.tint))
                     .accessibilityLabel(glyph.title)
             } else {
                 Image(systemName: "bubble.left")
                     .icon(.inline)
-                    .foregroundStyle(selected ? Theme.menuSelectionText : Theme.secondaryText)
+                    .foregroundStyle(tone(Theme.secondaryText))
                     .accessibilityHidden(true)
             }
         }

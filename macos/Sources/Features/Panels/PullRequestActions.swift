@@ -116,7 +116,7 @@ struct PullRequestActionBar: View {
                     if let worktree = state.worktree, case .done = notice {
                         Button("New Thread Here") { startThread(in: worktree) }
                         Button("Show in Finder") {
-                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: worktree)])
+                            Desktop.reveal(worktree)
                         }
                     }
                     PanelIconButton("Dismiss", symbol: "xmark") { state.dismiss() }

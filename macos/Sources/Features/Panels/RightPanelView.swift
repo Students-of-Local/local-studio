@@ -198,8 +198,7 @@ private struct PanelTab: View {
         .contextMenu {
             if let path = surface.copyablePath {
                 Button("Copy Path") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(path, forType: .string)
+                    Desktop.copy(path)
                 }
                 Divider()
             }

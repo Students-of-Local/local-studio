@@ -69,8 +69,7 @@ struct CopyButton: View {
     var body: some View {
         let copied = copies > 0
         MessageActionButton(copied ? "Copied" : "Copy", symbol: copied ? "checkmark" : "doc.on.doc") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            Desktop.copy(text)
             copies += 1
         }
         .motion(Motion.confirm, value: copied)

@@ -95,8 +95,8 @@ private struct PullRequestRow: View {
         .accessibilityValue("#\(pull.number), \(PullStateStyle(pull.state).label), \(ChecksStyle(pull.checksSummary).label), \(pull.head)")
         .accessibilityAction { select() }
         .contextMenu {
-            Button("Open in Browser") { open(pull.url) }
-            Button("Copy Link") { copy(pull.url) }
+            Button("Open in Browser") { Desktop.open(pull.url) }
+            Button("Copy Link") { Desktop.copy(pull.url) }
         }
     }
 }
@@ -136,8 +136,8 @@ struct PullRequestDetailView: View {
                     Text(pull.base)
                         .font(.system(size: 11.5, design: .monospaced))
                     Spacer(minLength: 4)
-                    PanelIconButton("Copy Link", symbol: "link") { copy(pull.url) }
-                    PanelIconButton("Open in Browser", symbol: "arrow.up.right") { open(pull.url) }
+                    PanelIconButton("Copy Link", symbol: "link") { Desktop.copy(pull.url) }
+                    PanelIconButton("Open in Browser", symbol: "arrow.up.right") { Desktop.open(pull.url) }
                 }
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.secondaryText)
@@ -417,7 +417,7 @@ private struct CheckRow: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.secondaryText)
             if let url = check.url {
-                PanelIconButton("Open \(check.name)", symbol: "arrow.up.right") { open(url) }
+                PanelIconButton("Open \(check.name)", symbol: "arrow.up.right") { Desktop.open(url) }
             }
         }
         .padding(.horizontal, 10)
@@ -570,17 +570,4 @@ private struct ChecksStyle {
 
 private func date(_ millis: Int64) -> Date {
     Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
-}
-
-@MainActor
-private func open(_ link: String) {
-    if let url = URL(string: link) {
-        NSWorkspace.shared.open(url)
-    }
-}
-
-@MainActor
-private func copy(_ text: String) {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
 }

@@ -221,8 +221,7 @@ final class TerminalSession: Identifiable {
     func copy(_ kind: TerminalTextRequest) {
         requestText(kind) { text in
             guard !text.isEmpty else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            Desktop.copy(text)
         }
     }
 

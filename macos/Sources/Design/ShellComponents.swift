@@ -393,3 +393,21 @@ struct ShortcutHint: View {
             .foregroundStyle(Theme.secondaryText)
     }
 }
+
+@MainActor
+enum Desktop {
+    static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    static func open(_ link: String) {
+        if let url = URL(string: link) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    static func reveal(_ path: String) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+}

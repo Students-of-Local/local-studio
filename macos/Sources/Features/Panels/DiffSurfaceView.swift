@@ -274,8 +274,7 @@ private struct DiffFileHeaderView: View {
         .accessibilityAction { toggle() }
         .contextMenu {
             Button("Copy Path") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(header.path, forType: .string)
+                Desktop.copy(header.path)
             }
             if let panels {
                 Button("Open File") {

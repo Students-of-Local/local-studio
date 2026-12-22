@@ -97,8 +97,7 @@ private struct KeybindingRow: View {
                 .disabled(binding.shortcut == nil)
                 Divider()
                 Button("Copy Command ID") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(binding.command, forType: .string)
+                    Desktop.copy(binding.command)
                 }
             } label: {
                 Image(systemName: "ellipsis")

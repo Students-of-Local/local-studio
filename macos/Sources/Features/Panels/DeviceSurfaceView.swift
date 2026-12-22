@@ -142,8 +142,7 @@ private struct DeviceRow: View {
         .accessibilityLabel(device.name)
         .contextMenu {
             Button("Copy Device ID") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(device.id, forType: .string)
+                Desktop.copy(device.id)
             }
         }
     }

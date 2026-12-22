@@ -17,7 +17,7 @@ struct FilesSurfaceView: View {
                     .lineLimit(1)
                 Spacer()
                 PanelIconButton("Reveal in Finder", symbol: "arrow.up.right") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.project)])
+                    Desktop.reveal(model.project)
                 }
                 PanelIconButton("Refresh", symbol: "arrow.clockwise") { model.refresh() }
             }
@@ -99,8 +99,7 @@ private struct FileRowView: View {
         .contextMenu {
             Button(row.entry.directory ? (row.expanded ? "Collapse" : "Expand") : "Open Preview", action: activate)
             Button("Copy Relative Path") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(row.entry.relative, forType: .string)
+                Desktop.copy(row.entry.relative)
             }
         }
     }
@@ -124,8 +123,7 @@ struct FilePreviewView: View {
                         .foregroundStyle(Theme.secondaryText)
                 }
                 PanelIconButton("Copy Path", symbol: "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(absolute.path, forType: .string)
+                    Desktop.copy(absolute.path)
                 }
                 PanelIconButton("Open in Default App", symbol: "arrow.up.right") {
                     NSWorkspace.shared.open(absolute)

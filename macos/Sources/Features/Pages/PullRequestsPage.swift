@@ -183,8 +183,8 @@ private struct PullRow: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .contextMenu {
-            Button("Open in Browser") { openPull(pull) }
-            Button("Copy Link") { copyText(pull.url) }
+            Button("Open in Browser") { Desktop.open(pull.url) }
+            Button("Copy Link") { Desktop.copy(pull.url) }
         }
     }
 }
@@ -257,8 +257,8 @@ private struct PullDetailView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
-                Button("Copy Link") { copyText(pull.url) }
-                Button("Open in Browser") { openPull(pull) }
+                Button("Copy Link") { Desktop.copy(pull.url) }
+                Button("Open in Browser") { Desktop.open(pull.url) }
             }
             .controlSize(.small)
             PullRequestActionBar(store: store, project: project, pull: pull, state: actions) {
@@ -522,14 +522,4 @@ private struct PullChecks: View {
             }
         }
     }
-}
-
-@MainActor private func openPull(_ pull: PullRequest) {
-    guard let url = URL(string: pull.url) else { return }
-    NSWorkspace.shared.open(url)
-}
-
-@MainActor private func copyText(_ text: String) {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
 }

@@ -219,6 +219,7 @@ extension SnapshotCatalog {
 
     @MainActor private static var themeEntries: [SnapshotEntry] {
         let imported = (try? ThemeImport.load(Data(PagesFixtures.vsCodeTheme.utf8), taken: [])).map { [$0] } ?? []
+        let importedId = imported.first?.id ?? ""
         return [
             SnapshotEntry(
                 name: "pages-theme-grove-settings",
@@ -247,7 +248,7 @@ extension SnapshotCatalog {
             SnapshotEntry(
                 name: "pages-theme-vscode-import",
                 size: CGSize(width: 1180, height: 720),
-                updates: themed(imported.first?.id ?? "", custom: imported) + [.local(request: "fixture", snapshot: PagesFixtures.localSnapshot)],
+                updates: themed(importedId, custom: imported) + [.local(request: "fixture", snapshot: PagesFixtures.localSnapshot)],
                 view: { store in
                     store.shell.route = .local
                     return AnyView(RootView(store: store))
@@ -259,7 +260,7 @@ extension SnapshotCatalog {
                 updates: themed("iris", custom: imported),
                 view: { store in AnyView(ThemePickerView(pages: store.pages)) }
             ),
-        ] + codeEntries("gildrb", theme: "gildrb") + codeEntries("vscode", theme: imported.first?.id ?? "", custom: imported, only: true)
+        ] + codeEntries("gildrb", theme: "gildrb") + codeEntries("vscode", theme: importedId, custom: imported, only: true)
             + codeEntries("default", theme: ThemeLibrary.defaultId) + [
             SnapshotEntry(
                 name: "pages-theme-default-reset",

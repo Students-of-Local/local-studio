@@ -70,7 +70,7 @@ struct LocalRegistrySection: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer()
-                            Text(model.variants.count == 1 ? "1 variant" : "\(model.variants.count) variants")
+                            Text(model.variants.count.counted("variant"))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(Theme.secondaryText)
                         }

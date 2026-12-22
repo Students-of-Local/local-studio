@@ -8,13 +8,9 @@ import Observation
 final class WorkspaceStore {
     private(set) var gitStatus: [String: GitStatus] = [:]
     private(set) var branches: [String: [Branch]] = [:]
-    private(set) var diffs: [String: [FileDiff]] = [:]
-    private(set) var directories: [String: [FileEntry]] = [:]
-    private(set) var fileContents: [String: FileContent] = [:]
     private(set) var searchResults: [String: [SearchHit]] = [:]
     private(set) var pullRequests: [String: [PullRequest]] = [:]
     private(set) var pullRequestDetails: [String: PullRequestDetail] = [:]
-    private(set) var devices: [String: [Device]] = [:]
 
     let panels: PanelState
 
@@ -50,10 +46,7 @@ final class WorkspaceStore {
     }
 
     func setDiff(request: String, files: [FileDiff]) {
-        guard case .diff(let model) = routes.removeValue(forKey: request) else {
-            diffs[request] = files
-            return
-        }
+        guard case .diff(let model) = routes.removeValue(forKey: request) else { return }
         model.loaded(files, request: request)
     }
 
@@ -68,18 +61,12 @@ final class WorkspaceStore {
     }
 
     func setFiles(request: String, entries: [FileEntry]) {
-        guard case .directory(let model, let relative) = routes.removeValue(forKey: request) else {
-            directories[request] = entries
-            return
-        }
+        guard case .directory(let model, let relative) = routes.removeValue(forKey: request) else { return }
         model.loaded(entries, relative: relative)
     }
 
     func setFileContent(request: String, path: String, content: FileContent) {
-        guard case .file(let model) = routes.removeValue(forKey: request) else {
-            fileContents[request] = content
-            return
-        }
+        guard case .file(let model) = routes.removeValue(forKey: request) else { return }
         model.loaded(content, request: request)
     }
 
@@ -96,10 +83,7 @@ final class WorkspaceStore {
     }
 
     func setDevices(request: String, devices: [Device]) {
-        guard case .devices(let model) = routes.removeValue(forKey: request) else {
-            self.devices[request] = devices
-            return
-        }
+        guard case .devices(let model) = routes.removeValue(forKey: request) else { return }
         model.loaded(devices, request: request)
     }
 

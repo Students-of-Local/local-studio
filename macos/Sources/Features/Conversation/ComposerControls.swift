@@ -28,16 +28,12 @@ struct ComposerControls: View {
                 StashMenu(store: store, project: project, prompts: conversation.stash.list(conversation.stashKey(project: project)), canStash: !draft.isEmpty)
                     .equatable()
             }
-            .opacity(compact ? 0 : 1)
-            .allowsHitTesting(!compact)
-            .accessibilityHidden(compact)
+            .concealed(compact)
             .layoutPriority(1)
             Spacer(minLength: 8)
             if settings?.contextWindowMeter ?? true {
                 ContextMeter(store: store)
-                    .opacity(compact ? 0 : 1)
-                    .allowsHitTesting(!compact)
-                    .accessibilityHidden(compact)
+                    .concealed(compact)
             }
             if compact {
                 actions(labels: false)
@@ -56,7 +52,7 @@ struct ComposerControls: View {
 
     @ViewBuilder private func actions(labels: Bool) -> some View {
         let conversation = store.conversation
-        let steers = store.pages.settings?.followUpBehavior == .steer
+        let text = sendText(busy: conversation.busy, steers: store.pages.settings?.followUpBehavior == .steer)
         HStack(spacing: 0) {
             if conversation.busy {
                 RoundActionButton(title: "Stop generation", label: labels ? "Stop" : nil, symbol: "stop.fill", fill: .red, enabled: true) {
@@ -65,8 +61,8 @@ struct ComposerControls: View {
                 .keyboardShortcut(".", modifiers: .command)
             }
             RoundActionButton(
-                title: sendTitle(busy: conversation.busy, steers: steers),
-                label: labels ? sendLabel(busy: conversation.busy, steers: steers) : nil,
+                title: text.title,
+                label: labels ? text.label : nil,
                 symbol: "arrow.up",
                 fill: Theme.primary,
                 enabled: canSend,
@@ -85,14 +81,9 @@ struct ComposerControls: View {
         return conversation.currentModel(settings: store.pages.settings)?.name ?? "Model"
     }
 
-    private func sendTitle(busy: Bool, steers: Bool) -> String {
-        guard busy else { return "Send message" }
-        return steers ? "Steer the running turn (⌥↩ queues)" : "Queue message (⌥↩ steers)"
-    }
-
-    private func sendLabel(busy: Bool, steers: Bool) -> String {
-        guard busy else { return "Send" }
-        return steers ? "Steer" : "Queue"
+    private func sendText(busy: Bool, steers: Bool) -> (title: String, label: String) {
+        guard busy else { return ("Send message", "Send") }
+        return steers ? ("Steer the running turn (⌥↩ queues)", "Steer") : ("Queue message (⌥↩ steers)", "Queue")
     }
 
     private func attach() {
@@ -106,6 +97,14 @@ struct ComposerControls: View {
         }
         guard panel.runModal() == .OK else { return }
         draft.attach(urls: panel.urls, project: project)
+    }
+}
+
+private extension View {
+    func concealed(_ hidden: Bool) -> some View {
+        opacity(hidden ? 0 : 1)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
     }
 }
 
@@ -610,11 +609,12 @@ struct ServiceTierMenu: View, Equatable {
     var body: some View {
         if !tiers.isEmpty {
             let conversation = store.conversation
+            let title = current.map(Self.title) ?? "Standard"
             PickerChipButton(
-                title: current.map(Self.title) ?? "Standard",
+                title: title,
                 symbol: current == nil ? nil : "bolt",
                 help: "Speed (service tier)",
-                label: "Speed: \(current.map(Self.title) ?? "Standard")",
+                label: "Speed: \(title)",
                 panelTitle: "Speed",
                 width: 220,
                 rows: Self.rows(tiers: tiers, current: current) { conversation.setServiceTier($0) }
@@ -647,6 +647,8 @@ private struct ContextMeter: View {
     var body: some View {
         if let info = store.conversation.info, let context = info.context, context.window > 0 {
             let fraction = min(Double(context.tokens) / Double(context.window), 1)
+            let percent = Int((fraction * 100).rounded())
+            let full = fraction > 0.9
             Button {
                 presented.toggle()
             } label: {
@@ -655,11 +657,11 @@ private struct ContextMeter: View {
                         Circle().stroke(Theme.text.opacity(0.25), lineWidth: 2.5)
                         Circle()
                             .trim(from: 0, to: fraction)
-                            .stroke(fraction > 0.9 ? Color.red : Theme.text, style: StrokeStyle(lineWidth: 2.5))
+                            .stroke(full ? Color.red : Theme.text, style: StrokeStyle(lineWidth: 2.5))
                             .rotationEffect(.degrees(-90))
                     }
                     .frame(width: 14, height: 14)
-                    Text("\(Int((fraction * 100).rounded()))%")
+                    Text("\(percent)%")
                         .font(.system(size: 11.5))
                         .monospacedDigit()
                         .foregroundStyle(hovering || presented ? Color.primary : Theme.secondaryText)
@@ -671,18 +673,18 @@ private struct ContextMeter: View {
             }
             .buttonStyle(.plain)
             .onHover { hovering = $0 }
-            .help("Context window: \(Int((fraction * 100).rounded()))% used")
-            .accessibilityLabel("Context window: \(Int((fraction * 100).rounded()))% used")
+            .help("Context window: \(percent)% used")
+            .accessibilityLabel("Context window: \(percent)% used")
             .popover(isPresented: $presented, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Context window")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("\(Int((fraction * 100).rounded()))% · \(TokenCount(context.tokens).text) / \(TokenCount(context.window).text) tokens")
+                    Text("\(percent)% · \(TokenCount(context.tokens).text) / \(TokenCount(context.window).text) tokens")
                         .font(.system(size: 12.5))
                         .monospacedDigit()
                         .foregroundStyle(Theme.secondaryText)
                     ProgressView(value: fraction)
-                        .tint(fraction > 0.9 ? .red : Theme.primary)
+                        .tint(full ? .red : Theme.primary)
                     Button("Compact Context") {
                         store.conversation.compact()
                         presented = false
@@ -733,8 +735,9 @@ struct ThreadContextStrip: View {
                         .buttonStyle(.link)
                         .font(.system(size: 12))
                 } else {
-                    WorkspaceMenu(options: options, worktree: options.usesWorktree(store.pages.settings))
-                    if options.usesWorktree(store.pages.settings) {
+                    let worktree = options.usesWorktree(store.pages.settings)
+                    WorkspaceMenu(options: options, worktree: worktree)
+                    if worktree {
                         BaseBranchButton(store: store, project: project.id)
                         BranchNameField(options: options)
                     }
@@ -760,11 +763,12 @@ struct WorkspaceMenu: View {
     let worktree: Bool
 
     var body: some View {
+        let title = worktree ? "New worktree" : "Local checkout"
         PickerChipButton(
-            title: worktree ? "New worktree" : "Local checkout",
+            title: title,
             symbol: worktree ? "arrow.triangle.branch" : "folder",
             help: "Workspace",
-            label: worktree ? "Workspace: New worktree" : "Workspace: Local checkout",
+            label: "Workspace: \(title)",
             panelTitle: "Workspace",
             width: 220,
             rows: Self.rows(worktree: worktree) { options.chooseWorkspace(worktree: $0) }
@@ -799,8 +803,9 @@ struct BaseBranchButton: View {
     var body: some View {
         let options = store.conversation.newThread
         let base = options.base ?? defaultBase
-        let rows = Self.rows(branches, selected: base) { options.base = $0 }
-        let empty = store.conversation.branchRequest.flatMap { store.workspace.branches[$0] } == nil ? "Loading branches…" : "No matching branches."
+        let loaded = store.conversation.branchRequest.flatMap { store.workspace.branches[$0] }
+        let rows = Self.rows(loaded ?? [], selected: base) { options.base = $0 }
+        let empty = loaded == nil ? "Loading branches…" : "No matching branches."
         let presented = Binding { options.branchPickerOpen } set: { options.branchPickerOpen = $0 }
         PickerChipButton(title: "from " + base, help: "Base branch", label: "Base branch: \(base)", presented: presented) { dismiss in
             PickerPanel(rows: rows, query: $query, prompt: "Search branches", emptyText: empty, width: 300, maxHeight: 300, dismiss: dismiss)
@@ -822,10 +827,6 @@ struct BaseBranchButton: View {
                 checked: branch.name == selected
             ) { choose(branch.name) }
         }
-    }
-
-    private var branches: [Branch] {
-        store.conversation.branchRequest.flatMap { store.workspace.branches[$0] } ?? []
     }
 
     private var defaultBase: String {

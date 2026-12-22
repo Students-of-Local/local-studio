@@ -18,6 +18,12 @@ enum SmokeModel {
         return true
     }
 
+    static func settled(_ conversation: ConversationStore) -> ThreadInfo? {
+        guard let info = conversation.info, !info.busy, let last = conversation.items.last,
+              case .assistant(_, false, _, _) = last.kind else { return nil }
+        return info
+    }
+
     static func bash(_ command: String) -> String {
         "Use the bash tool to run exactly this command once: `\(command)`. Then reply with only the word done."
     }

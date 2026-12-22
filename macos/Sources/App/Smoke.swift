@@ -60,8 +60,7 @@ final class Smoke {
             phase = .replying
         case .replying:
             let items = store.conversation.items
-            guard let info = store.conversation.info, !info.busy, let last = items.last,
-                  case .assistant(_, false, _, _) = last.kind, let reply = SmokeModel.reply(items, after: Self.prompt) else { return }
+            guard let info = SmokeModel.settled(store.conversation), let reply = SmokeModel.reply(items, after: Self.prompt) else { return }
             for item in items {
                 print("item \(item.kind)".prefix(400))
             }

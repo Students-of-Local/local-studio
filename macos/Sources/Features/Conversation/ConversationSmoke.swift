@@ -100,8 +100,7 @@ final class ConversationSmoke {
             move(to: .settled, "queued message moved to steering")
         case .settled:
             let items = conversation.items
-            guard let info = conversation.info, !info.busy, conversation.queued.isEmpty,
-                  let last = items.last, case .assistant(_, false, _, _) = last.kind,
+            guard SmokeModel.settled(conversation) != nil, conversation.queued.isEmpty,
                   SmokeModel.reply(items, after: Self.followUp) != nil, SmokeModel.toolSucceeded(items, output: "smoke-ok") else { return }
             guard let anchor = items.lazy.compactMap({ item -> String? in
                 if case .user(Self.prompt, _, let entry, _) = item.kind { entry } else { nil }

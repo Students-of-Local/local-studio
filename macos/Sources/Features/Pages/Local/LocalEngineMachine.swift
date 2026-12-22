@@ -62,15 +62,15 @@ private struct LocalEngineRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                MachineDot(status: status)
+                MachineDot(status: presentation.status)
                 Text(endpoint.modelList)
                     .font(.system(size: 14, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
-                Text(state)
+                Text(presentation.text)
                     .font(.system(size: 12))
-                    .foregroundStyle(endpoint.state == .loaded && !endpoint.stale ? Theme.secondaryText : Theme.warning)
+                    .foregroundStyle(presentation.tone)
             }
             Text(facts)
                 .font(.system(size: 12))
@@ -80,19 +80,12 @@ private struct LocalEngineRow: View {
         }
     }
 
-    private var status: LocalMachineStatus {
+    private var presentation: (status: LocalMachineStatus, text: String, tone: Color) {
         switch endpoint.state {
-        case .loaded: .serving
-        case .empty: .noModel
-        case .unreachable: .engineUnreachable
-        }
-    }
-
-    private var state: String {
-        switch endpoint.state {
-        case .loaded: endpoint.stale ? "loaded, not confirmed recently" : "loaded"
-        case .empty: "no model loaded"
-        case .unreachable: "not answering"
+        case .loaded where endpoint.stale: (.serving, "loaded, not confirmed recently", Theme.warning)
+        case .loaded: (.serving, "loaded", Theme.secondaryText)
+        case .empty: (.noModel, "no model loaded", Theme.warning)
+        case .unreachable: (.engineUnreachable, "not answering", Theme.warning)
         }
     }
 

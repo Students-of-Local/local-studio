@@ -357,7 +357,7 @@ private struct EndpointRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            dot
+            StatusDot(color: presentation.color, help: presentation.help)
             Text(endpoint.modelList)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -367,11 +367,11 @@ private struct EndpointRow: View {
                 .monospacedDigit()
                 .foregroundStyle(Theme.secondaryText)
             if !endpoint.isServing {
-                Text(stateText)
+                Text(presentation.text)
                     .font(.system(size: 11.5))
                     .foregroundStyle(endpoint.state == .unreachable ? .orange : Theme.secondaryText)
                     .lineLimit(1)
-                    .help(endpoint.error ?? stateText)
+                    .help(endpoint.error ?? presentation.text)
             } else if ui.armed == .unload(endpoint.port) {
                 Button("Confirm Unload", role: .destructive) {
                     ui.armed = nil
@@ -403,19 +403,12 @@ private struct EndpointRow: View {
         }
     }
 
-    @ViewBuilder private var dot: some View {
+    private var presentation: (color: Color, help: String, text: String) {
         switch endpoint.state {
-        case .loaded: StatusDot(color: endpoint.stale ? .orange : .green, help: endpoint.stale ? "Serving, not confirmed recently" : "Serving")
-        case .empty: StatusDot(color: Theme.input, help: "No model loaded")
-        case .unreachable: StatusDot(color: .orange, help: "Not answering")
-        }
-    }
-
-    private var stateText: String {
-        switch endpoint.state {
-        case .loaded: endpoint.stale ? "not confirmed recently" : "serving"
-        case .empty: "no model loaded"
-        case .unreachable: "not answering"
+        case .loaded where endpoint.stale: (.orange, "Serving, not confirmed recently", "not confirmed recently")
+        case .loaded: (.green, "Serving", "serving")
+        case .empty: (Theme.input, "No model loaded", "no model loaded")
+        case .unreachable: (.orange, "Not answering", "not answering")
         }
     }
 

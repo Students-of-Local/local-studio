@@ -79,6 +79,11 @@ const reading = (m: Map<string, number>): Reading => {
 
 const delta = (cur: number, prev: number): number => (cur >= prev ? cur - prev : cur);
 
+const add = (a: number, b: number): number => a + b;
+
+const fold = (values: readonly (number | null)[], f: (a: number, b: number) => number): number | null =>
+  values.reduce<number | null>((s, v) => (v === null ? s : f(s ?? 0, v)), null);
+
 const elapsedSeconds = (s: string): number | null => {
   const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(s.trim());
   return m ? ((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 60 + Number(m[3])) * 60 + Number(m[4]) : null;
@@ -117,7 +122,7 @@ export const makeTelemetry = () => {
     if (current && current.t === t) return current;
     if (current) {
       minutes.push(current);
-      while (minutes.length && (minutes[0]?.t ?? 0) <= t - 24 * 60 * MINUTE) minutes.shift();
+      while ((minutes[0]?.t ?? Infinity) <= t - 24 * 60 * MINUTE) minutes.shift();
       persist();
     }
     current = { t, generation: 0, prompt: 0, ttftSum: 0, ttftCount: 0, running: 0, kv: 0 };
@@ -173,7 +178,7 @@ export const makeTelemetry = () => {
         const first = history[0];
         decode = (decode ?? 0) + (first && at > first.at && r.counters.generation >= first.generation ? ((r.counters.generation - first.generation) * 1000) / (at - first.at) : 0);
       }
-      const running = readings.reduce<number | null>((sum, r) => (r?.running == null ? sum : (sum ?? 0) + r.running), null);
+      const running = fold(readings.map((r) => r?.running ?? null), add);
       if (running !== null) minute.running = Math.max(minute.running, running);
       for (const key of counters.keys()) if (!seen.has(key) && !eps.some((e) => key.startsWith(`${e.port}:`))) counters.delete(key);
       for (const key of recent.keys()) if (!seen.has(key)) recent.delete(key);
@@ -185,8 +190,8 @@ export const makeTelemetry = () => {
       const at = Date.now();
       const window = [...minutes.filter((m) => m.t > at - 24 * 60 * MINUTE), ...(current ? [current] : [])];
       const readings = live.engines.map((e) => e.reading).filter((r): r is Reading => r !== null);
-      const sum = (f: (r: Reading) => number | null) => readings.reduce<number | null>((s, r) => (f(r) === null ? s : (s ?? 0) + (f(r) ?? 0)), null);
-      const kvNow = readings.reduce<number | null>((s, r) => (r.kv === null ? s : Math.max(s ?? 0, r.kv)), null);
+      const sum = (f: (r: Reading) => number | null) => fold(readings.map(f), add);
+      const kvNow = fold(readings.map((r) => r.kv), Math.max);
       const ttft = (ms: Minute[]) => {
         const count = ms.reduce((s, m) => s + m.ttftCount, 0);
         return count > 0 ? (ms.reduce((s, m) => s + m.ttftSum, 0) / count) * 1000 : null;

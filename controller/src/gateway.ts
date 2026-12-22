@@ -78,18 +78,17 @@ export const passthrough = async (d: GatewayDeps, req: Request, path: string): P
     const out = new Headers([...res.headers].filter(([k]) => !DROP.has(k.toLowerCase())));
     out.set(PIN_HEADER, r.endpoint.id);
     out.set(LOCAL_STUDIO_CONTROLLER_HEADER, cfg.id);
-    const count = res.ok && !r.peer;
-    const usage = count ? observeUsage(res.headers.get("content-type") ?? "", path === "/v1/messages") : null;
+    const usage = res.ok && !r.peer ? observeUsage(res.headers.get("content-type") ?? "", path === "/v1/messages") : null;
     const stream = res.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
       transform(value, ctrl) {
         usage?.push(value);
         ctrl.enqueue(value);
       },
       flush() {
-        if (count && !req.signal.aborted) d.record(model, usage?.finish());
+        if (usage && !req.signal.aborted) d.record(model, usage.finish());
       },
     }));
-    if (!stream && count) d.record(model);
+    if (!stream && usage) d.record(model);
     return new Response(stream ?? null, { status: res.status, statusText: res.statusText, headers: out });
   }
   return apiError(502, "upstream_unreachable", `no endpoint for ${model} answered: ${lastError}`);

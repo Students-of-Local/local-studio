@@ -127,9 +127,10 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
     let precision: string | null = null;
     const after = argv.indexOf("serve");
     for (const c of [flag(argv, ["--model", "--model-path", "-m", "-hf", "--hf-repo", "--model-id"]), after >= 0 ? argv[after + 1] : null, served]) {
-      const cache = c ? HF_CACHE.exec(c) : null;
-      const [name, quant] = (c ?? "").split(":");
-      if (cache) [repo, revision, precision] = [`${cache[1]}/${cache[2]}`, revision ?? cache[3] ?? null, PRECISION.exec(c?.replace(/\.gguf$/i, "") ?? "")?.[1] ?? null];
+      const candidate = c ?? "";
+      const cache = HF_CACHE.exec(candidate);
+      const [name, quant] = candidate.split(":");
+      if (cache) [repo, revision, precision] = [`${cache[1]}/${cache[2]}`, revision ?? cache[3] ?? null, PRECISION.exec(candidate.replace(/\.gguf$/i, ""))?.[1] ?? null];
       else if (name && /^[\w.-]+\/[\w.-]+$/.test(name) && !name.startsWith(".")) [repo, precision] = [name, quant ?? null];
       if (repo) break;
     }
@@ -250,7 +251,8 @@ export const createPr = (preview: LocalSharePreview, dryRun: boolean) =>
       Effect.gen(function* () {
         commands.push(`gh ${args.join(" ")}`);
         if (dryRun) return "";
-        const r = yield* exec(["gh", ...args, ...(body === undefined ? [] : ["--input", "-"])], 60_000, body === undefined ? {} : { stdin: JSON.stringify(body) });
+        const [input, opts]: [string[], { stdin?: string }] = body === undefined ? [[], {}] : [["--input", "-"], { stdin: JSON.stringify(body) }];
+        const r = yield* exec(["gh", ...args, ...input], 60_000, opts);
         if (r.code !== 0) return yield* fail(502, "GITHUB_FAILED", `gh ${args.slice(0, 4).join(" ")} failed: ${lastLine(r)}`);
         return r.stdout.trim();
       });

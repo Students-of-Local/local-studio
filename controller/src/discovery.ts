@@ -50,9 +50,12 @@ const parseLsof = (out: string): Listener[] => {
 };
 
 export const listeners: Effect.Effect<Listener[] | null> = Effect.gen(function* () {
-  const linux = process.platform === "linux";
-  const r = linux ? yield* exec(["ss", "-H", "-ltnp"], 5_000) : yield* exec(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pn"], 8_000);
-  const raw = linux ? parseSs(r.stdout) : parseLsof(r.stdout);
+  const { argv, ms, parse } =
+    process.platform === "linux"
+      ? { argv: ["ss", "-H", "-ltnp"], ms: 5_000, parse: parseSs }
+      : { argv: ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pn"], ms: 8_000, parse: parseLsof };
+  const r = yield* exec(argv, ms);
+  const raw = parse(r.stdout);
   if (r.code !== 0 || !raw.length) return null;
   const seen = new Map<number, Listener>();
   for (const l of raw) {

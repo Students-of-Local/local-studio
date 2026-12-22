@@ -563,30 +563,21 @@ fn edit_models<T>(agent: &Path, edit: impl FnOnce(&mut Object) -> Result<T, Stri
     Ok(result)
 }
 
-fn edit_auth(agent: &Path, edit: impl FnOnce(&mut Object) -> bool) -> Result<(), String> {
-    let path = agent.join("auth.json");
-    let _lock = AuthLock::acquire(agent, &path)?;
-    let mut auth = read_object(&path)?;
-    if !edit(&mut auth) {
-        return Ok(());
-    }
-    write_private(&path, &auth)
-}
-
 #[expect(clippy::disallowed_types, reason = "auth.json accounts other than API keys pass through unread")]
 #[expect(clippy::disallowed_macros, reason = "writes an auth.json account in Eukhe's format")]
 fn store_key(agent: &Path, id: &str, key: Option<&str>) -> Result<(), String> {
-    edit_auth(agent, |auth| {
-        if let Some(key) = key {
-            auth.insert(id.to_string(), json!({ "accounts": [{ "type": "api_key", "key": key }] }));
-            return true;
-        }
-        let Some(entry) = auth.get(id) else { return false };
+    let path = agent.join("auth.json");
+    let _lock = AuthLock::acquire(agent, &path)?;
+    let mut auth = read_object(&path)?;
+    if let Some(key) = key {
+        auth.insert(id.to_string(), json!({ "accounts": [{ "type": "api_key", "key": key }] }));
+    } else {
+        let Some(entry) = auth.get(id) else { return Ok(()) };
         let (keys, rest): (Vec<&Value>, Vec<&Value>) = raw_accounts(entry)
             .into_iter()
             .partition(|account| Account::of(account).is_some_and(|account| account.is_key()));
         if keys.is_empty() {
-            return false;
+            return Ok(());
         }
         if rest.is_empty() {
             auth.remove(id);
@@ -594,8 +585,8 @@ fn store_key(agent: &Path, id: &str, key: Option<&str>) -> Result<(), String> {
             let rest: Vec<Value> = rest.into_iter().cloned().collect();
             auth.insert(id.to_string(), json!({ "accounts": rest }));
         }
-        true
-    })
+    }
+    write_private(&path, &auth)
 }
 
 #[expect(
@@ -943,12 +934,11 @@ impl Workspace {
             request,
             async move {
                 let key = match (key.filter(|key| !key.trim().is_empty()), provider) {
-                    (Some(key), _) => Some(key),
                     (None, Some(provider)) => {
                         let agent = workspace.agent()?;
                         blocking(move || Ok(stored_key(&read_object(&agent.join("auth.json"))?, &provider))).await?
                     }
-                    (None, None) => None,
+                    (key, _) => key,
                 };
                 discover(&base_url, api, key.as_deref()).await
             },

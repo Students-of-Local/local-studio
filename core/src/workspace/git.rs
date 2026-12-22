@@ -373,9 +373,6 @@ pub(crate) async fn generated_message(project: &Path, style: WritingStyle) -> Re
 async fn uses_conventional_commits(project: &Path) -> bool {
     let Ok(log) = git(project, &["log", "-20", "--format=%s"], QUICK).await else { return false };
     let subjects: Vec<&str> = log.lines().filter(|line| !line.trim().is_empty()).collect();
-    if subjects.is_empty() {
-        return false;
-    }
     let conventional = subjects
         .iter()
         .filter(|subject| {
@@ -386,7 +383,7 @@ async fn uses_conventional_commits(project: &Path) -> bool {
             })
         })
         .count();
-    conventional * 2 >= subjects.len()
+    !subjects.is_empty() && conventional * 2 >= subjects.len()
 }
 
 pub(crate) async fn commit(project: &Path, message: Option<&str>, style: WritingStyle) -> Result<String, String> {
@@ -572,10 +569,10 @@ pub(crate) async fn watch_dirs(project: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 pub(crate) async fn fetch(project: &Path, auto_pull: bool) -> bool {
-    if !is_repo(project).await {
-        return false;
-    }
-    if !any_remote(project).await || git(project, &["fetch", "--quiet", "--prune"], NETWORK).await.is_err() {
+    if !is_repo(project).await
+        || !any_remote(project).await
+        || git(project, &["fetch", "--quiet", "--prune"], NETWORK).await.is_err()
+    {
         return false;
     }
     if auto_pull && status(project).await.as_ref().is_ok_and(fast_forwardable) {

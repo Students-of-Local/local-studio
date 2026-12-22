@@ -349,8 +349,7 @@ impl Transcript {
             SessionEvent::TurnEnd { error, .. } => {
                 let mut ops: Vec<TranscriptOp> = self.close_streaming().into_iter().collect();
                 if let Some(error) = error.as_ref().filter(|_| !self.run_failure_shown) {
-                    self.run_failure_shown = true;
-                    ops.push(self.push(ItemKind::Notice { level: NoticeLevel::Error, text: error.clone() }, None));
+                    ops.push(self.failure(error));
                 }
                 ops
             }
@@ -369,10 +368,7 @@ impl Transcript {
                 ItemKind::Compaction { summary: result.summary.clone(), tokens_before: result.tokens_before },
                 None,
             )],
-            SessionEvent::AutoRetryEnd { success: false, final_error: Some(error), .. } => {
-                self.run_failure_shown = true;
-                vec![self.push(ItemKind::Notice { level: NoticeLevel::Error, text: error.clone() }, None)]
-            }
+            SessionEvent::AutoRetryEnd { success: false, final_error: Some(error), .. } => vec![self.failure(error)],
             SessionEvent::RanEffectsUpdate { effects } => {
                 self.ran.clone_from(effects);
                 Vec::new()
@@ -407,6 +403,11 @@ impl Transcript {
             | SessionEvent::AcceptanceUpdate { .. }
             | SessionEvent::PythonSentAgentMessage { .. } => Vec::new(),
         }
+    }
+
+    fn failure(&mut self, error: &str) -> TranscriptOp {
+        self.run_failure_shown = true;
+        self.push(ItemKind::Notice { level: NoticeLevel::Error, text: error.to_owned() }, None)
     }
 
     fn change_live(&mut self, call_id: &str, change: impl FnOnce(&mut ItemKind)) -> Vec<TranscriptOp> {

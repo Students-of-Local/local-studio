@@ -920,10 +920,6 @@ fn encode_segment(segment: &str) -> String {
     encoded
 }
 
-fn find_bun() -> Option<PathBuf> {
-    process::which("bun")
-}
-
 fn controller_script(configured: Option<&Path>) -> Option<PathBuf> {
     std::env::var_os("LOCAL_STUDIO_CONTROLLER_MAIN")
         .filter(|path| !path.is_empty())
@@ -1044,7 +1040,8 @@ impl Local {
     }
 
     fn spawn_controller(&self, base: &Url) -> Result<(), String> {
-        let bun = find_bun().ok_or("bun is not installed, so Local Studio cannot start a Local controller.")?;
+        let bun =
+            process::which("bun").ok_or("bun is not installed, so Local Studio cannot start a Local controller.")?;
         let script =
             controller_script(self.controller_main.as_deref()).ok_or("The Local controller sources were not found.")?;
         let port = base.port_or_known_default().unwrap_or(18091);
@@ -1278,14 +1275,10 @@ impl Local {
         })
     }
 
-    async fn fetch_registry(&self, root: &Endpoint, controller: &str, all: bool) -> Result<Registry, String> {
-        let path = if all { "/api/registry?all=1" } else { "/api/registry" };
-        self.request_at(root, controller, Method::GET, path, None, READ_TIMEOUT).await
-    }
-
     async fn load_registry(&self, root: &Endpoint, controller: &str, all: bool) -> LocalRegistry {
+        let path = if all { "/api/registry?all=1" } else { "/api/registry" };
         let value = self
-            .fetch_registry(root, controller, all)
+            .request_at(root, controller, Method::GET, path, None, READ_TIMEOUT)
             .await
             .unwrap_or_else(|error| Registry { error: Loose::Is(error), ..Registry::default() });
         registry(controller, all, value)
@@ -1314,6 +1307,12 @@ impl Local {
         self.request_at::<IgnoredAny>(root, controller, Method::POST, path, Some(body), ACTION_TIMEOUT).await.map(drop)
     }
 
+    async fn link_peer(&self, root: &Endpoint, path: &str, body: &Body<'_>) -> Result<(), String> {
+        self.post(root, "", path, body).await?;
+        self.cached.lock().await.tailnet = None;
+        Ok(())
+    }
+
     async fn run_action(&self, root: &Endpoint, action: LocalAction) -> Result<(), String> {
         match action {
             LocalAction::ScanTailnet => {
@@ -1322,15 +1321,9 @@ impl Local {
                 Ok(())
             }
             LocalAction::Deploy { ip, name } => {
-                self.post(root, "", "/api/tailnet/deploy", &Body::Deploy { ip: &ip, name: &name }).await?;
-                self.cached.lock().await.tailnet = None;
-                Ok(())
+                self.link_peer(root, "/api/tailnet/deploy", &Body::Deploy { ip: &ip, name: &name }).await
             }
-            LocalAction::Connect { url } => {
-                self.post(root, "", "/api/peers", &Body::Connect { url: &url }).await?;
-                self.cached.lock().await.tailnet = None;
-                Ok(())
-            }
+            LocalAction::Connect { url } => self.link_peer(root, "/api/peers", &Body::Connect { url: &url }).await,
             LocalAction::Disconnect { url } => {
                 self.post(root, "", "/api/peers", &Body::Disconnect { url: &url, remove: true }).await
             }
@@ -1367,9 +1360,9 @@ impl Local {
                     cached
                         .registry
                         .as_ref()
-                        .map_or((None, false), |registry| (Some(registry.controller.clone()), registry.all))
+                        .map_or((controller, false), |registry| (registry.controller.clone(), registry.all))
                 };
-                let loaded = self.load_registry(root, registry_controller.as_deref().unwrap_or(&controller), all).await;
+                let loaded = self.load_registry(root, &registry_controller, all).await;
                 self.cached.lock().await.registry = Some(loaded);
                 Ok(())
             }

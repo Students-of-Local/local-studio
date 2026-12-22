@@ -44,6 +44,9 @@ const MOVES: [(&str, Status, PathOf); 4] = [
     ("copy to ", Status::Copied, |builder| &mut builder.new_path),
 ];
 
+const SIDES: [(&str, &str, PathOf); 2] =
+    [("--- ", "a/", |builder| &mut builder.old_path), ("+++ ", "b/", |builder| &mut builder.new_path)];
+
 struct Builder {
     old_path: Option<String>,
     new_path: Option<String>,
@@ -92,10 +95,10 @@ impl Builder {
         {
             self.status = status;
             *field(self) = Some(unquote(path));
-        } else if let Some(path) = line.strip_prefix("--- ").and_then(|path| strip_side(path, "a/")) {
-            self.old_path = Some(path);
-        } else if let Some(path) = line.strip_prefix("+++ ").and_then(|path| strip_side(path, "b/")) {
-            self.new_path = Some(path);
+        } else if let Some((field, path)) = SIDES.iter().find_map(|&(marker, side, field)| {
+            line.strip_prefix(marker).and_then(|path| strip_side(path, side)).map(|path| (field, path))
+        }) {
+            *field(self) = Some(path);
         } else if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") {
             self.binary = true;
         }

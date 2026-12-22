@@ -97,7 +97,6 @@ final class StressHarness: NSObject {
     private var created = 0
     private var followUps = 0
     private var failing = 0
-    private var finished = false
     private var expectClose = false
     private var closes = 0
     private var reopenLatencies: [TimeInterval] = []
@@ -754,8 +753,6 @@ final class StressHarness: NSObject {
     }
 
     private func finish() {
-        guard !finished else { return }
-        finished = true
         let interval = monitor.interval
         let ms = { (value: TimeInterval) in String(format: "%.1f ms", value * 1000) }
         let p99 = monitor.percentile(0.99)

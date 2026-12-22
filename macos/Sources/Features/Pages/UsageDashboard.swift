@@ -154,8 +154,7 @@ struct UsageDashboard: View {
     }
 
     private var topModel: DashboardFigure {
-        let top = metric == .cost ? report.byModel.max { $0.costUsd < $1.costUsd } : report.byModel.first
-        guard let top else { return DashboardFigure(label: "Top model", value: nil, unit: "") }
+        guard let top = metric.ranked(report.byModel).first else { return DashboardFigure(label: "Top model", value: nil, unit: "") }
         let share = metric.share(cost: top.costUsd, tokens: top.tokens, of: report)
         return DashboardFigure(
             label: "Top model",
@@ -226,7 +225,7 @@ private struct UsageModelTable: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.secondaryText)
                     .padding(.bottom, 8)
-                    ForEach(rows, id: \.self) { row in
+                    ForEach(metric.ranked(report.byModel), id: \.self) { row in
                         Rectangle().fill(Theme.hairline).frame(height: 1).gridCellUnsizedAxes(.horizontal)
                         GridRow {
                             VStack(alignment: .leading, spacing: 2) {
@@ -249,13 +248,16 @@ private struct UsageModelTable: View {
             }
         }
     }
-
-    private var rows: [UsageByModel] {
-        metric == .cost ? report.byModel.sorted { $0.costUsd > $1.costUsd } : report.byModel
-    }
 }
 
 private extension UsageMetric {
+    func ranked(_ models: [UsageByModel]) -> [UsageByModel] {
+        switch self {
+        case .cost: models.sorted { $0.costUsd > $1.costUsd }
+        case .tokens: models
+        }
+    }
+
     func amount(cost: Double, tokens: UInt64) -> Double {
         switch self {
         case .cost: cost

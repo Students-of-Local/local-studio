@@ -17,8 +17,6 @@ struct AppearanceSettings: View {
 private struct AppearanceForm: View {
     let settings: LocalStudioKit.Settings
     let pages: PagesStore
-    @State private var contrastDraft: Double?
-    @State private var glassDraft: Double?
     @State private var importError: String?
 
     private var bind: SettingsBinder { SettingsBinder(settings: settings, pages: pages) }
@@ -58,44 +56,15 @@ private struct AppearanceForm: View {
             SettingsSection(.interface) {
                 SettingRow(.contrast) {
                     LabeledContent(SettingKey.contrast.title) {
-                        HStack(spacing: 10) {
-                            Slider(
-                                value: Binding(
-                                    get: { contrastDraft ?? Double(settings.contrast) },
-                                    set: { contrastDraft = $0 }
-                                ),
-                                in: 50...200,
-                                step: 10
-                            ) { editing in
-                                guard !editing, let value = contrastDraft else { return }
-                                contrastDraft = nil
-                                pages.update { $0.contrast = UInt32(value) }
-                            }
-                            .frame(width: 180)
-                            Text("\(Int(contrastDraft ?? Double(settings.contrast)))%")
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.secondaryText)
-                                .frame(width: 44, alignment: .trailing)
+                        PercentSlider(value: settings.contrast, range: 50...200, step: 10) { value in
+                            pages.update { $0.contrast = value }
                         }
                     }
                 }
                 SettingRow(.glassOpacity) {
                     LabeledContent {
-                        HStack(spacing: 10) {
-                            Slider(
-                                value: Binding(get: { glassDraft ?? Double(settings.glassOpacity) }, set: { glassDraft = $0 }),
-                                in: 0...100,
-                                step: 5
-                            ) { editing in
-                                guard !editing, let value = glassDraft else { return }
-                                glassDraft = nil
-                                pages.update { $0.glassOpacity = UInt32(value) }
-                            }
-                            .frame(width: 180)
-                            Text("\(Int(glassDraft ?? Double(settings.glassOpacity)))%")
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.secondaryText)
-                                .frame(width: 44, alignment: .trailing)
+                        PercentSlider(value: settings.glassOpacity, range: 0...100, step: 5) { value in
+                            pages.update { $0.glassOpacity = value }
                         }
                     } label: {
                         Text(SettingKey.glassOpacity.title)
@@ -157,6 +126,29 @@ private struct AppearanceForm: View {
                     Toggle(SettingKey.wordWrap.title, isOn: bind(\.wordWrap))
                 }
             }
+        }
+    }
+}
+
+private struct PercentSlider: View {
+    let value: UInt32
+    let range: ClosedRange<Double>
+    let step: Double
+    let commit: (UInt32) -> Void
+    @State private var draft: Double?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Slider(value: Binding(get: { draft ?? Double(value) }, set: { draft = $0 }), in: range, step: step) { editing in
+                guard !editing, let committed = draft else { return }
+                draft = nil
+                commit(UInt32(committed))
+            }
+            .frame(width: 180)
+            Text("\(Int(draft ?? Double(value)))%")
+                .monospacedDigit()
+                .foregroundStyle(Theme.secondaryText)
+                .frame(width: 44, alignment: .trailing)
         }
     }
 }

@@ -1011,12 +1011,12 @@ struct QueuedBubble: View {
                     .padding(.trailing, 4)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(status)
-                if !message.steering, !message.sending {
-                    MessageActionButton("Send now", symbol: "arrow.up") {
-                        store.conversation.sendNow(message)
-                    }
-                }
                 if !message.sending {
+                    if !message.steering {
+                        MessageActionButton("Send now", symbol: "arrow.up") {
+                            store.conversation.sendNow(message)
+                        }
+                    }
                     MessageActionButton("Cancel and return to the composer", symbol: "xmark") {
                         store.conversation.cancelQueued(message)
                     }

@@ -60,12 +60,14 @@ struct ResizeHandle<G: Gesture>: View {
     let gesture: G
 
     var body: some View {
+        let line = across(1)
+        let grip = across(9)
         Rectangle()
             .fill(Theme.hairline)
-            .frame(width: axis == .horizontal ? 1 : nil, height: axis == .vertical ? 1 : nil)
+            .frame(width: line.width, height: line.height)
             .overlay {
                 Color.clear
-                    .frame(width: axis == .horizontal ? 9 : nil, height: axis == .vertical ? 9 : nil)
+                    .frame(width: grip.width, height: grip.height)
                     .contentShape(Rectangle())
                     .onHover { inside in
                         if inside { cursor.push() } else { NSCursor.pop() }
@@ -73,6 +75,10 @@ struct ResizeHandle<G: Gesture>: View {
                     .gesture(gesture)
             }
             .zIndex(1)
+    }
+
+    private func across(_ thickness: CGFloat) -> (width: CGFloat?, height: CGFloat?) {
+        axis == .horizontal ? (thickness, nil) : (nil, thickness)
     }
 }
 

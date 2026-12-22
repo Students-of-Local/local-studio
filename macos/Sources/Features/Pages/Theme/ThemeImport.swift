@@ -89,12 +89,12 @@ enum ThemeImport {
         let sidebar = solid(canvas, "sideBar.background", "activityBar.background")
             ?? (appearance == .dark ? canvas.mixed(with: .black, amount: 0.25) : canvas.mixed(with: text, amount: 0.02))
         let sidebarText = readable(sidebar, text, "sideBar.foreground")
+        var colors = ThemeLibrary.bundle?.standard[appearance.rawValue] ?? [:]
         let accent = solid(canvas, "focusBorder", "button.background", "textLink.foreground", "activityBarBadge.background", "progressBar.background", "badge.background")
-            ?? ThemeColorParser.parse(ThemeLibrary.bundle?.standard[appearance.rawValue]?["accent"] ?? "") ?? RGBA(red: 0.2, green: 0.42, blue: 0.94)
+            ?? colors["accent"].flatMap(ThemeColorParser.parse) ?? RGBA(red: 0.2, green: 0.42, blue: 0.94)
         let action = solid(canvas, "button.background") ?? accent
         let terminal = solid(canvas, "terminal.background", "panel.background") ?? canvas
         let code = solid(canvas, "textCodeBlock.background") ?? canvas.mixed(with: text, amount: 0.035)
-        var colors = ThemeLibrary.bundle?.standard[appearance.rawValue] ?? [:]
         let roles: [String: RGBA] = [
             "canvas": canvas, "chrome": canvas, "toolbar": canvas, "toolbarForeground": text,
             "toolbarBorder": solid(canvas, "panel.border", "editorGroup.border") ?? canvas.mixed(with: text, amount: 0.1),
@@ -108,8 +108,8 @@ enum ThemeImport {
             "border": solid(canvas, "panel.border", "editorGroup.border", "contrastBorder") ?? canvas.mixed(with: text, amount: 0.1),
             "input": solid(canvas, "input.border", "dropdown.border") ?? canvas.mixed(with: text, amount: 0.14),
             "focus": accent, "accent": accent, "accentForeground": readable(accent, .white, "button.foreground"),
-            "errorForeground": readable(canvas, ThemeColorParser.parse(colors["errorForeground"] ?? "") ?? text, "editorError.foreground", "errorForeground"),
-            "warningForeground": readable(canvas, ThemeColorParser.parse(colors["warningForeground"] ?? "") ?? text, "editorWarning.foreground"),
+            "errorForeground": readable(canvas, colors["errorForeground"].flatMap(ThemeColorParser.parse) ?? text, "editorError.foreground", "errorForeground"),
+            "warningForeground": readable(canvas, colors["warningForeground"].flatMap(ThemeColorParser.parse) ?? text, "editorWarning.foreground"),
             "accentSurface": solid(canvas, "list.activeSelectionBackground", "list.hoverBackground") ?? canvas.mixed(with: text, amount: 0.07),
             "messageSurface": canvas.mixed(with: text, amount: 0.07), "messageForeground": text,
             "messageAction": action, "messageActionForeground": readable(action, .white, "button.foreground"),

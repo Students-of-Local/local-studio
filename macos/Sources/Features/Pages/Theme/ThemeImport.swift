@@ -62,8 +62,11 @@ enum ThemeImport {
 
     private static func vsCode(_ object: [String: Any], taken: Set<String>) throws -> ThemeDefinition {
         let raw = object["colors"] as? [String: Any] ?? [:]
+        func parsed(_ key: String) -> RGBA? {
+            (raw[key] as? String).flatMap(ThemeColorParser.parse)
+        }
         func pick(_ keys: [String]) -> RGBA? {
-            keys.lazy.compactMap { (raw[$0] as? String).flatMap(ThemeColorParser.parse) }.first
+            keys.lazy.compactMap(parsed).first
         }
         guard let canvasColor = pick(["editor.background", "editorPane.background"]) else { throw ThemeImportError.noCanvas }
         let canvas = canvasColor.flattened(over: .black)
@@ -75,14 +78,8 @@ enum ThemeImport {
         }
         let ink = appearance.ink
         func readable(_ surface: RGBA, _ fallback: RGBA, _ keys: String...) -> RGBA {
-            for key in keys {
-                if let text = raw[key] as? String, let color = ThemeColorParser.parse(text) {
-                    let solid = color.flattened(over: surface)
-                    if solid.contrast(with: surface) >= 4.5 { return solid }
-                }
-            }
-            if fallback.contrast(with: surface) >= 4.5 { return fallback }
-            return surface.appearance.ink
+            let candidates = keys.compactMap(parsed).map { $0.flattened(over: surface) } + [fallback]
+            return candidates.first { $0.contrast(with: surface) >= 4.5 } ?? surface.appearance.ink
         }
         func solid(_ base: RGBA, _ keys: String...) -> RGBA? {
             pick(keys)?.flattened(over: base)

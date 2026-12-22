@@ -153,7 +153,7 @@ final class ThemeTokens: @unchecked Sendable {
     @ObservationIgnored private let cache = Mutex<[ThemeToken: Color]>([:])
 
     private init() {
-        cache.withLock { $0 = Self.colors([.dark: LegacyPalette.dark, .light: LegacyPalette.light]) }
+        cache.withLock { $0 = Self.colors(dark: LegacyPalette.dark, light: LegacyPalette.light) }
     }
 
     func color(_ token: ThemeToken) -> Color {
@@ -161,19 +161,19 @@ final class ThemeTokens: @unchecked Sendable {
         return cache.withLock { $0[token] } ?? .clear
     }
 
-    @MainActor func publish(_ palettes: [ThemeAppearance: ThemePalette]) {
-        let colors = Self.colors(palettes)
+    @MainActor func publish(dark: ThemePalette, light: ThemePalette) {
+        let colors = Self.colors(dark: dark, light: light)
         cache.withLock { $0 = colors }
         revision += 1
     }
 
-    private static func colors(_ palettes: [ThemeAppearance: ThemePalette]) -> [ThemeToken: Color] {
+    private static func colors(dark: ThemePalette, light: ThemePalette) -> [ThemeToken: Color] {
         var colors: [ThemeToken: Color] = [:]
         for token in ThemeToken.allCases {
-            let dark = palettes[.dark]?[token].nsColor ?? .clear
-            let light = palettes[.light]?[token].nsColor ?? .clear
+            let darkColor = dark[token].nsColor
+            let lightColor = light[token].nsColor
             colors[token] = Color(nsColor: NSColor(name: nil) { appearance in
-                appearance.isDark ? dark : light
+                appearance.isDark ? darkColor : lightColor
             })
         }
         return colors
@@ -273,18 +273,20 @@ final class ThemeStore {
 
     private func rebuild() {
         let theme = preview ?? active
-        var next: [ThemeAppearance: ThemePalette] = [:]
-        for appearance in ThemeAppearance.allCases {
-            var palette = theme.id == ThemeLibrary.defaultId
-                ? LegacyPalette.palette(appearance)
-                : Self.resolve(theme, appearance)
-            palette = Self.adjust(palette, contrast: Double(contrast), appearance: appearance)
-            palette.colors[.overlay]?.alpha = 0.7 + 0.3 * Double(min(glass, 100)) / 100
-            next[appearance] = palette
-        }
-        palettes = next
-        ThemeTokens.shared.publish(next)
+        let dark = shownPalette(theme, .dark)
+        let light = shownPalette(theme, .light)
+        palettes = [.dark: dark, .light: light]
+        ThemeTokens.shared.publish(dark: dark, light: light)
         if let scheme = snapshot?.scheme { applyAppearance(scheme) }
+    }
+
+    private func shownPalette(_ theme: ThemeDefinition, _ appearance: ThemeAppearance) -> ThemePalette {
+        var palette = theme.id == ThemeLibrary.defaultId
+            ? LegacyPalette.palette(appearance)
+            : Self.resolve(theme, appearance)
+        palette = Self.adjust(palette, contrast: Double(contrast), appearance: appearance)
+        palette.colors[.overlay]?.alpha = 0.7 + 0.3 * Double(min(glass, 100)) / 100
+        return palette
     }
 
     static func resolve(_ theme: ThemeDefinition, _ appearance: ThemeAppearance) -> ThemePalette {

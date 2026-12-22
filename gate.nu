@@ -50,6 +50,7 @@ def catalog []: nothing -> table {
         [comments sound [fast push full] ""]
         [workflows sound [fast push full] '^\.github/|^gate\.nu$']
         [guide sound [fast push full] ""]
+        [cites sound [fast push full] ""]
         [fmt sound [fast push full] '\.rs$|(^|/)(rustfmt|Cargo)\.toml$|^rust-toolchain\.toml$']
         [clippy sound [fast push full] '^(core|kit|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^clippy\.toml$']
         [anneal sound [fast push full] '^decide/']
@@ -385,6 +386,60 @@ def check-guide [ctx: record]: nothing -> record {
     { status: fail, note: $"($GUIDE) cites what the tree does not have; fix the guide with the change that moved it:\n($wrong | str join "\n")" }
 }
 
+def spec-rows [file: string, text: string]: nothing -> list<record> {
+    mut header = []
+    mut rows = []
+    for line in ($text | lines) {
+        if not ($line starts-with "|") {
+            $header = []
+            continue
+        }
+        let cells = ($line | str trim | split row "|" | skip 1 | drop 1 | str trim)
+        if ($cells.0? == "Id") {
+            $header = $cells
+        } else if ($header | is-not-empty) and ($cells.0? | default "") =~ '^[A-Z]+\d+$' {
+            let column = ($header | enumerate | where { |entry| $entry.item starts-with "Check" } | get index.0)
+            let check = ($cells | get --optional $column | default "")
+            let planned = ($header | get $column) =~ 'PLANNED' or ($check starts-with "PLANNED")
+            $rows = ($rows | append { file: $file, id: $cells.0, check: $check, planned: $planned, shape: (if ($cells | length) != ($header | length) { $"has ($cells | length) cells where its header has ($header | length)" }) })
+        }
+    }
+    $rows
+}
+
+def check-cites [ctx: record]: nothing -> record {
+    let exists = { |path| $ctx.tree | path join $path | path exists }
+    let resolve = { |path| [$path $"core/examples/($path)"] | where { |candidate| do $exists $candidate } | get 0? }
+    let modes = (open --raw ($ctx.tree | path join "gate.nu") | decode utf-8 | parse --regex 'def "main (?<mode>[\w-]+)[ "]' | get mode | uniq)
+    let rows = (glob ($ctx.tree | path join "spec" "*.md") | sort | each { |file| spec-rows ($file | path relative-to $ctx.tree) (open --raw $file | decode utf-8) } | flatten | where planned == false)
+    let wrong = ($rows | each { |row|
+        let cites = ($row.check | parse --regex '`(?<path>[\w.-]+(?:/[\w.-]+)*/?)(?::(?<name>[\w-]+(?:::[\w-]+)*))?`' | where { |cite|
+            let parts = ($cite.path | split row "/")
+            ".." not-in $parts and (if ($cite.name | is-empty) { ($parts | length) > 1 and (do $resolve $parts.0) != null } else { $cite.path =~ '[/.]' })
+        })
+        let paths = ($cites | each { |cite|
+            let found = (do $resolve $cite.path)
+            if $found == null {
+                $"`($cite.path)` does not exist"
+            } else if ($cite.name | is-not-empty) {
+                let text = (open --raw ($ctx.tree | path join $found) | decode utf-8)
+                let gone = ($cite.name | split row "::" | where { |word| not ($text =~ ('(?<![\w-])' + $word + '(?![\w-])')) })
+                if ($gone | is-not-empty) { $"`($found)` has no `($gone | str join '::')`" }
+            }
+        })
+        let smokes = ($row.check | parse --regex '`(?<name>\w+_smoke)`|--example (?<example>\w+)' | each { |cite| [$cite.name $cite.example] | compact --empty | first })
+        let examples = ($smokes | where { |name| not (do $exists $"core/examples/($name).rs") } | each { |name| $"`($name)`: core/examples/($name).rs does not exist" })
+        let gate = ($row.check | parse --regex '\bnu gate\.nu (?<mode>[a-z][\w-]*)' | get mode)
+        let unmoded = ($gate | where $it not-in $modes | each { |mode| $"`nu gate.nu ($mode)` is no mode of gate.nu" })
+        let none = if ($cites | is-empty) and ($smokes | is-empty) and ($gate | is-empty) { "cites no check: name a path, a `path:name`, a smoke or a gate mode, or mark the row PLANNED" }
+        $paths | append $examples | append $unmoded | append $none | append $row.shape | compact | each { |problem| $"  ($row.file) ($row.id): ($problem)" }
+    } | flatten)
+    if ($wrong | is-empty) {
+        return { status: pass, note: $"($rows | length) rows not PLANNED cite only what the tree has" }
+    }
+    { status: fail, note: $"a spec row's Check cites what the tree does not have; change the row with the change that moved its check:\n($wrong | str join "\n")" }
+}
+
 def check-fmt [ctx: record]: nothing -> record {
     verdict [
         { dir: $ctx.tree, run: ["cargo" "fmt" "--all" "--check"] }
@@ -574,6 +629,7 @@ def check [name: string, ctx: record]: nothing -> record {
         "comments" => (check-comments $ctx)
         "workflows" => (check-workflows $ctx)
         "guide" => (check-guide $ctx)
+        "cites" => (check-cites $ctx)
         "fmt" => (check-fmt $ctx)
         "clippy" => (check-clippy $ctx)
         "controller-typecheck" => (check-controller $ctx "typecheck")
@@ -1180,7 +1236,9 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: hashes-dropped, mode: fast, expect: [pin], says: 'eukhe\.sha256 is gone', needs: [hashes], plant: [(gone "eukhe.sha256") (edit "eukhe.nu" "export def pins [" "def pins [")] }
         { name: guide-cites-gone, mode: fast, expect: [guide], says: '`core/examples/gone_smoke\.rs` does not exist', plant: [(edit $GUIDE "" "\nRun `core/examples/gone_smoke.rs`.\n")] }
         { name: guide-too-wide, mode: fast, expect: [guide], says: 'is wider than 100 columns', plant: [(edit $GUIDE "" "\n| Smoke | Proves |\n| --- | --- |\n| `core/examples/smoke.rs` | A real tool call, its file, summary and reply (CNV1); reopened equals live (CNV2) |\n")] }
-        { name: guide-cites-renamed, mode: fast, expect: [guide], says: '`linux/src/app\.rs` has no `apply_one`', plant: [(edit "linux/src/app.rs" "apply_one" "apply_each")] }
+        { name: spec-cites-renamed, mode: fast, expect: [cites], says: '`linux/src/smoke\.rs` has no `verify_turn`', plant: [(edit "linux/src/smoke.rs" "verify_turn" "verify_done")] }
+        { name: spec-row-uncited, mode: fast, expect: [cites], says: 'ORD3: cites no check', plant: [(edit "spec/README.md" "\n| ORD2 |" "\n| ORD3 | The sidebar shows quickly. | L1 | By hand. |\n| ORD2 |")] }
+        { name: guide-cites-renamed, mode: fast, expect: [guide cites], says: '`linux/src/app\.rs` has no `apply_one`', plant: [(edit "linux/src/app.rs" "apply_one" "apply_each")] }
         { name: comment-shaped-text, mode: fast, expect: [], plant: $texts }
         { name: never-started-unreported, mode: fast, expect: [anneal], says: 'proposition allW holdsB reach = true is false', needs: [anneal], plant: [
             (edit $lib "            Phase::Idle => is_nothing(report),\n            Phase::Sent => is_never_started(report),\n" "            Phase::Idle | Phase::Sent => is_nothing(report),\n")

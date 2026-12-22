@@ -22,7 +22,7 @@ struct DeviceSurfaceView: View {
                 PanelIconButton("Refresh Devices", symbol: "arrow.clockwise") { model.load() }
             }
             if let status = model.status {
-                let style = Self.style(status)
+                let style = status.style(done: Theme.secondaryText)
                 HStack(spacing: 6) {
                     Image(systemName: style.symbol)
                         .icon(.inline)
@@ -47,13 +47,6 @@ struct DeviceSurfaceView: View {
             guard let notice, notice.level == .info, model.devices.isEmpty else { return }
             if case .failed = model.phase { return }
             model.reason = notice.text
-        }
-    }
-
-    private static func style(_ status: ActionNotice) -> (text: String, symbol: String, tint: Color) {
-        switch status {
-        case .done(let text): (text, "checkmark", Theme.secondaryText)
-        case .failed(let text): (text, "exclamationmark.triangle.fill", Theme.diffRemoved)
         }
     }
 

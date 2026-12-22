@@ -57,6 +57,15 @@ final class PullRequestActionState {
     }
 }
 
+extension ActionNotice {
+    func style(done tint: Color) -> (text: String, symbol: String, tint: Color) {
+        switch self {
+        case .done(let text): (text, "checkmark", tint)
+        case .failed(let text): (text, "exclamationmark.triangle.fill", Theme.diffRemoved)
+        }
+    }
+}
+
 struct PullRequestActionBar: View {
     let store: StudioStore
     let project: String
@@ -92,7 +101,7 @@ struct PullRequestActionBar: View {
             }
             .controlSize(.small)
             if let notice = state.notice {
-                let style = Self.style(notice)
+                let style = notice.style(done: Theme.diffAdded)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: style.symbol)
                         .icon(.inline)
@@ -137,13 +146,6 @@ struct PullRequestActionBar: View {
     private var mergeLabel: String {
         if case .merge = state.busy { return "Merging…" }
         return defaultMethod == .repositoryDefault ? "Merge" : Self.title(defaultMethod)
-    }
-
-    private static func style(_ notice: ActionNotice) -> (text: String, symbol: String, tint: Color) {
-        switch notice {
-        case .done(let text): (text, "checkmark", Theme.diffAdded)
-        case .failed(let text): (text, "exclamationmark.triangle.fill", Theme.diffRemoved)
-        }
     }
 
     private func startThread(in worktree: String) {

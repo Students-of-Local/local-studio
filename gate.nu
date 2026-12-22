@@ -292,7 +292,7 @@ def check-workflows [ctx: record]: nothing -> record {
             (if ($unadmitted | is-not-empty) { $"runs ($unadmitted | str join ', ') without needing admit and `($RELEASE_GO)`: nothing is built or published before admit checked the commit, the gate run and who started it" })
             (if ($decoys | is-not-empty) { $"has a job reported as ($decoys | str join ', '): only gate.yml's jobs carry the names of the required checks \(($checks | str join ', ')), and no other job's name holds an expression, which could render one" })
             (if ($flow.permissions? | to json --raw) != "{}" { "has no top-level `permissions: {}`" })
-            (if ($unlisted | is-not-empty) { $"uses ($unlisted | str join ', '): use only the actions in gate.nu's ACTIONS, each pinned by its full commit SHA, which `nu gate.nu settings` allows and nothing else, " })
+            (if ($unlisted | is-not-empty) { $"uses ($unlisted | str join ', '): use only the actions in gate.nu's ACTIONS, each pinned by its full commit SHA, which `nu gate.nu settings` allows and nothing else" })
             (if ($writers | is-not-empty) { $"grants write to ($writers | str join ', '): only release.yml writes; a token that writes can create the v* tags nothing but the release may create" })
             (if (open --raw $file) =~ '(?i)accept.skip' { "accepts a skip by name: a workflow runs `nu gate.nu full --runner`, which skips only what the other OS builds" })
         ] | compact | each { |problem| $"  ($name) ($problem)" }

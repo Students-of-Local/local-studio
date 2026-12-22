@@ -66,9 +66,10 @@ jobs:
             echo "::error::no run of .github/workflows/gate.yml on a push of ${commit} to main succeeded: a release is cut only from a commit the gate passed"
             exit 1
           fi
-          passed="$(gh api "repos/${GH_REPO}/actions/runs/${run}/jobs?filter=latest&per_page=100" --jq '[.jobs[] | select(.conclusion == "success") | .name]')"
-          platforms="$(nu --no-config-file -c "open assets.json | transpose system name | where system in ('${passed}' | from json) | transpose --header-row --as-record | to json --raw | print")"
-          systems="$(jq -c 'keys' <<< "${platforms}")"
+          PASSED="$(gh api "repos/${GH_REPO}/actions/runs/${run}/jobs?filter=latest&per_page=100" --jq '[.jobs[] | select(.conclusion == "success") | .name]')"
+          export PASSED
+          platforms="$(nu --no-config-file -c 'open assets.json | transpose system name | where system in ($env.PASSED | from json) | transpose --header-row --as-record | to json --raw | print')"
+          systems="$(nu --no-config-file -c 'open assets.json | columns | where $it in ($env.PASSED | from json) | to json --raw | print')"
           if [[ "${systems}" == "[]" ]]; then
             echo "::error::gate run ${run} passed no job named after a platform of assets.json"
             exit 1

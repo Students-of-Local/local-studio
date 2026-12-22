@@ -103,12 +103,12 @@ struct SettingsView: View {
         case .general: GeneralSettings(store: store)
         case .appearance: AppearanceSettings(pages: store.pages)
         case .keybindings: KeybindingsSettings(pages: store.pages)
-        case .snapshots: SnapShotSettings(pages: store.pages) { navigate(to: $0) }
+        case .snapshots: SnapShotSettings(pages: store.pages) { selection = $0 }
         case .providers: ProvidersSettings(store: store)
         case .sourceControl: SourceControlSettings(store: store)
         case .storage: StorageSettings(pages: store.pages)
         case .local: LocalSettings(store: store)
-        case .connections: ConnectionsSettings(store: store, open: { navigate(to: $0) })
+        case .connections: ConnectionsSettings(store: store, open: { selection = $0 })
         case .archive: ArchivePage(store: store, embedded: true)
         }
     }
@@ -131,10 +131,6 @@ struct SettingsView: View {
         if SettingKey.allCases.contains(where: { $0.group.pane == pane && $0.matches(query) }) { return true }
         guard pane == .keybindings else { return false }
         return store.pages.keybindings.contains { KeybindingsSettings.matches($0, query) }
-    }
-
-    private func navigate(to pane: SettingsPane) {
-        selection = pane
     }
 
     private func travel(from source: inout [SettingsPane], to destination: inout [SettingsPane]) {

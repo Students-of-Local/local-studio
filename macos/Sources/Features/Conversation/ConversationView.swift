@@ -406,7 +406,8 @@ private struct TimelineScroll: View {
     private func updateCurrentAnchor(visible ids: [UInt64]) {
         guard focused else { return }
         let order = Dictionary(store.conversation.rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
-        guard let top = ids.filter({ order[$0] != nil }).min(by: { order[$0, default: .max] < order[$1, default: .max] }) else { return }
+        guard let visibleTop = ids.compactMap({ id in order[id].map { (id: id, rank: $0) } }).min(by: { $0.rank < $1.rank }) else { return }
+        let top = visibleTop.id
         tracker.top = top
         store.conversation.scrollTop = top
         if let scroll = store.shell.probe.scroll, scroll.thread == thread {
@@ -416,8 +417,7 @@ private struct TimelineScroll: View {
         }
         let anchors = store.conversation.anchors
         guard !anchors.isEmpty else { return }
-        guard let top = ids.compactMap({ order[$0] }).min() else { return }
-        let next = anchors.last { $0.order <= top }?.id ?? anchors.first?.id
+        let next = anchors.last { $0.order <= visibleTop.rank }?.id ?? anchors.first?.id
         if next != currentAnchor {
             currentAnchor = next
         }

@@ -15,8 +15,9 @@ interface Listener {
 
 type Outcome =
   | { kind: "answered"; models: string[]; ms: number }
-  | { kind: "failed"; error: string }
-  | { kind: "foreign" };
+  | { kind: "failed" | "foreign"; error: string };
+
+const NOT_OPENAI = "answers, but not as an OpenAI-compatible server";
 
 const decodeModels = Schema.decodeUnknownOption(Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) }));
 const NEGATIVE_MS = 5 * 60_000;
@@ -80,11 +81,11 @@ export const makeScanner = (controllerId: string, jobPort: (port: number) => str
       }
       const got = r.success;
       const ms = Date.now() - started;
-      if (got.headers.get(LOCAL_STUDIO_CONTROLLER_HEADER)) return { kind: "foreign" };
+      if (got.headers.get(LOCAL_STUDIO_CONTROLLER_HEADER)) return { kind: "foreign", error: NOT_OPENAI };
       if ([401, 403].includes(got.status)) return { kind: "failed", error: `HTTP ${got.status}: set this port's key in engineKeys` };
       if ([408, 429].includes(got.status) || got.status >= 500) return { kind: "failed", error: `HTTP ${got.status} from /v1/models` };
       const list = decodeModels(got.body);
-      if (got.status !== 200 || list._tag === "None") return { kind: "foreign" };
+      if (got.status !== 200 || list._tag === "None") return { kind: "foreign", error: NOT_OPENAI };
       const models = [...new Set(list.value.data.map((m) => m.id))].sort();
       return { kind: "answered", models, ms };
     });
@@ -106,7 +107,7 @@ export const makeScanner = (controllerId: string, jobPort: (port: number) => str
         if (outcome.kind === "foreign" && !jobPort(l.port)) negative.set(tag, Date.now() + NEGATIVE_MS);
         return;
       }
-      const error = outcome.kind === "failed" ? outcome.error : "answers, but not as an OpenAI-compatible server";
+      const { error } = outcome;
       const failures = (prev.failures ?? 0) + 1;
       const loaded = prev.state === "loaded" && failures < MISSES;
       known.set(l.port, { ...prev, ...base, live: loaded, state: loaded ? "loaded" : "unreachable", failures, error });

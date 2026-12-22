@@ -190,7 +190,7 @@ export const makeTelemetry = () => {
         return count > 0 ? (ms.reduce((s, m) => s + m.ttftSum, 0) / count) * 1000 : null;
       };
       const best = window.filter((m) => m.ttftCount > 0).map((m) => (m.ttftSum / m.ttftCount) * 1000);
-      const metrics = readings.length > 0;
+      const peak = (f: (m: Minute) => number) => (readings.length > 0 ? Math.max(0, ...window.map(f)) : null);
       const engines = yield* Effect.forEach(live.engines, ({ ep, reading: r }) =>
         Effect.map(loadedAt(ep, jobs), (loadedAt) => ({ port: ep.port, models: [...ep.models], kind: r?.kind ?? null, loadedAt })),
       );
@@ -205,8 +205,8 @@ export const makeTelemetry = () => {
           ttftMs: ttft(window.filter((m) => m.t > at - TTFT_WINDOW * MINUTE)) ?? ttft(window),
         },
         peaks: {
-          running: metrics ? Math.max(0, ...window.map((m) => m.running)) : null,
-          kvPercent: metrics ? Math.max(0, ...window.map((m) => m.kv)) : null,
+          running: peak((m) => m.running),
+          kvPercent: peak((m) => m.kv),
           ttftBestMs: best.length ? Math.min(...best) : null,
         },
         gpus: gpus.map(({ uuid: _uuid, busy: _busy, ...g }) => g),

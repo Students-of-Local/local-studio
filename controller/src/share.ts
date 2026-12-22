@@ -131,9 +131,14 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
       const candidate = c ?? "";
       const cache = HF_CACHE.exec(candidate);
       const [name = "", quant] = candidate.split(":");
-      if (cache) [repo, revision, precision] = [`${cache[1]}/${cache[2]}`, revision ?? cache[3] ?? null, PRECISION.exec(candidate.replace(/\.gguf$/i, ""))?.[1] ?? null];
-      else if (/^[\w.-]+\/[\w.-]+$/.test(name) && !name.startsWith(".")) [repo, precision] = [name, quant ?? null];
-      if (repo) break;
+      if (cache) {
+        [repo, revision, precision] = [`${cache[1]}/${cache[2]}`, revision ?? cache[3] ?? null, PRECISION.exec(candidate.replace(/\.gguf$/i, ""))?.[1] ?? null];
+        break;
+      }
+      if (/^[\w.-]+\/[\w.-]+$/.test(name) && !name.startsWith(".")) {
+        [repo, precision] = [name, quant ?? null];
+        break;
+      }
     }
     const match = matches.find((m) => m.hardwareId);
     const count = Number(flag(argv, ["--tensor-parallel-size", "--tp-size", "--tp", "-tp"]) ?? entry?.launch.cards ?? 1) || 1;
@@ -215,11 +220,12 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
       downloads: { last_30d: downloadCount, all_time: null, captured_at: at, source: "huggingface-api" },
     };
     const found = new Set<string>();
-    const files = [
-      ...(newModel ? [{ name: "model", path: `data/registry/model/${modelId}.json`, record: model }] : []),
-      ...(existing ? [] : [{ name: "model-instance", path: `data/registry/model-instance/${instanceId}.json`, record: instance }]),
-      { name: "recipe", path: `data/registry/recipe/${recipeId}.json`, record: recipe },
-    ].map((f) => ({ ...f, record: scrub(f.record, secrets, found) }));
+    const parts = [
+      { name: "model", id: modelId, fresh: newModel, record: model },
+      { name: "model-instance", id: instanceId, fresh: !existing, record: instance },
+      { name: "recipe", id: recipeId, fresh: true, record: recipe },
+    ];
+    const files = parts.filter((p) => p.fresh).map((p) => ({ name: p.name, path: `data/registry/${p.name}/${p.id}.json`, record: scrub(p.record, secrets, found) }));
     const required: [unknown, string][] = [
       [repo, "could not identify the Hugging Face repository from the launch command or served model name"],
       [engine, "could not identify the inference engine"],
@@ -241,7 +247,7 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
         `Scrubbed before sharing: ${[...found].join(", ") || "nothing needed"}.`,
       ].join("\n\n"),
       files: files.map(({ path, record }) => ({ path, record })),
-      reused: [...(existing ? [`model-instance ${existing.id}`] : []), ...(newModel ? [] : [`model ${modelId}`])],
+      reused: parts.filter((p) => !p.fresh).map((p) => `${p.name} ${p.id}`).reverse(),
       redactions: [...found],
       issues: files.flatMap((f) => validate(lib, f.name, f.record)),
       blockers,

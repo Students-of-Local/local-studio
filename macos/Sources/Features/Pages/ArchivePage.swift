@@ -83,7 +83,7 @@ private struct ArchiveRow: View {
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(thread.title.isEmpty ? "Untitled thread" : thread.title)
+                Text(thread.title.threadTitle)
                     .lineLimit(1)
                 Text(detail)
                     .font(.system(size: 11.5))

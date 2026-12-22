@@ -127,10 +127,7 @@ final class ConversationStore {
         guard let index = pendings.firstIndex(where: { $0.draft == draft }), pendings[index].thread == nil else { return }
         pendings[index].failure = message
         pendings[index].info.busy = false
-        if focusedPending == draft {
-            info = pendings[index].info
-        }
-        pendingsChanged?()
+        publishPending(pendings[index])
     }
 
     func retryPending(_ draft: String) {
@@ -139,11 +136,15 @@ final class ConversationStore {
         pendings[index].info.busy = true
         pendings[index].info.runStartedAt = Int64(Date.now.timeIntervalSince1970 * 1000)
         let start = pendings[index]
-        if focusedPending == draft {
+        publishPending(start)
+        launch(start)
+    }
+
+    private func publishPending(_ start: PendingStart) {
+        if focusedPending == start.draft {
             info = start.info
         }
         pendingsChanged?()
-        launch(start)
     }
 
     func editPending(_ draft: String) {

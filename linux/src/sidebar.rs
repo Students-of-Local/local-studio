@@ -80,7 +80,7 @@ impl Sidebar {
         brand.add_css_class("ls-brand");
         header.set_title_widget(Some(&brand));
 
-        let search = gtk::SearchEntry::builder().placeholder_text("Search").hexpand(true).build();
+        let search = gtk::SearchEntry::builder().placeholder_text("Search").search_delay(0).hexpand(true).build();
         search.add_css_class("ls-search");
         let projects = gtk::ListBox::new();
         projects.set_selection_mode(gtk::SelectionMode::None);

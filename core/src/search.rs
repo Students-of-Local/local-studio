@@ -20,6 +20,7 @@ pub(crate) struct Catalog {
 
 impl Catalog {
     pub(crate) fn land(&mut self, batch: Vec<Fresh>) {
+        self.index.reserve(batch.len());
         for doc in batch {
             self.index.insert(doc);
         }

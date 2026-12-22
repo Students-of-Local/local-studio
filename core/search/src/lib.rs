@@ -16,6 +16,7 @@ const TYPO_COST: u16 = 18;
 const INSIDE_FROM: u16 = 2;
 const TYPOS_FROM: u16 = 4;
 const COMPACT_ABOVE: usize = 1024;
+const MATCH_CACHE: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -166,6 +167,13 @@ pub struct Index {
     groups: HashMap<Arc<str>, Group>,
     tallies: Vec<Tally>,
     mark: u64,
+    matches: Vec<Matches>,
+}
+
+struct Matches {
+    term: Box<str>,
+    seen: usize,
+    words: Vec<(Word, Fit)>,
 }
 
 impl Entry<'_> {
@@ -217,6 +225,12 @@ impl Stale {
 impl Index {
     pub fn begin(&mut self) {
         self.mark = self.mark.wrapping_add(1);
+    }
+
+    pub fn reserve(&mut self, docs: usize) {
+        self.docs.reserve(docs);
+        self.by_thread.reserve(docs);
+        self.tallies.reserve(docs);
     }
 
     pub fn sync(&mut self, entry: &Entry<'_>) -> bool {
@@ -281,7 +295,10 @@ impl Index {
             project: stale.project.map(|(id, _)| id),
             text: stale.text,
             recency: stale.recency,
-            words: ids.into_boxed_slice(),
+            words: {
+                ids.sort_unstable_by_key(|&(word, _)| word.0);
+                ids.into_boxed_slice()
+            },
             mark: self.mark,
         }));
         self.live += 1;
@@ -350,13 +367,20 @@ impl Index {
         if terms.is_empty() || limit == 0 {
             return Vec::new();
         }
-        let matched: Vec<Vec<(Word, Fit)>> = terms.iter().map(|term| self.matching(term)).collect();
+        let matched: Vec<Matches> = terms.iter().map(|term| self.matching(term)).collect();
         let grouped: Vec<Vec<(Arc<str>, Fit)>> = terms.iter().map(|term| self.grouping(term)).collect();
         self.tallies.resize(self.docs.len(), Tally::default());
+        let mut order: Vec<usize> = (0..terms.len()).collect();
+        order.sort_by_cached_key(|&at| {
+            matched.get(at).map_or(0, |found| {
+                found.words.iter().map(|(word, _)| self.postings.get(word.at()).map_or(0, Vec::len)).sum::<usize>()
+            })
+        });
         let mut touched: Vec<Slot> = Vec::new();
-        for (round, (words, groups)) in matched.iter().zip(&grouped).enumerate() {
+        for (round, at) in order.into_iter().enumerate() {
             let Ok(round) = u8::try_from(round) else { break };
-            for &(word, fit) in words {
+            let (Some(found), Some(groups)) = (matched.get(at), grouped.get(at)) else { continue };
+            for &(word, fit) in &found.words {
                 for posting in self.postings.get(word.at()).map_or(&[][..], Vec::as_slice) {
                     let weighted = fit.score() * posting.weight;
                     credit(&mut self.tallies, &mut touched, posting.slot, round, weighted);
@@ -402,33 +426,46 @@ impl Index {
             ranked.truncate(limit);
         }
         ranked.sort_unstable_by(order);
-        let wanted: Vec<Vec<&str>> = matched
-            .iter()
-            .map(|words| {
-                words
-                    .iter()
-                    .take(SNIPPET_WORDS)
-                    .filter_map(|(word, _)| self.vocabulary.get(word.at()).map(AsRef::as_ref))
-                    .collect()
-            })
-            .collect();
-        ranked
+        let picked: Vec<(Slot, String)> = {
+            let wanted: Vec<&[(Word, Fit)]> = matched.iter().map(|found| found.words.as_slice()).collect();
+            ranked
+                .into_iter()
+                .filter_map(|(_, _, slot)| {
+                    let doc = self.docs.get(slot.at()).and_then(Option::as_ref)?;
+                    Some((slot, snippet_for(doc, &self.vocabulary, &wanted)))
+                })
+                .collect()
+        };
+        self.keep(matched);
+        picked
             .into_iter()
-            .filter_map(|(_, _, slot)| self.docs.get(slot.at()).and_then(Option::as_ref))
-            .map(|doc| Found {
-                thread: &doc.thread,
-                title: &doc.title,
-                project: doc.project.as_deref(),
-                snippet: snippet_for(&doc.text, &wanted),
+            .filter_map(|(slot, snippet)| {
+                let doc = self.docs.get(slot.at()).and_then(Option::as_ref)?;
+                Some(Found { thread: &doc.thread, title: &doc.title, project: doc.project.as_deref(), snippet })
             })
             .collect()
     }
 
-    fn matching(&self, term: &str) -> Vec<(Word, Fit)> {
-        let mut words: Vec<(Word, Fit)> =
-            fits(term, &self.vocabulary).into_iter().map(|(at, fit)| (Word(at), fit)).collect();
-        words.sort_unstable_by_key(|&(word, fit)| (Reverse(fit), word.0));
-        words
+    fn matching(&mut self, term: &str) -> Matches {
+        let known = self.vocabulary.len();
+        let mut cached = match self.matches.iter().position(|cached| *cached.term == *term) {
+            Some(at) => self.matches.remove(at),
+            None => Matches { term: Box::from(term), seen: 0, words: Vec::new() },
+        };
+        if cached.seen < known {
+            let base = u32::try_from(cached.seen).unwrap_or(u32::MAX);
+            let added = self.vocabulary.get(cached.seen..).unwrap_or_default();
+            cached.words.extend(fits(term, added).into_iter().map(|(at, fit)| (Word(base.saturating_add(at)), fit)));
+            cached.words.sort_unstable_by_key(|&(word, fit)| (Reverse(fit), word.0));
+            cached.seen = known;
+        }
+        cached
+    }
+
+    fn keep(&mut self, used: Vec<Matches>) {
+        let older = std::mem::replace(&mut self.matches, used);
+        self.matches.extend(older);
+        self.matches.truncate(MATCH_CACHE);
     }
 
     fn grouping(&self, term: &str) -> Vec<(Arc<str>, Fit)> {
@@ -496,14 +533,48 @@ fn fold(text: &str) -> Cow<'_, str> {
 }
 
 fn tokens(folded: &str) -> impl Iterator<Item = &str> {
-    folded
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty() && (word.len() <= WORD_CHARS || word.chars().count() <= WORD_CHARS))
+    let ascii = folded.is_ascii();
+    folded.split(move |c: char| if ascii { !c.is_ascii_alphanumeric() } else { !c.is_alphanumeric() }).filter(
+        move |word| !word.is_empty() && (word.len() <= WORD_CHARS || (!ascii && word.chars().count() <= WORD_CHARS)),
+    )
 }
 
-fn snippet_for(text: &str, wanted: &[Vec<&str>]) -> String {
+#[must_use]
+pub fn prepare_all(stale: Vec<Stale>) -> Vec<Fresh> {
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(stale.len());
+    if workers <= 1 {
+        return stale.into_iter().map(Stale::prepare).collect();
+    }
+    let size = stale.len().div_ceil(workers);
+    let mut rest = stale.into_iter();
+    let chunks: Vec<Vec<Stale>> = (0..workers).map(|_| rest.by_ref().take(size).collect()).collect();
+    #[expect(clippy::needless_collect, reason = "every worker starts before the first join")]
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| scope.spawn(move || chunk.into_iter().map(Stale::prepare).collect::<Vec<Fresh>>()))
+            .collect();
+        handles.into_iter().filter_map(|handle| handle.join().ok()).flatten().collect()
+    })
+}
+
+fn snippet_for(doc: &Doc, vocabulary: &[Arc<str>], wanted: &[&[(Word, Fit)]]) -> String {
+    let text = &doc.text;
+    let holds = |word: Word| {
+        doc.words
+            .binary_search_by_key(&word.0, |&(id, _)| id.0)
+            .ok()
+            .and_then(|at| doc.words.get(at))
+            .is_some_and(|&(_, fields)| fields.0 & Field::Text.bit() != 0)
+    };
     let found = wanted.iter().find_map(|words| {
-        words.iter().filter_map(|word| find_word(text, word).map(|at| (at, word.len()))).min_by_key(|&(at, _)| at)
+        words
+            .iter()
+            .filter(|&&(word, _)| holds(word))
+            .take(SNIPPET_WORDS)
+            .filter_map(|(word, _)| vocabulary.get(word.at()))
+            .filter_map(|word| find_word(text, word).map(|at| (at, word.len())))
+            .min_by_key(|&(at, _)| at)
     });
     let (at, length) = found.unwrap_or((0, 0));
     snippet(text, at, length)

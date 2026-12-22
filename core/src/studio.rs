@@ -989,6 +989,19 @@ fn read<'de, T: Deserialize<'de> + Default>(data: impl Deserializer<'de>) -> T {
     Option::<T>::deserialize(data).ok().flatten().unwrap_or_default()
 }
 
+fn entries_command(active: &str) -> DaemonCommand {
+    DaemonCommand::GetUserMessagesForForking { id: None, active_session_id: active.to_owned(), rest: daemon::no_rest() }
+}
+
+fn access_command(active: &str) -> DaemonCommand {
+    DaemonCommand::GetToolDefinition {
+        id: None,
+        active_session_id: active.to_owned(),
+        name: computer::OBSERVE.to_owned(),
+        rest: daemon::no_rest(),
+    }
+}
+
 fn word<'de, T: Deserialize<'de>>(text: &'de str) -> Option<T> {
     T::deserialize(StrDeserializer::<serde::de::value::Error>::new(text)).ok()
 }
@@ -1262,6 +1275,7 @@ impl Actor {
         }
         self.client = Some(client);
         self.refresh_saved().await;
+        self.flush();
         let mut reopen: Vec<String> =
             self.threads.iter().filter(|(_, thread)| thread.reopen).map(|(id, _)| id.clone()).collect();
         if let Some(focused) = self.focused.clone() {
@@ -1722,14 +1736,24 @@ impl Actor {
                 return;
             }
         }
-        let previous = std::mem::replace(&mut self.focused, thread.clone());
+        let previous =
+            std::mem::replace(&mut self.focused, thread.clone()).filter(|previous| Some(previous) != thread.as_ref());
         if let Some(update) = self.computer_bar() {
             self.mailbox.push(update);
         }
-        if let Some(previous) = previous.filter(|previous| Some(previous) != thread.as_ref()) {
+        let opened = match thread {
+            Some(id) => self.focus(id).await,
+            None => None,
+        };
+        if let Some(previous) = previous {
             self.release(&previous).await;
         }
-        let Some(id) = thread else { return };
+        if let Some(id) = opened {
+            self.refresh_subagents(&id).await;
+        }
+    }
+
+    async fn focus(&mut self, id: String) -> Option<String> {
         self.store.update(&id, |flags| {
             flags.unread = false;
             flags.done_at = None;
@@ -1737,15 +1761,19 @@ impl Actor {
         });
         self.save();
         self.dirty = true;
-        if self.client.is_none() {
-            return;
-        }
+        self.client.as_ref()?;
+        let open = self.live_active(&id).is_some();
         match self.ensure_open(&id).await {
             Ok(_) => {
-                self.emit_focus(&id);
-                self.refresh_subagents(&id).await;
+                if open {
+                    self.emit_focus(&id);
+                }
+                Some(id)
             }
-            Err(error) => self.mailbox.notice(NoticeLevel::Error, error),
+            Err(error) => {
+                self.mailbox.notice(NoticeLevel::Error, error);
+                None
+            }
         }
     }
 
@@ -2089,8 +2117,18 @@ impl Actor {
         for turn in settled.into_iter().filter(|turn| !turn.files.is_empty()) {
             self.workspace.record_turn_files(id.to_string(), turn.turn, turn.files);
         }
-        self.fetch_entries(id, false).await;
-        self.read_computer_access(id).await;
+        if let Some(active) = self.live_active(id) {
+            let client = self.client()?;
+            let access = tokio::spawn({
+                let client = client.clone();
+                let command = access_command(active);
+                async move { client.request_ok(command).await.map(|data| read::<ToolReply>(&data)) }
+            });
+            let entries = client.request_ok(entries_command(active)).await.map(|data| read::<ForkMessages>(&data));
+            let access = access.await.map_err(anyhow::Error::from).and_then(std::convert::identity);
+            self.take_entries(id, entries.map_err(|error| format!("{error:#}")), false);
+            self.take_computer_access(id, access.map_err(|error| format!("{error:#}")));
+        }
         if self.settle_run(id) {
             self.report_end(id, failed);
             self.note_text(id);
@@ -2103,11 +2141,14 @@ impl Actor {
     }
 
     async fn fetch_entries(&mut self, id: &str, emit: bool) {
-        let Some(active) = self.live_active(id).map(str::to_owned) else { return };
-        let command =
-            DaemonCommand::GetUserMessagesForForking { id: None, active_session_id: active, rest: daemon::no_rest() };
-        let reply: ForkMessages = match self.call(command).await {
-            Ok(data) => read(&data),
+        let Some(active) = self.live_active(id) else { return };
+        let reply = self.call(entries_command(active)).await.map(|data| read::<ForkMessages>(&data));
+        self.take_entries(id, reply, emit);
+    }
+
+    fn take_entries(&mut self, id: &str, reply: Result<ForkMessages, String>, emit: bool) {
+        let reply = match reply {
+            Ok(reply) => reply,
             Err(error) => {
                 self.mailbox.notice(NoticeLevel::Warning, error);
                 return;
@@ -2788,15 +2829,8 @@ impl Actor {
         }
     }
 
-    async fn read_computer_access(&mut self, id: &str) {
-        let Some(active) = self.live_active(id).map(str::to_owned) else { return };
-        let command = DaemonCommand::GetToolDefinition {
-            id: None,
-            active_session_id: active,
-            name: computer::OBSERVE.to_owned(),
-            rest: daemon::no_rest(),
-        };
-        let access = match self.call(command).await.map(|data| read::<ToolReply>(&data)) {
+    fn take_computer_access(&mut self, id: &str, reply: Result<ToolReply, String>) {
+        let access = match reply {
             Ok(ToolReply { tool_definition: Some(_) }) => ComputerAccess::Offered,
             Ok(ToolReply { tool_definition: None }) => ComputerAccess::NotOffered,
             Err(error) => {
@@ -4045,7 +4079,7 @@ impl Actor {
         drop(catalog);
         let itself = self.itself.clone();
         tokio::task::spawn_blocking(move || {
-            let batch = stale.into_iter().map(Stale::prepare).collect();
+            let batch = local_studio_search::prepare_all(stale);
             itself.send(Command::Indexed { batch }).ok();
         });
     }

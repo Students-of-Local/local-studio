@@ -23,9 +23,8 @@ extension StudioStore {
 
     func completeOnboarding() {
         shell.onboarding = .dismissed
-        guard var settings = pages.settings, !settings.onboardingCompleted else { return }
-        settings.onboardingCompleted = true
-        core.run { $0.updateSettings(settings: settings) }
+        guard pages.settings?.onboardingCompleted == false else { return }
+        sendSettings { $0.onboardingCompleted = true }
     }
 }
 

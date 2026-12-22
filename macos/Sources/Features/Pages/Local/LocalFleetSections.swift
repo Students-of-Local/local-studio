@@ -560,7 +560,7 @@ struct LocalUsageSection: View {
                         Text("Daily processed tokens")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.secondaryText)
-                        DailyBars(days: usage.daily, label: "Local models")
+                        DailyBars(days: usage.daily)
                             .frame(height: 120)
                     }
                     .padding(.vertical, 4)
@@ -626,7 +626,6 @@ enum UsageMetric: String, CaseIterable {
 
 struct DailyBars: View {
     let days: [UsageDay]
-    let label: String
 
     var body: some View {
         Chart(points, id: \.date) { point in
@@ -654,7 +653,7 @@ struct DailyBars: View {
                 }
             }
         }
-        .accessibilityLabel(label)
+        .accessibilityLabel("Local models")
         .transaction { $0.animation = nil }
     }
 

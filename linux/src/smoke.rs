@@ -812,7 +812,8 @@ fn distill_forget(
         return;
     }
     println!("ok   Forget removed the distill from the core and from Settings");
-    if let Some(dialog) = app.settings.borrow().as_ref() {
+    let open = app.settings.borrow().clone();
+    if let Some(dialog) = open {
         dialog.close();
     }
     finish(

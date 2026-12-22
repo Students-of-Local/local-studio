@@ -46,19 +46,11 @@ struct KeybindingsSettings: View {
     private var areas: [(name: String, bindings: [Keybinding])] {
         pages.keybindings
             .filter { Self.matches($0, query) }
-            .groupedInOrder(by: Self.area(of:))
+            .groupedInOrder { Self.titleParts($0.title).area }
             .map { (name: $0.key, bindings: $0.items) }
     }
 
-    static func area(of binding: Keybinding) -> String {
-        titleParts(binding.title).area
-    }
-
-    static func action(of binding: Keybinding) -> String {
-        titleParts(binding.title).action
-    }
-
-    private static func titleParts(_ title: String) -> (area: String, action: String) {
+    static func titleParts(_ title: String) -> (area: String, action: String) {
         guard let colon = title.range(of: ": ") else { return (title, title) }
         return (String(title[..<colon.lowerBound]), String(title[colon.upperBound...]))
     }
@@ -72,7 +64,7 @@ private struct KeybindingRow: View {
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(KeybindingsSettings.action(of: binding))
+                Text(KeybindingsSettings.titleParts(binding.title).action)
                 if let when = binding.when {
                     Text(WhenClause.describe(when))
                         .font(.system(size: 11.5))

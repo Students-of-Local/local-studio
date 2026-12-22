@@ -21,13 +21,7 @@ struct ProjectSettingsPane: View {
 
     var body: some View {
         SettingsForm {
-            if store.inbox.projects.isEmpty {
-                Section {
-                    Text("No projects yet. Add a folder from the sidebar to configure it here.")
-                        .foregroundStyle(Theme.secondaryText)
-                    Button("Add Project…") { store.addProjectInteractively() }
-                }
-            } else if let project {
+            if let project {
                 Section {
                     Picker("Project", selection: projectBinding) {
                         ForEach(store.inbox.projects, id: \.id) { item in
@@ -85,6 +79,12 @@ struct ProjectSettingsPane: View {
                     Button("Cancel", role: .cancel) {}
                 } message: {
                     Text("The folder on disk is not touched.")
+                }
+            } else {
+                Section {
+                    Text("No projects yet. Add a folder from the sidebar to configure it here.")
+                        .foregroundStyle(Theme.secondaryText)
+                    Button("Add Project…") { store.addProjectInteractively() }
                 }
             }
         }

@@ -29,9 +29,9 @@ private struct AppearanceForm: View {
                 SettingRow(.colorScheme) {
                     HStack(spacing: 18) {
                         Spacer(minLength: 0)
-                        ForEach(SchemeChoice.allCases, id: \.self) { choice in
-                            SchemeTile(choice: choice, selected: settings.colorScheme == choice.scheme) {
-                                pages.update { $0.colorScheme = choice.scheme }
+                        ForEach([LocalStudioKit.ColorScheme.system, .light, .dark], id: \.self) { scheme in
+                            SchemeTile(scheme: scheme, selected: settings.colorScheme == scheme) {
+                                pages.update { $0.colorScheme = scheme }
                             }
                         }
                         Spacer(minLength: 0)
@@ -161,17 +161,7 @@ private struct AppearanceForm: View {
     }
 }
 
-private enum SchemeChoice: CaseIterable {
-    case system, light, dark
-
-    var scheme: LocalStudioKit.ColorScheme {
-        switch self {
-        case .system: .system
-        case .light: .light
-        case .dark: .dark
-        }
-    }
-
+private extension LocalStudioKit.ColorScheme {
     var title: String {
         switch self {
         case .system: "Automatic"
@@ -182,7 +172,7 @@ private enum SchemeChoice: CaseIterable {
 }
 
 private struct SchemeTile: View {
-    let choice: SchemeChoice
+    let scheme: LocalStudioKit.ColorScheme
     let selected: Bool
     let action: () -> Void
 
@@ -197,19 +187,19 @@ private struct SchemeTile: View {
                             .strokeBorder(selected ? Theme.primary : Theme.selectionStroke, lineWidth: selected ? 2.5 : 1)
                             .padding(selected ? -3 : 0)
                     }
-                Text(choice.title)
+                Text(scheme.title)
                     .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? .primary : Theme.secondaryText)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(choice.title)
+        .accessibilityLabel(scheme.title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder private var thumbnail: some View {
-        switch choice {
+        switch scheme {
         case .light: AppearanceMiniature(appearance: .aqua)
         case .dark: AppearanceMiniature(appearance: .darkAqua)
         case .system:

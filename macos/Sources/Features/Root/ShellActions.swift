@@ -23,6 +23,10 @@ extension StudioStore {
         CoreShortcut.display(binding(command)?.shortcut)
     }
 
+    func hint(_ title: String, _ command: String) -> String {
+        shortcutText(command).map { "\(title) (\($0))" } ?? title
+    }
+
     func open(_ thread: String) {
         shell.record(from: conversation.thread, to: thread)
         shell.route = .thread

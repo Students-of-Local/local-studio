@@ -176,18 +176,14 @@ struct PanelToggles: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            ChromeIconButton(title("Toggle Terminal", "terminal.toggle"), symbol: "terminal", isOn: store.panels.terminalOpen) {
+            ChromeIconButton(store.hint("Toggle Terminal", "terminal.toggle"), symbol: "terminal", isOn: store.panels.terminalOpen) {
                 store.panels.toggleTerminal()
             }
-            ChromeIconButton(title("Toggle Right Panel", "rightPanel.toggle"), symbol: "sidebar.trailing", isOn: store.panels.rightPanelOpen, badge: store.panels.liveAgentCount) {
+            ChromeIconButton(store.hint("Toggle Right Panel", "rightPanel.toggle"), symbol: "sidebar.trailing", isOn: store.panels.rightPanelOpen, badge: store.panels.liveAgentCount) {
                 store.panels.toggleRightPanel()
             }
         }
         .padding(.trailing, 10)
         .frame(height: Theme.Metrics.titlebarHeight)
-    }
-
-    private func title(_ base: String, _ command: String) -> String {
-        store.shortcutText(command).map { "\(base) (\($0))" } ?? base
     }
 }

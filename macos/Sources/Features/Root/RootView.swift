@@ -214,7 +214,7 @@ struct WindowChrome: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            ChromeIconButton(hint(store.shell.sidebarVisible ? "Hide Sidebar" : "Show Sidebar", "sidebar.toggle"), symbol: "sidebar.leading", fitted: true) {
+            ChromeIconButton(store.hint(store.shell.sidebarVisible ? "Hide Sidebar" : "Show Sidebar", "sidebar.toggle"), symbol: "sidebar.leading", fitted: true) {
                 store.toggleSidebar()
             }
             .background(ChromeTrailingProbe { trailing in
@@ -223,19 +223,15 @@ struct WindowChrome: View {
                 }
             })
             if store.shell.sidebarVisible {
-                ChromeIconButton(hint("New Thread", "chat.new"), symbol: "square.and.pencil", fitted: true) {
+                ChromeIconButton(store.hint("New Thread", "chat.new"), symbol: "square.and.pencil", fitted: true) {
                     store.newThreadCommand(currentProject: NSEvent.modifierFlags.contains(.shift))
                 }
                 .disabled(store.inbox.projects.isEmpty && store.connection != .ready)
-                ChromeIconButton(hint("Command Palette", "commandPalette.toggle"), symbol: "command", fitted: true) {
+                ChromeIconButton(store.hint("Command Palette", "commandPalette.toggle"), symbol: "command", fitted: true) {
                     store.shell.palette = store.shell.palette == nil ? .root : nil
                 }
             }
         }
-    }
-
-    private func hint(_ title: String, _ command: String) -> String {
-        store.shortcutText(command).map { "\(title) (\($0))" } ?? title
     }
 }
 

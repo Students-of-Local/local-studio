@@ -138,28 +138,22 @@ enum PageFormat {
     }
 
     static func ago(_ milliseconds: Int64) -> String {
-        let age = relative(milliseconds)
-        return age == "now" ? "just now" : "\(age) ago"
+        let seconds = Date.now.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000))
+        switch seconds {
+        case ..<60: return "just now"
+        case ..<3600: return "\(Int(seconds / 60))m ago"
+        case ..<86_400: return "\(Int(seconds / 3600))h ago"
+        default: return "\(Int(seconds / 86_400))d ago"
+        }
     }
 
-    static func until(_ milliseconds: Int64, now: Date = .now) -> String {
-        let seconds = Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000).timeIntervalSince(now)
+    static func until(_ milliseconds: Int64) -> String {
+        let seconds = Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000).timeIntervalSinceNow
         switch seconds {
         case ..<60: return "in under a minute"
         case ..<3600: return "in \(Int(seconds / 60))m"
         case ..<86_400: return "in \(Int(seconds / 3600))h \(Int(seconds.truncatingRemainder(dividingBy: 3600) / 60))m"
         default: return "in \(Int(seconds / 86_400))d"
-        }
-    }
-
-    static func relative(_ milliseconds: Int64, now: Date = .now) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000)
-        let seconds = now.timeIntervalSince(date)
-        switch seconds {
-        case ..<60: return "now"
-        case ..<3600: return "\(Int(seconds / 60))m"
-        case ..<86_400: return "\(Int(seconds / 3600))h"
-        default: return "\(Int(seconds / 86_400))d"
         }
     }
 }

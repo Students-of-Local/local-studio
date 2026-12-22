@@ -109,7 +109,7 @@ struct LocalRegistrySection: View {
         let matched = registry.matches.filter { $0.hardwareId != nil }
         let head = matched.isEmpty
             ? "No registry hardware matches \(registry.matches.map(\.name).joined(separator: ", ").nonEmpty ?? "this machine")"
-            : "Matched " + matched.map { "\($0.count > 1 ? "\($0.count)× " : "")\($0.hardwareName ?? $0.name)" }.joined(separator: ", ")
+            : "Matched " + matched.map { hardwareLabel($0.count, $0.hardwareName ?? $0.name) }.joined(separator: ", ")
         var text = "\(head) · \(models.count) of \(registry.total) models"
         if let commit = registry.commit { text += " · \(commit.prefix(8))" }
         return text
@@ -144,7 +144,7 @@ private struct VariantRow: View {
         var parts: [String] = [variant.engine]
         if let precision = variant.precision ?? variant.format { parts.append(precision) }
         if let size = variant.sizeGb { parts.append(String(format: "%.1f GB", size)) }
-        parts.append("\(variant.hardwareCount > 1 ? "\(variant.hardwareCount)× " : "")\(variant.hardwareId)")
+        parts.append(hardwareLabel(variant.hardwareCount, variant.hardwareId))
         parts.append(variant.status)
         if variant.recommended { parts.append("recommended") }
         return parts.joined(separator: " · ")
@@ -325,6 +325,10 @@ struct SharePanel: View {
         if !share.reused.isEmpty { text += " · Reuses \(share.reused.joined(separator: ", "))" }
         return text
     }
+}
+
+private func hardwareLabel(_ count: UInt32, _ name: String) -> String {
+    count > 1 ? "\(count)× \(name)" : name
 }
 
 private extension String {

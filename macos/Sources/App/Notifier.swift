@@ -8,6 +8,16 @@ struct NotifyContext {
     let focusedThread: String?
 }
 
+private extension NotificationMode {
+    var posts: Bool {
+        self == .notifications || self == .notificationsAndSound
+    }
+
+    var plays: Bool {
+        self == .sound || self == .notificationsAndSound
+    }
+}
+
 @MainActor
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     var context: () -> NotifyContext = { NotifyContext(mode: .off, inApp: false, focusedThread: nil) }
@@ -27,20 +37,15 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             if context.inApp {
                 toast(kind == .failed ? .error : .info, body.isEmpty ? heading : "\(heading): \(body)")
             }
-            if context.mode == .sound || context.mode == .notificationsAndSound {
+            if context.mode.plays {
                 play(kind)
             }
             return
         }
-        switch context.mode {
-        case .off:
-            return
-        case .sound:
-            play(kind)
-        case .notifications:
+        if context.mode.posts {
             post(thread: thread, heading: heading, body: body)
-        case .notificationsAndSound:
-            post(thread: thread, heading: heading, body: body)
+        }
+        if context.mode.plays {
             play(kind)
         }
     }

@@ -171,16 +171,18 @@ struct FilePreviewView: View {
                     PanelMessage(symbol: "photo", title: "This image can’t be displayed.", detail: mimeType)
                 }
             case .binary(let size):
-                PanelMessage(symbol: "doc", title: "Binary file", detail: "\(fileSize(size)) · not shown as text.", actionTitle: "Open in Default App") {
-                    NSWorkspace.shared.open(absolute)
-                }
+                openElsewhere("Binary file", detail: "\(fileSize(size)) · not shown as text.")
             case .tooLarge(let size):
-                PanelMessage(symbol: "doc", title: "File too large to preview", detail: "\(fileSize(size)) exceeds the 2 MB preview limit.", actionTitle: "Open in Default App") {
-                    NSWorkspace.shared.open(absolute)
-                }
+                openElsewhere("File too large to preview", detail: "\(fileSize(size)) exceeds the 2 MB preview limit.")
             case nil:
                 PanelMessage(symbol: "doc", title: "Empty file")
             }
+        }
+    }
+
+    private func openElsewhere(_ title: String, detail: String) -> PanelMessage {
+        PanelMessage(symbol: "doc", title: title, detail: detail, actionTitle: "Open in Default App") {
+            NSWorkspace.shared.open(absolute)
         }
     }
 }

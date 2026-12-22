@@ -190,8 +190,8 @@ enum ShortcutFormat {
         122: "f1", 120: "f2", 99: "f3", 118: "f4", 96: "f5", 97: "f6", 98: "f7", 100: "f8", 101: "f9", 109: "f10", 103: "f11", 111: "f12",
     ]
 
-    private static let modifiers: [(name: String, flag: NSEvent.ModifierFlags, event: EventModifiers)] = [
-        ("cmd", .command, .command), ("ctrl", .control, .control), ("option", .option, .option), ("shift", .shift, .shift),
+    private static let modifiers: [(name: String, flag: NSEvent.ModifierFlags)] = [
+        ("cmd", .command), ("ctrl", .control), ("option", .option), ("shift", .shift),
     ]
 
     private static let modifierGlyphs: [(name: String, glyph: String)] = [
@@ -242,19 +242,6 @@ enum ShortcutFormat {
               let shifted = event.charactersIgnoringModifiers, shifted.count == 1, let character = shifted.first,
               !character.isLetter, !character.isWhitespace, shifted != event.characters(byApplyingModifiers: []) else { return nil }
         return (modifierNames(flags.subtracting(.shift)) + [shifted]).joined(separator: "+")
-    }
-
-    static func keyboardShortcut(_ shortcut: String?) -> KeyboardShortcut? {
-        guard let shortcut, !shortcut.isEmpty else { return nil }
-        let (held, key) = parse(shortcut)
-        let flags = EventModifiers(modifiers.filter { held.contains($0.name) }.map(\.event))
-        let equivalents: [String: KeyEquivalent] = [
-            "return": .return, "up": .upArrow, "down": .downArrow, "left": .leftArrow, "right": .rightArrow,
-            "escape": .escape, "tab": .tab, "space": .space, "delete": .delete,
-        ]
-        if let named = equivalents[key] { return KeyboardShortcut(named, modifiers: flags) }
-        guard key.count == 1, let character = key.first else { return nil }
-        return KeyboardShortcut(KeyEquivalent(character), modifiers: flags)
     }
 }
 

@@ -14,7 +14,6 @@ final class SnapShotService {
     static let shared = SnapShotService()
 
     weak var studio: StudioStore?
-    private(set) var lastError: String?
     private var settings: LocalStudioKit.Settings?
     private var registered: String?
     private var hotKey: EventHotKeyRef?
@@ -58,7 +57,6 @@ final class SnapShotService {
                 guard let shot else { return }
                 deliver(shot)
             } catch {
-                lastError = error.localizedDescription
                 studio?.post(.error, "SnapShot failed: \(error.localizedDescription)")
             }
         }

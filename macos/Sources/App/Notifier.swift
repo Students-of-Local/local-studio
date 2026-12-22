@@ -51,12 +51,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             NSSound(named: kind == .turnDone ? "Glass" : "Ping")?.play()
             return
         }
-        sounds[name] = sounds[name] ?? NSSound(contentsOf: url, byReference: true)
-        sounds[name]?.stop()
-        sounds[name]?.play()
+        let sound = completionSound ?? NSSound(contentsOf: url, byReference: true)
+        completionSound = sound
+        sound?.stop()
+        sound?.play()
     }
 
-    private var sounds: [String: NSSound] = [:]
+    private var completionSound: NSSound?
 
     private func post(thread: String, heading: String, body: String) {
         guard Bundle.main.bundleIdentifier != nil else { return }

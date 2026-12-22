@@ -11,18 +11,20 @@ struct LocalRegistrySection: View {
 
     private var pages: PagesStore { store.pages }
     private var registry: LocalRegistry? { pages.local?.registry }
-    private var reachable: [LocalController] { (pages.local?.controllers ?? []).filter { $0.reachable && $0.hasController } }
+    private var machine: String { registry?.controller ?? "" }
+    private var allHardware: Bool { registry?.all ?? false }
+    private var reachable: [LocalController] { (pages.local?.controllers ?? []).filter(\.controllerAnswers) }
 
     var body: some View {
         Section {
             if reachable.count > 1 {
-                Picker("Machine", selection: Binding(get: { registry?.controller ?? "" }, set: { load(controller: $0, all: registry?.all ?? false) })) {
+                Picker("Machine", selection: Binding(get: { machine }, set: { load(controller: $0, all: allHardware) })) {
                     ForEach(reachable, id: \.target) { controller in
                         Text(controller.name).tag(controller.target)
                     }
                 }
             }
-            Toggle("All hardware", isOn: Binding(get: { registry?.all ?? false }, set: { load(controller: registry?.controller ?? "", all: $0) }))
+            Toggle("All hardware", isOn: Binding(get: { allHardware }, set: { load(controller: machine, all: $0) }))
                 .disabled(pages.isPending(.registry) || reachable.isEmpty)
             VStack(alignment: .leading, spacing: 6) {
                 TextField("Filter registry", text: $filter, prompt: Text("Filter models, engines, hardware"))
@@ -48,7 +50,7 @@ struct LocalRegistrySection: View {
                                 inspecting = nil
                             } else {
                                 inspecting = variant.id
-                                pages.perform(.inspect(controller: registry?.controller ?? "", record: variant.id), pending: .inspect(variant.id))
+                                pages.perform(.inspect(controller: machine, record: variant.id), pending: .inspect(variant.id))
                             }
                         }
                         if inspecting == variant.id {

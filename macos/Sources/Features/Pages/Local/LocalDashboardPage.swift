@@ -24,7 +24,7 @@ struct LocalPage: View {
     }
 
     private var watchTarget: String? {
-        guard scenePhase != .background, let current, current.reachable, current.hasController else { return nil }
+        guard scenePhase != .background, let current, current.controllerAnswers else { return nil }
         return current.target
     }
 
@@ -77,7 +77,7 @@ struct LocalPage: View {
             HStack(spacing: 6) {
                 LocalMachineTabs(controllers: snapshot.controllers, selected: current?.url) { selected = $0 }
                 Spacer(minLength: 12)
-                if let current, current.hasController, current.reachable {
+                if let current, current.controllerAnswers {
                     Text(TokenSummary.since(dashboard(current)?.tokens))
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.secondaryText)
@@ -114,6 +114,17 @@ struct LocalPage: View {
     private func dashboard(_ controller: LocalController) -> LocalDashboard? {
         pages.localDashboard.flatMap { $0.controller == controller.target ? $0 : nil }
     }
+}
+
+extension LocalEndpoint {
+    var isServing: Bool { state == .loaded && !controllerId.isEmpty }
+}
+
+extension LocalController {
+    var ready: [LocalRecipe] { recipes.filter(\.fits) }
+    var serving: [LocalEndpoint] { endpoints.filter(\.isServing) }
+    var warns: Bool { status == .engineUnreachable || endpoints.contains(where: \.stale) }
+    var controllerAnswers: Bool { hasController && reachable }
 }
 
 extension LocalMachineStatus {
@@ -229,7 +240,7 @@ private struct LocalMachineDashboard: View {
     @State private var stopping = false
     @State private var width: CGFloat = 900
 
-    private var endpoint: LocalEndpoint? { controller.endpoints.first { $0.state == .loaded && !$0.controllerId.isEmpty } }
+    private var endpoint: LocalEndpoint? { controller.endpoints.first(where: \.isServing) }
     private var model: String? { endpoint.map { $0.models.joined(separator: ", ") } }
     private var column: CGFloat { max(160, width / 3) }
 
@@ -321,8 +332,7 @@ private struct LocalMachineDashboard: View {
 
     private var detailTone: Color {
         if controller.jobs.first?.failed == true { return Theme.danger }
-        if controller.status == .engineUnreachable || controller.endpoints.contains(where: \.stale) { return Theme.warning }
-        return Theme.secondaryText
+        return controller.warns ? Theme.warning : Theme.secondaryText
     }
 
     private var headerDetail: String {
@@ -471,22 +481,20 @@ private struct LocalSwitchModelSheet: View {
     @State private var choice: String?
     @Environment(\.dismiss) private var dismiss
 
-    private var ready: [LocalRecipe] { controller.recipes.filter(\.fits) }
-    private var serving: [LocalEndpoint] { controller.endpoints.filter { $0.state == .loaded && !$0.controllerId.isEmpty } }
-    private var replacing: Bool { !serving.isEmpty }
+    private var replacing: Bool { !controller.serving.isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(replacing ? "Switch the model on \(controller.name)" : "Load a model on \(controller.name)")
                 .font(.system(size: 15, weight: .semibold))
-            if ready.isEmpty {
+            if controller.ready.isEmpty {
                 Text(controller.recipes.isEmpty
                     ? "The registry has no recipes for this machine's hardware yet."
                     : "None of the \(controller.recipes.count) registry recipes for this hardware can load automatically yet.")
                     .foregroundStyle(Theme.secondaryText)
             } else {
-                Picker("Model", selection: Binding(get: { choice ?? ready.first?.id }, set: { choice = $0 })) {
-                    ForEach(ready, id: \.id) { recipe in
+                Picker("Model", selection: Binding(get: { choice ?? controller.ready.first?.id }, set: { choice = $0 })) {
+                    ForEach(controller.ready, id: \.id) { recipe in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(recipe.model)
                             Text(recipe.detail)
@@ -500,7 +508,7 @@ private struct LocalSwitchModelSheet: View {
                 .labelsHidden()
             }
             if replacing {
-                Text("Switching stops \(serving.flatMap(\.models).joined(separator: ", ")) first; its requests in flight end.")
+                Text("Switching stops \(controller.serving.flatMap(\.models).joined(separator: ", ")) first; its requests in flight end.")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -509,13 +517,13 @@ private struct LocalSwitchModelSheet: View {
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button(replacing ? "Switch" : "Load") {
-                    if let recipe = choice ?? ready.first?.id {
+                    if let recipe = choice ?? controller.ready.first?.id {
                         pages.perform(.runRecipe(controller: controller.target, recipe: recipe, replace: replacing), pending: .load(controller.target))
                     }
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(ready.isEmpty)
+                .disabled(controller.ready.isEmpty)
             }
         }
         .padding(20)

@@ -6,7 +6,6 @@ enum LocalPendingKey: Hashable {
     case scan
     case deploy(String)
     case connect(String)
-    case disconnect(String)
     case rename(String)
     case load(String)
     case stopRun(String, String)
@@ -60,7 +59,6 @@ final class PagesStore {
     private(set) var usageLoading = false
     private(set) var usageError: String?
     private(set) var local: LocalSnapshot?
-    private(set) var localLoading = false
     private(set) var localError: String?
     private(set) var localActionError: String?
     private(set) var localPending: [String: LocalPendingKey] = [:]
@@ -99,8 +97,17 @@ final class PagesStore {
         self.requests = requests
     }
 
+    private static let notConnected = "Local Studio is not connected to the agent daemon."
+
     private var live: Bool {
         core.studio != nil
+    }
+
+    private func issue(onFailure: @escaping (PagesStore, String) -> Void) -> String {
+        requests.issue { [weak self] outcome in
+            guard let self, case .failed(let message) = outcome else { return }
+            onFailure(self, message)
+        }
     }
 
     func setArchived(_ threads: [ThreadRow]) {
@@ -123,7 +130,6 @@ final class PagesStore {
         localPending[request] = nil
         guard request == localRequest else { return }
         localRequest = nil
-        localLoading = false
         localError = nil
     }
 
@@ -155,13 +161,12 @@ final class PagesStore {
 
     func discoverModels(baseUrl: String, api: ProviderApi, key: String?, provider: String?, finished: @escaping (DiscoveryOutcome) -> Void) {
         guard live else {
-            finished(.failed("Local Studio is not connected to the agent daemon."))
+            finished(.failed(Self.notConnected))
             return
         }
         var request = ""
-        request = requests.issue { [weak self] outcome in
-            guard let self, case .failed(let message) = outcome else { return }
-            discoveries.removeValue(forKey: request)?(.failed(message))
+        request = issue { pages, message in
+            pages.discoveries.removeValue(forKey: request)?(.failed(message))
         }
         discoveries[request] = finished
         core.run { $0.discoverProviderModels(request: request, baseUrl: baseUrl, api: api, key: key, provider: provider) }
@@ -206,7 +211,7 @@ final class PagesStore {
             }
         }
         guard live else {
-            report(.failed("Local Studio is not connected to the agent daemon."))
+            report(.failed(Self.notConnected))
             return
         }
         providerActionError = nil
@@ -283,11 +288,10 @@ final class PagesStore {
         guard live else { return }
         usageError = nil
         usageLoading = true
-        let request = requests.issue { [weak self] outcome in
-            guard let self, case .failed(let message) = outcome else { return }
-            usageRequest = nil
-            usageLoading = false
-            usageError = message
+        let request = issue { pages, message in
+            pages.usageRequest = nil
+            pages.usageLoading = false
+            pages.usageError = message
         }
         usageRequest = request
         core.run { $0.loadUsage(request: request, period: period) }
@@ -295,12 +299,9 @@ final class PagesStore {
 
     func refreshLocal() {
         guard live, localRequest == nil else { return }
-        localLoading = local == nil
-        let request = requests.issue { [weak self] outcome in
-            guard let self, case .failed(let message) = outcome else { return }
-            localRequest = nil
-            localLoading = false
-            localError = message
+        let request = issue { pages, message in
+            pages.localRequest = nil
+            pages.localError = message
         }
         localRequest = request
         core.run { $0.localSnapshot(request: request) }
@@ -333,9 +334,8 @@ final class PagesStore {
         pullsProject = project
         guard live else { return }
         pullsError = nil
-        let request = requests.issue { [weak self] outcome in
-            guard let self, case .failed(let message) = outcome else { return }
-            pullsError = message
+        let request = issue { pages, message in
+            pages.pullsError = message
         }
         pullsRequest = request
         core.run { $0.listPullRequests(request: request, project: project) }
@@ -350,9 +350,8 @@ final class PagesStore {
         pullDetailNumber = number
         pullDetailError = nil
         guard live else { return }
-        let request = requests.issue { [weak self] outcome in
-            guard let self, case .failed(let message) = outcome else { return }
-            pullDetailError = message
+        let request = issue { pages, message in
+            pages.pullDetailError = message
         }
         pullDetailRequest = request
         core.run { $0.loadPullRequest(request: request, project: project, number: number) }
@@ -391,7 +390,7 @@ final class PagesStore {
 
     func distillSkill(_ distill: DistillRequest, finished: @escaping (RequestOutcome) -> Void) {
         guard live else {
-            finished(.failed("Local Studio is not connected to the agent daemon."))
+            finished(.failed(Self.notConnected))
             return
         }
         var request = ""

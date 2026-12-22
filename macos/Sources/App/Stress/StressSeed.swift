@@ -59,12 +59,10 @@ struct StressSeed {
         return path
     }
 
-    static func addProject(_ name: String, at path: String, to store: StudioStore) async throws -> String? {
+    static func addProject(_ name: String, at path: String, to store: StudioStore) async throws -> String {
         store.inbox.addProject(path: path)
         let target = Self.canonical(path)
-        let match = { store.inbox.projects.first { Self.canonical($0.path) == target } }
-        try await until("project \(name)", 20) { match() != nil }
-        return match()?.id
+        return try await untilValue("project \(name)", 20) { store.inbox.projects.first { Self.canonical($0.path) == target }?.id }
     }
 
     static func submitNewThread(_ text: String, project: String, to store: StudioStore) async throws {
@@ -81,8 +79,8 @@ struct StressSeed {
     static func requireHaiku(_ store: StudioStore) async throws {
         store.conversation.loadModels()
         try await until("models", 20) { store.conversation.modelsLoaded }
-        guard store.conversation.models.contains(where: { $0.provider == "anthropic" && $0.id == "claude-haiku-5-5" && $0.configured }) else {
-            throw StressFailure("anthropic/claude-haiku-5-5 is not configured")
+        guard SmokeModel.configured(store.conversation) else {
+            throw StressFailure("\(SmokeModel.key.provider)/\(SmokeModel.key.model) is not configured")
         }
     }
 
@@ -90,8 +88,9 @@ struct StressSeed {
         var projects: [String: String] = [:]
         for name in ["alpha", "beta", "gamma"] {
             let path = Self.projectPath(name)
-            if !FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent("README.md")) {
-                try? "# \(name)\n\nScratch project for the Local Studio stress harness.\n".write(toFile: (path as NSString).appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+            let readme = (path as NSString).appendingPathComponent("README.md")
+            if !FileManager.default.fileExists(atPath: readme) {
+                try? "# \(name)\n\nScratch project for the Local Studio stress harness.\n".write(toFile: readme, atomically: true, encoding: .utf8)
             }
             if name == "alpha" {
                 Self.git(["init", "-q"], in: path)
@@ -100,8 +99,8 @@ struct StressSeed {
             projects[name] = try await Self.addProject(name, at: path, to: store)
         }
         try await Self.requireHaiku(store)
-        store.conversation.newThread.model = ModelKey(provider: "anthropic", model: "claude-haiku-5-5")
-        store.conversation.newThread.thinkingLevel = "low"
+        store.conversation.newThread.model = SmokeModel.key
+        store.conversation.newThread.thinkingLevel = SmokeModel.thinking
         var sent = 0
         for (index, plan) in Self.plans.enumerated() {
             guard let project = projects[plan.project] else { throw StressFailure("project \(plan.project) missing") }
@@ -135,13 +134,13 @@ struct StressSeed {
             conversation.send(text, project: project, steer: false)
         }
         guard let id = conversation.thread else { throw StressFailure("“\(text)” has no thread") }
-        try await idle(id, text, "the reply to “\(text)”")
+        try await idle(id, text)
         return id
     }
 
-    private func idle(_ thread: String, _ text: String, _ label: String) async throws {
+    private func idle(_ thread: String, _ text: String) async throws {
         let conversation = store.conversation
-        try await until(label, 120) {
+        try await until("the reply to “\(text)”", 120) {
             guard conversation.thread == thread, let info = conversation.info, info.thread == thread, !info.busy,
                   conversation.queued.isEmpty, let last = conversation.items.last,
                   case .assistant(_, false, _, _) = last.kind,
@@ -165,18 +164,29 @@ struct StressSeed {
 }
 
 @MainActor
-func waitFor(_ seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
+func polled<Value>(_ seconds: TimeInterval, _ value: () -> Value?) async throws -> Value? {
     let deadline = Date.now.addingTimeInterval(seconds)
-    while !condition() {
-        guard Date.now < deadline else { return false }
+    while true {
+        if let found = value() { return found }
+        guard Date.now < deadline else { return nil }
         try await Task.sleep(for: .milliseconds(20))
     }
-    return true
+}
+
+@MainActor
+func waitFor(_ seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
+    try await polled(seconds) { condition() ? true : nil } != nil
+}
+
+@MainActor
+func untilValue<Value>(_ label: String, _ timeout: TimeInterval, _ value: () -> Value?) async throws -> Value {
+    guard let found = try await polled(timeout, value) else { throw StressFailure("timed out waiting for \(label)") }
+    return found
 }
 
 @MainActor
 func until(_ label: String, _ timeout: TimeInterval, _ condition: () -> Bool) async throws {
-    guard try await waitFor(timeout, condition) else { throw StressFailure("timed out waiting for \(label)") }
+    _ = try await untilValue(label, timeout) { condition() ? true : nil }
 }
 
 @MainActor

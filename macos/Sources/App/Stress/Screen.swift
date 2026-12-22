@@ -34,9 +34,13 @@ enum Screen {
     }
 
     static func describeBubble(_ text: String, in window: NSWindow, probe: RenderProbe) -> String {
-        let area = timelineArea(in: window).map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))×\(Int($0.height))" } ?? "none"
-        let frames = probe.bubbles[text]?.values.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))×\(Int($0.height))" } ?? []
+        let area = timelineArea(in: window).map(label) ?? "none"
+        let frames = probe.bubbles[text]?.values.map(label) ?? []
         return "bubble \(frames.isEmpty ? "not drawn" : frames.joined(separator: ", ")), timeline area \(area)"
+    }
+
+    private nonisolated static func label(_ rect: CGRect) -> String {
+        "\(Int(rect.minX)),\(Int(rect.minY)) \(Int(rect.width))×\(Int(rect.height))"
     }
 
     private static func timelineArea(in window: NSWindow) -> CGRect? {

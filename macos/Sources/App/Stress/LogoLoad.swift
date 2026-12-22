@@ -24,9 +24,7 @@ final class LogoLoad {
             try await until("the core connection", 60) { store.connection == .ready }
             let window = try await launchedMainWindow(store)
             try await skipOnboarding(store, window)
-            guard let project = try await StressSeed.addProject("alpha", at: StressSeed.projectPath("alpha"), to: store) else {
-                throw StressFailure("project alpha missing")
-            }
+            let project = try await StressSeed.addProject("alpha", at: StressSeed.projectPath("alpha"), to: store)
             try await startWorking(in: project)
             try await until("\(Self.threads) working rows", 90) { working().count >= Self.threads }
             try await Task.sleep(for: .seconds(8))
@@ -70,8 +68,8 @@ final class LogoLoad {
         try await StressSeed.requireHaiku(store)
         for index in 1...Self.threads {
             store.newThread(in: project)
-            conversation.newThread.model = ModelKey(provider: "anthropic", model: "claude-haiku-5-5")
-            conversation.newThread.thinkingLevel = "low"
+            conversation.newThread.model = SmokeModel.key
+            conversation.newThread.thinkingLevel = SmokeModel.thinking
             let text = "Run exactly this one shell command and nothing else, then reply with the single word done: sleep 75 (\(index))"
             try await StressSeed.submitNewThread(text, project: project, to: store)
         }
@@ -80,9 +78,11 @@ final class LogoLoad {
     private static func cpuTime() -> TimeInterval {
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)
-        let user = TimeInterval(usage.ru_utime.tv_sec) + TimeInterval(usage.ru_utime.tv_usec) / 1_000_000
-        let system = TimeInterval(usage.ru_stime.tv_sec) + TimeInterval(usage.ru_stime.tv_usec) / 1_000_000
-        return user + system
+        return seconds(usage.ru_utime) + seconds(usage.ru_stime)
+    }
+
+    private static func seconds(_ time: timeval) -> TimeInterval {
+        TimeInterval(time.tv_sec) + TimeInterval(time.tv_usec) / 1_000_000
     }
 
     private static func threadTimes() -> [String: TimeInterval] {

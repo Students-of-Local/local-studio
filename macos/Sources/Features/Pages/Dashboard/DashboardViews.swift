@@ -161,12 +161,18 @@ private struct DashboardFigureView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.secondaryText)
                 .lineLimit(1)
-        case .warning, .danger:
-            IconLabel(figure.hint ?? "", symbol: "exclamationmark.triangle.fill")
-                .font(.system(size: 13))
-                .foregroundStyle(figure.tone == .danger ? Theme.danger : Theme.warning)
-                .lineLimit(1)
+        case .warning:
+            alert(Theme.warning)
+        case .danger:
+            alert(Theme.danger)
         }
+    }
+
+    private func alert(_ color: Color) -> some View {
+        IconLabel(figure.hint ?? "", symbol: "exclamationmark.triangle.fill")
+            .font(.system(size: 13))
+            .foregroundStyle(color)
+            .lineLimit(1)
     }
 }
 

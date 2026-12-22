@@ -619,8 +619,10 @@ private struct AgentRow: View {
     }
 
     @ViewBuilder private var meta: some View {
-        let parts = [agent.model, agent.tokens > 0 ? "\(Self.tokens(agent.tokens)) tokens" : nil].compactMap { $0 }
-        let suffix = parts.isEmpty ? "" : " · " + parts.joined(separator: " · ")
+        let suffix = [agent.model, agent.tokens > 0 ? "\(Self.tokens(agent.tokens)) tokens" : nil]
+            .compactMap { $0 }
+            .map { " · \($0)" }
+            .joined()
         if agent.running, let start = agent.startedAt {
             Text("\(agent.status) · \(Date(timeIntervalSince1970: TimeInterval(start) / 1000), style: .relative)\(suffix)")
         } else if let duration = agent.durationMs {

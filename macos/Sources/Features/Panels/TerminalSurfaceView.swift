@@ -404,8 +404,9 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         session?.mouse(TerminalMouse(action: action, button: button, x: Double(location.x), y: Double(location.y), mods: mods(event.modifierFlags)))
     }
 
-    private func reportsMouse(_ event: NSEvent) -> Bool {
-        (session?.grid.mouseTracking ?? false) && !event.modifierFlags.contains(.shift)
+    private func rightMouse(_ action: TerminalMouseAction, _ event: NSEvent, otherwise forward: () -> Void) {
+        guard session?.grid.mouseTracking ?? false, !event.modifierFlags.contains(.shift) else { return forward() }
+        mouse(action, .right, event)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -428,19 +429,11 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        guard reportsMouse(event) else {
-            super.rightMouseDown(with: event)
-            return
-        }
-        mouse(.press, .right, event)
+        rightMouse(.press, event) { super.rightMouseDown(with: event) }
     }
 
     override func rightMouseUp(with event: NSEvent) {
-        guard reportsMouse(event) else {
-            super.rightMouseUp(with: event)
-            return
-        }
-        mouse(.release, .right, event)
+        rightMouse(.release, event) { super.rightMouseUp(with: event) }
     }
 
     override func otherMouseDown(with event: NSEvent) {

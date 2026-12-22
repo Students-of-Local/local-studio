@@ -69,8 +69,16 @@ final class StressHarness: NSObject {
         }
     }
 
+    private enum PendingOutcome: String, CaseIterable {
+        case edited
+        case failed
+        case retried
+        case started
+    }
+
     private static let pendingDeadline: TimeInterval = 10
     private static let floodCount = 4
+    private static let trace = ProcessInfo.processInfo.environment["STRESS_TRACE"] != nil
 
     private let store: StudioStore
     private let duration: TimeInterval
@@ -104,7 +112,7 @@ final class StressHarness: NSObject {
     private var pendingSeen: [String: TimeInterval] = [:]
     private var pendingReported: Set<String> = []
     private var failedCounted: Set<String> = []
-    private var pendingOutcomes: [String: Int] = [:]
+    private var pendingOutcomes: [PendingOutcome: Int] = [:]
     private var knownRows: Set<String> = []
     private var rowsRevision = -1
     private var pendingSignature: [String] = []
@@ -253,7 +261,7 @@ final class StressHarness: NSObject {
         monitor.context = spec
         let before = store.conversation.selectedID
         KeyDriver.press(chord, in: window, hold: hold)
-        if ProcessInfo.processInfo.environment["STRESS_TRACE"] != nil {
+        if Self.trace {
             print("press \(spec) \(before ?? "nil") -> \(store.conversation.selectedID ?? "nil") key=\(window.isKeyWindow) responder=\(window.firstResponder.map { "\(type(of: $0))" } ?? "nil")")
         }
     }
@@ -266,7 +274,7 @@ final class StressHarness: NSObject {
 
     private func perform(_ action: Action, in window: NSWindow) async throws {
         actions[action, default: 0] += 1
-        if ProcessInfo.processInfo.environment["STRESS_TRACE"] != nil {
+        if Self.trace {
             print(String(format: "%7.2f action ", monitor.elapsed()) + action.rawValue)
         }
         let before = store.conversation.thread
@@ -420,12 +428,8 @@ final class StressHarness: NSObject {
     }
 
     private func close(_ window: NSWindow) async throws {
-        let draft = store.shell.route == .thread && store.conversation.selectedID == nil && !store.panels.rightPanelOpen
-        guard draft else {
-            guard store.conversation.selectedID != nil || store.panels.rightPanelOpen else { return jump(window) }
-            return press("cmd+w", window)
-        }
-        guard closes < 3 else { return jump(window) }
+        guard store.conversation.selectedID == nil, !store.panels.rightPanelOpen else { return press("cmd+w", window) }
+        guard store.shell.route == .thread, closes < 3 else { return jump(window) }
         closes += 1
         expectClose = true
         defer { expectClose = false }
@@ -451,7 +455,7 @@ final class StressHarness: NSObject {
             text = "doomed \(self.failing)"
             store.conversation.newThread.existingWorktree = "/nonexistent/local-studio-stress-\(self.failing)"
         } else {
-            text = StressSeed.realPrompt(StressSeed.seedSends + created + followUps)
+            text = StressSeed.realPrompt(promptsSent)
             created += 1
         }
         guard let index = try await sender.send(text, in: window, to: nil, failing: failing) else {
@@ -464,8 +468,12 @@ final class StressHarness: NSObject {
         jump(window)
     }
 
+    private var promptsSent: Int {
+        StressSeed.seedSends + created + followUps
+    }
+
     private var promptBudgetLeft: Bool {
-        StressSeed.seedSends + created + followUps < StressSeed.realSendLimit
+        promptsSent < StressSeed.realSendLimit
     }
 
     private func followUp(in window: NSWindow) async throws {
@@ -478,7 +486,7 @@ final class StressHarness: NSObject {
                 return record("⌘L", "⌘L did not focus the composer of \(thread) (responder \(Screen.responder(in: window)), last commands \(store.shell.probe.dispatched.suffix(3).map { $0 ?? "nil" }))")
             }
         }
-        let text = StressSeed.realPrompt(StressSeed.seedSends + created + followUps)
+        let text = StressSeed.realPrompt(promptsSent)
         followUps += 1
         _ = try await sender.send(text, in: window, to: thread)
         try await Task.sleep(for: .milliseconds(random.int(40)))
@@ -491,10 +499,10 @@ final class StressHarness: NSObject {
         let start = failed[random.int(failed.count)]
         monitor.context = "Retry/Edit"
         if random.int(2) == 0 {
-            pendingOutcomes["retried", default: 0] += 1
+            pendingOutcomes[.retried, default: 0] += 1
             store.conversation.retryPending(start.draft)
         } else {
-            pendingOutcomes["edited", default: 0] += 1
+            pendingOutcomes[.edited, default: 0] += 1
             edited.insert(start.draft)
             store.conversation.editPending(start.draft)
         }
@@ -581,11 +589,8 @@ final class StressHarness: NSObject {
         if let header, header.thread == thread {
             checkHeader(header, thread: thread)
         }
-        guard let timeline = probe.timeline, timeline.thread == thread else {
-            streak("stale timeline", true, "timeline still shows \(probe.timeline?.thread ?? "nothing") while \(thread) is focused")
-            return
-        }
-        streaks["stale timeline"] = 0
+        streak("stale timeline", probe.timeline?.thread != thread, "timeline still shows \(probe.timeline?.thread ?? "nothing") while \(thread) is focused")
+        guard let timeline = probe.timeline, timeline.thread == thread else { return }
         checkTimeline(timeline, thread: thread)
         if timeline.rows > 0, header?.thread == thread, let start = switchStart, start.target == thread {
             switchLatencies.append(monitor.elapsed() - start.at)
@@ -619,12 +624,10 @@ final class StressHarness: NSObject {
 
     private func checkBadge(thread: String, started: Int64) {
         guard let badge = store.shell.probe.badges[thread] else { return }
-        let now = Date.now
-        guard now.timeIntervalSince(badge.at) <= 2.5 else {
-            streak("badge ticking", store.shell.sidebarVisible, limit: 1, "\(thread) sidebar badge still shows “\(badge.text)” \(String(format: "%.1f", now.timeIntervalSince(badge.at))) s after it was drawn, after \(monitor.context)")
-            return
-        }
-        streaks["badge ticking"] = 0
+        let age = Date.now.timeIntervalSince(badge.at)
+        let fresh = age <= 2.5
+        streak("badge ticking", !fresh && store.shell.sidebarVisible, limit: 1, "\(thread) sidebar badge still shows “\(badge.text)” \(String(format: "%.1f", age)) s after it was drawn, after \(monitor.context)")
+        guard fresh else { return }
         guard badge.text.hasSuffix("s"), let seconds = Int(badge.text.dropLast().split(separator: " ").last ?? "") else { return }
         let expected = Int((Int64(badge.at.timeIntervalSince1970 * 1_000) - started) / 1_000)
         if abs(seconds - expected) > 1 {
@@ -655,7 +658,7 @@ final class StressHarness: NSObject {
         let aliases = store.conversation.aliases
         for gone in knownRows.subtracting(current) {
             if let thread = aliases.first(where: { $0.value == gone })?.key, current.contains(thread) {
-                pendingOutcomes["started", default: 0] += 1
+                pendingOutcomes[.started, default: 0] += 1
                 continue
             }
             if edited.contains(gone) { continue }
@@ -663,7 +666,7 @@ final class StressHarness: NSObject {
         }
         knownRows = current
         for start in store.conversation.pendings where start.failure != nil && failedCounted.insert(start.draft).inserted {
-            pendingOutcomes["failed", default: 0] += 1
+            pendingOutcomes[.failed, default: 0] += 1
         }
     }
 
@@ -671,11 +674,13 @@ final class StressHarness: NSObject {
         let row = store.inbox.thread(thread)
         let title = row?.title.isEmpty == false ? row?.title : store.conversation.info.flatMap { $0.thread == thread && !$0.title.isEmpty ? $0.title : nil }
         let project = row?.project ?? projects[thread]
-        if project != nil, header.project == "No project" {
-            record("no project", "header shows “No project” for \(thread) in \(project ?? "")")
-        }
-        if project != nil, header.title == "Untitled thread" {
-            record("untitled", "header shows “Untitled thread” for \(thread)")
+        if let project {
+            if header.project == "No project" {
+                record("no project", "header shows “No project” for \(thread) in \(project)")
+            }
+            if header.title == "Untitled thread" {
+                record("untitled", "header shows “Untitled thread” for \(thread)")
+            }
         }
         if let title, header.title != title, header.title != "Untitled thread" {
             streak("header title", true, "header shows “\(header.title)” for \(thread) titled “\(title)”")
@@ -741,7 +746,7 @@ final class StressHarness: NSObject {
 
     private func trackSends() {
         let now = monitor.elapsed()
-        for index in sends.indices where sends[index].shown == nil || sends[index].listed == nil {
+        for index in sends.indices {
             let text = sends[index].text
             if sends[index].listed == nil, store.inbox.sections.contains(title: text) {
                 sends[index].listed = now - sends[index].at
@@ -757,7 +762,7 @@ final class StressHarness: NSObject {
         let ms = { (value: TimeInterval) in String(format: "%.1f ms", value * 1000) }
         let p99 = monitor.percentile(0.99)
         print("stress \(Int(duration)) s, \(monitor.frames.count) frames at \(ms(interval)) refresh")
-        print("model: anthropic/claude-haiku-5-5 thinking low, \(StressSeed.seedSends + created + followUps) real prompts")
+        print("model: \(SmokeModel.label), \(promptsSent) real prompts")
         print("frame time p50 \(ms(monitor.percentile(0.5))) p95 \(ms(monitor.percentile(0.95))) p99 \(ms(p99)) max \(ms(monitor.frames.max() ?? 0))")
         let worst = monitor.hitches.max { $0.duration < $1.duration }
         print("hitches (>1.5× refresh): \(monitor.hitches.count)" + (worst.map { ", worst \(ms($0.duration)) at \(String(format: "%.2f", $0.at)) s after \($0.context)" } ?? ""))
@@ -778,7 +783,7 @@ final class StressHarness: NSObject {
         if !reopenLatencies.isEmpty {
             print("⌘W on draft closed the window \(reopenLatencies.count)× and the app kept running; reopen → window " + reopenLatencies.map(ms).joined(separator: ", "))
         }
-        print("pending starts: " + pendingOutcomes.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
+        print("pending starts: " + PendingOutcome.allCases.compactMap { outcome in pendingOutcomes[outcome].map { "\(outcome.rawValue) \($0)" } }.joined(separator: ", "))
         print("actions: " + Action.allCases.compactMap { action in actions[action].map { "\(action.rawValue) \($0)" } }.joined(separator: ", "))
         print("input events: \(KeyDriver.native) through NSApp.sendEvent (window key), \(KeyDriver.emulated) through the window, views and monitors (app inactive)")
         print("clicks hit-tested in the timeline area: \(timelineClicks)")

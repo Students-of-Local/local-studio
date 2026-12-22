@@ -72,18 +72,15 @@ enum MotionCheck {
         let steps = intermediates(played)
         let changed = difference(played.end, played.start) > 0
         let gap = Int(gap(played) * 1000)
-        if scene.animates {
-            report("plays", steps >= 3 && changed, "\(steps) in-between frames of \(played.frames.count), median capture gap \(gap) ms")
-        } else {
-            report("is instant", steps == 0 && changed, "\(steps) in-between frames of \(played.frames.count), median capture gap \(gap) ms")
-        }
+        let (playName, stepsPass) = scene.animates ? ("plays", steps >= 3) : ("is instant", steps == 0)
+        report(playName, stepsPass && changed, "\(steps) in-between frames of \(played.frames.count), median capture gap \(gap) ms")
         let settledAfter = scene.settledAfter
         let late = zip(played.times, played.frames).filter { $0.0 >= settledAfter }.map(\.1)
         let moving = late.filter { difference($0, played.end) > 0 }.count
         report("settles", !late.isEmpty && moving == 0, moving == 0 ? "\(late.count) frames after \(Int(settledAfter * 1000)) ms all match the end state" : "\(moving) of \(late.count) frames after \(Int(settledAfter * 1000)) ms still differ from the end state")
-        let rest = scene.restsAtStart ? played.start : played.end
+        let (rest, restName) = scene.restsAtStart ? (played.start, "start") : (played.end, "end")
         let looped = difference(played.later, rest)
-        report("no loop", looped == 0, looped == 0 ? "a second later it rests at the \(scene.restsAtStart ? "start" : "end") state" : "a second later \(looped) pixels differ from the \(scene.restsAtStart ? "start" : "end") state")
+        report("no loop", looped == 0, looped == 0 ? "a second later it rests at the \(restName) state" : "a second later \(looped) pixels differ from the \(restName) state")
         write(played, scene: scene, suffix: "play", into: directory)
         if case let (kind, action)? = scene.interrupt {
             let cut = record(scene, interrupting: action)
@@ -92,11 +89,13 @@ enum MotionCheck {
             let restarted = after.contains { difference($0, cut.start) == 0 }
             let backSteps = after.filter { difference($0, cut.start) > 0 && difference($0, played.end) > 0 }.count
             let home = difference(cut.end, cut.start) == 0
+            let endState = reachedEnd ? "reached" : "never reached"
+            let homeState = home ? "back at the start" : "not back at the start"
             switch kind {
             case .reverse:
-                report("reverses mid-way", !reachedEnd && backSteps >= 2 && home, "\(backSteps) in-between frames after the reversal, end state \(reachedEnd ? "reached" : "never reached"), \(home ? "back at the start" : "not back at the start")")
+                report("reverses mid-way", !reachedEnd && backSteps >= 2 && home, "\(backSteps) in-between frames after the reversal, end state \(endState), \(homeState)")
             case .cancel:
-                report("cancels mid-way", !reachedEnd && home, "end state \(reachedEnd ? "reached" : "never reached") after the cancel, \(home ? "back at the start" : "not back at the start")")
+                report("cancels mid-way", !reachedEnd && home, "end state \(endState) after the cancel, \(homeState)")
             case .retrigger:
                 let atEnd = difference(cut.end, played.end) == 0
                 report("repeats mid-way", !restarted && atEnd, "\(restarted ? "restarted from the start" : "carried on") after the second action, \(atEnd ? "ends at the end state" : "does not end at the end state")")
@@ -154,20 +153,16 @@ enum MotionCheck {
         var run = Run()
         run.start = capture(stage.host, crop: scene.crop)
         scene.forward(stage)
-        let began = Date.now
         var pending = interrupting
-        while Date.now.timeIntervalSince(began) < scene.duration {
-            settle(interval)
-            if let action = pending, Date.now.timeIntervalSince(began) >= scene.interruptAfter {
+        var interruptedAt: Int?
+        (run.frames, run.times) = film(stage, crop: scene.crop, for: scene.duration) { elapsed, captured in
+            if let action = pending, elapsed >= scene.interruptAfter {
                 action(stage)
                 pending = nil
-                run.interruptedAt = run.frames.count
-            }
-            if let image = capture(stage.host, crop: scene.crop) {
-                run.frames.append(image)
-                run.times.append(Date.now.timeIntervalSince(began))
+                interruptedAt = captured
             }
         }
+        run.interruptedAt = interruptedAt
         settle(0.5)
         run.end = capture(stage.host, crop: scene.crop)
         if interrupting == nil {
@@ -185,17 +180,25 @@ enum MotionCheck {
         var run = Run()
         run.start = capture(stage.host, crop: scene.crop)
         scene.forward(stage)
-        let began = Date.now
-        while Date.now.timeIntervalSince(began) < 0.4 {
-            settle(interval)
-            if let image = capture(stage.host, crop: scene.crop) {
-                run.frames.append(image)
-                run.times.append(Date.now.timeIntervalSince(began))
-            }
-        }
+        (run.frames, run.times) = film(stage, crop: scene.crop, for: 0.4) { _, _ in }
         run.end = capture(stage.host, crop: scene.crop)
         stage.window.close()
         return run
+    }
+
+    private static func film(_ stage: Stage, crop: CGRect, for duration: Double, each: (Double, Int) -> Void) -> ([CGImage], [Double]) {
+        var frames: [CGImage] = []
+        var times: [Double] = []
+        let began = Date.now
+        while Date.now.timeIntervalSince(began) < duration {
+            settle(interval)
+            each(Date.now.timeIntervalSince(began), frames.count)
+            if let image = capture(stage.host, crop: crop) {
+                frames.append(image)
+                times.append(Date.now.timeIntervalSince(began))
+            }
+        }
+        return (frames, times)
     }
 
     private static func settle(_ seconds: TimeInterval) {
@@ -207,9 +210,7 @@ enum MotionCheck {
         let scale: CGFloat = 2
         let width = Int(crop.width * scale)
         let height = Int(crop.height * scale)
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        guard let context = canvas(width: width, height: height) else { return nil }
         context.scaleBy(x: scale, y: scale)
         if layer.isGeometryFlipped || view.isFlipped {
             context.translateBy(x: 0, y: crop.height)
@@ -242,14 +243,18 @@ enum MotionCheck {
         let width = image.width
         let height = image.height
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            guard let context = canvas(width: width, height: height, data: buffer.baseAddress) else { return false }
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
         return drawn ? bytes : nil
+    }
+
+    private static func canvas(width: Int, height: Int, data: UnsafeMutableRawPointer? = nil) -> CGContext? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        return CGContext(data: data, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     }
 
     private static func write(_ run: Run, scene: Scene, suffix: String, into directory: URL) {
@@ -265,9 +270,7 @@ enum MotionCheck {
         let rows = (images.count + columns - 1) / columns
         let width = columns * (first.width + gap)
         let height = rows * (first.height + gap)
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        guard let context = canvas(width: width, height: height) else { return }
         context.setFillColor(NSColor.systemPink.cgColor)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         for (index, image) in images.enumerated() {

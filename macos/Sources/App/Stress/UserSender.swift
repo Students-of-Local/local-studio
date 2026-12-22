@@ -18,7 +18,7 @@ final class UserSender {
     }
 
     private let store: StudioStore
-    let turnLimit: TimeInterval
+    let turnLimit: TimeInterval = 150
     var record: (String, String) -> Void = { _, _ in }
     var jitter: (Int) -> Int = { _ in 0 }
     var context: (String) -> Void = { _ in }
@@ -26,7 +26,6 @@ final class UserSender {
 
     init(store: StudioStore) {
         self.store = store
-        turnLimit = 150
         store.shell.probe.drawn = []
     }
 
@@ -97,11 +96,10 @@ final class UserSender {
     }
 
     func thread(of index: Int) async throws -> String {
-        try await until("“\(turns[index].text)” to start a thread", 30) {
+        try await untilValue("“\(turns[index].text)” to start a thread", 30) {
             check()
-            return turns[index].thread != nil
+            return turns[index].thread
         }
-        return turns[index].thread ?? ""
     }
 
     func reply(to index: Int) async throws {
@@ -201,20 +199,14 @@ final class UserSender {
         return title.hasSuffix("…") && text.hasPrefix(String(title.dropLast()))
     }
 
+    private static let unitSeconds: [Character: Int] = ["h": 3600, "m": 60, "s": 1]
+
     static func seconds(_ text: String) -> Int? {
-        var total = 0
-        var found = false
-        for token in text.split(separator: " ") {
-            guard let unit = token.last, let value = Int(token.dropLast()) else { continue }
-            switch unit {
-            case "h": total += value * 3600
-            case "m": total += value * 60
-            case "s": total += value
-            default: continue
-            }
-            found = true
+        let parts = text.split(separator: " ").compactMap { token -> Int? in
+            guard let unit = token.last.flatMap({ unitSeconds[$0] }), let value = Int(token.dropLast()) else { return nil }
+            return value * unit
         }
-        return found ? total : nil
+        return parts.isEmpty ? nil : parts.reduce(0, +)
     }
 
     private func press(_ spec: String, _ window: NSWindow) {

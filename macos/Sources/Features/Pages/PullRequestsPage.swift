@@ -270,11 +270,13 @@ private struct PullDetailView: View {
     }
 
     private var meta: String {
-        var parts = ["#\(pull.number)"]
-        if let author = detail?.author { parts.append(author) }
-        parts.append("\(pull.head) → \(pull.base)")
-        if let created = detail?.createdAt { parts.append("opened \(PageFormat.ago(created))") }
-        return parts.joined(separator: " · ")
+        let parts: [String?] = [
+            "#\(pull.number)",
+            detail?.author,
+            "\(pull.head) → \(pull.base)",
+            detail?.createdAt.map { "opened \(PageFormat.ago($0))" },
+        ]
+        return parts.compactMap { $0 }.joined(separator: " · ")
     }
 
     @ViewBuilder private func body(for tab: PullTab) -> some View {
@@ -469,27 +471,21 @@ private struct PullChecks: View {
         }
     }
 
+    private static let summaryLabels: [(outcome: String, label: String)] = [
+        ("failing", "failing"), ("pending", "running"), ("passing", "passed"), ("none", "skipped"),
+    ]
+
     static func aggregate(_ checks: [PrCheck]) -> String {
         let outcomes = Set(checks.map { outcome($0.state) })
-        for candidate in ["failing", "pending", "passing"] where outcomes.contains(candidate) {
-            return candidate
-        }
-        return "none"
+        return ["failing", "pending", "passing"].first { outcomes.contains($0) } ?? "none"
     }
 
     static func summary(_ checks: [PrCheck]) -> String {
         guard !checks.isEmpty else { return "No checks" }
-        let outcomes = checks.map { outcome($0.state) }
-        let failing = outcomes.filter { $0 == "failing" }.count
-        let pending = outcomes.filter { $0 == "pending" }.count
-        let passing = outcomes.filter { $0 == "passing" }.count
-        var parts: [String] = []
-        if failing > 0 { parts.append("\(failing) failing") }
-        if pending > 0 { parts.append("\(pending) running") }
-        if passing > 0 { parts.append("\(passing) passed") }
-        let other = checks.count - failing - pending - passing
-        if other > 0 { parts.append("\(other) skipped") }
-        return parts.joined(separator: " · ")
+        let counts = Dictionary(grouping: checks) { outcome($0.state) }.mapValues(\.count)
+        return summaryLabels
+            .compactMap { entry in counts[entry.outcome].map { "\($0) \(entry.label)" } }
+            .joined(separator: " · ")
     }
 
     var body: some View {

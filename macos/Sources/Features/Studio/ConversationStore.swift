@@ -161,9 +161,7 @@ final class ConversationStore {
         pendings.removeAll { $0.draft == draft }
         let composer = composer(key: Self.draftKey(start.project))
         if composer.isEmpty {
-            composer.text = start.prompt.text
-            composer.files = start.prompt.files
-            composer.contexts = start.prompt.contexts
+            composer.fill(with: start.prompt)
         }
         if focusedPending == draft {
             focusedPending = nil
@@ -667,7 +665,7 @@ final class ConversationStore {
     func stashPrompt(project: String?) -> Bool {
         let draft = composer(project: project)
         guard !draft.isEmpty else { return false }
-        stash.park(StashedPrompt(text: draft.text, files: draft.files, contexts: draft.contexts), project: stashKey(project: project))
+        stash.park(draft.stashed, project: stashKey(project: project))
         draft.clear()
         focusRequest += 1
         return true
@@ -677,12 +675,10 @@ final class ConversationStore {
         let key = stashKey(project: project)
         let draft = composer(project: project)
         if !draft.isEmpty {
-            stash.park(StashedPrompt(text: draft.text, files: draft.files, contexts: draft.contexts), project: key)
+            stash.park(draft.stashed, project: key)
         }
         draft.clear()
-        draft.text = prompt.text
-        draft.files = prompt.files
-        draft.contexts = prompt.contexts
+        draft.fill(with: prompt)
         stash.remove(prompt.id, project: key)
         focusRequest += 1
     }
@@ -824,7 +820,7 @@ final class ConversationStore {
         if !typed.isEmpty {
             sentPrompts.append(typed)
         }
-        let snapshot = StashedPrompt(text: draft.text, files: draft.files, contexts: draft.contexts)
+        let snapshot = draft.stashed
         let images = draft.images
         draft.clear()
         followsEnd = true
@@ -927,9 +923,7 @@ final class ConversationStore {
         outgoing[thread] = pending.isEmpty ? nil : pending
         let draft = composer(key: thread)
         if draft.isEmpty {
-            draft.text = failed.shape.restore.text
-            draft.files = failed.shape.restore.files
-            draft.contexts = failed.shape.restore.contexts
+            draft.fill(with: failed.shape.restore)
             draft.images = failed.shape.images
         } else {
             draft.text += "\n" + failed.shape.restore.text
@@ -1291,6 +1285,16 @@ final class ComposerDraft {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let blocks = contexts.map(\.promptBlock)
         return ([body] + blocks).filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    var stashed: StashedPrompt {
+        StashedPrompt(text: text, files: files, contexts: contexts)
+    }
+
+    func fill(with prompt: StashedPrompt) {
+        text = prompt.text
+        files = prompt.files
+        contexts = prompt.contexts
     }
 
     func clear() {

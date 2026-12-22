@@ -308,7 +308,7 @@ private struct LauncherRow: View {
                     .background(Theme.input.opacity(0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             }
             .padding(.horizontal, 10)
-            .frame(height: action.available && action.kind.description == nil ? 34 : 44)
+            .frame(height: copy.detail == nil ? 34 : 44)
             .rowSurface(selected: false, hovering: hovering && action.available)
             .contentShape(Rectangle())
         }

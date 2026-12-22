@@ -619,7 +619,6 @@ private struct AgentRow: View {
     }
 
     private var style: (symbol: String, tint: Color) {
-        if agent.running { return ("hourglass", Theme.primary) }
         let status = agent.status.lowercased()
         if status.contains("fail") || status.contains("error") { return ("xmark", Theme.diffRemoved) }
         if status.contains("cancel") || status.contains("abort") || status.contains("stop") { return ("minus", Theme.secondaryText) }

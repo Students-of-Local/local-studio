@@ -98,6 +98,10 @@ final class ConversationStore {
         pendings.first { $0.draft == draft }
     }
 
+    private func pendingIndex(_ draft: String) -> Int? {
+        pendings.firstIndex { $0.draft == draft }
+    }
+
     func resolve(_ id: String) -> String {
         guard pendingStart(id) == nil else { return id }
         return aliases.first { $0.value == id }?.key ?? id
@@ -124,17 +128,17 @@ final class ConversationStore {
     }
 
     func startFailed(draft: String, message: String) {
-        guard let index = pendings.firstIndex(where: { $0.draft == draft }), pendings[index].thread == nil else { return }
-        pendings[index].failure = message
+        guard let index = pendingIndex(draft), pendings[index].thread == nil else { return }
+        pendings[index].phase = .failed(message)
         pendings[index].info.busy = false
         publishPending(pendings[index])
     }
 
     func retryPending(_ draft: String) {
-        guard let index = pendings.firstIndex(where: { $0.draft == draft }), pendings[index].failure != nil else { return }
-        pendings[index].failure = nil
+        guard let index = pendingIndex(draft), case .failed = pendings[index].phase else { return }
+        pendings[index].phase = .launching
         pendings[index].info.busy = true
-        pendings[index].info.runStartedAt = Int64(Date.now.timeIntervalSince1970 * 1000)
+        pendings[index].info.runStartedAt = Date.now.epochMillis
         let start = pendings[index]
         publishPending(start)
         launch(start)
@@ -180,7 +184,7 @@ final class ConversationStore {
 
     func pendingRows() -> [ThreadRow] {
         pendings.map { start in
-            let at = Int64(start.at.timeIntervalSince1970 * 1000)
+            let at = start.at.epochMillis
             return ThreadRow(
                 id: start.draft, project: start.project, title: start.info.title, shelf: .active,
                 status: start.failure == nil ? .working : .failed, statusSince: at, updatedAt: at, snoozedUntil: nil,
@@ -377,9 +381,8 @@ final class ConversationStore {
             core.run { $0.setServiceTier(thread: thread, tier: tier) }
         }
         requests.settle(draft)
-        guard let index = pendings.firstIndex(where: { $0.draft == draft }) else { return false }
-        pendings[index].thread = thread
-        pendings[index].failure = nil
+        guard let index = pendingIndex(draft) else { return false }
+        pendings[index].phase = .started(thread: thread)
         let start = pendings[index]
         pendings[index].queued = []
         var info = start.info
@@ -811,7 +814,7 @@ final class ConversationStore {
         followsEnd = true
         endRequest += 1
         guard let thread else {
-            if let focusedPending, let index = pendings.firstIndex(where: { $0.draft == focusedPending }) {
+            if let focusedPending, let index = pendingIndex(focusedPending) {
                 pendings[index].queued.append(QueuedMessage(id: UUID().uuidString, text: text, steering: false, sending: true))
                 queued = pendings[index].queued
                 return
@@ -855,7 +858,7 @@ final class ConversationStore {
             self?.restoreFailedSend(request, thread: thread, message: message)
         }
         let message = OutgoingMessage(
-            id: request, shape: shown, thumbnails: Self.thumbnails(shown.images), createdAt: Int64(Date.now.timeIntervalSince1970 * 1000),
+            id: request, shape: shown, thumbnails: Self.thumbnails(shown.images), createdAt: Date.now.epochMillis,
             sameBefore: same + ahead.filter { $0.text == shown.text }.count, allBefore: all + ahead.count
         )
         outgoing[thread, default: []].append(message)
@@ -915,7 +918,7 @@ final class ConversationStore {
 
     private static func pendingEntry(text: String, images: [ComposerImage]) -> TimelineEntry {
         let kind = ItemKind.user(text: text, images: UInt32(images.count), entry: nil, thumbnails: thumbnails(images))
-        return TimelineEntry(item: Item(id: pendingItem, turn: 1, createdAt: Int64(Date.now.timeIntervalSince1970 * 1000), kind: kind))
+        return TimelineEntry(item: Item(id: pendingItem, turn: 1, createdAt: Date.now.epochMillis, kind: kind))
     }
 
     private static func thumbnails(_ images: [ComposerImage]) -> [ImageThumbnail] {
@@ -927,12 +930,11 @@ final class ConversationStore {
 
     private func pendingInfo(_ draft: String, project: String?, title: String, settings: Settings?) -> ThreadInfo {
         let model = currentModel(settings: settings)
-        let line = title.split(whereSeparator: \.isNewline).first.map(String.init) ?? title
         return ThreadInfo(
-            thread: draft, project: project, title: String(line.prefix(80)), cwd: "",
+            thread: draft, project: project, title: String(Self.firstLine(title).prefix(80)), cwd: "",
             model: model.map { ModelRef(provider: $0.provider, id: $0.id, name: $0.name, reasoning: $0.reasoning) },
             thinkingLevel: thinkingLevel(settings: settings) ?? "", thinkingLevels: thinkingLevels(settings: settings),
-            busy: true, runStartedAt: Int64(Date.now.timeIntervalSince1970 * 1000),
+            busy: true, runStartedAt: Date.now.epochMillis,
             compacting: false, retryAttempt: 0, queued: 0, context: nil, branch: nil, worktree: nil,
             serviceTier: serviceTier(settings: settings), serviceTiers: serviceTiers(settings: settings),
             computer: .unknown
@@ -984,12 +986,15 @@ final class ConversationStore {
         }
         let next = rows.enumerated().compactMap { index, row -> TimelineAnchor? in
             guard case .entry(let entry, _) = row, case .user(let text, _, _, _) = entry.item.kind else { return nil }
-            let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
-            return TimelineAnchor(id: entry.id, order: index, preview: line)
+            return TimelineAnchor(id: entry.id, order: index, preview: Self.firstLine(text))
         }
         if next != anchors {
             anchors = next
         }
+    }
+
+    private static func firstLine(_ text: String) -> String {
+        text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
     }
 
     private var outOfSync: String {
@@ -1009,6 +1014,12 @@ struct ThreadScroll: Equatable {
 }
 
 struct PendingStart {
+    enum Phase {
+        case launching
+        case failed(String)
+        case started(thread: String)
+    }
+
     let draft: String
     let project: String?
     let prompt: StashedPrompt
@@ -1018,9 +1029,18 @@ struct PendingStart {
     let entries: [TimelineEntry]
     var info: ThreadInfo
     var queued: [QueuedMessage] = []
-    var thread: String?
-    var failure: String?
+    var phase = Phase.launching
     let at = Date.now
+
+    var thread: String? {
+        guard case .started(let thread) = phase else { return nil }
+        return thread
+    }
+
+    var failure: String? {
+        guard case .failed(let message) = phase else { return nil }
+        return message
+    }
 }
 
 struct OutgoingShape {
@@ -1340,5 +1360,11 @@ struct ComposerContext: Identifiable, Equatable, Codable {
 
     var promptBlock: String {
         "\(source):\n```\n\(text)\n```"
+    }
+}
+
+private extension Date {
+    var epochMillis: Int64 {
+        Int64(timeIntervalSince1970 * 1000)
     }
 }

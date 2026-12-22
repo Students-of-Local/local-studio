@@ -261,11 +261,11 @@ final class PanelState {
     @ObservationIgnored private weak var conversation: ConversationStore?
     @ObservationIgnored private weak var inbox: InboxStore?
     @ObservationIgnored private weak var pages: PagesStore?
-    @ObservationIgnored private var memory: [String: PanelMemory] = [:]
+    @ObservationIgnored private var memory: [String?: PanelMemory] = [:]
     @ObservationIgnored private var userRevision = 0
     @ObservationIgnored private var turnRevision: Int?
     @ObservationIgnored private var wasBusy = false
-    @ObservationIgnored private var observedPulls: [String: UInt64?] = [:]
+    @ObservationIgnored private var observedPulls: [String?: UInt64?] = [:]
 
     func bind(conversation: ConversationStore, inbox: InboxStore, pages: PagesStore) {
         self.conversation = conversation
@@ -360,7 +360,7 @@ final class PanelState {
     func focus(_ thread: String?) {
         guard thread != self.thread else { return }
         let previous = self.thread
-        memory[Self.key(previous)] = PanelMemory(
+        memory[previous] = PanelMemory(
             rightPanelOpen: rightPanelOpen,
             terminalOpen: terminalOpen,
             maximized: rightPanelMaximized,
@@ -369,8 +369,7 @@ final class PanelState {
             active: activeSurface,
             miniPlayer: miniPlayer
         )
-        let carried = previous == nil && memory[Self.key(thread)] == nil
-        let restored = carried ? memory.removeValue(forKey: Self.key(nil)) ?? PanelMemory() : memory[Self.key(thread)] ?? PanelMemory()
+        let restored = memory[thread] ?? (previous == nil ? memory.removeValue(forKey: nil) : nil) ?? PanelMemory()
         self.thread = thread
         if surfaces.map(\.id) != restored.surfaces.map(\.id) {
             surfaces = restored.surfaces
@@ -410,7 +409,7 @@ final class PanelState {
     }
 
     private func closePanel() {
-        if case .browser(let model) = activeContent?.content, model.current != nil {
+        if let model = activeContent?.content.browserModel, model.current != nil {
             miniPlayer = model
         }
         rightPanelOpen = false
@@ -418,7 +417,7 @@ final class PanelState {
     }
 
     private var dockedBrowser: BrowserModel? {
-        guard rightPanelOpen, case .browser(let model) = activeContent?.content else { return nil }
+        guard rightPanelOpen, let model = activeContent?.content.browserModel else { return nil }
         return model
     }
 
@@ -430,14 +429,14 @@ final class PanelState {
     func float(_ model: BrowserModel) {
         userRevision += 1
         miniPlayer = model
-        if case .browser(let active) = activeContent?.content, active === model {
+        if activeContent?.content.browserModel === model {
             rightPanelOpen = false
             rightPanelMaximized = false
         }
     }
 
     func dock(_ model: BrowserModel) {
-        guard let surface = surfaces.first(where: { if case .browser(let other) = $0.content { other === model } else { false } }) else { return }
+        guard let surface = surfaces.first(where: { $0.content.browserModel === model }) else { return }
         show(surface.id)
     }
 
@@ -588,7 +587,7 @@ final class PanelState {
         guard let index = surfaces.firstIndex(where: { $0.id == surface }) else { return }
         userRevision += 1
         let removed = surfaces.remove(at: index)
-        if case .browser(let model) = removed.content, model === miniPlayer {
+        if let model = removed.content.browserModel, model === miniPlayer {
             miniPlayer = nil
         }
         removed.dispose()
@@ -675,8 +674,8 @@ final class PanelState {
         let completed = wasBusy && !busy
         wasBusy = busy
         let pull = project.flatMap { gitStatus($0)?.pullRequest?.number }
-        let previousPull = observedPulls[Self.key(thread)]
-        observedPulls[Self.key(thread)] = pull
+        let previousPull = observedPulls[thread]
+        observedPulls[thread] = pull
         guard settings?.proactivePanels == true else { return }
         if let pull, previousPull != .some(pull) {
             reveal(.pullRequest)
@@ -752,8 +751,11 @@ final class PanelState {
             return nil
         }
     }
+}
 
-    private static func key(_ thread: String?) -> String {
-        thread ?? ""
+private extension PanelSurfaceContent {
+    var browserModel: BrowserModel? {
+        guard case .browser(let model) = self else { return nil }
+        return model
     }
 }

@@ -103,6 +103,13 @@ final class PagesStore {
         core.studio != nil
     }
 
+    private func issue(onFailure: @escaping (PagesStore, String) -> Void) -> String {
+        requests.issue { [weak self] outcome in
+            guard let self, case .failed(let message) = outcome else { return }
+            onFailure(self, message)
+        }
+    }
+
     func setArchived(_ threads: [ThreadRow]) {
         archived = threads
         archiveLoaded = true
@@ -159,9 +166,8 @@ final class PagesStore {
             return
         }
         var request = ""
-        request = requests.issue { [weak self] outcome in
-            guard let self, case .failed(let message) = outcome else { return }
-            discoveries.removeValue(forKey: request)?(.failed(message))
+        request = issue { pages, message in
+            pages.discoveries.removeValue(forKey: request)?(.failed(message))
         }
         discoveries[request] = finished
         core.run { $0.discoverProviderModels(request: request, baseUrl: baseUrl, api: api, key: key, provider: provider) }
@@ -283,11 +289,10 @@ final class PagesStore {
         guard live else { return }
         usageError = nil
         usageLoading = true
-        let request = requests.issue { [weak self] outcome in
-            guard let self, case .failed(let message) = outcome else { return }
-            usageRequest = nil
-            usageLoading = false
-            usageError = message
+        let request = issue { pages, message in
+            pages.usageRequest = nil
+            pages.usageLoading = false
+            pages.usageError = message
         }
         usageRequest = request
         core.run { $0.loadUsage(request: request, period: period) }
@@ -296,11 +301,10 @@ final class PagesStore {
     func refreshLocal() {
         guard live, localRequest == nil else { return }
         localLoading = local == nil
-        let request = requests.issue { [weak self] outcome in
-            guard let self, case .failed(let message) = outcome else { return }
-            localRequest = nil
-            localLoading = false
-            localError = message
+        let request = issue { pages, message in
+            pages.localRequest = nil
+            pages.localLoading = false
+            pages.localError = message
         }
         localRequest = request
         core.run { $0.localSnapshot(request: request) }
@@ -333,9 +337,8 @@ final class PagesStore {
         pullsProject = project
         guard live else { return }
         pullsError = nil
-        let request = requests.issue { [weak self] outcome in
-            guard let self, case .failed(let message) = outcome else { return }
-            pullsError = message
+        let request = issue { pages, message in
+            pages.pullsError = message
         }
         pullsRequest = request
         core.run { $0.listPullRequests(request: request, project: project) }
@@ -350,9 +353,8 @@ final class PagesStore {
         pullDetailNumber = number
         pullDetailError = nil
         guard live else { return }
-        let request = requests.issue { [weak self] outcome in
-            guard let self, case .failed(let message) = outcome else { return }
-            pullDetailError = message
+        let request = issue { pages, message in
+            pages.pullDetailError = message
         }
         pullDetailRequest = request
         core.run { $0.loadPullRequest(request: request, project: project, number: number) }

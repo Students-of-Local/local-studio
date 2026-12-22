@@ -33,12 +33,13 @@ and shows the switch in Settings › General › Browser use, off and greyed wit
 
 - L5: `browser_smoke` passed on Linux on eukhe-v0.10.103 with Chromium 159 (2026-12-22), and no
   gate check runs it (it is not in `gate.nu`'s `SMOKES`; `nu gate.nu full` names it under what no
-  check runs). In each run the first browser calls of the fresh scratch `HOME` failed with
-  `TimeoutError` after about 30 s and the model's retry succeeded; the smoke's prompt asks for one
-  retry. It is not a cold Chromium: started by hand over stdio in a fresh `HOME` with the same
-  arguments, the server answered `browser_navigate` in under 0.5 s and a navigate and snapshot sent
-  together in under 2 s. The `TimeoutError` is the text of Eukhe's failed `dyn` call; what it waits
-  for in the daemon was not found, so a user's first browser call may fail the same way.
+  check runs). In two of four runs the first browser calls of the fresh scratch `HOME` failed
+  with `TimeoutError` after about 30 s and the model's retry succeeded; the smoke's prompt asks for
+  one retry, and the two later runs had no timeout. It is not a cold Chromium: started by hand over
+  stdio in a fresh `HOME` with the same arguments, the server answered `browser_navigate` in under
+  0.5 s and a navigate and snapshot sent together in under 2 s. The `TimeoutError` is the text of
+  Eukhe's failed `dyn` call; what it waits for in the daemon was not found, so a user's first
+  browser call may fail the same way.
 - L4: `browser/node_modules` is installed by `bun install` from `browser/bun.lock` (sha512 per
   package), but nothing re-hashes it when the core starts the server, and the browser it starts is
   the machine's own, verified by nothing here.

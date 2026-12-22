@@ -16,6 +16,11 @@ struct EndpointSheetRequest: Identifiable {
 }
 
 struct EndpointSheet: View {
+    private struct Discovery {
+        let base: String
+        let models: [ProviderModel]
+    }
+
     let pages: PagesStore
     let editing: ProviderStatus?
     @Environment(\.dismiss) private var dismiss
@@ -25,8 +30,7 @@ struct EndpointSheet: View {
     @State private var key = ""
     @State private var clearKey = false
     @State private var preset = -1
-    @State private var discovered: [ProviderModel]?
-    @State private var testedBase: String?
+    @State private var discovery: Discovery?
     @State private var selected: Set<String>
     @State private var testing = false
     @State private var saving = false
@@ -45,8 +49,7 @@ struct EndpointSheet: View {
         _name = State(initialValue: seed.name)
         _baseUrl = State(initialValue: seed.baseUrl)
         _api = State(initialValue: seed.api)
-        _discovered = State(initialValue: seed.discovered)
-        _testedBase = State(initialValue: seed.discovered == nil ? nil : seed.baseUrl)
+        _discovery = State(initialValue: seed.discovered.map { Discovery(base: seed.baseUrl, models: $0) })
         _error = State(initialValue: seed.error)
         let existing = Set(editing?.models.map(\.id) ?? [])
         let found = Set(seed.discovered?.map(\.id) ?? [])
@@ -95,8 +98,8 @@ struct EndpointSheet: View {
                         Button(testing ? "Testing…" : "Test Connection", action: test)
                             .disabled(testing || trimmedBase.isEmpty)
                         Spacer()
-                        if let discovered {
-                            Text("\(selected.count) of \(discovered.count) enabled")
+                        if let discovery {
+                            Text("\(selected.count) of \(discovery.models.count) enabled")
                                 .foregroundStyle(Theme.secondaryText)
                         }
                     }
@@ -105,8 +108,8 @@ struct EndpointSheet: View {
                             .foregroundStyle(Theme.danger)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    if let discovered {
-                        ForEach(discovered, id: \.id) { model in
+                    if let models = discovery?.models {
+                        ForEach(models, id: \.id) { model in
                             Toggle(isOn: binding(model.id)) {
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(model.name)
@@ -120,7 +123,7 @@ struct EndpointSheet: View {
                             .toggleStyle(.checkbox)
                         }
                         HStack {
-                            Button("Select All") { selected = Set(discovered.map(\.id)) }
+                            Button("Select All") { selected = Set(models.map(\.id)) }
                             Button("Select None") { selected = [] }
                         }
                     }
@@ -171,7 +174,7 @@ struct EndpointSheet: View {
     }
 
     private var modelsFooter: String {
-        if discovered != nil {
+        if discovery != nil {
             return "Only enabled models appear in the model picker."
         }
         if editing != nil {
@@ -182,8 +185,8 @@ struct EndpointSheet: View {
 
     private var canSave: Bool {
         guard !saving, !trimmedName.isEmpty, !trimmedBase.isEmpty else { return false }
-        if let discovered {
-            return !discovered.isEmpty && !selected.isEmpty
+        if let models = discovery?.models {
+            return !models.isEmpty && !selected.isEmpty
         }
         return editing != nil
     }
@@ -213,9 +216,8 @@ struct EndpointSheet: View {
     }
 
     private func invalidate(unless next: String?) {
-        if let next, next == testedBase { return }
-        discovered = nil
-        testedBase = nil
+        if let next, next == discovery?.base { return }
+        discovery = nil
         error = nil
     }
 
@@ -229,24 +231,22 @@ struct EndpointSheet: View {
             case .models(let base, let models):
                 let existing = Set(editing?.models.map(\.id) ?? []).intersection(models.map(\.id))
                 selected = existing.isEmpty ? Set(models.map(\.id)) : existing
-                testedBase = base
+                discovery = Discovery(base: base, models: models)
                 baseUrl = base
-                discovered = models
                 if trimmedName.isEmpty {
                     name = URL(string: base)?.host() ?? base
                 }
             case .failed(let message):
-                discovered = nil
-                testedBase = nil
+                discovery = nil
                 error = message
             }
         }
     }
 
     private func save() {
-        let models = discovered.map { found in found.filter { selected.contains($0.id) } }
+        let models = discovery.map { found in found.models.filter { selected.contains($0.id) } }
         let change: ProviderKey = clearKey ? .clear : trimmedKey.isEmpty ? .keep : .set(key: trimmedKey)
-        let provider = CustomProvider(name: trimmedName, baseUrl: testedBase ?? trimmedBase, api: api, key: change, models: models)
+        let provider = CustomProvider(name: trimmedName, baseUrl: discovery?.base ?? trimmedBase, api: api, key: change, models: models)
         saving = true
         error = nil
         let finished: (RequestOutcome) -> Void = { outcome in

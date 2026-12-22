@@ -593,6 +593,7 @@ struct PullRequestBadge: View {
     let open: () -> Void
 
     var body: some View {
+        let (symbol, tint) = style
         Button(action: open) {
             HStack(spacing: 3) {
                 Image(systemName: symbol)
@@ -613,19 +614,11 @@ struct PullRequestBadge: View {
         .accessibilityLabel("Pull request \(pull.number), \(pull.state.lowercased())")
     }
 
-    private var symbol: String {
+    private var style: (symbol: String, tint: Color) {
         switch pull.state.uppercased() {
-        case "MERGED": "arrow.triangle.merge"
-        case "CLOSED": "xmark"
-        default: "arrow.triangle.pull"
-        }
-    }
-
-    private var tint: Color {
-        switch pull.state.uppercased() {
-        case "MERGED": Theme.primary
-        case "CLOSED": Theme.danger
-        default: Theme.success
+        case "MERGED": ("arrow.triangle.merge", Theme.primary)
+        case "CLOSED": ("xmark", Theme.danger)
+        default: ("arrow.triangle.pull", Theme.success)
         }
     }
 }

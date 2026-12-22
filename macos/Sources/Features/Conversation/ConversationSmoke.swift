@@ -124,8 +124,8 @@ final class ConversationSmoke {
             print("     \(conversation.rows.count) timeline rows for \(items.count) items")
             let thumbnails = items.lazy.compactMap { item -> [ImageThumbnail]? in
                 if case .user(Self.prompt, _, _, let thumbnails) = item.kind { thumbnails } else { nil }
-            }.first ?? []
-            guard let thumbnail = thumbnails.first else {
+            }.first
+            guard let thumbnail = thumbnails?.first else {
                 finish(passed: false, "the attached image has no thumbnail in the transcript")
                 return
             }

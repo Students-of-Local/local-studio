@@ -606,8 +606,9 @@ final class StressHarness: NSObject {
         }
         guard store.conversation.followsEnd, store.conversation.info?.thread == thread else { return }
         let probe = store.shell.probe.working
-        let started = probe?.thread == thread && probe?.shown == true ? probe?.started : nil
-        streak("working row", started == nil, "\(thread) is Working in the sidebar but its timeline shows \(probe?.thread == thread && probe?.shown == true ? "a working row without a start time" : "no working row"), after \(monitor.context)")
+        let shown = probe?.thread == thread && probe?.shown == true
+        let started = shown ? probe?.started : nil
+        streak("working row", started == nil, "\(thread) is Working in the sidebar but its timeline shows \(shown ? "a working row without a start time" : "no working row"), after \(monitor.context)")
         guard let started else { return }
         if let previous = workStarts[thread], started > previous {
             record("working reset", "\(thread) working row restarted its elapsed time \(started - previous) ms later mid-turn, after \(monitor.context)")

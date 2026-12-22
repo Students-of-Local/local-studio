@@ -598,13 +598,8 @@ final class ConversationStore {
 
     func promptHistory() -> [String] {
         var history: [String] = []
-        for entry in entries {
-            if case .user(let text, _, _, _) = entry.item.kind, history.last != text {
-                history.append(text)
-            }
-        }
-        for prompt in sentPrompts where history.last != prompt {
-            history.append(prompt)
+        for text in Self.userTexts(entries) + sentPrompts where history.last != text {
+            history.append(text)
         }
         return history
     }
@@ -867,34 +862,27 @@ final class ConversationStore {
     }
 
     private func sentCounts(_ thread: String, text: String) -> (same: Int, all: Int) {
-        let current = thread == self.thread
-        let cached = current ? nil : transcripts[thread]
-        var same = 0
-        var all = 0
-        for entry in current ? entries : cached?.entries ?? [] {
-            guard case .user(let user, _, _, _) = entry.item.kind else { continue }
-            all += 1
-            same += user == text ? 1 : 0
+        let shown = thread == self.thread
+            ? (entries: entries, queued: queued)
+            : (entries: transcripts[thread]?.entries ?? [], queued: transcripts[thread]?.queued ?? [])
+        let texts = Self.userTexts(shown.entries) + shown.queued.map(\.text)
+        return (texts.filter { $0 == text }.count, texts.count)
+    }
+
+    private static func userTexts(_ entries: [TimelineEntry]) -> [String] {
+        entries.compactMap { entry in
+            guard case .user(let text, _, _, _) = entry.item.kind else { return nil }
+            return text
         }
-        for message in current ? queued : cached?.queued ?? [] {
-            all += 1
-            same += message.text == text ? 1 : 0
-        }
-        return (same, all)
     }
 
     private func settleOutgoing() {
         guard let thread, let pending = outgoing[thread] else { return }
+        let texts = Self.userTexts(entries) + queued.map(\.text)
+        let all = texts.count
         var same: [String: Int] = [:]
-        var all = 0
-        for entry in entries {
-            guard case .user(let text, _, _, _) = entry.item.kind else { continue }
-            all += 1
+        for text in texts {
             same[text, default: 0] += 1
-        }
-        for message in queued {
-            all += 1
-            same[message.text, default: 0] += 1
         }
         let waiting = pending.filter { same[$0.text, default: 0] <= $0.sameBefore && all <= $0.allBefore }
         guard waiting.count != pending.count else { return }

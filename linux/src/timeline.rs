@@ -223,10 +223,10 @@ impl Timeline {
 
     pub fn visible_text(&self) -> String {
         let items = self.items.borrow();
-        let shown: Vec<&Item> = items.iter().rev().filter(|item| transcript_text(item).is_some()).take(6).collect();
+        let mut shown: Vec<_> = items.iter().rev().filter_map(transcript_text).take(6).collect();
+        shown.reverse();
         let mut out = String::new();
-        for item in shown.iter().rev() {
-            let Some((speaker, lines)) = transcript_text(item) else { continue };
+        for (speaker, lines) in shown {
             if !out.is_empty() {
                 out.push_str("\n\n");
             }
@@ -443,8 +443,7 @@ fn item_widget(app: &Weak<App>, item: &Item, expanded: &HashSet<u64>, views: &Re
             let worked = format!("Worked for {}", format::duration(*duration_ms));
             let label = match tool_count {
                 0 => worked,
-                1 => format!("{worked} · 1 tool"),
-                count => format!("{worked} · {count} tools"),
+                count => format!("{worked} · {count} tool{}", numbers::plural_suffix(u64::from(*count))),
             };
             let (button, _, _) = toggle_row(app, item.id, "", &label, open, "ls-summary");
             button.set_halign(gtk::Align::Start);

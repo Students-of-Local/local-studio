@@ -284,8 +284,7 @@ fn divider(cells: &[&str]) -> bool {
 
 fn heading(line: &str) -> Option<(u8, &str)> {
     let rest = line.trim_start_matches('#');
-    let level = u8::try_from(line.len() - rest.len()).ok().filter(|level| (1..=6).contains(level))?;
-    rest.strip_prefix(' ').map(|text| (level, text))
+    u8::try_from(line.len() - rest.len()).ok().filter(|level| (1..=6).contains(level)).zip(rest.strip_prefix(' '))
 }
 
 fn line_block(line: &str, trimmed: &str) -> Option<Markdown> {
@@ -306,9 +305,14 @@ fn line_block(line: &str, trimmed: &str) -> Option<Markdown> {
 }
 
 fn bullet(line: &str) -> Option<(Cow<'static, str>, &str)> {
-    if let Some(rest) = ["- ", "* ", "+ "].into_iter().find_map(|marker| line.strip_prefix(marker)) {
-        return Some((Cow::Borrowed("•"), rest.strip_prefix("[ ] ").unwrap_or(rest)));
-    }
+    ["- ", "* ", "+ "]
+        .into_iter()
+        .find_map(|marker| line.strip_prefix(marker))
+        .map(|rest| (Cow::Borrowed("•"), rest.strip_prefix("[ ] ").unwrap_or(rest)))
+        .or_else(|| numbered(line))
+}
+
+fn numbered(line: &str) -> Option<(Cow<'static, str>, &str)> {
     let digits = line.chars().take_while(char::is_ascii_digit).count();
     let (number, rest) = line.split_at_checked(digits).filter(|(number, _)| !number.is_empty())?;
     rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")).map(|item| (Cow::Owned(format!("{number}.")), item))

@@ -247,10 +247,10 @@ pub fn today() -> i64 {
 
 pub fn first_weekday() -> i64 {
     let locale = dates();
-    let sunday = match (&*locale.language, &*locale.region) {
-        ("en", "US" | "CA" | "PH" | "") | ("pt", "BR") | ("es", "MX" | "US") => true,
-        (language, _) => SUNDAY_FIRST.contains(&language),
-    };
+    let sunday = matches!(
+        (&*locale.language, &*locale.region),
+        ("en", "US" | "CA" | "PH" | "") | ("pt", "BR") | ("es", "MX" | "US")
+    ) || SUNDAY_FIRST.contains(&&*locale.language);
     i64::from(!sunday)
 }
 

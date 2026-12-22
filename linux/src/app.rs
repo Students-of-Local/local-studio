@@ -1057,17 +1057,18 @@ impl App {
         if in_app {
             self.toast(&format!("{title}: {body}"));
         }
-        let (priority, sound, computer) = match kind {
-            NotificationKind::TurnDone => (gio::NotificationPriority::Normal, crate::sound::Sound::Completion, false),
-            NotificationKind::Failed => (gio::NotificationPriority::High, crate::sound::Sound::Input, false),
-            NotificationKind::ComputerInUse => (gio::NotificationPriority::High, crate::sound::Sound::Input, true),
+        let (priority, sound) = match kind {
+            NotificationKind::TurnDone => (gio::NotificationPriority::Normal, crate::sound::Sound::Completion),
+            NotificationKind::Failed | NotificationKind::ComputerInUse => {
+                (gio::NotificationPriority::High, crate::sound::Sound::Input)
+            }
         };
         if matches!(mode, NotificationMode::Notifications | NotificationMode::NotificationsAndSound) {
             let notification = gio::Notification::new(title);
             notification.set_body(Some(body));
             notification.set_priority(priority);
             notification.set_default_action_and_target_value("app.open-thread", Some(&thread.to_variant()));
-            let id = if computer {
+            let id = if matches!(kind, NotificationKind::ComputerInUse) {
                 notification.add_button_with_target_value("Stop", "app.thread-stop", Some(&thread.to_variant()));
                 format!("computer:{thread}")
             } else {

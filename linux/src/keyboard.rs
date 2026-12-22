@@ -130,19 +130,19 @@ fn install_panel_escape(app: &Rc<App>) {
     let weak = Rc::downgrade(app);
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         let Some(app) = weak.upgrade() else { return glib::Propagation::Proceed };
-        if key != gdk::Key::Escape || !plain(modifiers) {
-            return glib::Propagation::Proceed;
-        }
-        let editing = gtk::prelude::GtkWindowExt::focus(&app.window).is_some_and(|widget| {
-            widget.is::<gtk::Text>() || (widget.is::<gtk::TextView>() && !widget.has_css_class("ls-markdown"))
-        });
-        if editing {
+        if key != gdk::Key::Escape || !plain(modifiers) || editing(&app) {
             return glib::Propagation::Proceed;
         }
         focus(&app, Region::Timeline);
         glib::Propagation::Stop
     });
     app.panel.root.add_controller(keys);
+}
+
+fn editing(app: &App) -> bool {
+    gtk::prelude::GtkWindowExt::focus(&app.window).is_some_and(|widget| {
+        widget.is::<gtk::Text>() || (widget.is::<gtk::TextView>() && !widget.has_css_class("ls-markdown"))
+    })
 }
 
 pub fn plain(modifiers: gdk::ModifierType) -> bool {
@@ -223,16 +223,16 @@ pub fn available(app: &App) -> Vec<Region> {
 
 pub fn cycle_focus(app: &Rc<App>, offset: isize) {
     let order = available(app);
-    let count = order.len();
-    if count == 0 {
-        return;
-    }
-    let from = if offset > 0 { count - 1 } else { 0 };
+    let Some(last) = order.len().checked_sub(1) else { return };
+    let from = if offset > 0 { last } else { 0 };
     let index = current(app).and_then(|here| order.iter().position(|known| *known == here)).unwrap_or(from);
-    let next = (index + count).checked_add_signed(offset).map_or(0, |next| next % count);
-    if let Some(region) = order.get(next) {
+    if let Some(region) = order.get(wrap(index, order.len(), offset)) {
         focus(app, *region);
     }
+}
+
+fn wrap(index: usize, count: usize, step: isize) -> usize {
+    (index + count).checked_add_signed(step).map_or(0, |next| next % count)
 }
 
 pub fn focus(app: &Rc<App>, region: Region) {
@@ -325,8 +325,7 @@ pub fn cycle_recent(app: &Rc<App>, step: isize) {
             *cycle = Some((threads, 0));
         }
         let Some((threads, index)) = cycle.as_mut() else { return };
-        let count = threads.len();
-        *index = (*index + count).checked_add_signed(step).map_or(0, |next| next % count);
+        *index = wrap(*index, threads.len(), step);
         threads.get(*index).cloned()
     };
     app.select_thread(target);

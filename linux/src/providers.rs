@@ -86,6 +86,15 @@ pub fn dot(on: bool) -> gtk::Box {
     dot
 }
 
+fn clicked(button: &gtk::Button, app: &Weak<App>, action: impl Fn(&Rc<App>) + 'static) {
+    let weak = Weak::clone(app);
+    button.connect_clicked(move |_| {
+        if let Some(app) = weak.upgrade() {
+            action(&app);
+        }
+    });
+}
+
 fn track(app: &App, provider: &str) -> String {
     let request = app.ask(Target::Provider);
     REQUESTS.with(|requests| requests.borrow_mut().insert(request.clone(), provider.to_string()));
@@ -185,12 +194,9 @@ fn errors_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         row.add_prefix(&icons::image(icons::ERROR));
         let dismiss = gtk::Button::builder().label("Dismiss").valign(gtk::Align::Center).build();
         dismiss.add_css_class("flat");
-        let weak = Weak::clone(app);
-        dismiss.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.state.borrow_mut().provider_error = None;
-                app.render(Dirty { settings: true, ..Dirty::default() });
-            }
+        clicked(&dismiss, app, |app| {
+            app.state.borrow_mut().provider_error = None;
+            app.render(Dirty { settings: true, ..Dirty::default() });
         });
         row.add_suffix(&dismiss);
         group.add(&row);
@@ -238,10 +244,9 @@ fn key_row(app: &Weak<App>, state: &State, provider: &ProviderStatus) -> adw::Pa
         let remove = gtk::Button::builder().label("Remove").valign(gtk::Align::Center).sensitive(!pending).build();
         remove.add_css_class("flat");
         remove.add_css_class("destructive-action");
-        let (weak, id) = (Weak::clone(app), provider.id.clone());
-        remove.connect_clicked(move |_| {
-            let Some(app) = weak.upgrade() else { return };
-            let request = track(&app, &id);
+        let id = provider.id.clone();
+        clicked(&remove, app, move |app| {
+            let request = track(app, &id);
             let id = id.clone();
             app.core.run(|studio| studio.set_provider_key(request, id, None));
         });
@@ -257,12 +262,7 @@ fn endpoints_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         .build();
     let add = gtk::Button::builder().label("Add Endpoint…").valign(gtk::Align::Center).build();
     add.add_css_class("flat");
-    let weak = Weak::clone(app);
-    add.connect_clicked(move |_| {
-        if let Some(app) = weak.upgrade() {
-            present(&app, None);
-        }
-    });
+    clicked(&add, app, |app| present(app, None));
     group.set_header_suffix(Some(&add));
     let customs = state.providers.iter().filter(|provider| provider.kind == ProviderKind::Custom);
     add_rows(&group, customs, "No custom endpoints.", |provider| endpoint_row(app, state, provider));
@@ -286,29 +286,19 @@ fn endpoint_row(app: &Weak<App>, state: &State, provider: &ProviderStatus) -> ad
     buttons.set_valign(gtk::Align::Center);
     buttons.set_sensitive(!pending);
     let refresh = icons::flat(icons::REFRESH, "Refresh models from the endpoint");
-    let (weak, id) = (Weak::clone(app), provider.id.clone());
-    refresh.connect_clicked(move |_| {
-        let Some(app) = weak.upgrade() else { return };
-        let request = track(&app, &id);
+    let id = provider.id.clone();
+    clicked(&refresh, app, move |app| {
+        let request = track(app, &id);
         let id = id.clone();
         app.core.run(|studio| studio.refresh_provider_models(request, id));
     });
     let edit = gtk::Button::with_label("Edit…");
     edit.add_css_class("flat");
     let shared = Rc::new(provider.clone());
-    let (weak, editing) = (Weak::clone(app), Rc::clone(&shared));
-    edit.connect_clicked(move |_| {
-        if let Some(app) = weak.upgrade() {
-            present(&app, Some(ProviderStatus::clone(&editing)));
-        }
-    });
+    let editing = Rc::clone(&shared);
+    clicked(&edit, app, move |app| present(app, Some(ProviderStatus::clone(&editing))));
     let remove = icons::flat(icons::DELETE, "Remove the endpoint");
-    let (weak, target) = (Weak::clone(app), shared);
-    remove.connect_clicked(move |_| {
-        if let Some(app) = weak.upgrade() {
-            confirm_remove(&app, &target);
-        }
-    });
+    clicked(&remove, app, move |app| confirm_remove(app, &shared));
     buttons.append(&refresh);
     buttons.append(&edit);
     buttons.append(&remove);
@@ -382,10 +372,9 @@ fn engine_row(app: &Weak<App>, state: &State, engine: &LocalEngine) -> adw::Acti
             .valign(gtk::Align::Center)
             .sensitive(!state.provider_pending.contains(&engine.id))
             .build();
-        let (weak, id) = (Weak::clone(app), engine.id.clone());
-        button.connect_clicked(move |_| {
-            let Some(app) = weak.upgrade() else { return };
-            let request = track(&app, &id);
+        let id = engine.id.clone();
+        clicked(&button, app, move |app| {
+            let request = track(app, &id);
             let id = id.clone();
             app.core.run(|studio| studio.use_local_engine(request, id));
         });
@@ -563,26 +552,25 @@ impl Dialog {
                 dialog.invalidate();
             }
         });
-        let me = Rc::downgrade(self);
-        self.api.connect_selected_notify(move |_| {
-            if let Some(dialog) = me.upgrade() {
-                dialog.invalidate();
-            }
-        });
-        let me = Rc::downgrade(self);
-        self.name.connect_changed(move |_| {
-            if let Some(dialog) = me.upgrade() {
-                dialog.sync();
-            }
-        });
+        let invalidate = self.upgraded(Self::invalidate);
+        self.api.connect_selected_notify(move |_| invalidate());
+        let sync = self.upgraded(|dialog| dialog.sync());
+        self.name.connect_changed(move |_| sync());
         if let Some(clear) = &self.clear {
-            let (me, key) = (Rc::downgrade(self), self.key.clone());
+            let (sync, key) = (self.upgraded(|dialog| dialog.sync()), self.key.clone());
             clear.connect_active_notify(move |row| {
                 key.set_sensitive(!row.is_active());
-                if let Some(dialog) = me.upgrade() {
-                    dialog.sync();
-                }
+                sync();
             });
+        }
+    }
+
+    fn upgraded(self: &Rc<Self>, action: fn(&Rc<Self>)) -> impl Fn() + 'static {
+        let me = Rc::downgrade(self);
+        move || {
+            if let Some(dialog) = me.upgrade() {
+                action(&dialog);
+            }
         }
     }
 

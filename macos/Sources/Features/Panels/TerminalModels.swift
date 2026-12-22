@@ -24,13 +24,6 @@ enum TerminalStatus: Equatable {
 enum TerminalAxis {
     case sideBySide
     case stacked
-
-    var symbol: String {
-        switch self {
-        case .sideBySide: "rectangle.split.2x1"
-        case .stacked: "rectangle.split.1x2"
-        }
-    }
 }
 
 enum TerminalTextRequest {

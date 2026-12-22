@@ -101,7 +101,7 @@ private struct TerminalGroupTab: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: group.sessions.count > 1 ? group.axis.symbol : "terminal")
+            Image(systemName: group.sessions.count > 1 ? (group.axis == .sideBySide ? "rectangle.split.2x1" : "rectangle.split.1x2") : "terminal")
                 .icon(.inline)
                 .accessibilityHidden(true)
             Text(group.title)
@@ -141,8 +141,8 @@ private struct TerminalToolbarButtons: View {
     var body: some View {
         PanelIconButton("Add to Chat", symbol: "bubble.left", enabled: focused != nil, action: attachFocused)
         PanelIconButton("New Terminal (⌘N)", symbol: "plus", action: actions.new)
-        PanelIconButton("Split Horizontally (⌘D)", symbol: TerminalAxis.sideBySide.symbol, action: actions.splitSideBySide)
-        PanelIconButton("Split Vertically (⇧⌘D)", symbol: TerminalAxis.stacked.symbol, action: actions.splitStacked)
+        PanelIconButton("Split Horizontally (⌘D)", symbol: "rectangle.split.2x1", action: actions.splitSideBySide)
+        PanelIconButton("Split Vertically (⇧⌘D)", symbol: "rectangle.split.1x2", action: actions.splitStacked)
         PanelMenuButton(title: "Terminal Actions", symbol: "ellipsis") {
             Button("New Terminal", action: actions.new)
             Button("Split Horizontally", action: actions.splitSideBySide)

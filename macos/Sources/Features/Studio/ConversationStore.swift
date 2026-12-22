@@ -167,14 +167,14 @@ final class ConversationStore {
     }
 
     func settlePendings(listed: (String) -> Bool) {
-        let settled = pendings.compactMap { start -> (thread: String, draft: String)? in
-            start.thread.flatMap { thread in listed(thread) ? (thread: thread, draft: start.draft) : nil }
-        }
+        let settled = pendings.filter { start in start.thread.map(listed) ?? false }
         guard !settled.isEmpty else { return }
-        for (thread, draft) in settled {
-            aliases[thread] = draft
+        for start in settled {
+            if let thread = start.thread {
+                aliases[thread] = start.draft
+            }
         }
-        pendings.removeAll { start in settled.contains { $0.draft == start.draft } }
+        pendings.removeAll { start in start.thread.map(listed) ?? false }
         pendingsChanged?()
     }
 

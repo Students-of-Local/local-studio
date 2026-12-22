@@ -310,7 +310,7 @@ private struct MachineDetails: View {
             }
             ForEach(controller.jobs, id: \.id) { job in
                 HStack(spacing: 8) {
-                    StatusDot(color: job.failed ? .red : .orange, help: job.failed ? "Failed" : "Loading")
+                    StatusDot(color: job.presentation.dot, help: job.presentation.help)
                     Text(job.recipeId)
                         .lineLimit(1)
                     Text(job.detail)
@@ -318,7 +318,7 @@ private struct MachineDetails: View {
                         .foregroundStyle(Theme.secondaryText)
                         .lineLimit(1)
                     Spacer()
-                    Button(job.failed ? "Dismiss" : "Cancel") {
+                    Button(job.presentation.action) {
                         pages.perform(.stopRun(controller: controller.target, run: job.id), pending: .stopRun(controller.target, job.id))
                     }
                     .controlSize(.small)
@@ -339,6 +339,12 @@ private struct MachineDetails: View {
             ("Hardware", controller.hardware.map { $0.gpuSummary.isEmpty ? "\($0.cpus) CPUs" : $0.gpuSummary } ?? "—"),
             ("Models loaded", "\(controller.endpoints.filter { $0.state == .loaded }.count)"),
         ]
+    }
+}
+
+private extension LocalJob {
+    var presentation: (dot: Color, help: String, action: String) {
+        failed ? (.red, "Failed", "Dismiss") : (.orange, "Loading", "Cancel")
     }
 }
 

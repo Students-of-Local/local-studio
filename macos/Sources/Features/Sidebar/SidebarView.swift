@@ -279,7 +279,7 @@ struct SearchResultRow: View {
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(Self.highlight(entry.title.isEmpty ? "Untitled thread" : entry.title, needle, size: 13))
+                    Text(Self.highlight(entry.title.threadTitle, needle, size: 13))
                         .font(.system(size: 13))
                         .lineLimit(1)
                     Spacer(minLength: 4)

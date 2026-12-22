@@ -50,9 +50,7 @@ struct UsageDashboard: View {
                 .padding(.top, 32)
                 .frame(width: 244, alignment: .leading)
             }
-            Rectangle()
-                .fill(Theme.hairline)
-                .frame(height: 1)
+            Hairline()
                 .padding(.top, 36)
                 .padding(.bottom, 44)
             DailyHeatmap(
@@ -61,9 +59,7 @@ struct UsageDashboard: View {
                 label: "\(metric.title) per day, last year",
                 format: metric == .cost ? PageFormat.cost : LocalFormat.tokens
             )
-            Rectangle()
-                .fill(Theme.hairline)
-                .frame(height: 1)
+            Hairline()
                 .padding(.top, 36)
                 .padding(.bottom, 34)
             UsageModelTable(report: report, metric: metric)
@@ -226,7 +222,7 @@ private struct UsageModelTable: View {
                     .foregroundStyle(Theme.secondaryText)
                     .padding(.bottom, 8)
                     ForEach(metric.ranked(report.byModel), id: \.self) { row in
-                        Rectangle().fill(Theme.hairline).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+                        Hairline().gridCellUnsizedAxes(.horizontal)
                         GridRow {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(row.model).lineLimit(1).truncationMode(.middle)
@@ -313,7 +309,7 @@ struct UsageLimits: View {
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(limits.enumerated()), id: \.offset) { index, limit in
-                        if index > 0 { Rectangle().fill(Theme.hairline).frame(height: 1) }
+                        if index > 0 { Hairline() }
                         LimitRow(limit: limit, name: providers.first { $0.id == limit.provider }?.name ?? limit.provider)
                     }
                 }

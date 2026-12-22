@@ -29,9 +29,7 @@ struct LocalEngineMachine: View {
             }
             .padding(.top, 36)
             if let note = controller.note {
-                Rectangle()
-                    .fill(Theme.hairline)
-                    .frame(height: 1)
+                Hairline()
                     .padding(.vertical, 32)
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "cpu")

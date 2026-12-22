@@ -259,7 +259,7 @@ private struct DiffFileHeaderView: View {
             .padding(.horizontal, 10)
             .frame(height: 30)
             .background(hovering ? Theme.hover : .clear)
-            PanelHairline()
+            Hairline()
         }
         .background(Theme.card)
         .contentShape(Rectangle())

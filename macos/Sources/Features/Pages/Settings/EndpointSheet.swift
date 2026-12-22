@@ -138,7 +138,7 @@ struct EndpointSheet: View {
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
             .contentMargins(.top, 4, for: .scrollContent)
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Hairline()
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }

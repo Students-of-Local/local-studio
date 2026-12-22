@@ -81,7 +81,7 @@ private struct TerminalDeckView: View {
             }
             .padding(.trailing, 8)
             .frame(height: 34)
-            PanelHairline()
+            Hairline()
             if let group = deck?.activeGroup {
                 TerminalGroupView(group: group, settings: settings, actions: actions)
                     .id(group.id)

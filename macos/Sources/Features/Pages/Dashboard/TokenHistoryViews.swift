@@ -25,12 +25,12 @@ struct TokenSummary: View {
                 .fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 0) {
                 row("Last 7 days", tokens.map { LocalFormat.compact($0.lastWeek) })
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Hairline()
                 row("Busiest day", busiest)
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Hairline()
                 row("Active days", tokens.map { "\($0.activeDays.formatted()) of \($0.trackedDays.formatted())" })
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, extra in
-                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                    Hairline()
                     row(extra.label, extra.value)
                 }
             }

@@ -158,6 +158,14 @@ extension View {
     }
 }
 
+struct Hairline: View {
+    var body: some View {
+        Rectangle()
+            .fill(Theme.hairline)
+            .frame(height: 1)
+    }
+}
+
 struct HoverRowSurface: ViewModifier {
     let selected: Bool
     @State private var hovering = false

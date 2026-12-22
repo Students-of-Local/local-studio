@@ -16,7 +16,7 @@ struct RightPanelView: View {
             }
             VStack(spacing: 0) {
                 PanelTabStrip(panels: panels, leadingInset: panels.rightPanelMaximized ? leadingInset : 0)
-                PanelHairline()
+                Hairline()
                 Group {
                     if let surface = panels.activeContent {
                         PanelSurfaceView(store: store, surface: surface)
@@ -43,14 +43,6 @@ struct RightPanelView: View {
                 panels.rightPanelWidth = min(max(origin - value.translation.width, range.lowerBound), range.upperBound)
             }
             .onEnded { _ in dragOrigin = nil }
-    }
-}
-
-struct PanelHairline: View {
-    var body: some View {
-        Rectangle()
-            .fill(Theme.hairline)
-            .frame(height: 1)
     }
 }
 
@@ -382,7 +374,7 @@ struct PanelToolbar<Content: View>: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 38)
-            PanelHairline()
+            Hairline()
         }
     }
 }

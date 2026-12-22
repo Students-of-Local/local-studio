@@ -27,7 +27,7 @@ struct ComposerView: View {
                     highlighted: min(highlighted, max(suggestions.count - 1, 0)),
                     empty: source.emptyText(for: trigger)
                 ) { accept($0, draft: draft) }
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Hairline()
             }
             if !resting, !draft.images.isEmpty || !draft.files.isEmpty || !draft.contexts.isEmpty {
                 AttachmentStrip(draft: draft)

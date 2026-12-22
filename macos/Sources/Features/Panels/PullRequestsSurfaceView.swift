@@ -155,7 +155,7 @@ struct PullRequestDetailView: View {
             .padding(.horizontal, 14)
             .padding(.top, 12)
             .padding(.bottom, 10)
-            PanelHairline()
+            Hairline()
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

@@ -23,7 +23,7 @@ struct CodeBlockView: View {
         let key = HighlightKey(text: code, language: language, path: nil)
         VStack(alignment: .leading, spacing: 0) {
             CodeBlockHeader(language: language, code: code)
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Hairline()
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(rendered(key))
                     .font(.system(size: 12, design: .monospaced))

@@ -757,9 +757,7 @@ private struct TurnFoldRow: View {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .icon(.inline, .secondary)
                     .accessibilityHidden(true)
-                Rectangle()
-                    .fill(Theme.hairline)
-                    .frame(height: 1)
+                Hairline()
                     .padding(.leading, 6)
             }
             .font(.system(size: 12.5))
@@ -813,7 +811,7 @@ private struct ChangedFilesCard: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 34)
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Hairline()
             VStack(spacing: 0) {
                 ForEach(files, id: \.path) { file in
                     ChangedFileRow(file: file) { openDiff(file.path) }
@@ -915,14 +913,14 @@ private struct CompactionDivider: View {
                 expanded.toggle()
             } label: {
                 HStack(spacing: 10) {
-                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                    Hairline()
                     IconLabel("Context compacted from \(TokenCount(tokensBefore).text) tokens", symbol: "arrow.down.right.and.arrow.up.left")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.secondaryText)
                         .fixedSize()
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Context compacted from \(TokenCount(tokensBefore).text) tokens")
-                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                    Hairline()
                 }
                 .contentShape(Rectangle())
             }

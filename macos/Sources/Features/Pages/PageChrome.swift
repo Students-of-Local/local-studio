@@ -35,7 +35,7 @@ struct PageHeader<Trailing: View>: View {
                 .gesture(WindowDragGesture())
         }
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Hairline()
         }
     }
 }

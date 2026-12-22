@@ -255,7 +255,7 @@ struct ModelPickerPanel: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 36)
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Hairline()
             }
             if sections.isEmpty {
                 Text(emptyText(configured: configured, hiddenCount: hiddenCount))
@@ -309,7 +309,7 @@ struct ModelPickerPanel: View {
                 }
             }
             if hiddenCount > 0 || showsHidden {
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Hairline()
                 Toggle(isOn: $showsHidden) {
                     Text("Show \(hiddenCount.counted("hidden model"))")
                         .font(.system(size: 12))
@@ -321,7 +321,7 @@ struct ModelPickerPanel: View {
                 .frame(height: 34)
             }
             if conversation.thread == nil, configured.count > 1 {
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Hairline()
                 Toggle(isOn: Binding(get: { options.multiModel }, set: { setMulti($0, current: current) })) {
                     Text(multi ? "Run on \(options.fanOut.count) models (⌘-click to add)" : "Run on several models")
                         .font(.system(size: 12))
@@ -333,7 +333,7 @@ struct ModelPickerPanel: View {
                 .frame(height: 34)
                 .help("Start one thread per selected model, each in its own worktree")
             }
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Hairline()
             AddProviderRow {
                 dismiss()
                 store.openProvidersSettings()

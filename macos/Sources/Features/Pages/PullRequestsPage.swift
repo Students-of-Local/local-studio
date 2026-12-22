@@ -229,7 +229,7 @@ private struct PullDetailView: View {
             .fixedSize()
             .padding(.horizontal, 20)
             .padding(.bottom, 10)
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Hairline()
             body(for: tab)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }

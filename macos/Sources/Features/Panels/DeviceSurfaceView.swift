@@ -39,7 +39,7 @@ struct DeviceSurfaceView: View {
                 .padding(.vertical, 7)
                 .background(Theme.card)
                 .accessibilityElement(children: .combine)
-                PanelHairline()
+                Hairline()
             }
             content
         }

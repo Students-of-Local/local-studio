@@ -297,9 +297,7 @@ private struct LocalMachineDashboard: View {
                 .padding(.top, 32)
                 .frame(width: 244, alignment: .leading)
             }
-            Rectangle()
-                .fill(Theme.hairline)
-                .frame(height: 1)
+            Hairline()
                 .padding(.top, 36)
                 .padding(.bottom, 44)
             DailyHeatmap(

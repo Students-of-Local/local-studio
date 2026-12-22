@@ -64,10 +64,10 @@ struct LocalFleetSections: View {
         SettingsSection(.fleet) {
             SettingRow(.machines) { machinesBlock }
         }
-        if query.isEmpty || SettingKey.registry.matches(query) {
+        if SettingKey.registry.matches(query) {
             LocalRegistrySection(store: store)
         }
-        if query.isEmpty || SettingKey.localUsage.matches(query) {
+        if SettingKey.localUsage.matches(query) {
             LocalUsageSection(usage: snapshot?.usage)
         }
         if query.isEmpty {

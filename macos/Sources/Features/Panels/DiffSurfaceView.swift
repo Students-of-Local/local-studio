@@ -211,6 +211,7 @@ private struct DiffFileHeaderView: View {
     var body: some View {
         let directory = (header.path as NSString).deletingLastPathComponent
         let name = (header.path as NSString).lastPathComponent
+        let toggleTitle = header.collapsed ? "Expand" : "Collapse"
         VStack(spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: header.collapsed ? "chevron.right" : "chevron.down")
@@ -259,7 +260,7 @@ private struct DiffFileHeaderView: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(header.path)
         .accessibilityValue("\(header.status), \(header.additions) additions, \(header.deletions) deletions, \(header.collapsed ? "collapsed" : "expanded")")
-        .accessibilityAction(named: header.collapsed ? "Expand" : "Collapse", toggle)
+        .accessibilityAction(named: toggleTitle, toggle)
         .accessibilityAction { toggle() }
         .contextMenu {
             Button("Copy Path") {
@@ -273,7 +274,7 @@ private struct DiffFileHeaderView: View {
                 .disabled(header.status == "deleted")
             }
             Divider()
-            Button(header.collapsed ? "Expand" : "Collapse", action: toggle)
+            Button(toggleTitle, action: toggle)
         }
     }
 

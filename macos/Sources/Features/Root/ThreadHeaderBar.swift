@@ -13,26 +13,24 @@ struct ThreadHeaderBar: View {
         HStack(spacing: 8) {
             breadcrumb
             Spacer(minLength: 12)
-            if store.shell.route == .thread {
-                if store.conversation.info?.computer == .offered {
-                    Image(systemName: "desktopcomputer")
-                        .icon(.control, .secondary)
-                        .help("This thread can use the computer")
-                        .accessibilityLabel("This thread can use the computer")
-                }
-                if let project = store.focusedProject, store.inbox.project(project) != nil {
-                    ProjectScriptsControl(store: store, project: project)
-                        .id(project)
-                }
-                OpenInEditorButton(store: store, enabled: store.workspacePath(for: store.focusedRow) != nil)
-                if let project = gitProject {
-                    GitActionsButton(store: store, project: project)
-                        .task(id: project) {
-                            if store.workspace.gitStatus[project] == nil {
-                                store.core.run { $0.gitStatus(project: project) }
-                            }
+            if store.conversation.info?.computer == .offered {
+                Image(systemName: "desktopcomputer")
+                    .icon(.control, .secondary)
+                    .help("This thread can use the computer")
+                    .accessibilityLabel("This thread can use the computer")
+            }
+            if let project = store.focusedProject, store.inbox.project(project) != nil {
+                ProjectScriptsControl(store: store, project: project)
+                    .id(project)
+            }
+            OpenInEditorButton(store: store, enabled: store.workspacePath(for: store.focusedRow) != nil)
+            if let project = gitProject {
+                GitActionsButton(store: store, project: project)
+                    .task(id: project) {
+                        if store.workspace.gitStatus[project] == nil {
+                            store.core.run { $0.gitStatus(project: project) }
                         }
-                }
+                    }
             }
         }
         .padding(.leading, leadingInset)
@@ -55,39 +53,29 @@ struct ThreadHeaderBar: View {
         }
     }
 
-    @ViewBuilder private var breadcrumb: some View {
-        if store.shell.route != .thread {
-            HStack(spacing: 7) {
-                Image(systemName: store.shell.route.symbol)
-                    .icon(.control, .secondary)
-                    .accessibilityHidden(true)
-                Text(store.shell.route.title)
-                    .font(.system(size: 13, weight: .medium))
-            }
-        } else {
-            HStack(spacing: 7) {
-                Button {
-                    store.newThread(in: projectID)
-                } label: {
-                    HStack(spacing: 7) {
-                        ProjectTile(project: store.inbox.project(projectID), size: 15)
-                        Text(projectName)
-                            .foregroundStyle(Theme.secondaryText)
-                            .lineLimit(1)
-                    }
-                    .contentShape(Rectangle())
+    private var breadcrumb: some View {
+        HStack(spacing: 7) {
+            Button {
+                store.newThread(in: projectID)
+            } label: {
+                HStack(spacing: 7) {
+                    ProjectTile(project: store.inbox.project(projectID), size: 15)
+                    Text(projectName)
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .help("New thread in \(projectName)")
-                .accessibilityLabel(projectName)
-                .accessibilityHint("Starts a new thread in this project")
-                Text("/")
-                    .foregroundStyle(Theme.tertiaryText)
-                    .accessibilityHidden(true)
-                title
+                .contentShape(Rectangle())
             }
-            .font(.system(size: 13))
+            .buttonStyle(.plain)
+            .help("New thread in \(projectName)")
+            .accessibilityLabel(projectName)
+            .accessibilityHint("Starts a new thread in this project")
+            Text("/")
+                .foregroundStyle(Theme.tertiaryText)
+                .accessibilityHidden(true)
+            title
         }
+        .font(.system(size: 13))
     }
 
     @ViewBuilder private var title: some View {
@@ -157,8 +145,7 @@ struct ThreadHeaderBar: View {
         return title.threadTitle
     }
 
-    private var probe: HeaderProbe? {
-        guard store.shell.route == .thread else { return nil }
+    private var probe: HeaderProbe {
         let pending = store.conversation.pending
         let title = store.focusedThread != nil ? titleText : pending.map { $0.info.title.threadTitle } ?? "New thread"
         return HeaderProbe(thread: store.focusedThread, pending: pending?.draft, title: title, project: projectName)

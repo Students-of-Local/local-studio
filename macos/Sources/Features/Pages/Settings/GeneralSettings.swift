@@ -48,15 +48,7 @@ private struct GeneralSettingsForm: View {
             }
             SettingsSection(.diagnostics) {
                 SettingRow(.dataFolder) {
-                    LabeledContent(SettingKey.dataFolder.title) {
-                        HStack {
-                            Text(StudioPaths.dataDirectory.path(percentEncoded: false))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .foregroundStyle(Theme.secondaryText)
-                            Button("Show in Finder") { StudioPaths.reveal(StudioPaths.dataDirectory) }
-                        }
-                    }
+                    DataFolderRow(title: SettingKey.dataFolder.title)
                 }
                 SettingRow(.pythonKernel) {
                     LabeledContent(SettingKey.pythonKernel.title) {
@@ -284,6 +276,22 @@ private struct GeneralSettingsForm: View {
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         pages.update { $0.addProjectBaseDirectory = url.path(percentEncoded: false) }
+    }
+}
+
+struct DataFolderRow: View {
+    let title: String
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack {
+                Text(StudioPaths.dataDirectory.path(percentEncoded: false))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(Theme.secondaryText)
+                Button("Show in Finder") { StudioPaths.reveal(StudioPaths.dataDirectory) }
+            }
+        }
     }
 }
 

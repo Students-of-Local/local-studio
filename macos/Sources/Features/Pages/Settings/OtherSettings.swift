@@ -125,15 +125,7 @@ struct StorageSettings: View {
                 }
                 SettingsSection(.data, footer: "Projects, pins, drafts, favorites, settings and keybindings are stored here as JSON.") {
                     SettingRow(.dataLocation) {
-                        LabeledContent(SettingKey.dataLocation.title) {
-                            HStack {
-                                Text(StudioPaths.dataDirectory.path(percentEncoded: false))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .foregroundStyle(Theme.secondaryText)
-                                Button("Show in Finder") { StudioPaths.reveal(StudioPaths.dataDirectory) }
-                            }
-                        }
+                        DataFolderRow(title: SettingKey.dataLocation.title)
                     }
                 }
             }

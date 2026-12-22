@@ -88,7 +88,7 @@ struct RootView: View {
                         ThreadView(store: store, leadingInset: 0)
                             .focusRegionFrame(.timeline, in: shell)
                         if panels.terminalOpen {
-                            TerminalDrawerSeam(store: store)
+                            TerminalDrawerView(store: store)
                                 .focusRegionFrame(.terminal, in: shell)
                         }
                     }
@@ -97,7 +97,7 @@ struct RootView: View {
                     .frame(maxWidth: .infinity)
                 }
                 if panels.rightPanelOpen {
-                    RightPanelSeam(store: store)
+                    RightPanelView(store: store)
                         .focusRegionFrame(.rightPanel, in: shell)
                 }
             }

@@ -43,27 +43,3 @@ struct PageSeam: View {
         }
     }
 }
-
-struct RightPanelSeam: View {
-    let store: StudioStore
-
-    var body: some View {
-        RightPanelView(store: store)
-    }
-}
-
-struct TerminalDrawerSeam: View {
-    let store: StudioStore
-
-    var body: some View {
-        TerminalDrawerView(store: store)
-    }
-}
-
-struct SettingsSeam: View {
-    let store: StudioStore
-
-    var body: some View {
-        SettingsView(store: store)
-    }
-}

@@ -177,7 +177,7 @@ final class ConversationStore {
         pendingsChanged?()
     }
 
-    func pendingRows(now: Date = .now) -> [ThreadRow] {
+    func pendingRows() -> [ThreadRow] {
         pendings.map { start in
             let at = Int64(start.at.timeIntervalSince1970 * 1000)
             return ThreadRow(

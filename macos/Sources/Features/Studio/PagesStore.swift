@@ -307,8 +307,7 @@ final class PagesStore {
         core.run { $0.localSnapshot(request: request) }
     }
 
-    func perform(_ action: LocalAction, pending key: LocalPendingKey) {
-        guard live else { return }
+    private func localRequest(_ key: LocalPendingKey, onOutcome: @escaping (PagesStore, String, RequestOutcome) -> Void = { _, _, _ in }) -> String {
         localActionError = nil
         var request = ""
         request = requests.issue { [weak self] outcome in
@@ -317,8 +316,15 @@ final class PagesStore {
             if case .failed(let message) = outcome {
                 localActionError = message
             }
+            onOutcome(self, request, outcome)
         }
         localPending[request] = key
+        return request
+    }
+
+    func perform(_ action: LocalAction, pending key: LocalPendingKey) {
+        guard live else { return }
+        let request = localRequest(key)
         core.run { $0.localAction(request: request, action: action) }
     }
 
@@ -423,22 +429,16 @@ final class PagesStore {
 
     func optimize(_ target: OptimizeTarget) {
         guard live else { return }
-        localActionError = nil
-        var request = ""
-        request = requests.issue { [weak self] outcome in
-            guard let self else { return }
-            localPending[request] = nil
-            skillStarts.remove(request)
+        let request = localRequest(.optimize(target.controller, target.port)) { pages, request, outcome in
+            pages.skillStarts.remove(request)
             switch outcome {
             case .done(let thread):
-                optimizerRuns.append(OptimizerRun(thread: thread, controller: target.controller, port: target.port))
-                openThread(thread)
+                pages.optimizerRuns.append(OptimizerRun(thread: thread, controller: target.controller, port: target.port))
+                pages.openThread(thread)
             case .failed(let message):
-                localActionError = message
-                onOptimizeFailure("The optimizer could not start: \(message)")
+                pages.onOptimizeFailure("The optimizer could not start: \(message)")
             }
         }
-        localPending[request] = .optimize(target.controller, target.port)
         skillStarts.insert(request)
         core.run { $0.optimizeInference(request: request, target: target) }
     }

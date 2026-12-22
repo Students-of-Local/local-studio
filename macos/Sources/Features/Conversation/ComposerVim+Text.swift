@@ -162,6 +162,10 @@ struct VimText {
         return max(position, min(limit, location))
     }
 
+    func repeating(_ count: Int, from location: Int, step: (Int) -> Int) -> Int {
+        (0 ..< count).reduce(location) { position, _ in step(position) }
+    }
+
     func wordForward(from location: Int) -> Int {
         var position = location
         let start = kind(at: position)

@@ -205,10 +205,7 @@ final class ComposerVim {
         let caret = text.rest(textView.selectedRange().location)
         column = nil
         if op == .change, motion == .wordForward, text.kind(at: caret) != .space {
-            var end = text.wordTail(from: caret)
-            for _ in 1 ..< max(raw, 1) {
-                end = text.wordEnd(from: end)
-            }
+            let end = text.repeating(max(raw, 1) - 1, from: text.wordTail(from: caret), step: text.wordEnd(from:))
             perform(op, NSRange(caret ..< text.next(end)), in: textView)
             return
         }
@@ -242,16 +239,12 @@ final class ComposerVim {
             return destination.start + min(goal, destination.contentsEnd - destination.start)
         case .nextLine:
             return vertical(from: line, count: count, down: true, text: text).map { text.firstNonBlank($0) }
-        case .wordForward, .wordBackward, .wordEnd:
-            var position = caret
-            for _ in 0 ..< count {
-                switch motion {
-                case .wordForward: position = text.wordForward(from: position)
-                case .wordBackward: position = text.wordBackward(from: position)
-                default: position = text.wordEnd(from: position)
-                }
-            }
-            return position
+        case .wordForward:
+            return text.repeating(count, from: caret, step: text.wordForward(from:))
+        case .wordBackward:
+            return text.repeating(count, from: caret, step: text.wordBackward(from:))
+        case .wordEnd:
+            return text.repeating(count, from: caret, step: text.wordEnd(from:))
         case .lineStart:
             return line.start
         case .firstNonBlank:

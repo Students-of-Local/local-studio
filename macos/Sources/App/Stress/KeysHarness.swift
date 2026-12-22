@@ -188,15 +188,13 @@ final class KeysHarness {
 
     private func cleanup(_ command: String, _ window: NSWindow) async throws {
         switch command {
-        case "themeEditor.toggle":
-            store.dispatch("themeEditor.toggle")
+        case "themeEditor.toggle", "thread.pin", "thread.settle":
+            store.dispatch(command)
         case "appearance.cycle":
-            store.dispatch("appearance.cycle")
-            store.dispatch("appearance.cycle")
+            store.dispatch(command)
+            store.dispatch(command)
         case "composer.stash":
             store.conversation.composer(project: project).text = ""
-        case "thread.pin", "thread.settle":
-            store.dispatch(command)
         default:
             break
         }

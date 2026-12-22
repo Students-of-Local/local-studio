@@ -275,7 +275,7 @@ final class ThemeStore {
         let theme = preview ?? active
         var next: [ThemeAppearance: ThemePalette] = [:]
         for appearance in ThemeAppearance.allCases {
-            var palette = theme.id == ThemeLibrary.defaultId && preview == nil
+            var palette = theme.id == ThemeLibrary.defaultId
                 ? LegacyPalette.palette(appearance)
                 : Self.resolve(theme, appearance)
             palette = Self.adjust(palette, contrast: Double(contrast), appearance: appearance)

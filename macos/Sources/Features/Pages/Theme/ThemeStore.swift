@@ -186,7 +186,7 @@ final class ThemeStore {
     static let shared = ThemeStore()
 
     private(set) var custom: [ThemeDefinition] = []
-    private(set) var activeId = ThemeLibrary.defaultId
+    private(set) var active = ThemeLibrary.standard
     private(set) var contrast: UInt32 = 100
     private(set) var glass: UInt32 = 80
     private(set) var interfaceFont: Font?
@@ -207,8 +207,8 @@ final class ThemeStore {
         builtIns + custom
     }
 
-    var active: ThemeDefinition {
-        themes.first { $0.id == activeId } ?? ThemeLibrary.standard
+    var activeId: String {
+        active.id
     }
 
     func isCustom(_ id: String) -> Bool {
@@ -228,7 +228,7 @@ final class ThemeStore {
         if previous?.custom != next.custom {
             custom = ThemeLibrary.decodeCustom(next.custom)
         }
-        activeId = themes.contains { $0.id == next.themeId } ? next.themeId : ThemeLibrary.defaultId
+        active = themes.first { $0.id == next.themeId } ?? ThemeLibrary.standard
         contrast = next.contrast
         glass = next.glass
         let size = CGFloat(next.interfaceFontSize)

@@ -147,4 +147,19 @@ extension View {
     func rowSurface(selected: Bool, hovering: Bool) -> some View {
         modifier(RowSurface(selected: selected, hovering: hovering))
     }
+
+    func hoverRowSurface(selected: Bool) -> some View {
+        modifier(HoverRowSurface(selected: selected))
+    }
+}
+
+struct HoverRowSurface: ViewModifier {
+    let selected: Bool
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .rowSurface(selected: selected, hovering: hovering)
+            .onHover { hovering = $0 }
+    }
 }

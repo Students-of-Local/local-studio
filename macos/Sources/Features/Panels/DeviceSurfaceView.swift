@@ -108,7 +108,6 @@ private struct DeviceRow: View {
     let busy: Bool
     let boot: () -> Void
     let shutDown: () -> Void
-    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -136,8 +135,7 @@ private struct DeviceRow: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 46)
-        .rowSurface(selected: false, hovering: hovering)
-        .onHover { hovering = $0 }
+        .hoverRowSurface(selected: false)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(device.name)
         .contextMenu {

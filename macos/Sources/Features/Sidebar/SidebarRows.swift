@@ -489,7 +489,6 @@ struct InlineRenameField: View {
 struct DraftRow: View {
     let store: StudioStore
     let selected: Bool
-    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -509,8 +508,7 @@ struct DraftRow: View {
         .padding(.horizontal, 10)
         .frame(height: 44)
         .contentShape(Rectangle())
-        .rowSurface(selected: selected, hovering: hovering)
-        .onHover { hovering = $0 }
+        .hoverRowSurface(selected: selected)
         .onTapGesture { store.newThread(in: store.inbox.currentProject) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)

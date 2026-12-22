@@ -60,7 +60,6 @@ private struct PullRequestRow: View {
     let pull: PullRequest
     let selected: Bool
     let select: () -> Void
-    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 9) {
@@ -85,10 +84,9 @@ private struct PullRequestRow: View {
         }
         .padding(.horizontal, 10)
         .frame(height: Theme.Metrics.cardRowHeight - 6)
-        .rowSurface(selected: selected, hovering: hovering)
         .contentShape(Rectangle())
+        .hoverRowSurface(selected: selected)
         .onTapGesture(perform: select)
-        .onHover { hovering = $0 }
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityLabel(pull.title)
@@ -399,7 +397,6 @@ private struct PullRequestChecks: View {
 
 private struct CheckRow: View {
     let check: PrCheck
-    @State private var hovering = false
 
     var body: some View {
         let style = CheckStyle(check.state)
@@ -422,8 +419,7 @@ private struct CheckRow: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 34)
-        .rowSurface(selected: false, hovering: hovering)
-        .onHover { hovering = $0 }
+        .hoverRowSurface(selected: false)
         .accessibilityElement(children: .combine)
     }
 }

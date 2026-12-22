@@ -271,7 +271,6 @@ struct SearchResultRow: View {
     let entry: InboxSearchEntry
     let needle: String
     let highlighted: Bool
-    @State private var hovering = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -307,8 +306,7 @@ struct SearchResultRow: View {
         .padding(.vertical, 7)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
-        .rowSurface(selected: highlighted, hovering: hovering)
-        .onHover { hovering = $0 }
+        .hoverRowSurface(selected: highlighted)
         .onTapGesture {
             store.open(entry.id)
             store.inbox.query = ""

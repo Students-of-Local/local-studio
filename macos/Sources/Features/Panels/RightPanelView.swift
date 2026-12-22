@@ -536,7 +536,6 @@ private struct AgentRow: View {
     let cancelling: Bool
     let toggle: () -> Void
     let cancel: () -> Void
-    @State private var hovering = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -607,10 +606,9 @@ private struct AgentRow: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .rowSurface(selected: expanded, hovering: hovering)
         .contentShape(Rectangle())
+        .hoverRowSurface(selected: expanded)
         .onTapGesture(perform: toggle)
-        .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(agent.title)
         .accessibilityValue(agent.status)

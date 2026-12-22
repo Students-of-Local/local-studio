@@ -134,7 +134,7 @@ struct OptimizerResultRow: View {
         HStack(spacing: 8) {
             Text(run.outcome?.summary ?? "The optimizer is measuring this engine.")
                 .font(.system(size: 11.5))
-                .foregroundStyle(failed ? Theme.danger : Theme.secondaryText)
+                .foregroundStyle(run.outcome?.noticeLevel == .error ? Theme.danger : Theme.secondaryText)
                 .lineLimit(2)
                 .textSelection(.enabled)
             Spacer(minLength: 8)
@@ -149,10 +149,5 @@ struct OptimizerResultRow: View {
                 .controlSize(.small)
         }
         .padding(.leading, 15)
-    }
-
-    private var failed: Bool {
-        if case .failed = run.outcome { return true }
-        return false
     }
 }

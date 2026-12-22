@@ -26,14 +26,12 @@ struct OptimizerRun {
 }
 
 struct KeybindingIndex {
-    private var byCommand: [String: Keybinding] = [:]
+    private let byCommand: [String: Keybinding]
     private var byChord: [String: [Keybinding]] = [:]
 
     init(_ bindings: [Keybinding] = []) {
+        byCommand = Dictionary(bindings.map { ($0.command, $0) }, uniquingKeysWith: { first, _ in first })
         for binding in bindings {
-            if byCommand[binding.command] == nil {
-                byCommand[binding.command] = binding
-            }
             if let chord = binding.shortcut {
                 byChord[chord, default: []].append(binding)
             }
@@ -56,18 +54,18 @@ final class PagesStore {
     private(set) var archiveLoaded = false
     private(set) var usage: UsageReport?
     private(set) var usagePeriod: UsagePeriod = .week
-    private(set) var usageLoading = false
     private(set) var usageError: String?
+    private var usageRequest: String?
     private(set) var local: LocalSnapshot?
     private(set) var localError: String?
     private(set) var localActionError: String?
-    private(set) var localPending: [String: LocalPendingKey] = [:]
+    private var localPending: [String: LocalPendingKey] = [:]
     private(set) var localDashboard: LocalDashboard?
     private(set) var providers: [ProviderStatus] = []
     private(set) var engines: [LocalEngine] = []
     private(set) var providerErrors: [String] = []
     private(set) var providersLoaded = false
-    private(set) var providerPending: Set<String> = []
+    private var providerPending: Set<String> = []
     private(set) var providerActionError: String?
     private(set) var settings: Settings?
     private(set) var keybindings: [Keybinding] = []
@@ -79,14 +77,13 @@ final class PagesStore {
     private(set) var pullDetailRequest: String?
     private(set) var pullDetailError: String?
     private(set) var distills: [DistillState] = []
-    private(set) var optimizerBundled = false
-    private(set) var optimizerRuns: [OptimizerRun] = []
+    private var optimizerBundled = false
+    private var optimizerRuns: [OptimizerRun] = []
 
     @ObservationIgnored var openThread: (String) -> Void = { _ in }
     @ObservationIgnored var onOptimizeFailure: (String) -> Void = { _ in }
     @ObservationIgnored private let core: CoreHandle
     @ObservationIgnored private let requests: RequestCenter
-    @ObservationIgnored private var usageRequest: String?
     @ObservationIgnored private var localRequest: String?
     @ObservationIgnored private var dashboardTarget: String?
     @ObservationIgnored private var discoveries: [String: (DiscoveryOutcome) -> Void] = [:]
@@ -95,6 +92,10 @@ final class PagesStore {
     init(core: CoreHandle, requests: RequestCenter) {
         self.core = core
         self.requests = requests
+    }
+
+    var usageLoading: Bool {
+        usageRequest != nil
     }
 
     private static let notConnected = "Local Studio is not connected to the agent daemon."
@@ -118,7 +119,6 @@ final class PagesStore {
     func setUsage(request: String, report: UsageReport) {
         if request == usageRequest {
             usageRequest = nil
-            usageLoading = false
             usageError = nil
         }
         guard report.period == usagePeriod else { return }
@@ -144,7 +144,6 @@ final class PagesStore {
         if let controller, localDashboard?.controller != controller {
             localDashboard = nil
         }
-        guard live else { return }
         core.run { $0.watchLocalDashboard(controller: controller) }
     }
 
@@ -263,9 +262,7 @@ final class PagesStore {
     }
 
     func loadArchived() {
-        guard live else { return }
-        let request = requests.issue()
-        core.run { $0.listArchived(request: request) }
+        core.run { $0.listArchived(request: requests.issue()) }
     }
 
     func unarchive(_ thread: String) {
@@ -285,30 +282,30 @@ final class PagesStore {
             usagePeriod = period
             usage = nil
         }
-        guard live else { return }
-        usageError = nil
-        usageLoading = true
-        let request = issue { pages, message in
-            pages.usageRequest = nil
-            pages.usageLoading = false
-            pages.usageError = message
+        core.run { studio in
+            usageError = nil
+            let request = issue { pages, message in
+                pages.usageRequest = nil
+                pages.usageError = message
+            }
+            usageRequest = request
+            studio.loadUsage(request: request, period: period)
         }
-        usageRequest = request
-        core.run { $0.loadUsage(request: request, period: period) }
     }
 
     func refreshLocal() {
-        guard live, localRequest == nil else { return }
-        let request = issue { pages, message in
-            pages.localRequest = nil
-            pages.localError = message
+        guard localRequest == nil else { return }
+        core.run { studio in
+            let request = issue { pages, message in
+                pages.localRequest = nil
+                pages.localError = message
+            }
+            localRequest = request
+            studio.localSnapshot(request: request)
         }
-        localRequest = request
-        core.run { $0.localSnapshot(request: request) }
     }
 
-    func perform(_ action: LocalAction, pending key: LocalPendingKey) {
-        guard live else { return }
+    private func localRequest(_ key: LocalPendingKey, onOutcome: @escaping (PagesStore, String, RequestOutcome) -> Void = { _, _, _ in }) -> String {
         localActionError = nil
         var request = ""
         request = requests.issue { [weak self] outcome in
@@ -317,9 +314,14 @@ final class PagesStore {
             if case .failed(let message) = outcome {
                 localActionError = message
             }
+            onOutcome(self, request, outcome)
         }
         localPending[request] = key
-        core.run { $0.localAction(request: request, action: action) }
+        return request
+    }
+
+    func perform(_ action: LocalAction, pending key: LocalPendingKey) {
+        core.run { $0.localAction(request: localRequest(key), action: action) }
     }
 
     func isPending(_ key: LocalPendingKey) -> Bool {
@@ -332,13 +334,14 @@ final class PagesStore {
 
     func loadPullRequests(project: String) {
         pullsProject = project
-        guard live else { return }
-        pullsError = nil
-        let request = issue { pages, message in
-            pages.pullsError = message
+        core.run { studio in
+            pullsError = nil
+            let request = issue { pages, message in
+                pages.pullsError = message
+            }
+            pullsRequest = request
+            studio.listPullRequests(request: request, project: project)
         }
-        pullsRequest = request
-        core.run { $0.listPullRequests(request: request, project: project) }
     }
 
     func showPullRequests(project: String, request: String) {
@@ -349,12 +352,13 @@ final class PagesStore {
     func loadPullRequest(project: String, number: UInt64) {
         pullDetailNumber = number
         pullDetailError = nil
-        guard live else { return }
-        let request = issue { pages, message in
-            pages.pullDetailError = message
+        core.run { studio in
+            let request = issue { pages, message in
+                pages.pullDetailError = message
+            }
+            pullDetailRequest = request
+            studio.loadPullRequest(request: request, project: project, number: number)
         }
-        pullDetailRequest = request
-        core.run { $0.loadPullRequest(request: request, project: project, number: number) }
     }
 
     func showPullRequest(number: UInt64, request: String) {
@@ -422,25 +426,20 @@ final class PagesStore {
     }
 
     func optimize(_ target: OptimizeTarget) {
-        guard live else { return }
-        localActionError = nil
-        var request = ""
-        request = requests.issue { [weak self] outcome in
-            guard let self else { return }
-            localPending[request] = nil
-            skillStarts.remove(request)
-            switch outcome {
-            case .done(let thread):
-                optimizerRuns.append(OptimizerRun(thread: thread, controller: target.controller, port: target.port))
-                openThread(thread)
-            case .failed(let message):
-                localActionError = message
-                onOptimizeFailure("The optimizer could not start: \(message)")
+        core.run { studio in
+            let request = localRequest(.optimize(target.controller, target.port)) { pages, request, outcome in
+                pages.skillStarts.remove(request)
+                switch outcome {
+                case .done(let thread):
+                    pages.optimizerRuns.append(OptimizerRun(thread: thread, controller: target.controller, port: target.port))
+                    pages.openThread(thread)
+                case .failed(let message):
+                    pages.onOptimizeFailure("The optimizer could not start: \(message)")
+                }
             }
+            skillStarts.insert(request)
+            studio.optimizeInference(request: request, target: target)
         }
-        localPending[request] = .optimize(target.controller, target.port)
-        skillStarts.insert(request)
-        core.run { $0.optimizeInference(request: request, target: target) }
     }
 }
 

@@ -51,7 +51,7 @@ struct LocalPage: View {
     private var subtitle: String {
         guard !controllers.isEmpty else { return LocalControllerAddress.effective(pages.settings) }
         let online = controllers.filter(\.reachable).count
-        return "\(online) of \(controllers.count) machine\(controllers.count == 1 ? "" : "s") online"
+        return "\(online) of \(controllers.count.counted("machine")) online"
     }
 
     @ViewBuilder private var content: some View {
@@ -118,13 +118,16 @@ struct LocalPage: View {
 
 extension LocalEndpoint {
     var isServing: Bool { state == .loaded && !controllerId.isEmpty }
+    var modelList: String { models.isEmpty ? "No models listed" : models.joined(separator: ", ") }
 }
 
 extension LocalController {
     var ready: [LocalRecipe] { recipes.filter(\.fits) }
     var serving: [LocalEndpoint] { endpoints.filter(\.isServing) }
+    var servingModels: String { serving.flatMap(\.models).joined(separator: ", ") }
     var warns: Bool { status == .engineUnreachable || endpoints.contains(where: \.stale) }
     var controllerAnswers: Bool { hasController && reachable }
+    var tone: Color { warns ? Theme.warning : Theme.secondaryText }
 }
 
 extension LocalMachineStatus {
@@ -149,13 +152,16 @@ struct MachineDot: View {
                 .icon(.inline, .primary)
                 .accessibilityHidden(true)
         } else {
-            switch status {
-            case .serving: Circle().fill(Theme.success).frame(width: 7, height: 7)
-            case .loading: Circle().fill(Theme.warning).frame(width: 7, height: 7)
-            case .engineUnreachable: Circle().strokeBorder(Theme.warning, lineWidth: 1.5).frame(width: 7, height: 7)
-            case .noModel: Circle().fill(Theme.tertiaryText).frame(width: 7, height: 7)
-            case .offline: Circle().strokeBorder(Theme.secondaryText, lineWidth: 1.5).frame(width: 7, height: 7)
+            Group {
+                switch status {
+                case .serving: Circle().fill(Theme.success)
+                case .loading: Circle().fill(Theme.warning)
+                case .engineUnreachable: Circle().strokeBorder(Theme.warning, lineWidth: 1.5)
+                case .noModel: Circle().fill(Theme.tertiaryText)
+                case .offline: Circle().strokeBorder(Theme.secondaryText, lineWidth: 1.5)
+                }
             }
+            .frame(width: 7, height: 7)
         }
     }
 
@@ -241,7 +247,6 @@ private struct LocalMachineDashboard: View {
     @State private var width: CGFloat = 900
 
     private var endpoint: LocalEndpoint? { controller.endpoints.first(where: \.isServing) }
-    private var model: String? { endpoint.map { $0.models.joined(separator: ", ") } }
     private var column: CGFloat { max(160, width / 3) }
 
     var body: some View {
@@ -331,8 +336,7 @@ private struct LocalMachineDashboard: View {
     }
 
     private var detailTone: Color {
-        if controller.jobs.first?.failed == true { return Theme.danger }
-        return controller.warns ? Theme.warning : Theme.secondaryText
+        controller.jobs.first?.failed == true ? Theme.danger : controller.tone
     }
 
     private var headerDetail: String {
@@ -351,7 +355,7 @@ private struct LocalMachineDashboard: View {
             }
             .buttonStyle(DashboardButtonStyle(bordered: true))
             .disabled(loading)
-            if let endpoint, let model {
+            if let endpoint {
                 OptimizeButton(controller: controller, endpoint: endpoint, pages: pages, models: models, symbol: "gauge.with.needle")
                     .buttonStyle(DashboardButtonStyle())
                 let unloading = pages.isPending(.unload(target, endpoint.port))
@@ -360,7 +364,7 @@ private struct LocalMachineDashboard: View {
                 }
                 .buttonStyle(DashboardButtonStyle())
                 .disabled(unloading)
-                .confirmationDialog("Stop \(model)?", isPresented: $stopping) {
+                .confirmationDialog("Stop \(endpoint.models.joined(separator: ", "))?", isPresented: $stopping) {
                     Button("Stop model", role: .destructive) {
                         pages.perform(.stopPort(controller: target, port: endpoint.port), pending: .unload(target, endpoint.port))
                     }
@@ -375,7 +379,7 @@ private struct LocalMachineDashboard: View {
     private var stopMessage: String {
         let idle = "\(controller.name) serves nothing until a model loads again."
         guard let running = dashboard?.running, running > 0 else { return idle }
-        return "Its \(running) request\(running == 1 ? "" : "s") in flight end\(running == 1 ? "s" : "") now, and \(idle)"
+        return "Its \(running.counted("request")) in flight end\(running == 1 ? "s" : "") now, and \(idle)"
     }
 
     private var decodeSeries: [Double] { dashboard?.decodeSeries ?? [] }
@@ -482,6 +486,7 @@ private struct LocalSwitchModelSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private var replacing: Bool { !controller.serving.isEmpty }
+    private var recipe: String? { choice ?? controller.ready.first?.id }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -493,7 +498,7 @@ private struct LocalSwitchModelSheet: View {
                     : "None of the \(controller.recipes.count) registry recipes for this hardware can load automatically yet.")
                     .foregroundStyle(Theme.secondaryText)
             } else {
-                Picker("Model", selection: Binding(get: { choice ?? controller.ready.first?.id }, set: { choice = $0 })) {
+                Picker("Model", selection: Binding(get: { recipe }, set: { choice = $0 })) {
                     ForEach(controller.ready, id: \.id) { recipe in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(recipe.model)
@@ -508,7 +513,7 @@ private struct LocalSwitchModelSheet: View {
                 .labelsHidden()
             }
             if replacing {
-                Text("Switching stops \(controller.serving.flatMap(\.models).joined(separator: ", ")) first; its requests in flight end.")
+                Text("Switching stops \(controller.servingModels) first; its requests in flight end.")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -517,7 +522,7 @@ private struct LocalSwitchModelSheet: View {
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button(replacing ? "Switch" : "Load") {
-                    if let recipe = choice ?? controller.ready.first?.id {
+                    if let recipe {
                         pages.perform(.runRecipe(controller: controller.target, recipe: recipe, replace: replacing), pending: .load(controller.target))
                     }
                     dismiss()
@@ -550,6 +555,10 @@ enum LocalFormat {
 
     static func tokens(_ value: Double) -> String {
         "\(compact(value)) token\(value == 1 ? "" : "s")"
+    }
+
+    static func measuredTokens(_ tokens: UInt64, measured: Bool) -> String {
+        measured ? PageFormat.tokens(tokens) : "—"
     }
 
     static func decimal(_ value: Double) -> String {

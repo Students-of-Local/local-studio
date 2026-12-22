@@ -219,6 +219,7 @@ extension SnapshotCatalog {
 
     @MainActor private static var themeEntries: [SnapshotEntry] {
         let imported = (try? ThemeImport.load(Data(PagesFixtures.vsCodeTheme.utf8), taken: [])).map { [$0] } ?? []
+        let importedId = imported.first?.id ?? ""
         return [
             SnapshotEntry(
                 name: "pages-theme-grove-settings",
@@ -247,7 +248,7 @@ extension SnapshotCatalog {
             SnapshotEntry(
                 name: "pages-theme-vscode-import",
                 size: CGSize(width: 1180, height: 720),
-                updates: themed(imported.first?.id ?? "", custom: imported) + [.local(request: "fixture", snapshot: PagesFixtures.localSnapshot)],
+                updates: themed(importedId, custom: imported) + [.local(request: "fixture", snapshot: PagesFixtures.localSnapshot)],
                 view: { store in
                     store.shell.route = .local
                     return AnyView(RootView(store: store))
@@ -259,7 +260,7 @@ extension SnapshotCatalog {
                 updates: themed("iris", custom: imported),
                 view: { store in AnyView(ThemePickerView(pages: store.pages)) }
             ),
-        ] + codeEntries("gildrb", theme: "gildrb") + codeEntries("vscode", theme: imported.first?.id ?? "", custom: imported, only: true)
+        ] + codeEntries("gildrb", theme: "gildrb") + [codeEntry("vscode", theme: importedId, custom: imported)]
             + codeEntries("default", theme: ThemeLibrary.defaultId) + [
             SnapshotEntry(
                 name: "pages-theme-default-reset",
@@ -270,8 +271,8 @@ extension SnapshotCatalog {
         ]
     }
 
-    @MainActor private static func codeEntries(_ name: String, theme: String, custom: [ThemeDefinition] = [], only: Bool = false) -> [SnapshotEntry] {
-        let code = SnapshotEntry(
+    @MainActor private static func codeEntry(_ name: String, theme: String, custom: [ThemeDefinition] = []) -> SnapshotEntry {
+        SnapshotEntry(
             name: "pages-theme-\(name)-code",
             size: CGSize(width: 640, height: 900),
             updates: themed(theme, custom: custom),
@@ -284,9 +285,11 @@ extension SnapshotCatalog {
                 }.padding(16).themeRoot())
             }
         )
-        guard !only else { return [code] }
-        return [
-            code,
+    }
+
+    @MainActor private static func codeEntries(_ name: String, theme: String) -> [SnapshotEntry] {
+        [
+            codeEntry(name, theme: theme),
             SnapshotEntry(
                 name: "pages-theme-\(name)-diff",
                 size: CGSize(width: 761, height: 760),
@@ -428,7 +431,7 @@ extension SnapshotCatalog {
         }
     }
 
-    @MainActor private static func captureLiveUsage(_ store: StudioStore, period: UsagePeriod) {
+    @MainActor private static func whileLive(_ store: StudioStore, _ capture: () -> Void) {
         guard store.core.studio == nil else { return }
         do {
             try store.start()
@@ -436,10 +439,16 @@ extension SnapshotCatalog {
             print("live snapshot: \(error.localizedDescription)")
             return
         }
-        pump(30) { store.connection != .connecting }
-        store.pages.loadUsage(period)
-        pump(60) { store.pages.usage != nil || store.pages.usageError != nil }
+        capture()
         store.stop()
+    }
+
+    @MainActor private static func captureLiveUsage(_ store: StudioStore, period: UsagePeriod) {
+        whileLive(store) {
+            pump(30) { store.connection != .connecting }
+            store.pages.loadUsage(period)
+            pump(60) { store.pages.usage != nil || store.pages.usageError != nil }
+        }
     }
 
     @MainActor private static func pump(_ timeout: TimeInterval, until done: () -> Bool) {
@@ -450,25 +459,18 @@ extension SnapshotCatalog {
     }
 
     @MainActor private static func captureLiveLocal(_ store: StudioStore) {
-        guard store.core.studio == nil else { return }
-        do {
-            try store.start()
-        } catch {
-            print("live snapshot: \(error.localizedDescription)")
-            return
+        whileLive(store) {
+            store.pages.refreshLocal()
+            pump(90) { store.pages.local != nil || store.pages.localError != nil }
+            let controllers = store.pages.local?.controllers ?? []
+            guard let machine = controllers.first(where: { $0.hasController && $0.status == .serving }) ?? controllers.first(where: \.controllerAnswers) else {
+                return
+            }
+            store.pages.watchLocalDashboard(machine.target)
+            pump(90) {
+                guard let dashboard = store.pages.localDashboard else { return false }
+                return dashboard.error != nil || (dashboard.decodeTps != nil && (dashboard.tokens.daily.last ?? 0) > 0)
+            }
         }
-        store.pages.refreshLocal()
-        pump(90) { store.pages.local != nil || store.pages.localError != nil }
-        let controllers = store.pages.local?.controllers ?? []
-        guard let machine = controllers.first(where: { $0.hasController && $0.status == .serving }) ?? controllers.first(where: \.controllerAnswers) else {
-            store.stop()
-            return
-        }
-        store.pages.watchLocalDashboard(machine.target)
-        pump(90) {
-            guard let dashboard = store.pages.localDashboard else { return false }
-            return dashboard.error != nil || (dashboard.decodeTps != nil && (dashboard.tokens.daily.last ?? 0) > 0)
-        }
-        store.stop()
     }
 }

@@ -64,10 +64,10 @@ struct LocalFleetSections: View {
         SettingsSection(.fleet) {
             SettingRow(.machines) { machinesBlock }
         }
-        if query.isEmpty || SettingKey.registry.matches(query) {
+        if SettingKey.registry.matches(query) {
             LocalRegistrySection(store: store)
         }
-        if query.isEmpty || SettingKey.localUsage.matches(query) {
+        if SettingKey.localUsage.matches(query) {
             LocalUsageSection(usage: snapshot?.usage)
         }
         if query.isEmpty {
@@ -163,7 +163,7 @@ private struct MachineRow: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            dot
+            StatusDot(color: presentation.dot, help: presentation.help)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     if let editing = ui.editing {
@@ -205,12 +205,12 @@ private struct MachineRow: View {
                             .redacted(reason: ui.reveal ? [] : .placeholder)
                     }
                     .buttonStyle(.plain)
-                    .help(ui.reveal ? "Hide address" : "Show address")
-                    .accessibilityLabel(ui.reveal ? "Hide address" : "Show address")
+                    .help(addressAction)
+                    .accessibilityLabel(addressAction)
                 }
                 Text(controller.summary)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(subtitleTone)
+                    .foregroundStyle(presentation.tone)
                     .lineLimit(1)
             }
             Spacer(minLength: 12)
@@ -222,21 +222,19 @@ private struct MachineRow: View {
         .onHover { hovering = $0 }
     }
 
-    @ViewBuilder private var dot: some View {
-        switch controller.status {
-        case .offline: StatusDot(color: .red, help: "Offline")
-        case .serving: StatusDot(color: controller.warns ? .orange : .green, help: "Serving")
-        case .loading: StatusDot(color: .orange, help: "Loading")
-        case .engineUnreachable: StatusDot(color: .orange, help: "Engine not answering")
-        case .noModel: StatusDot(color: Theme.input, help: "Idle")
+    private var presentation: (dot: Color, help: String, tone: Color) {
+        let tone = controller.warns ? Color.orange : Theme.secondaryText
+        return switch controller.status {
+        case .offline: (.red, "Offline", .red)
+        case .serving: (controller.warns ? .orange : .green, "Serving", tone)
+        case .loading: (.orange, "Loading", tone)
+        case .engineUnreachable: (.orange, "Engine not answering", tone)
+        case .noModel: (Theme.input, "Idle", tone)
         }
     }
 
-    private var subtitleTone: Color {
-        switch controller.status {
-        case .offline: .red
-        default: controller.warns ? .orange : Theme.secondaryText
-        }
+    private var addressAction: String {
+        ui.reveal ? "Hide address" : "Show address"
     }
 
     private func commitRename() {
@@ -270,8 +268,7 @@ private struct MemoryBar: View {
     }
 
     private var fraction: CGFloat {
-        guard hardware.memoryCapacityBytes > 0 else { return 0 }
-        return min(1, CGFloat(hardware.memoryUsedBytes) / CGFloat(hardware.memoryCapacityBytes))
+        min(1, CGFloat(hardware.memoryUsedBytes) / CGFloat(hardware.memoryCapacityBytes))
     }
 }
 
@@ -313,7 +310,7 @@ private struct MachineDetails: View {
             }
             ForEach(controller.jobs, id: \.id) { job in
                 HStack(spacing: 8) {
-                    StatusDot(color: job.failed ? .red : .orange, help: job.failed ? "Failed" : "Loading")
+                    StatusDot(color: job.presentation.dot, help: job.presentation.help)
                     Text(job.recipeId)
                         .lineLimit(1)
                     Text(job.detail)
@@ -321,7 +318,7 @@ private struct MachineDetails: View {
                         .foregroundStyle(Theme.secondaryText)
                         .lineLimit(1)
                     Spacer()
-                    Button(job.failed ? "Dismiss" : "Cancel") {
+                    Button(job.presentation.action) {
                         pages.perform(.stopRun(controller: controller.target, run: job.id), pending: .stopRun(controller.target, job.id))
                     }
                     .controlSize(.small)
@@ -337,11 +334,17 @@ private struct MachineDetails: View {
 
     private var metrics: [(String, String)] {
         [
-            ("Tokens served", controller.measuredRequests > 0 ? PageFormat.tokens(controller.tokens) : "—"),
+            ("Tokens served", LocalFormat.measuredTokens(controller.tokens, measured: controller.measuredRequests > 0)),
             ("Requests", PageFormat.count(controller.requests)),
             ("Hardware", controller.hardware.map { $0.gpuSummary.isEmpty ? "\($0.cpus) CPUs" : $0.gpuSummary } ?? "—"),
             ("Models loaded", "\(controller.endpoints.filter { $0.state == .loaded }.count)"),
         ]
+    }
+}
+
+private extension LocalJob {
+    var presentation: (dot: Color, help: String, action: String) {
+        failed ? (.red, "Failed", "Dismiss") : (.orange, "Loading", "Cancel")
     }
 }
 
@@ -354,8 +357,8 @@ private struct EndpointRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            dot
-            Text(endpoint.models.isEmpty ? "No models listed" : endpoint.models.joined(separator: ", "))
+            StatusDot(color: presentation.color, help: presentation.help)
+            Text(endpoint.modelList)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 8)
@@ -364,11 +367,11 @@ private struct EndpointRow: View {
                 .monospacedDigit()
                 .foregroundStyle(Theme.secondaryText)
             if !endpoint.isServing {
-                Text(stateText)
+                Text(presentation.text)
                     .font(.system(size: 11.5))
                     .foregroundStyle(endpoint.state == .unreachable ? .orange : Theme.secondaryText)
                     .lineLimit(1)
-                    .help(endpoint.error ?? stateText)
+                    .help(endpoint.error ?? presentation.text)
             } else if ui.armed == .unload(endpoint.port) {
                 Button("Confirm Unload", role: .destructive) {
                     ui.armed = nil
@@ -400,19 +403,12 @@ private struct EndpointRow: View {
         }
     }
 
-    @ViewBuilder private var dot: some View {
+    private var presentation: (color: Color, help: String, text: String) {
         switch endpoint.state {
-        case .loaded: StatusDot(color: endpoint.stale ? .orange : .green, help: endpoint.stale ? "Serving, not confirmed recently" : "Serving")
-        case .empty: StatusDot(color: Theme.input, help: "No model loaded")
-        case .unreachable: StatusDot(color: .orange, help: "Not answering")
-        }
-    }
-
-    private var stateText: String {
-        switch endpoint.state {
-        case .loaded: endpoint.stale ? "not confirmed recently" : "serving"
-        case .empty: "no model loaded"
-        case .unreachable: "not answering"
+        case .loaded where endpoint.stale: (.orange, "Serving, not confirmed recently", "not confirmed recently")
+        case .loaded: (.green, "Serving", "serving")
+        case .empty: (Theme.input, "No model loaded", "no model loaded")
+        case .unreachable: (.orange, "Not answering", "not answering")
         }
     }
 
@@ -497,7 +493,7 @@ private struct ModelLoader: View {
         var text = picked.map { "Recipe \($0.id) · \($0.detail)" }
             ?? "None of the \(reference.count) registry recipes for this hardware can load automatically yet. See the supported hardware below."
         if ui.armed == .load, let picked {
-            text += " Loading \(picked.model) unloads \(controller.serving.flatMap(\.models).joined(separator: ", ")) first."
+            text += " Loading \(picked.model) unloads \(controller.servingModels) first."
         }
         return text
     }
@@ -570,7 +566,7 @@ struct LocalUsageSection: View {
                         Text("Daily processed tokens")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.secondaryText)
-                        DailyBars(days: usage.daily, metric: .tokens, label: "Local models")
+                        DailyBars(days: usage.daily)
                             .frame(height: 120)
                     }
                     .padding(.vertical, 4)
@@ -590,7 +586,7 @@ struct LocalUsageSection: View {
                                 Text(row.model).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
                                 Text(PageFormat.count(row.requests))
                                 Text("\(Int(row.sharePercent.rounded()))%")
-                                Text(row.measured ? PageFormat.tokens(row.tokens) : "—")
+                                Text(LocalFormat.measuredTokens(row.tokens, measured: row.measured))
                             }
                             .monospacedDigit()
                         }
@@ -612,7 +608,7 @@ struct LocalUsageSection: View {
     }
 
     private func metrics(_ usage: LocalUsage) -> [(String, String)] {
-        let shown: (UInt64) -> String = { usage.measuredRequests > 0 ? PageFormat.tokens($0) : "—" }
+        let shown: (UInt64) -> String = { LocalFormat.measuredTokens($0, measured: usage.measuredRequests > 0) }
         return [
             ("Today", shown(usage.todayTokens)),
             ("This week", shown(usage.weekTokens)),
@@ -636,22 +632,12 @@ enum UsageMetric: String, CaseIterable {
 
 struct DailyBars: View {
     let days: [UsageDay]
-    let metric: UsageMetric
-    let label: String
-
-    private static let parser: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        return formatter
-    }()
 
     var body: some View {
         Chart(points, id: \.date) { point in
             BarMark(
                 x: .value("Day", point.date, unit: .day),
-                y: .value(metric.title, point.value)
+                y: .value(UsageMetric.tokens.title, point.value)
             )
             .foregroundStyle(Theme.primary)
             .cornerRadius(2)
@@ -667,20 +653,20 @@ struct DailyBars: View {
                 AxisGridLine().foregroundStyle(Theme.hairline)
                 AxisValueLabel {
                     if let number = value.as(Double.self) {
-                        Text(metric == .cost ? PageFormat.cost(number) : PageFormat.tokens(UInt64(max(0, number))))
+                        Text(PageFormat.tokens(UInt64(max(0, number))))
                             .foregroundStyle(Theme.secondaryText)
                     }
                 }
             }
         }
-        .accessibilityLabel(label)
+        .accessibilityLabel("Local models")
         .transaction { $0.animation = nil }
     }
 
     private var points: [(date: Date, value: Double)] {
         days.compactMap { day in
-            guard let date = Self.parser.date(from: day.day) else { return nil }
-            return (date, metric == .cost ? day.costUsd : Double(day.tokens))
+            guard let date = LocalFormat.date(day.day) else { return nil }
+            return (date, Double(day.tokens))
         }
     }
 }

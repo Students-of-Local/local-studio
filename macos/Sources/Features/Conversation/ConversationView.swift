@@ -301,8 +301,7 @@ private struct TimelineScroll: View {
         } action: { _, _ in
             guard focused else { return }
             let distance = tracker.distance
-            let previous = store.shell.probe.scroll
-            store.shell.probe.scroll = ScrollProbe(thread: thread, distance: distance, top: previous?.thread == thread ? previous?.top : nil)
+            store.shell.probe.scroll = ScrollProbe(thread: thread, distance: distance, top: ownScrollProbe?.top)
             if tracker.userDriven {
                 follow(distance < Self.followSlack)
             }
@@ -410,17 +409,17 @@ private struct TimelineScroll: View {
         let top = visibleTop.id
         tracker.top = top
         store.conversation.scrollTop = top
-        if let scroll = store.shell.probe.scroll, scroll.thread == thread {
-            store.shell.probe.scroll?.top = top
-        } else {
-            store.shell.probe.scroll = ScrollProbe(thread: thread, distance: -1, top: top)
-        }
+        store.shell.probe.scroll = ScrollProbe(thread: thread, distance: ownScrollProbe?.distance ?? -1, top: top)
         let anchors = store.conversation.anchors
         guard !anchors.isEmpty else { return }
         let next = anchors.last { $0.order <= visibleTop.rank }?.id ?? anchors.first?.id
         if next != currentAnchor {
             currentAnchor = next
         }
+    }
+
+    private var ownScrollProbe: ScrollProbe? {
+        store.shell.probe.scroll.flatMap { $0.thread == thread ? $0 : nil }
     }
 
     private var focused: Bool {

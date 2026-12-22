@@ -393,8 +393,8 @@ impl Extras {
             return glib::Propagation::Proceed;
         }
         let buffer = view.buffer();
-        let browsing = self.history_index.get().is_some();
-        if !browsing && (buffer.char_count() > 0 || key == gdk::Key::Down) {
+        let current = self.history_index.get();
+        if current.is_none() && (buffer.char_count() > 0 || key == gdk::Key::Down) {
             return glib::Propagation::Proceed;
         }
         let items = app.timeline.items();
@@ -403,7 +403,6 @@ impl Extras {
         if history.is_empty() {
             return glib::Propagation::Proceed;
         }
-        let current = self.history_index.get();
         let next = if key == gdk::Key::Up {
             Some(current.unwrap_or(history.len()).saturating_sub(1))
         } else {

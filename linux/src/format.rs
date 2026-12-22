@@ -214,10 +214,14 @@ pub fn markdown(text: &str) -> Vec<Markdown> {
             }
             continue;
         }
-        let cells = row(trimmed.trim_end());
-        if cells.is_none() && !table.is_empty() {
-            blocks.push(Markdown::Table(std::mem::take(&mut table)));
+        if let Some(cells) = row(trimmed.trim_end()) {
+            flush(&mut paragraph, &mut blocks);
+            if !divider(&cells) {
+                table.push(cells.into_iter().map(inline).collect());
+            }
+            continue;
         }
+        flush_table(&mut table, &mut blocks);
         if let Some(fence) = trimmed.strip_prefix("```") {
             flush(&mut paragraph, &mut blocks);
             let language = Some(fence.trim()).filter(|language| !language.is_empty()).map(str::to_owned);
@@ -226,13 +230,6 @@ pub fn markdown(text: &str) -> Vec<Markdown> {
         }
         if trimmed.is_empty() {
             flush(&mut paragraph, &mut blocks);
-            continue;
-        }
-        if let Some(cells) = cells {
-            flush(&mut paragraph, &mut blocks);
-            if !divider(&cells) {
-                table.push(cells.into_iter().map(inline).collect());
-            }
             continue;
         }
         if let Some(block) = line_block(line, trimmed) {
@@ -248,11 +245,15 @@ pub fn markdown(text: &str) -> Vec<Markdown> {
     if let Some((language, lines)) = code {
         blocks.push(Markdown::Code(language, lines.join("\n")));
     }
-    if !table.is_empty() {
-        blocks.push(Markdown::Table(table));
-    }
+    flush_table(&mut table, &mut blocks);
     flush(&mut paragraph, &mut blocks);
     blocks
+}
+
+fn flush_table(table: &mut Vec<Vec<Vec<Span>>>, blocks: &mut Vec<Markdown>) {
+    if !table.is_empty() {
+        blocks.push(Markdown::Table(std::mem::take(table)));
+    }
 }
 
 fn flush(paragraph: &mut String, blocks: &mut Vec<Markdown>) {

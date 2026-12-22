@@ -241,8 +241,7 @@ struct Register {
 struct Machine {
     mode: Mode,
     count: usize,
-    operator: Option<Operator>,
-    operator_count: usize,
+    operator: Option<(Operator, usize)>,
     prefix_g: bool,
     column: Option<usize>,
     anchor: Option<usize>,
@@ -258,7 +257,6 @@ impl Machine {
     fn clear(&mut self) {
         self.count = 0;
         self.operator = None;
-        self.operator_count = 0;
         self.prefix_g = false;
     }
 
@@ -313,12 +311,8 @@ impl Machine {
             self.prefix_g = true;
             return true;
         }
-        if let Some(operator) = self.operator {
-            let raw = if self.count > 0 || self.operator_count > 0 {
-                self.count.max(1) * self.operator_count.max(1)
-            } else {
-                0
-            };
+        if let Some((operator, operator_count)) = self.operator {
+            let raw = if self.count > 0 || operator_count > 0 { self.count.max(1) * operator_count.max(1) } else { 0 };
             self.clear();
             if let Some(motion) = motion {
                 self.apply(view, operator, motion, raw);
@@ -344,10 +338,7 @@ impl Machine {
         let count = raw.max(1);
         self.column = None;
         match input {
-            'd' | 'c' | 'y' => {
-                self.operator = Operator::parse(input);
-                self.operator_count = raw;
-            }
+            'd' | 'c' | 'y' => self.operator = Operator::parse(input).map(|operator| (operator, raw)),
             'x' => self.perform(view, Operator::Delete, caret, advance(caret, count, line.contents_end)),
             'X' => self.perform(view, Operator::Delete, retreat(caret, count, line.start), caret),
             's' => self.perform(view, Operator::Change, caret, advance(caret, count, line.contents_end)),
@@ -597,7 +588,6 @@ impl Vim {
             mode: Mode::Insert,
             count: 0,
             operator: None,
-            operator_count: 0,
             prefix_g: false,
             column: None,
             anchor: None,

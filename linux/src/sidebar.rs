@@ -45,6 +45,14 @@ impl Entry {
             None
         }
     }
+
+    fn drop_shelf(&self) -> Option<Shelf> {
+        match self {
+            Self::Thread(card) => Some(card.row.shelf),
+            Self::Shelf { shelf, .. } => Some(*shelf),
+            Self::Hit { .. } | Self::More { .. } | Self::Empty(_) => None,
+        }
+    }
 }
 
 pub struct Sidebar {
@@ -576,43 +584,46 @@ impl Sidebar {
         while let Some(child) = self.projects.first_child() {
             self.projects.remove(&child);
         }
-        let all = std::iter::once(("", "All projects", None));
-        let projects = state
-            .projects
-            .iter()
-            .map(|project| (project.id.as_str(), project.name.as_str(), Some(project.path.as_str())));
-        for (id, name, path) in all.chain(projects) {
+        let filter = state.filter.as_deref().unwrap_or_default();
+        let new_row = |id: &str, name: &str| {
             let row = adw::ActionRow::builder().title(format::escape(name)).activatable(true).build();
             row.set_widget_name(id);
-            if let Some(path) = path {
-                row.set_subtitle(&format::escape(path));
-                row.set_subtitle_lines(1);
-                let tile = gtk::Label::new(Some(&initials(name)));
-                tile.add_css_class("ls-tile");
-                tile.set_valign(gtk::Align::Center);
-                row.add_prefix(&tile);
-                let menu = gio::Menu::new();
-                let item = gio::MenuItem::new(Some("New Thread"), None);
-                item.set_action_and_target_value(Some("win.project-new-thread"), Some(&id.to_variant()));
-                menu.append_item(&item);
-                let item = gio::MenuItem::new(Some("Remove Project"), None);
-                item.set_action_and_target_value(Some("win.project-remove"), Some(&id.to_variant()));
-                menu.append_item(&item);
-                let item = gio::MenuItem::new(Some("Project Settings…"), None);
-                item.set_action_and_target_value(Some("win.project-settings"), Some(&id.to_variant()));
-                menu.append_item(&item);
-                let more = gtk::MenuButton::builder().icon_name(icons::MORE).menu_model(&menu).build();
-                icons::describe(&more, &format!("{name} Actions"));
-                more.add_css_class("flat");
-                more.set_valign(gtk::Align::Center);
-                row.add_suffix(&more);
-            } else {
-                row.add_prefix(&icons::image(icons::ALL));
-            }
-            if state.filter.as_deref().unwrap_or_default() == id {
+            row
+        };
+        let append = |row: &adw::ActionRow, id: &str| {
+            if filter == id {
                 row.add_suffix(&icons::image(icons::DONE));
             }
-            self.projects.append(&row);
+            self.projects.append(row);
+        };
+        let all = new_row("", "All projects");
+        all.add_prefix(&icons::image(icons::ALL));
+        append(&all, "");
+        for project in &state.projects {
+            let (id, name) = (project.id.as_str(), project.name.as_str());
+            let row = new_row(id, name);
+            row.set_subtitle(&format::escape(&project.path));
+            row.set_subtitle_lines(1);
+            let tile = gtk::Label::new(Some(&initials(name)));
+            tile.add_css_class("ls-tile");
+            tile.set_valign(gtk::Align::Center);
+            row.add_prefix(&tile);
+            let menu = gio::Menu::new();
+            for (label, action) in [
+                ("New Thread", "win.project-new-thread"),
+                ("Remove Project", "win.project-remove"),
+                ("Project Settings…", "win.project-settings"),
+            ] {
+                let item = gio::MenuItem::new(Some(label), None);
+                item.set_action_and_target_value(Some(action), Some(&id.to_variant()));
+                menu.append_item(&item);
+            }
+            let more = gtk::MenuButton::builder().icon_name(icons::MORE).menu_model(&menu).build();
+            icons::describe(&more, &format!("{name} Actions"));
+            more.add_css_class("flat");
+            more.set_valign(gtk::Align::Center);
+            row.add_suffix(&more);
+            append(&row, id);
         }
         let add = adw::ActionRow::builder().title("Add Project…").activatable(true).build();
         add.set_widget_name("add");
@@ -678,12 +689,7 @@ fn install_row_dnd(app: &Weak<App>, item: &gtk::ListItem, holder: &adw::Bin) {
         let (Some(item), Some(holder)) = (item_ref.upgrade(), badge_holder.upgrade()) else {
             return gdk::DragAction::empty();
         };
-        let verb = with_entry(&item, |entry| match entry {
-            Entry::Thread(card) => Some(drop_verb(card.row.shelf)),
-            Entry::Shelf { shelf, .. } => Some(drop_verb(*shelf)),
-            _ => None,
-        })
-        .flatten();
+        let verb = with_entry(&item, Entry::drop_shelf).flatten().map(drop_verb);
         verb.map_or(gdk::DragAction::empty(), |verb| {
             holder.set_tooltip_text(Some(verb));
             holder.add_css_class("ls-drop-target");
@@ -700,21 +706,18 @@ fn install_row_dnd(app: &Weak<App>, item: &gtk::ListItem, holder: &adw::Bin) {
         };
         let source = app.state.borrow().row(&dragged).map(|row| row.shelf);
         let Some(source) = source else { return false };
-        match entry_of(&item) {
-            Some(Entry::Thread(card)) if card.row.id != dragged => {
-                if card.row.pinned && source == Shelf::Pinned {
-                    crate::commands::move_pinned(&app, &dragged, &card.row.id);
-                } else {
-                    move_to_shelf(&app, &dragged, source, card.row.shelf);
-                }
-                true
-            }
-            Some(Entry::Shelf { shelf, .. }) => {
-                move_to_shelf(&app, &dragged, source, shelf);
-                true
-            }
-            _ => false,
+        let Some(entry) = entry_of(&item) else { return false };
+        let Some(to) = entry.drop_shelf() else { return false };
+        let card = entry.card();
+        if card.is_some_and(|card| card.row.id == dragged) {
+            return false;
         }
+        if let Some(card) = card.filter(|card| card.row.pinned && source == Shelf::Pinned) {
+            crate::commands::move_pinned(&app, &dragged, &card.row.id);
+        } else {
+            move_to_shelf(&app, &dragged, source, to);
+        }
+        true
     });
     holder.add_controller(drop);
 }

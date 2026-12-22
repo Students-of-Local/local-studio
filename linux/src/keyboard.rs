@@ -319,10 +319,7 @@ pub fn cycle_recent(app: &Rc<App>, step: isize) {
                 .filter(|id| state.threads.iter().any(|row| row.id == **id && !row.archived))
                 .cloned()
                 .collect();
-            if threads.len() < 2 {
-                return;
-            }
-            *cycle = Some((threads, 0));
+            *cycle = (threads.len() >= 2).then_some((threads, 0));
         }
         let Some((threads, index)) = cycle.as_mut() else { return };
         *index = wrap(*index, threads.len(), step);

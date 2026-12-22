@@ -408,12 +408,15 @@ impl Timeline {
             if expanded.contains(&item.id) {
                 continue;
             }
-            for previous in items.get(..index).unwrap_or_default().iter().rev() {
-                if previous.turn != turn || matches!(previous.kind, ItemKind::User { .. }) {
-                    break;
-                }
-                hidden.insert(previous.id);
-            }
+            hidden.extend(
+                items
+                    .get(..index)
+                    .unwrap_or_default()
+                    .iter()
+                    .rev()
+                    .take_while(|previous| previous.turn == turn && !matches!(previous.kind, ItemKind::User { .. }))
+                    .map(|previous| previous.id),
+            );
         }
         drop(items);
         drop(expanded);
@@ -442,7 +445,7 @@ fn item_widget(app: &Weak<App>, item: &Item, expanded: &HashSet<u64>, views: &Re
                 0 => worked,
                 count => format!("{worked} · {count} tool{}", numbers::plural_suffix(u64::from(*count))),
             };
-            let (button, _, _) = toggle_row(app, item.id, "", &label, open, "ls-summary");
+            let (button, _, _) = toggle_row(app, item.id, &label, open, "ls-summary");
             button.set_halign(gtk::Align::Start);
             if *newest {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -508,7 +511,8 @@ fn tool_widget(app: &Weak<App>, item: &Item, open: bool) -> gtk::Widget {
     };
     let title = if summary.is_empty() { name.as_str() } else { summary.as_str() };
     let elapsed = started_at.zip(*ended_at).map(|(start, end)| u64::try_from(end - start).unwrap_or(0));
-    let header = toggle_row(app, item.id, format::tool_icon(*kind), title, open, "ls-tool");
+    let header = toggle_row(app, item.id, title, open, "ls-tool");
+    header.1.prepend(&icons::image(format::tool_icon(*kind)));
     if let Some(image) = state_icon(*state) {
         header.1.insert_child_after(&image, Some(&header.2));
     }
@@ -735,7 +739,7 @@ fn assistant_widget(
                     let first = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim();
                     Cow::Owned(format!("Thought · {first}"))
                 };
-                let (button, _, _) = toggle_row(app, key, "", &preview, open, "ls-summary");
+                let (button, _, _) = toggle_row(app, key, &preview, open, "ls-summary");
                 button.set_halign(gtk::Align::Fill);
                 column.append(&button);
                 if open {
@@ -809,18 +813,8 @@ pub fn diff_stat(additions: u32, deletions: u32) -> gtk::Box {
     row
 }
 
-fn toggle_row(
-    app: &Weak<App>,
-    key: u64,
-    icon: &str,
-    text: &str,
-    open: bool,
-    class: &str,
-) -> (gtk::Button, gtk::Box, gtk::Label) {
+fn toggle_row(app: &Weak<App>, key: u64, text: &str, open: bool, class: &str) -> (gtk::Button, gtk::Box, gtk::Label) {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    if !icon.is_empty() {
-        row.append(&icons::image(icon));
-    }
     let label = gtk::Label::new(Some(text));
     label.set_xalign(0.0);
     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -901,7 +895,7 @@ fn minimap(list: &gtk::ListView, scroller: &gtk::ScrolledWindow) -> (gtk::Box, g
     let viewport = scroller.vadjustment();
     area.set_draw_func(move |area, cairo, width, height| {
         let (users, count) = user_positions(&drawn);
-        if users.len() < 2 || count == 0 {
+        if users.len() < 2 {
             return;
         }
         let color = area.color();

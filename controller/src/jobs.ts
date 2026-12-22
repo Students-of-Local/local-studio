@@ -79,6 +79,7 @@ export const makeJobs = (deps: Deps) => {
         l.image ?? "",
         ...ep.slice(1),
         ...(l.args ?? []),
+        ...(req.args ?? []),
       ];
       return { entry, gpus, port, name, argv, weights, configFile };
     });

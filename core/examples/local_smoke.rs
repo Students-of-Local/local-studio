@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
 use local_studio_core::{
-    DaemonLaunch, LocalController, LocalEndpoint, LocalEngineState, LocalMachineStatus, LocalSnapshot, Studio,
-    StudioConfig, Update, Waker,
+    Connection, DaemonLaunch, LocalController, LocalEndpoint, LocalEngineState, LocalMachineStatus, LocalSnapshot,
+    Studio, StudioConfig, Update, Waker,
 };
 use serde::Serialize;
 
@@ -155,6 +155,27 @@ struct Harness {
 }
 
 impl Harness {
+    fn connected(&self) -> anyhow::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut last = None;
+        loop {
+            for update in self.studio.tick() {
+                match update {
+                    Update::Connection { state: Connection::Ready } => {
+                        println!("ok   daemon connected");
+                        return Ok(());
+                    }
+                    Update::Connection { state: Connection::Lost { reason } } => last = Some(reason),
+                    _ => {}
+                }
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                bail!("the scratch daemon never connected: {last:?}")
+            };
+            self.signal.wait(left.min(Duration::from_millis(250)));
+        }
+    }
+
     fn snapshot(&mut self) -> anyhow::Result<LocalSnapshot> {
         self.next += 1;
         let request = format!("local-{}", self.next);
@@ -344,7 +365,7 @@ fn main() -> anyhow::Result<()> {
     let signal = Arc::new(Signal::default());
     let studio = Studio::new(config, Arc::clone(&signal) as Arc<dyn Waker>)?;
     let mut harness = Harness { studio: Arc::clone(&studio), signal, next: 0, started: Instant::now() };
-    let outcome = drive(&mut harness, &mut local, &mut remote);
+    let outcome = harness.connected().and_then(|()| drive(&mut harness, &mut local, &mut remote, &fleet_key));
     studio.shutdown();
     local.stop();
     remote.stop();
@@ -354,12 +375,45 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn drive(harness: &mut Harness, local: &mut Stub, remote: &mut Stub) -> anyhow::Result<()> {
+fn refused(fleet_key: &str, body: &str, named: &str) -> anyhow::Result<()> {
+    let started = Instant::now();
+    let mut stream = loop {
+        match TcpStream::connect(("127.0.0.1", CONTROLLER_PORT)) {
+            Ok(stream) => break stream,
+            Err(error) if started.elapsed() > Duration::from_secs(60) => bail!("controller never listened: {error}"),
+            Err(_) => thread::sleep(Duration::from_millis(250)),
+        }
+    };
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    write!(
+        stream,
+        "POST /api/recipes/smoke-recipe/run HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {fleet_key}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    let status = answer.split_whitespace().nth(1);
+    ensure!(
+        status == Some("400") && answer.contains("FORBIDDEN_ARG") && answer.contains(named),
+        "a load with {body} is refused with 400 FORBIDDEN_ARG naming {named}, got: {answer}"
+    );
+    println!("ok   forbidden engine arg refused: 400 FORBIDDEN_ARG for {named}");
+    Ok(())
+}
+
+fn forbidden_args(fleet_key: &str) -> anyhow::Result<()> {
+    refused(fleet_key, r#"{"args":["--max-model-len=4096","--enforce-eager"]}"#, "--enforce-eager")?;
+    refused(fleet_key, r#"{"args":["--cuda-graph-max-bs","0"],"dryRun":true}"#, "--cuda-graph-max-bs 0")
+}
+
+fn drive(harness: &mut Harness, local: &mut Stub, remote: &mut Stub, fleet_key: &str) -> anyhow::Result<()> {
     let (lp, rp) = (local.port, remote.port);
     let loaded = |snapshot: &LocalSnapshot, port| state(snapshot, port) == Some((LocalEngineState::Loaded, false));
     harness.until("both engines loaded", Duration::from_secs(90), |snapshot| {
         Ok(loaded(snapshot, lp) && loaded(snapshot, rp))
     })?;
+    forbidden_args(fleet_key)?;
     let snapshot = harness.snapshot()?;
     let (machine, _) = find(&snapshot, rp).context("remote engine")?;
     ensure!(

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { LocalRecipe } from "./contracts.ts";
+import { forbiddenEngineEnv, type LocalRecipe } from "./contracts.ts";
 import { type Config, decodeJson, exec, lastLine } from "./core.ts";
 
 const Opt = Schema.optionalKey;
@@ -117,7 +117,7 @@ const loadArchived = (dir: string, commit: string) =>
 
 const SHA = /^[0-9a-f]{40}$/;
 const OWNED_FLAGS = new Set(["--network", "--net", "--gpus", "--name", "--rm", "-d", "--detach", "-p", "--publish", "--label", "--entrypoint", "--restart"]);
-const BLOCKED_FLAGS = new Set(["--privileged", "-v", "--volume", "--mount", "--device", "--security-opt", "--pid"]);
+const BLOCKED_FLAGS = new Set(["--privileged", "-v", "--volume", "--mount", "--device", "--security-opt", "--pid", "--env-file"]);
 
 export const weightsOf = (l: Launch): Weight[] =>
   [l.weights].flat().flatMap((w) => {
@@ -149,9 +149,12 @@ export const archivedReason = (key: string, e: Entry): string | null => {
 export const launchBlock = (e: Entry): string | null => {
   const l = e.launch;
   const bad = (l.flags ?? []).map((f) => splitFlag(f)[0] ?? "").find((k) => !k.startsWith("-") || BLOCKED_FLAGS.has(k));
+  const flagEnv = (l.flags ?? []).map(splitFlag).flatMap(([k, v]) => ((k === "-e" || k === "--env") && v ? [v.split("=")[0] ?? ""] : []));
+  const env = forbiddenEngineEnv([...Object.keys(l.env ?? {}), ...flagEnv]);
   if (l.backend && l.backend !== "nvidia") return `backend ${l.backend} is not supported by this controller`;
   if ((l.machines ?? 1) > 1) return `needs ${l.machines} machines; multi-machine launch is not supported`;
   if (bad) return `needs host option ${bad}`;
+  if (env) return `sets ${env}, which disables CUDA graphs`;
   return l.setup ? `manual setup required: ${l.setup}` : null;
 };
 

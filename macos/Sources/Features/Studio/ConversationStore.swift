@@ -86,12 +86,12 @@ final class ConversationStore {
         focusedPending
     }
 
-    var showsThread: Bool {
-        thread != nil || focusedPending != nil
-    }
-
     var selectedID: String? {
         thread ?? focusedPending
+    }
+
+    var showsThread: Bool {
+        selectedID != nil
     }
 
     func pendingStart(_ draft: String) -> PendingStart? {

@@ -54,8 +54,7 @@ struct PullRequestsPage: View {
     }
 
     private var pulls: [PullRequest]? {
-        guard let request = pages.pullsRequest else { return nil }
-        return store.workspace.pullRequests[request]
+        pages.pullsRequest.flatMap { store.workspace.pullRequests[$0] }
     }
 
     private var visible: [PullRequest] {

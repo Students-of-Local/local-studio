@@ -98,8 +98,7 @@ struct ComposerSuggestionSource {
             }
             return Self.ranked(items, query: query) { String($0.title.dropFirst()) }
         case .mention:
-            guard let request = conversation.mentionRequest else { return [] }
-            return (store.workspace.searchResults[request] ?? []).map { hit in
+            return (mentionHits ?? []).map { hit in
                 let name = URL(fileURLWithPath: hit.relative).lastPathComponent
                 return ComposerSuggestion(
                     id: "file:\(hit.relative)",
@@ -110,8 +109,7 @@ struct ComposerSuggestionSource {
                 )
             }
         case .pullRequest:
-            let pulls = conversation.pullsRequest.flatMap { store.workspace.pullRequests[$0] } ?? []
-            let matching = pulls.filter { pull in
+            let matching = (pulls ?? []).filter { pull in
                 query.isEmpty || String(pull.number).hasPrefix(query) || pull.title.lowercased().contains(query)
             }
             return matching.prefix(30).map { pull in
@@ -131,15 +129,23 @@ struct ComposerSuggestionSource {
         case .skill:
             return conversation.skillsLoaded ? "No matching skill." : "Loading skills…"
         case .mention:
-            return conversation.mentionRequest.flatMap { store.workspace.searchResults[$0] } == nil
+            return mentionHits == nil
                 ? "Searching workspace files…" : "No matching files or folders."
         case .pullRequest:
             if let error = conversation.pullsError {
                 return "Couldn’t load pull requests: \(error)"
             }
-            return conversation.pullsRequest.flatMap { store.workspace.pullRequests[$0] } == nil
+            return pulls == nil
                 ? "Loading pull requests…" : "No matching pull requests."
         }
+    }
+
+    private var mentionHits: [SearchHit]? {
+        store.conversation.mentionRequest.flatMap { store.workspace.searchResults[$0] }
+    }
+
+    private var pulls: [PullRequest]? {
+        store.conversation.pullsRequest.flatMap { store.workspace.pullRequests[$0] }
     }
 
     private static func bare(_ name: String) -> String {

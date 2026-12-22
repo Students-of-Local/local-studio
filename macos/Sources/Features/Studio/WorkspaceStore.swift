@@ -261,11 +261,11 @@ final class PanelState {
     @ObservationIgnored private weak var conversation: ConversationStore?
     @ObservationIgnored private weak var inbox: InboxStore?
     @ObservationIgnored private weak var pages: PagesStore?
-    @ObservationIgnored private var memory: [String: PanelMemory] = [:]
+    @ObservationIgnored private var memory: [String?: PanelMemory] = [:]
     @ObservationIgnored private var userRevision = 0
     @ObservationIgnored private var turnRevision: Int?
     @ObservationIgnored private var wasBusy = false
-    @ObservationIgnored private var observedPulls: [String: UInt64?] = [:]
+    @ObservationIgnored private var observedPulls: [String?: UInt64?] = [:]
 
     func bind(conversation: ConversationStore, inbox: InboxStore, pages: PagesStore) {
         self.conversation = conversation
@@ -360,7 +360,7 @@ final class PanelState {
     func focus(_ thread: String?) {
         guard thread != self.thread else { return }
         let previous = self.thread
-        memory[Self.key(previous)] = PanelMemory(
+        memory[previous] = PanelMemory(
             rightPanelOpen: rightPanelOpen,
             terminalOpen: terminalOpen,
             maximized: rightPanelMaximized,
@@ -369,8 +369,8 @@ final class PanelState {
             active: activeSurface,
             miniPlayer: miniPlayer
         )
-        let carried = previous == nil && memory[Self.key(thread)] == nil
-        let restored = carried ? memory.removeValue(forKey: Self.key(nil)) ?? PanelMemory() : memory[Self.key(thread)] ?? PanelMemory()
+        let carried = previous == nil && memory[thread] == nil
+        let restored = carried ? memory.removeValue(forKey: nil) ?? PanelMemory() : memory[thread] ?? PanelMemory()
         self.thread = thread
         if surfaces.map(\.id) != restored.surfaces.map(\.id) {
             surfaces = restored.surfaces
@@ -675,8 +675,8 @@ final class PanelState {
         let completed = wasBusy && !busy
         wasBusy = busy
         let pull = project.flatMap { gitStatus($0)?.pullRequest?.number }
-        let previousPull = observedPulls[Self.key(thread)]
-        observedPulls[Self.key(thread)] = pull
+        let previousPull = observedPulls[thread]
+        observedPulls[thread] = pull
         guard settings?.proactivePanels == true else { return }
         if let pull, previousPull != .some(pull) {
             reveal(.pullRequest)
@@ -751,9 +751,5 @@ final class PanelState {
         case .file:
             return nil
         }
-    }
-
-    private static func key(_ thread: String?) -> String {
-        thread ?? ""
     }
 }

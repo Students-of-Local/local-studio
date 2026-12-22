@@ -71,7 +71,7 @@ struct ComposerSuggestionSource {
             }
             let showsSkills = store.pages.settings?.showSkillsInSlashMenu ?? true
             for command in conversation.commands where showsSkills || command.kind != .skill {
-                let name = Self.bare(command.name)
+                let name = String(command.name.trimmingPrefix("/"))
                 guard name != "model", name != "compact" || conversation.thread == nil else { continue }
                 let label = Self.label(command.kind)
                 items.append(ComposerSuggestion(
@@ -141,10 +141,6 @@ struct ComposerSuggestionSource {
 
     private var pulls: [PullRequest]? {
         store.conversation.pullsRequest.flatMap { store.workspace.pullRequests[$0] }
-    }
-
-    private static func bare(_ name: String) -> String {
-        name.hasPrefix("/") ? String(name.dropFirst()) : name
     }
 
     private static func label(_ kind: CommandKind) -> (badge: String, symbol: String) {

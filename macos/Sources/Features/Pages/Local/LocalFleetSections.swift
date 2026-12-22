@@ -270,8 +270,7 @@ private struct MemoryBar: View {
     }
 
     private var fraction: CGFloat {
-        guard hardware.memoryCapacityBytes > 0 else { return 0 }
-        return min(1, CGFloat(hardware.memoryUsedBytes) / CGFloat(hardware.memoryCapacityBytes))
+        min(1, CGFloat(hardware.memoryUsedBytes) / CGFloat(hardware.memoryCapacityBytes))
     }
 }
 

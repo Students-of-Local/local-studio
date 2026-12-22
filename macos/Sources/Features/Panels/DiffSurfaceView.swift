@@ -139,19 +139,20 @@ struct DiffList: View {
     var body: some View {
         let wrap = model.wrap || model.layout == .split
         let metrics = DiffMetrics(fontSize: fontSize, digits: model.gutterDigits)
+        let width: (min: CGFloat?, max: CGFloat?) = wrap ? (nil, .infinity) : (viewport, nil)
         ScrollView(wrap ? [.vertical] : [.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 ForEach(model.sections) { section in
                     Section {
                         ForEach(section.rows) { row in
                             DiffRowView(row: row, palette: palette, metrics: metrics, wrap: wrap)
-                                .frame(minWidth: wrap ? nil : viewport, maxWidth: wrap ? .infinity : nil, alignment: .leading)
+                                .frame(minWidth: width.min, maxWidth: width.max, alignment: .leading)
                         }
                     } header: {
                         DiffFileHeaderView(header: section.header, palette: palette, project: model.project, panels: panels) {
                             model.toggle(section.header.path)
                         }
-                        .frame(minWidth: wrap ? nil : viewport, maxWidth: wrap ? .infinity : nil)
+                        .frame(minWidth: width.min, maxWidth: width.max)
                     }
                 }
             }

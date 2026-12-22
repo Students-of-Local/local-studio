@@ -279,7 +279,7 @@ fn other_metric(report: &UsageReport, metric: Metric) -> (&'static str, Figure) 
 fn requests(report: &UsageReport) -> Figure {
     Figure::new(
         Some(numbers::count(report.requests)),
-        if report.requests == 1 { "request" } else { "requests" },
+        format!("request{}", numbers::plural_suffix(report.requests)),
         (report.sessions > 0).then(|| format!("in {}", numbers::plural(report.sessions, "session"))),
     )
 }

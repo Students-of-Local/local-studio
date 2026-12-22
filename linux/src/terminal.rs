@@ -318,7 +318,24 @@ impl TerminalView {
             match cursor.shape {
                 TerminalCursorShape::Bar => cairo.rectangle(x, y, 2.0, height),
                 TerminalCursorShape::Underline => cairo.rectangle(x, y + height - 2.0, width * cells, 2.0),
-                TerminalCursorShape::Block if focused.get() => cairo.rectangle(x, y, width * cells, height),
+                TerminalCursorShape::Block if focused.get() => {
+                    cairo.rectangle(x, y, width * cells, height);
+                    cairo.fill().ok();
+                    let glyph = screen.lines.get(usize::from(cursor.row)).and_then(Option::as_ref).and_then(|line| {
+                        line.runs
+                            .iter()
+                            .find(|run| run.column <= cursor.column && cursor.column < run.column + run.cells)
+                            .and_then(|run| run.text.chars().nth(usize::from(cursor.column - run.column)))
+                    });
+                    if let Some(glyph) = glyph.filter(|glyph| !glyph.is_whitespace()) {
+                        let layout = area.create_pango_layout(Some(glyph.encode_utf8(&mut [0; 4])));
+                        layout.set_font_description(Some(&screen.font));
+                        cairo.set_source_color(&background);
+                        cairo.move_to(x, y);
+                        pangocairo::functions::show_layout(cairo, &layout);
+                    }
+                    return;
+                }
                 TerminalCursorShape::Block | TerminalCursorShape::BlockHollow => {
                     cairo.set_line_width(1.0);
                     cairo.rectangle(x + 0.5, y + 0.5, width * cells - 1.0, height - 1.0);
@@ -327,21 +344,6 @@ impl TerminalView {
                 }
             }
             cairo.fill().ok();
-            if matches!(cursor.shape, TerminalCursorShape::Block) {
-                let glyph = screen.lines.get(usize::from(cursor.row)).and_then(Option::as_ref).and_then(|line| {
-                    line.runs
-                        .iter()
-                        .find(|run| run.column <= cursor.column && cursor.column < run.column + run.cells)
-                        .and_then(|run| run.text.chars().nth(usize::from(cursor.column - run.column)))
-                });
-                if let Some(glyph) = glyph.filter(|glyph| !glyph.is_whitespace()) {
-                    let layout = area.create_pango_layout(Some(glyph.encode_utf8(&mut [0; 4])));
-                    layout.set_font_description(Some(&screen.font));
-                    cairo.set_source_color(&background);
-                    cairo.move_to(x, y);
-                    pangocairo::functions::show_layout(cairo, &layout);
-                }
-            }
         });
     }
 

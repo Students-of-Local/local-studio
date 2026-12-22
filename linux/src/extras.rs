@@ -583,18 +583,15 @@ fn history<'a>(items: &'a [Item], own: &'a [String]) -> Vec<&'a str> {
     history
 }
 
-const PREFIXES: [(char, Kind); 3] = [('#', Kind::Pull), ('$', Kind::Skill), ('@', Kind::Mention)];
+const PREFIXES: [(char, Kind); 4] = [('/', Kind::Command), ('#', Kind::Pull), ('$', Kind::Skill), ('@', Kind::Mention)];
 
 fn trigger_at(before: &str) -> Option<Trigger> {
     let token_start =
         before.char_indices().rev().find(|(_, ch)| ch.is_whitespace()).map_or(0, |(index, ch)| index + ch.len_utf8());
     let (head, token) = before.split_at_checked(token_start)?;
     let start = i32::try_from(head.chars().count()).ok()?;
-    if let Some(query) = token.strip_prefix('/') {
-        let line_start = head.is_empty() || head.ends_with('\n');
-        return line_start.then(|| Trigger { kind: Kind::Command, start, query: query.to_string() });
-    }
-    PREFIXES.into_iter().find_map(|(prefix, kind)| {
+    let line_start = head.is_empty() || head.ends_with('\n');
+    PREFIXES.into_iter().filter(|(_, kind)| *kind != Kind::Command || line_start).find_map(|(prefix, kind)| {
         token.strip_prefix(prefix).map(|query| Trigger { kind, start, query: query.to_string() })
     })
 }

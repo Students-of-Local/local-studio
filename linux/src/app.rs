@@ -302,12 +302,7 @@ impl App {
     }
 
     pub fn start_core(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        let started = self.core.start(move || {
-            if let Some(app) = weak.upgrade() {
-                app.tick();
-            }
-        });
+        let started = self.core.start(upgrading(Rc::downgrade(self), Self::tick));
         if let Err(error) = started {
             self.show_banner(&error.to_string());
         }
@@ -411,9 +406,7 @@ impl App {
                 self.state.borrow_mut().subagents.insert(thread, agents);
                 if focused {
                     self.header.set_agents(running);
-                    if self.panel.showing(Surface::Agents) {
-                        self.panel.agents.render(self);
-                    }
+                    self.refresh_showing(Surface::Agents);
                 }
             }
             Update::Skills { request, skills } => {
@@ -541,9 +534,7 @@ impl App {
             }
             Update::TurnUndone { request: _, thread: _, outcome } => {
                 crate::flows::turn_undone(self, &outcome);
-                if self.panel.showing(Surface::Diff) {
-                    self.panel.refresh(Surface::Diff, false);
-                }
+                self.refresh_showing(Surface::Diff);
             }
             Update::TurnDiff { request, thread: _, outcome } => self.panel.diff.turn_loaded(&request, outcome),
             Update::TerminalOpened { request, terminal } => {
@@ -585,12 +576,7 @@ impl App {
                     self.interactive.get() && !settings.onboarding_completed && !self.wizard_shown.replace(true);
                 self.state.borrow_mut().settings = settings;
                 if onboard {
-                    let weak = Rc::downgrade(self);
-                    gtk::glib::idle_add_local_once(move || {
-                        if let Some(app) = weak.upgrade() {
-                            crate::wizard::present(&app);
-                        }
-                    });
+                    gtk::glib::idle_add_local_once(upgrading(Rc::downgrade(self), crate::wizard::present));
                 }
                 dirty.composer = true;
                 dirty.sidebar = true;
@@ -832,6 +818,12 @@ impl App {
 
     fn take_request(&self, request: &str) -> Option<Target> {
         self.requests.borrow_mut().remove(request)
+    }
+
+    fn refresh_showing(&self, kind: Surface) {
+        if self.panel.showing(kind) {
+            self.panel.refresh(kind, false);
+        }
     }
 
     pub fn send(self: &Rc<Self>, prompt: PromptDraft, draft: String) {
@@ -1086,6 +1078,14 @@ impl App {
     }
 }
 
+fn upgrading(weak: Weak<App>, action: impl Fn(&Rc<App>)) -> impl Fn() {
+    move || {
+        if let Some(app) = weak.upgrade() {
+            action(&app);
+        }
+    }
+}
+
 fn sidebar_handle(split: &adw::OverlaySplitView) -> gtk::Box {
     let handle = gtk::Box::new(gtk::Orientation::Vertical, 0);
     handle.set_halign(gtk::Align::End);
@@ -1134,22 +1134,17 @@ impl Hero {
         let add = gtk::Button::with_label("Add project");
         add.add_css_class("pill");
         add.add_css_class("suggested-action");
-        let weak = Weak::clone(&app);
-        add.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.add_project();
-            }
-        });
+        let add_project = upgrading(Weak::clone(&app), App::add_project);
+        add.connect_clicked(move |_| add_project());
         let project = crate::picker::projects(&app);
         project.button.set_halign(gtk::Align::Center);
         let without = gtk::Button::with_label("Start without a project");
         without.add_css_class("pill");
-        without.connect_clicked(move |_| {
-            if let Some(app) = app.upgrade() {
-                app.state.borrow_mut().draft_project = None;
-                app.composer.focus();
-            }
+        let start_without = upgrading(app, |app| {
+            app.state.borrow_mut().draft_project = None;
+            app.composer.focus();
         });
+        without.connect_clicked(move |_| start_without());
         actions.append(&add);
         actions.append(&without);
         root.append(&title);

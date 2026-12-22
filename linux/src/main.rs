@@ -100,16 +100,17 @@ impl fmt::Display for ArgError {
 }
 
 enum Command {
-    Version,
-    Guide,
+    Print(std::borrow::Cow<'static, str>),
     Run(Mode),
 }
 
 fn parse() -> Result<Command, ArgError> {
     let mut args = std::env::args().skip(1);
     let mode = match args.next().as_deref() {
-        Some("--version") => return Ok(Command::Version),
-        Some("guide") => return Ok(Command::Guide),
+        Some("--version") => {
+            return Ok(Command::Print(format!("local-studio {}\n", local_studio_core::VERSION).into()));
+        }
+        Some("guide") => return Ok(Command::Print(local_studio_core::GUIDE.into())),
         None => Mode::App,
         Some("--smoke") => Mode::Smoke,
         Some("--smoke-kernel") => match args.next().as_deref() {
@@ -129,12 +130,8 @@ fn parse() -> Result<Command, ArgError> {
 
 fn main() -> glib::ExitCode {
     let mode = match parse() {
-        Ok(Command::Version) => {
-            println!("local-studio {}", local_studio_core::VERSION);
-            return glib::ExitCode::SUCCESS;
-        }
-        Ok(Command::Guide) => {
-            print!("{}", local_studio_core::GUIDE);
+        Ok(Command::Print(text)) => {
+            print!("{text}");
             return glib::ExitCode::SUCCESS;
         }
         Ok(Command::Run(mode)) => mode,

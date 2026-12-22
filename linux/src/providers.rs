@@ -86,7 +86,7 @@ pub fn dot(on: bool) -> gtk::Box {
     dot
 }
 
-fn clicked(button: &gtk::Button, app: &Weak<App>, action: impl Fn(&Rc<App>) + 'static) {
+pub fn clicked(button: &gtk::Button, app: &Weak<App>, action: impl Fn(&Rc<App>) + 'static) {
     let weak = Weak::clone(app);
     button.connect_clicked(move |_| {
         if let Some(app) = weak.upgrade() {

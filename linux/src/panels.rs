@@ -267,8 +267,7 @@ impl Panel {
     }
 
     pub fn close_tab(&self, kind: Surface) {
-        let position = self.open.borrow().iter().position(|open| *open == kind);
-        let Some(position) = position else { return };
+        let Some(position) = self.index_of(kind) else { return };
         self.open.borrow_mut().remove(position);
         if self.active.get() != Some(kind) {
             self.render_strip();
@@ -324,9 +323,7 @@ impl Panel {
     }
 
     pub fn set_maximized(&self, maximized: bool) {
-        if self.maximize.is_active() != maximized {
-            self.maximize.set_active(maximized);
-        }
+        self.maximize.set_active(maximized);
     }
 
     fn render_strip(&self) {

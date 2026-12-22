@@ -17,7 +17,6 @@ use crate::state::{Page, State};
 
 const REGISTRY_PAGE: usize = 25;
 
-#[derive(Clone)]
 pub struct Fleet {
     inner: Rc<Inner>,
 }
@@ -244,9 +243,7 @@ impl Inner {
         let weak = Rc::downgrade(self);
         let target = controller.target.clone();
         rename.connect_apply(move |entry| {
-            if let Some(fleet) = weak.upgrade() {
-                fleet.act(LocalAction::Rename { controller: target.clone(), name: entry.text().into() });
-            }
+            act_on(&weak, LocalAction::Rename { controller: target.clone(), name: entry.text().into() });
         });
         row.add_row(&rename);
         row

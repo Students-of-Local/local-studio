@@ -373,7 +373,17 @@ fn matches_binding(app: &App, command: &str, fallback: &str, key: gdk::Key, modi
     key.to_lower() == keyval.to_lower() && (modifiers & mask) == wanted
 }
 
-fn vim_list_key(app: &Rc<App>, input: char, step: fn(&Rc<App>, isize), edge: fn(&Rc<App>, bool)) {
+fn list_text_key(
+    app: &Rc<App>,
+    input: char,
+    step: fn(&Rc<App>, isize),
+    edge: fn(&Rc<App>, bool),
+    typed: fn(&Rc<App>, char),
+) {
+    if !vim_on(app) {
+        typed(app, input);
+        return;
+    }
     let pending = app.keys.pending_g.replace(false);
     match input {
         'j' => step(app, 1),
@@ -406,20 +416,19 @@ pub fn sidebar_key(app: &Rc<App>, nav: Nav) -> glib::Propagation {
         Nav::Space => open_sidebar_cursor(app, true),
         Nav::Delete => archive_sidebar_cursor(app),
         Nav::Escape => focus(app, Region::Timeline),
-        Nav::Text(input) => {
-            if vim_on(app) {
-                vim_list_key(
-                    app,
-                    input,
-                    |app, offset| app.sidebar.move_cursor(offset),
-                    |app, top| app.sidebar.cursor_edge(top),
-                );
-            } else if input == '/' {
-                focus(app, Region::Composer);
-            } else {
-                app.sidebar.type_search(input);
-            }
-        }
+        Nav::Text(input) => list_text_key(
+            app,
+            input,
+            |app, offset| app.sidebar.move_cursor(offset),
+            |app, top| app.sidebar.cursor_edge(top),
+            |app, input| {
+                if input == '/' {
+                    focus(app, Region::Composer);
+                } else {
+                    app.sidebar.type_search(input);
+                }
+            },
+        ),
     }
     glib::Propagation::Stop
 }
@@ -467,22 +476,19 @@ pub fn timeline_key(app: &Rc<App>, key: gdk::Key, modifiers: gdk::ModifierType) 
         Nav::Right | Nav::Delete => return glib::Propagation::Proceed,
         Nav::Enter | Nav::Space => app.timeline.activate_cursor(),
         Nav::Escape => focus(app, Region::Composer),
-        Nav::Text(input) => {
-            if vim_on(app) {
-                vim_list_key(
-                    app,
-                    input,
-                    |app, offset| app.timeline.move_cursor(offset),
-                    |app, top| app.timeline.cursor_edge(top),
-                );
-            } else {
+        Nav::Text(input) => list_text_key(
+            app,
+            input,
+            |app, offset| app.timeline.move_cursor(offset),
+            |app, top| app.timeline.cursor_edge(top),
+            |app, input| {
                 focus(app, Region::Composer);
                 if input != '/' {
                     let view = app.composer.view();
                     view.buffer().insert_interactive_at_cursor(input.encode_utf8(&mut [0; 4]), view.is_editable());
                 }
-            }
-        }
+            },
+        ),
     }
     glib::Propagation::Stop
 }

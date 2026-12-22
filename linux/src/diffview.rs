@@ -476,7 +476,7 @@ impl DiffView {
         self.summary.set_label(&format!(
             "{} file{} · +{additions} −{deletions}",
             files.len(),
-            if files.len() == 1 { "" } else { "s" }
+            crate::numbers::plural_suffix(u64::try_from(files.len()).unwrap_or(u64::MAX))
         ));
         let collapsed = self.collapsed.borrow();
         for file in files.iter() {

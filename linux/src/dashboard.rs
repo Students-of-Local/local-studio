@@ -29,7 +29,6 @@ fn serving(controller: &LocalController) -> impl Iterator<Item = &LocalEndpoint>
         .filter(|endpoint| endpoint.state == LocalEngineState::Loaded && !endpoint.controller_id.is_empty())
 }
 
-#[derive(PartialEq, Eq)]
 enum Pending {
     Load { target: String },
     Unload { target: String, port: u16 },
@@ -71,20 +70,10 @@ impl View {
         titles.append(&elsewhere.button);
         let switch = adw::ButtonContent::builder().icon_name(icons::SWITCH).label("Switch model…").build();
         let switch_button = parts::button(&switch, true);
-        let weak = Weak::clone(app);
-        switch_button.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.local.open_switch(&app);
-            }
-        });
+        crate::providers::clicked(&switch_button, app, |app| app.local.open_switch(app));
         let stop = adw::ButtonContent::builder().icon_name(icons::STOP).label("Stop model…").build();
         let stop_button = parts::button(&stop, false);
-        let weak = Weak::clone(app);
-        stop_button.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.local.confirm_stop(&app);
-            }
-        });
+        crate::providers::clicked(&stop_button, app, |app| app.local.confirm_stop(app));
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         header.set_margin_top(34);
         header.append(&titles);
@@ -571,7 +560,7 @@ impl LocalPage {
             self.online.set_label(if url.is_empty() { DEFAULT_CONTROLLER } else { url });
         } else {
             let online = controllers.iter().filter(|controller| controller.reachable).count();
-            let plural = if controllers.len() == 1 { "" } else { "s" };
+            let plural = numbers::plural_suffix(u64::try_from(controllers.len()).unwrap_or(u64::MAX));
             self.online.set_label(&format!("{online} of {} machine{plural} online", controllers.len()));
         }
         let error = state
@@ -748,21 +737,11 @@ fn top_bar(app: &Weak<App>, tabs: &gtk::Box, since: &gtk::Label, online: &gtk::L
         .build();
     let refresh = icons::flat(icons::REFRESH, "Refresh");
     refresh.set_valign(gtk::Align::Center);
-    let weak = Weak::clone(app);
-    refresh.connect_clicked(move |_| {
-        if let Some(app) = weak.upgrade() {
-            app.local.request_snapshot(&app);
-        }
-    });
+    crate::providers::clicked(&refresh, app, |app| app.local.request_snapshot(app));
     let manage = gtk::Button::builder().label("Manage Machines").valign(gtk::Align::Center).build();
     manage.add_css_class("ls-dash-button");
     manage.add_css_class("bordered");
-    let weak = Weak::clone(app);
-    manage.connect_clicked(move |_| {
-        if let Some(app) = weak.upgrade() {
-            app.open_settings(Some("local"));
-        }
-    });
+    crate::providers::clicked(&manage, app, |app| app.open_settings(Some("local")));
     since.set_valign(gtk::Align::Center);
     online.set_valign(gtk::Align::Center);
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);

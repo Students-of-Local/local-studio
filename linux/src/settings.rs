@@ -15,8 +15,6 @@ use crate::format;
 use crate::icons;
 use crate::state::{Page, State};
 
-const CLEANUP_DAYS: [Option<u32>; 6] = [None, Some(1), Some(3), Some(7), Some(14), Some(30)];
-
 #[derive(Clone)]
 pub struct SettingsDialog {
     inner: Rc<Inner>,
@@ -1208,14 +1206,21 @@ fn source_control_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
 fn storage_page(app: &Weak<App>) -> adw::PreferencesPage {
     let page = page("storage", "Storage", icons::STORAGE);
     let cleanup = group(&page, "Worktree cleanup");
-    combo(
+    choice(
         &cleanup,
         app,
         "Remove worktrees after",
         "",
-        &["Never", "1 day", "3 days", "7 days", "14 days", "30 days"],
-        |settings| CLEANUP_DAYS.iter().position(|days| *days == settings.worktree_cleanup_after_days).unwrap_or(0),
-        |settings, index| settings.worktree_cleanup_after_days = CLEANUP_DAYS.get(index).copied().flatten(),
+        &[
+            ("Never", None),
+            ("1 day", Some(1)),
+            ("3 days", Some(3)),
+            ("7 days", Some(7)),
+            ("14 days", Some(14)),
+            ("30 days", Some(30)),
+        ],
+        |settings| settings.worktree_cleanup_after_days,
+        |settings, value| settings.worktree_cleanup_after_days = value,
     );
     switch(
         &cleanup,

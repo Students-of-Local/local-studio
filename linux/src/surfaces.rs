@@ -158,8 +158,10 @@ impl FilesSurface {
         self.status.set_label("This folder is empty.");
         for entry in &entries {
             let row = adw::ActionRow::builder().title(format::escape(&entry.name)).activatable(true).build();
-            row.add_prefix(&icons::image(if entry.directory { icons::FOLDER } else { icons::FILE }));
-            if !entry.directory {
+            if entry.directory {
+                row.add_prefix(&icons::image(icons::FOLDER));
+            } else {
+                row.add_prefix(&icons::image(icons::FILE));
                 let size = gtk::Label::new(Some(&size(entry.size)));
                 size.add_css_class("ls-meta");
                 row.add_suffix(&size);
@@ -491,7 +493,12 @@ impl DevicesSurface {
             pill.set_valign(gtk::Align::Center);
             row.add_suffix(&pill);
             if device.platform != DevicePlatform::AndroidDevice {
-                let button = gtk::Button::with_label(if running { "Shut Down" } else { "Boot" });
+                let (label, action): (&str, fn(&local_studio_core::Studio, String, String)) = if running {
+                    ("Shut Down", local_studio_core::Studio::shutdown_device)
+                } else {
+                    ("Boot", local_studio_core::Studio::boot_device)
+                };
+                let button = gtk::Button::with_label(label);
                 button.add_css_class("flat");
                 button.set_valign(gtk::Align::Center);
                 let id = device.id.clone();
@@ -501,11 +508,7 @@ impl DevicesSurface {
                     let Some(app) = weak.upgrade() else { return };
                     let request = app.ask(Target::Devices);
                     let id = id.clone();
-                    if running {
-                        app.core.run(|studio| studio.shutdown_device(request, id));
-                    } else {
-                        app.core.run(|studio| studio.boot_device(request, id));
-                    }
+                    app.core.run(|studio| action(studio, request, id));
                 });
                 row.add_suffix(&button);
             }

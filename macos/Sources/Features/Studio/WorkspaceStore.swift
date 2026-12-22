@@ -413,9 +413,13 @@ final class PanelState {
         rightPanelMaximized = false
     }
 
+    private var dockedBrowser: BrowserModel? {
+        guard rightPanelOpen, case .browser(let model) = activeContent?.content else { return nil }
+        return model
+    }
+
     var visibleMiniPlayer: BrowserModel? {
-        guard let miniPlayer else { return nil }
-        if rightPanelOpen, case .browser(let model) = activeContent?.content, model === miniPlayer { return nil }
+        guard let miniPlayer, miniPlayer !== dockedBrowser else { return nil }
         return miniPlayer
     }
 
@@ -439,8 +443,7 @@ final class PanelState {
     }
 
     var activeBrowser: BrowserModel? {
-        if rightPanelOpen, case .browser(let model) = activeContent?.content { return model }
-        return visibleMiniPlayer
+        dockedBrowser ?? visibleMiniPlayer
     }
 
     func togglePreview() {

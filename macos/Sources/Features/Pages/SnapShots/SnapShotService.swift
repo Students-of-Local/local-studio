@@ -222,11 +222,7 @@ final class SnapShotService {
     private func register(_ shortcut: String) -> Bool {
         let (modifiers, key) = ShortcutFormat.parse(shortcut)
         guard let code = Self.keyCodes[key] else { return false }
-        var flags: UInt32 = 0
-        if modifiers.contains("cmd") { flags |= UInt32(cmdKey) }
-        if modifiers.contains("option") { flags |= UInt32(optionKey) }
-        if modifiers.contains("shift") { flags |= UInt32(shiftKey) }
-        if modifiers.contains("ctrl") { flags |= UInt32(controlKey) }
+        let flags = Self.modifierFlags.filter { modifiers.contains($0.key) }.values.reduce(0, |)
         if handler == nil {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
             InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
@@ -239,6 +235,10 @@ final class SnapShotService {
         let identifier = EventHotKeyID(signature: OSType(0x4C53_5348), id: 1)
         return RegisterEventHotKey(UInt32(code), flags, identifier, GetApplicationEventTarget(), 0, &hotKey) == noErr
     }
+
+    private static let modifierFlags: [String: UInt32] = [
+        "cmd": UInt32(cmdKey), "option": UInt32(optionKey), "shift": UInt32(shiftKey), "ctrl": UInt32(controlKey),
+    ]
 
     private static let keyCodes: [String: Int] = [
         "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D, "e": kVK_ANSI_E, "f": kVK_ANSI_F, "g": kVK_ANSI_G,

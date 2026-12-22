@@ -2,12 +2,26 @@ import AppKit
 import LocalStudioKit
 
 @MainActor
+protocol Automation: AnyObject {
+    func start()
+}
+
+extension Smoke: Automation {}
+extension ConversationSmoke: Automation {}
+extension ShellSmoke: Automation {}
+extension PanelSmoke: Automation {}
+extension StressHarness: Automation {}
+extension ProvidersSmoke: Automation {}
+extension KernelSmoke: Automation {}
+extension KeysHarness: Automation {}
+
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store: StudioStore
     let commandRefresh: CommandRefresh
     private var monitors: [Any] = []
     private var commandHold: DispatchWorkItem?
-    private var automation: [AnyObject] = []
+    private var automation: [any Automation] = []
     private var logoLoad: LogoLoad?
 
     override init() {
@@ -30,10 +44,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(MotionCheck.run(into: URL(fileURLWithPath: directory, isDirectory: true), matching: filter))
         }
         SyntaxHighlighter.shared.warm()
-        let stressFlag = arguments.firstIndex(of: "+stress")
-        let keysFlag = arguments.contains("+keys")
         let logoFlag = arguments.contains("+logo-load")
-        if stressFlag != nil || keysFlag || logoFlag {
+        if ["+stress", "+keys"].contains(where: arguments.contains) || logoFlag {
             StressSeed.prepareProcess()
         }
         if arguments.contains("+smoke-providers"), let refusal = ProvidersSmoke.refusal(agent: ProcessInfo.processInfo.environment["EUKHE_CODING_AGENT_DIR"]) {
@@ -52,49 +64,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ["+smoke", "+smoke-conversation", "+smoke-panels", "+smoke-providers", "+smoke-kernel"].contains(where: arguments.contains) {
             store.shell.dismissOnboarding()
         }
-        if arguments.contains("+smoke") {
-            let smoke = Smoke(store: store)
-            smoke.start()
-            automation.append(smoke)
-        }
-        if arguments.contains("+smoke-conversation") {
-            let smoke = ConversationSmoke(store: store)
-            smoke.start()
-            automation.append(smoke)
-        }
-        if arguments.contains("+smoke-shell") {
-            let smoke = ShellSmoke(store: store)
-            smoke.start()
-            automation.append(smoke)
-        }
-        if let flag = arguments.firstIndex(of: "+smoke-panels") {
-            let path = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + "ls-smoke-panels-diff.png"
-            let smoke = PanelSmoke(store: store, output: URL(fileURLWithPath: path))
-            smoke.start()
-            automation.append(smoke)
-        }
-        if let flag = stressFlag {
-            let seconds = Self.argument(arguments, after: flag).flatMap { TimeInterval($0) }
-            let seed = Self.argument(arguments, after: flag, 2).flatMap { UInt64($0) }
-            let harness = StressHarness(store: store, duration: seconds ?? 60, seed: seed ?? 1)
-            harness.start()
-            automation.append(harness)
-        }
-        if arguments.contains("+smoke-providers") {
-            let smoke = ProvidersSmoke(store: store)
-            smoke.start()
-            automation.append(smoke)
-        }
-        if let flag = arguments.firstIndex(of: "+smoke-kernel") {
-            let expectation = Self.argument(arguments, after: flag) ?? "install"
-            let smoke = KernelSmoke(store: store, expectInstall: expectation != "installed")
-            smoke.start()
-            automation.append(smoke)
-        }
-        if keysFlag {
-            let harness = KeysHarness(store: store)
-            harness.start()
-            automation.append(harness)
+        let automations: [(flag: String, make: (Int) -> any Automation)] = [
+            ("+smoke", { _ in Smoke(store: self.store) }),
+            ("+smoke-conversation", { _ in ConversationSmoke(store: self.store) }),
+            ("+smoke-shell", { _ in ShellSmoke(store: self.store) }),
+            ("+smoke-panels", { flag in
+                let path = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + "ls-smoke-panels-diff.png"
+                return PanelSmoke(store: self.store, output: URL(fileURLWithPath: path))
+            }),
+            ("+stress", { flag in
+                let seconds = Self.argument(arguments, after: flag).flatMap { TimeInterval($0) }
+                let seed = Self.argument(arguments, after: flag, 2).flatMap { UInt64($0) }
+                return StressHarness(store: self.store, duration: seconds ?? 60, seed: seed ?? 1)
+            }),
+            ("+smoke-providers", { _ in ProvidersSmoke(store: self.store) }),
+            ("+smoke-kernel", { flag in
+                let expectation = Self.argument(arguments, after: flag) ?? "install"
+                return KernelSmoke(store: self.store, expectInstall: expectation != "installed")
+            }),
+            ("+keys", { _ in KeysHarness(store: self.store) }),
+        ]
+        for (flag, make) in automations {
+            guard let index = arguments.firstIndex(of: flag) else { continue }
+            let started = make(index)
+            started.start()
+            automation.append(started)
         }
         if logoFlag {
             let harness = LogoLoad(store: store)

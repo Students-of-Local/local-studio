@@ -31,6 +31,10 @@ struct ThemeDefinition: Codable, Equatable, Identifiable, Sendable {
         ThemeAppearance.allCases.filter { colors(for: $0) != nil }
     }
 
+    var onlyMode: ThemeAppearance? {
+        modes.count == 1 ? appearance : nil
+    }
+
     func colors(for appearance: ThemeAppearance) -> [String: String]? {
         if appearance == self.appearance { return colors }
         return variants?[appearance.rawValue]

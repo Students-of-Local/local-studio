@@ -52,7 +52,7 @@ struct ThemeCard: View {
                         .font(.system(size: 12, weight: selected ? .semibold : .regular))
                         .lineLimit(1)
                     Spacer(minLength: 2)
-                    if theme.modes.count == 1, let only = theme.modes.first {
+                    if let only = theme.onlyMode {
                         Text("\(only.title) only")
                             .font(.system(size: 10.5))
                             .foregroundStyle(Theme.secondaryText)

@@ -253,8 +253,7 @@ final class ThemeStore {
     }
 
     func resolvedAppearance(for scheme: LocalStudioKit.ColorScheme) -> NSAppearance.Name? {
-        let modes = (preview ?? active).modes
-        if modes.count == 1, let only = modes.first {
+        if let only = (preview ?? active).onlyMode {
             return only == .dark ? .darkAqua : .aqua
         }
         switch scheme {

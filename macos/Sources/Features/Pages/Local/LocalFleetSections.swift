@@ -163,7 +163,7 @@ private struct MachineRow: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            dot
+            StatusDot(color: presentation.dot, help: presentation.help)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     if let editing = ui.editing {
@@ -210,7 +210,7 @@ private struct MachineRow: View {
                 }
                 Text(controller.summary)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(subtitleTone)
+                    .foregroundStyle(presentation.tone)
                     .lineLimit(1)
             }
             Spacer(minLength: 12)
@@ -222,25 +222,19 @@ private struct MachineRow: View {
         .onHover { hovering = $0 }
     }
 
-    @ViewBuilder private var dot: some View {
-        switch controller.status {
-        case .offline: StatusDot(color: .red, help: "Offline")
-        case .serving: StatusDot(color: controller.warns ? .orange : .green, help: "Serving")
-        case .loading: StatusDot(color: .orange, help: "Loading")
-        case .engineUnreachable: StatusDot(color: .orange, help: "Engine not answering")
-        case .noModel: StatusDot(color: Theme.input, help: "Idle")
+    private var presentation: (dot: Color, help: String, tone: Color) {
+        let tone = controller.warns ? Color.orange : Theme.secondaryText
+        return switch controller.status {
+        case .offline: (.red, "Offline", .red)
+        case .serving: (controller.warns ? .orange : .green, "Serving", tone)
+        case .loading: (.orange, "Loading", tone)
+        case .engineUnreachable: (.orange, "Engine not answering", tone)
+        case .noModel: (Theme.input, "Idle", tone)
         }
     }
 
     private var addressAction: String {
         ui.reveal ? "Hide address" : "Show address"
-    }
-
-    private var subtitleTone: Color {
-        switch controller.status {
-        case .offline: .red
-        default: controller.warns ? .orange : Theme.secondaryText
-        }
     }
 
     private func commitRename() {

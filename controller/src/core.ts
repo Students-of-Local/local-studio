@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import controller from "../package.json" with { type: "json" };
 
@@ -41,7 +42,7 @@ export const writeJson = (path: string, value: unknown): void => {
 
 export const decodeJson = <S extends Schema.Top>(schema: S, text: string): S["Type"] | undefined => {
   const r = Schema.decodeUnknownOption(Schema.fromJsonString(schema as never))(text);
-  return r._tag === "Some" ? (r.value as S["Type"]) : undefined;
+  return Option.getOrUndefined(r) as S["Type"] | undefined;
 };
 
 export const readJson = <S extends Schema.Top>(path: string, schema: S, fallback: S["Type"]): S["Type"] =>

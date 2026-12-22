@@ -113,8 +113,8 @@ export const makeTelemetry = () => {
 
   const roll = (at: number) => {
     const t = Math.floor(at / MINUTE) * MINUTE;
-    if (current && current.t === t) return current;
     if (current) {
+      if (current.t === t) return current;
       minutes.push(current);
       while ((minutes[0]?.t ?? Infinity) <= t - 24 * 60 * MINUTE) minutes.shift();
       persist();

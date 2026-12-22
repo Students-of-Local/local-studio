@@ -1,5 +1,6 @@
 import * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { LocalRegistry, LocalRegistryMatch, LocalRegistryRecord, LocalRegistryVariant } from "./contracts.ts";
 import { decodeJson, exec, fail, lastLine } from "./core.ts";
@@ -33,10 +34,7 @@ export interface Detected {
 }
 
 const decodeAll = <A>(schema: Schema.Codec<A, unknown>, values: unknown[]): A[] =>
-  values.flatMap((v) => {
-    const d = Schema.decodeUnknownOption(schema)(v);
-    return d._tag === "Some" ? [d.value] : [];
-  });
+  values.flatMap((v) => Option.toArray(Schema.decodeUnknownOption(schema)(v)));
 const parse = (text: string): unknown => decodeJson(Schema.Unknown, text) ?? null;
 
 export const show = (lib: Library, path: string) => exec(["git", "-C", lib.dir, "show", `${lib.commit}:${path}`], 30_000).pipe(Effect.map((r) => (r.code === 0 ? parse(r.stdout) : null)));
@@ -82,7 +80,7 @@ export const matchHardware = (lib: Library, detected: Detected[]): LocalRegistry
   });
 
 const downloads = new Map<string, string>();
-const rank = (v: LocalRegistryVariant) => [v.fits ? 0 : 1, v.recommended ? 0 : 1, v.status === "validated" ? 0 : 1, v.evidence ? 0 : 1, v.sizeGb ?? 1e9];
+const rank = (v: LocalRegistryVariant) => [Number(!v.fits), Number(!v.recommended), Number(v.status !== "validated"), Number(!v.evidence), v.sizeGb ?? 1e9];
 const byRank = (a: LocalRegistryVariant, b: LocalRegistryVariant) => {
   const [x, y] = [rank(a), rank(b)];
   return x.reduce((d, v, i) => d || v - (y[i] ?? 0), 0);
@@ -118,7 +116,7 @@ export const record = (lib: Library, id: string) =>
     if (r._tag === "None") return yield* fail(404, "RECORD_NOT_FOUND", `no registry recipe ${id} at ${lib.commit.slice(0, 8)}`);
     const i = lib.instances.get(r.value.model_instance_id);
     const l = r.value.launch;
-    const image = l.container?.image ? `${l.container.image}${l.container.digest ? `@${l.container.digest}` : ""}` : null;
+    const image = l.container?.image ? [l.container.image, l.container.digest].filter(Boolean).join("@") : null;
     const gguf = /gguf/i.test(`${i?.weights.format} ${i?.repository}`) && i?.weights.precision;
     return {
       recipe,

@@ -10,6 +10,8 @@ const reading = (s: string): number | null => {
   return Number.isFinite(n) ? n : null;
 };
 
+const orZero = (s: string): number => Number(s) || 0;
+
 export const readGpus: Effect.Effect<RawGpu[]> = Effect.gen(function* () {
   const q = yield* exec(["nvidia-smi", "--query-gpu=index,uuid,name,memory.used,memory.total,power.draw,power.limit,temperature.gpu,utilization.gpu", "--format=csv,noheader,nounits"], 8_000);
   if (q.code !== 0) return [];
@@ -20,7 +22,7 @@ export const readGpus: Effect.Effect<RawGpu[]> = Effect.gen(function* () {
     .map((l) => {
       const [index = "", uuid = "", name = "", used = "", total = "", power = "", limit = "", temp = "", util = ""] = l.split(",").map((s) => s.trim());
       return {
-        index: Number(index) || 0, uuid, name, memoryUsedMiB: Number(used) || 0, memoryTotalMiB: Number(total) || 0,
+        index: orZero(index), uuid, name, memoryUsedMiB: orZero(used), memoryTotalMiB: orZero(total),
         powerW: reading(power), powerLimitW: reading(limit), temperatureC: reading(temp), utilization: reading(util),
         busy: apps.includes(uuid) || Number(used) > 2048,
       };

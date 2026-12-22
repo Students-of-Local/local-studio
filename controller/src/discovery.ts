@@ -79,8 +79,8 @@ export const makeScanner = (controllerId: string, jobPort: (port: number) => str
       const got = r.success;
       const ms = Date.now() - started;
       if (got.headers.get(LOCAL_STUDIO_CONTROLLER_HEADER)) return { kind: "foreign" };
-      if (got.status === 401 || got.status === 403) return { kind: "failed", error: `HTTP ${got.status}: set this port's key in engineKeys` };
-      if (got.status === 408 || got.status === 429 || got.status >= 500) return { kind: "failed", error: `HTTP ${got.status} from /v1/models` };
+      if ([401, 403].includes(got.status)) return { kind: "failed", error: `HTTP ${got.status}: set this port's key in engineKeys` };
+      if ([408, 429].includes(got.status) || got.status >= 500) return { kind: "failed", error: `HTTP ${got.status} from /v1/models` };
       const list = decodeModels(got.body);
       if (got.status !== 200 || list._tag === "None") return { kind: "foreign" };
       const models = [...new Set(list.value.data.map((m) => m.id))].sort();

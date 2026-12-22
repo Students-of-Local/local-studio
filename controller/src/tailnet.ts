@@ -75,7 +75,7 @@ export const deployController = (config: Config, req: { ip: string; name: string
     if (r.code !== 0) return yield* fail(502, "DEPLOY_FAILED", `${target}: ${lastLine(r)}`);
     for (let i = 0; i < 20; i++) {
       const h = yield* Effect.option(fetchJson(`${url}/api/health`, 1_500));
-      if (h._tag === "Some" && h.value.status === 200) return url;
+      if (h.pipe(Option.exists((r) => r.status === 200))) return url;
       yield* Effect.sleep("1 second");
     }
     return yield* fail(504, "DEPLOY_TIMEOUT", `installed on ${target} but nothing answers at ${url}`);

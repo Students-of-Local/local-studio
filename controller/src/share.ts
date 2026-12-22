@@ -52,7 +52,7 @@ const observe = (ep: Endpoint, entry: Entry | null) =>
       return { argv: [...(cfg.Entrypoint ?? []), ...(cfg.Cmd ?? [])], image: cfg.Image.split("@")[0] ?? null, digest: digests[0]?.split("@")[1] ?? null, env };
     }
     const ps = ep.pid ? (yield* exec(["ps", "-ww", "-o", "command=", "-p", String(ep.pid)], 5_000)).stdout.trim() : "";
-    return { argv: ps ? ps.split(/\s+/) : [], image: null, digest: null, env: {} };
+    return { argv: ps.split(/\s+/).filter(Boolean), image: null, digest: null, env: {} };
   });
 
 const probe = (ep: Endpoint, model: string, key: string | undefined) =>

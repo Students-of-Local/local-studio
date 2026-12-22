@@ -6,10 +6,8 @@ struct AppearanceSettings: View {
     let pages: PagesStore
 
     var body: some View {
-        if let settings = pages.settings {
+        SettingsLoaded(pages: pages) { settings in
             AppearanceForm(settings: settings, pages: pages)
-        } else {
-            SettingsLoading()
         }
     }
 }
@@ -17,8 +15,6 @@ struct AppearanceSettings: View {
 private struct AppearanceForm: View {
     let settings: LocalStudioKit.Settings
     let pages: PagesStore
-    @State private var contrastDraft: Double?
-    @State private var glassDraft: Double?
     @State private var importError: String?
 
     private var bind: SettingsBinder { SettingsBinder(settings: settings, pages: pages) }
@@ -29,9 +25,9 @@ private struct AppearanceForm: View {
                 SettingRow(.colorScheme) {
                     HStack(spacing: 18) {
                         Spacer(minLength: 0)
-                        ForEach(SchemeChoice.allCases, id: \.self) { choice in
-                            SchemeTile(choice: choice, selected: settings.colorScheme == choice.scheme) {
-                                pages.update { $0.colorScheme = choice.scheme }
+                        ForEach([LocalStudioKit.ColorScheme.system, .light, .dark], id: \.self) { scheme in
+                            SchemeTile(scheme: scheme, selected: settings.colorScheme == scheme) {
+                                pages.update { $0.colorScheme = scheme }
                             }
                         }
                         Spacer(minLength: 0)
@@ -43,7 +39,7 @@ private struct AppearanceForm: View {
                     HStack {
                         Button("Import Theme…") { importError = pages.importTheme() }
                         Spacer()
-                        Button("New Theme…") { ThemeEditorWindow.shared.open(pages: pages, source: ThemeStore.shared.active) }
+                        Button("New Theme…") { ThemeEditorWindow.shared.open(pages: pages) }
                         Button(ThemeStore.shared.editorOpen ? "Close Theme Editor" : "Open Theme Editor") {
                             ThemeEditorWindow.shared.toggle(pages: pages)
                         }
@@ -58,44 +54,15 @@ private struct AppearanceForm: View {
             SettingsSection(.interface) {
                 SettingRow(.contrast) {
                     LabeledContent(SettingKey.contrast.title) {
-                        HStack(spacing: 10) {
-                            Slider(
-                                value: Binding(
-                                    get: { contrastDraft ?? Double(settings.contrast) },
-                                    set: { contrastDraft = $0 }
-                                ),
-                                in: 50...200,
-                                step: 10
-                            ) { editing in
-                                guard !editing, let value = contrastDraft else { return }
-                                contrastDraft = nil
-                                pages.update { $0.contrast = UInt32(value) }
-                            }
-                            .frame(width: 180)
-                            Text("\(Int(contrastDraft ?? Double(settings.contrast)))%")
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.secondaryText)
-                                .frame(width: 44, alignment: .trailing)
+                        PercentSlider(value: settings.contrast, range: 50...200, step: 10) { value in
+                            pages.update { $0.contrast = value }
                         }
                     }
                 }
                 SettingRow(.glassOpacity) {
                     LabeledContent {
-                        HStack(spacing: 10) {
-                            Slider(
-                                value: Binding(get: { glassDraft ?? Double(settings.glassOpacity) }, set: { glassDraft = $0 }),
-                                in: 0...100,
-                                step: 5
-                            ) { editing in
-                                guard !editing, let value = glassDraft else { return }
-                                glassDraft = nil
-                                pages.update { $0.glassOpacity = UInt32(value) }
-                            }
-                            .frame(width: 180)
-                            Text("\(Int(glassDraft ?? Double(settings.glassOpacity)))%")
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.secondaryText)
-                                .frame(width: 44, alignment: .trailing)
+                        PercentSlider(value: settings.glassOpacity, range: 0...100, step: 5) { value in
+                            pages.update { $0.glassOpacity = value }
                         }
                     } label: {
                         Text(SettingKey.glassOpacity.title)
@@ -161,17 +128,30 @@ private struct AppearanceForm: View {
     }
 }
 
-private enum SchemeChoice: CaseIterable {
-    case system, light, dark
+private struct PercentSlider: View {
+    let value: UInt32
+    let range: ClosedRange<Double>
+    let step: Double
+    let commit: (UInt32) -> Void
+    @State private var draft: Double?
 
-    var scheme: LocalStudioKit.ColorScheme {
-        switch self {
-        case .system: .system
-        case .light: .light
-        case .dark: .dark
+    var body: some View {
+        HStack(spacing: 10) {
+            Slider(value: Binding(get: { draft ?? Double(value) }, set: { draft = $0 }), in: range, step: step) { editing in
+                guard !editing, let committed = draft else { return }
+                draft = nil
+                commit(UInt32(committed))
+            }
+            .frame(width: 180)
+            Text("\(Int(draft ?? Double(value)))%")
+                .monospacedDigit()
+                .foregroundStyle(Theme.secondaryText)
+                .frame(width: 44, alignment: .trailing)
         }
     }
+}
 
+private extension LocalStudioKit.ColorScheme {
     var title: String {
         switch self {
         case .system: "Automatic"
@@ -182,7 +162,7 @@ private enum SchemeChoice: CaseIterable {
 }
 
 private struct SchemeTile: View {
-    let choice: SchemeChoice
+    let scheme: LocalStudioKit.ColorScheme
     let selected: Bool
     let action: () -> Void
 
@@ -197,19 +177,19 @@ private struct SchemeTile: View {
                             .strokeBorder(selected ? Theme.primary : Theme.selectionStroke, lineWidth: selected ? 2.5 : 1)
                             .padding(selected ? -3 : 0)
                     }
-                Text(choice.title)
+                Text(scheme.title)
                     .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? .primary : Theme.secondaryText)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(choice.title)
+        .accessibilityLabel(scheme.title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder private var thumbnail: some View {
-        switch choice {
+        switch scheme {
         case .light: AppearanceMiniature(appearance: .aqua)
         case .dark: AppearanceMiniature(appearance: .darkAqua)
         case .system:

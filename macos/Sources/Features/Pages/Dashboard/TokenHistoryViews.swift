@@ -115,7 +115,7 @@ struct DailyHeatmap: View {
                     .foregroundStyle(Theme.secondaryText)
                 ForEach(0..<5, id: \.self) { level in
                     Circle()
-                        .fill(level == 0 ? Theme.text.opacity(0.06) : Theme.primary.opacity(HeatmapLayout.opacities[level]))
+                        .fill(HeatmapLayout.shade(level, empty: Theme.text.opacity(0.06), accent: Theme.primary))
                         .frame(width: 9, height: 9)
                 }
                 Text("More")
@@ -145,6 +145,10 @@ struct HeatmapLayout: Equatable {
     let lastRow: Int
     let last: Date
     let months: [(column: Int, title: String)]
+
+    static func shade(_ level: Int, empty: Color, accent: Color) -> Color {
+        level == 0 ? empty : accent.opacity(opacities[level])
+    }
 
     static func == (lhs: HeatmapLayout, rhs: HeatmapLayout) -> Bool {
         lhs.daily == rhs.daily && lhs.width == rhs.width && lhs.lastRow == rhs.lastRow && lhs.last == rhs.last
@@ -231,7 +235,7 @@ private struct HeatmapGrid: View, Equatable {
                 shading[layout.levels[index]].addRoundedRect(in: frame, cornerSize: CGSize(width: layout.radius, height: layout.radius), style: .continuous)
             }
             for (level, path) in shading.enumerated() {
-                context.fill(path, with: .color(level == 0 ? empty : accent.opacity(HeatmapLayout.opacities[level])))
+                context.fill(path, with: .color(HeatmapLayout.shade(level, empty: empty, accent: accent)))
             }
         }
     }

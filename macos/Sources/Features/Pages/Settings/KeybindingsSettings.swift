@@ -44,23 +44,23 @@ struct KeybindingsSettings: View {
     }
 
     private var areas: [(name: String, bindings: [Keybinding])] {
-        var order: [String] = []
-        var grouped: [String: [Keybinding]] = [:]
-        for binding in pages.keybindings where Self.matches(binding, query) {
-            let area = Self.area(of: binding)
-            if grouped[area] == nil { order.append(area) }
-            grouped[area, default: []].append(binding)
-        }
-        return order.map { ($0, grouped[$0] ?? []) }
+        pages.keybindings
+            .filter { Self.matches($0, query) }
+            .groupedInOrder(by: Self.area(of:))
+            .map { (name: $0.key, bindings: $0.items) }
     }
 
     static func area(of binding: Keybinding) -> String {
-        binding.title.components(separatedBy: ": ").first ?? binding.title
+        titleParts(binding.title).area
     }
 
     static func action(of binding: Keybinding) -> String {
-        let parts = binding.title.components(separatedBy: ": ")
-        return parts.count > 1 ? parts.dropFirst().joined(separator: ": ") : binding.title
+        titleParts(binding.title).action
+    }
+
+    private static func titleParts(_ title: String) -> (area: String, action: String) {
+        guard let colon = title.range(of: ": ") else { return (title, title) }
+        return (String(title[..<colon.lowerBound]), String(title[colon.upperBound...]))
     }
 }
 
@@ -134,7 +134,7 @@ private struct ShortcutRecorder: View {
         Button {
             recording.toggle()
         } label: {
-            Text(recording ? "Press shortcut…" : label)
+            Text(recording ? "Press shortcut…" : ShortcutFormat.label(shortcut))
                 .font(.system(size: 12, weight: .medium, design: recording ? .default : .rounded))
                 .foregroundStyle(recording ? Theme.primary : (shortcut == nil ? Theme.secondaryText : .primary))
                 .padding(.horizontal, 8)
@@ -148,15 +148,11 @@ private struct ShortcutRecorder: View {
                 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(recording ? "Recording shortcut" : "Shortcut \(label)")
+        .accessibilityLabel(recording ? "Recording shortcut" : "Shortcut \(ShortcutFormat.label(shortcut))")
         .onChange(of: recording) { _, active in
             active ? start() : stop()
         }
         .onDisappear(perform: stop)
-    }
-
-    private var label: String {
-        shortcut == nil ? "None" : ShortcutFormat.display(shortcut)
     }
 
     private func start() {
@@ -194,15 +190,27 @@ enum ShortcutFormat {
         122: "f1", 120: "f2", 99: "f3", 118: "f4", 96: "f5", 97: "f6", 98: "f7", 100: "f8", 101: "f9", 109: "f10", 103: "f11", 111: "f12",
     ]
 
+    private static let modifiers: [(name: String, flag: NSEvent.ModifierFlags, event: EventModifiers)] = [
+        ("cmd", .command, .command), ("ctrl", .control, .control), ("option", .option, .option), ("shift", .shift, .shift),
+    ]
+
+    private static let modifierGlyphs: [(name: String, glyph: String)] = [
+        ("ctrl", "⌃"), ("option", "⌥"), ("shift", "⇧"), ("cmd", "⌘"),
+    ]
+
+    private static func modifierNames(_ flags: NSEvent.ModifierFlags) -> [String] {
+        modifiers.filter { flags.contains($0.flag) }.map(\.name)
+    }
+
     static func display(_ shortcut: String?) -> String {
         guard let shortcut, !shortcut.isEmpty else { return "" }
-        let (modifiers, key) = parse(shortcut)
-        var glyphs = ""
-        if modifiers.contains("ctrl") { glyphs += "⌃" }
-        if modifiers.contains("option") { glyphs += "⌥" }
-        if modifiers.contains("shift") { glyphs += "⇧" }
-        if modifiers.contains("cmd") { glyphs += "⌘" }
+        let (held, key) = parse(shortcut)
+        let glyphs = modifierGlyphs.filter { held.contains($0.name) }.map(\.glyph).joined()
         return glyphs + (names[key] ?? key.uppercased())
+    }
+
+    static func label(_ shortcut: String?) -> String {
+        shortcut.map { display($0) } ?? "None"
     }
 
     static func parse(_ shortcut: String) -> (modifiers: Set<String>, key: String) {
@@ -216,12 +224,7 @@ enum ShortcutFormat {
     }
 
     static func record(_ event: NSEvent) -> String? {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        var parts: [String] = []
-        if flags.contains(.command) { parts.append("cmd") }
-        if flags.contains(.control) { parts.append("ctrl") }
-        if flags.contains(.option) { parts.append("option") }
-        if flags.contains(.shift) { parts.append("shift") }
+        let parts = modifierNames(event.modifierFlags.intersection(.deviceIndependentFlagsMask))
         let key: String
         if let named = keyCodes[event.keyCode] {
             key = named
@@ -238,21 +241,13 @@ enum ShortcutFormat {
         guard flags.contains(.shift), keyCodes[event.keyCode] == nil,
               let shifted = event.charactersIgnoringModifiers, shifted.count == 1, let character = shifted.first,
               !character.isLetter, !character.isWhitespace, shifted != event.characters(byApplyingModifiers: []) else { return nil }
-        var parts: [String] = []
-        if flags.contains(.command) { parts.append("cmd") }
-        if flags.contains(.control) { parts.append("ctrl") }
-        if flags.contains(.option) { parts.append("option") }
-        return (parts + [shifted]).joined(separator: "+")
+        return (modifierNames(flags.subtracting(.shift)) + [shifted]).joined(separator: "+")
     }
 
     static func keyboardShortcut(_ shortcut: String?) -> KeyboardShortcut? {
         guard let shortcut, !shortcut.isEmpty else { return nil }
-        let (modifiers, key) = parse(shortcut)
-        var flags: EventModifiers = []
-        if modifiers.contains("cmd") { flags.insert(.command) }
-        if modifiers.contains("ctrl") { flags.insert(.control) }
-        if modifiers.contains("option") { flags.insert(.option) }
-        if modifiers.contains("shift") { flags.insert(.shift) }
+        let (held, key) = parse(shortcut)
+        let flags = EventModifiers(modifiers.filter { held.contains($0.name) }.map(\.event))
         let equivalents: [String: KeyEquivalent] = [
             "return": .return, "up": .upArrow, "down": .downArrow, "left": .leftArrow, "right": .rightArrow,
             "escape": .escape, "tab": .tab, "space": .space, "delete": .delete,

@@ -6,10 +6,8 @@ struct GeneralSettings: View {
     let store: StudioStore
 
     var body: some View {
-        if let settings = store.pages.settings {
+        SettingsLoaded(pages: store.pages) { settings in
             GeneralSettingsForm(settings: settings, store: store)
-        } else {
-            SettingsLoading()
         }
     }
 }
@@ -48,15 +46,7 @@ private struct GeneralSettingsForm: View {
             }
             SettingsSection(.diagnostics) {
                 SettingRow(.dataFolder) {
-                    LabeledContent(SettingKey.dataFolder.title) {
-                        HStack {
-                            Text(StudioPaths.dataDirectory.path(percentEncoded: false))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .foregroundStyle(Theme.secondaryText)
-                            Button("Show in Finder") { StudioPaths.reveal(StudioPaths.dataDirectory) }
-                        }
-                    }
+                    DataFolderRow(title: SettingKey.dataFolder.title)
                 }
                 SettingRow(.pythonKernel) {
                     LabeledContent(SettingKey.pythonKernel.title) {
@@ -144,7 +134,7 @@ private struct GeneralSettingsForm: View {
             SettingRow(.inactiveDays) {
                 LabeledContent(SettingKey.inactiveDays.title) {
                     HStack(spacing: 6) {
-                        Text(settings.autoSettleInactiveDays == 1 ? "1 day" : "\(settings.autoSettleInactiveDays) days")
+                        Text(PageFormat.plural(settings.autoSettleInactiveDays, "day"))
                             .monospacedDigit()
                         Stepper(SettingKey.inactiveDays.title, value: bind(\.autoSettleInactiveDays), in: 1...90)
                             .labelsHidden()
@@ -287,7 +277,36 @@ private struct GeneralSettingsForm: View {
     }
 }
 
-struct SettingsLoading: View {
+struct DataFolderRow: View {
+    let title: String
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack {
+                Text(StudioPaths.dataDirectory.path(percentEncoded: false))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(Theme.secondaryText)
+                Button("Show in Finder") { StudioPaths.reveal(StudioPaths.dataDirectory) }
+            }
+        }
+    }
+}
+
+struct SettingsLoaded<Content: View>: View {
+    let pages: PagesStore
+    @ViewBuilder let content: (LocalStudioKit.Settings) -> Content
+
+    var body: some View {
+        if let settings = pages.settings {
+            content(settings)
+        } else {
+            SettingsLoading()
+        }
+    }
+}
+
+private struct SettingsLoading: View {
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: "gearshape")

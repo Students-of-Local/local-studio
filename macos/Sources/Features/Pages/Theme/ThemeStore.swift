@@ -50,21 +50,19 @@ enum ThemeToken: String, CaseIterable, Sendable {
         }
     }
 
-    var isText: Bool {
+    var contrastRole: ThemeContrastRole {
         switch self {
-        case .text, .secondaryText, .chromeIcon, .tertiaryText, .codeText: true
-        case .syntaxDefault, .syntaxComment, .syntaxKeyword, .syntaxOperator, .syntaxString, .syntaxFunction, .syntaxType: true
-        case .syntaxProperty, .syntaxConstant, .syntaxNumber, .syntaxParameter, .syntaxBuiltin, .syntaxPunctuation: true
-        default: false
+        case .text, .secondaryText, .chromeIcon, .tertiaryText, .codeText: .text
+        case .syntaxDefault, .syntaxComment, .syntaxKeyword, .syntaxOperator, .syntaxString, .syntaxFunction, .syntaxType: .text
+        case .syntaxProperty, .syntaxConstant, .syntaxNumber, .syntaxParameter, .syntaxBuiltin, .syntaxPunctuation: .text
+        case .hairline, .input, .selectionStroke: .border
+        default: .fixed
         }
     }
+}
 
-    var isBorder: Bool {
-        switch self {
-        case .hairline, .input, .selectionStroke: true
-        default: false
-        }
-    }
+enum ThemeContrastRole {
+    case text, border, fixed
 }
 
 struct ThemePalette: Equatable, Sendable {
@@ -255,8 +253,7 @@ final class ThemeStore {
     }
 
     func resolvedAppearance(for scheme: LocalStudioKit.ColorScheme) -> NSAppearance.Name? {
-        let modes = (preview ?? active).modes
-        if modes.count == 1, let only = modes.first {
+        if let only = (preview ?? active).onlyMode {
             return only == .dark ? .darkAqua : .aqua
         }
         switch scheme {
@@ -314,20 +311,21 @@ final class ThemeStore {
         let base = min(contrast, 100) / 100
         let boost = max(contrast - 100, 0) / 100
         let borderBoost = boost / 4
-        let target = appearance == .dark ? RGBA(red: 1, green: 1, blue: 1) : RGBA(red: 0, green: 0, blue: 0)
+        let target = appearance.ink
         let background = palette[.canvas]
         let text = palette[.text]
         var colors = palette.colors
         for token in ThemeToken.allCases {
             guard var value = colors[token] else { continue }
-            if token.isText {
+            switch token.contrastRole {
+            case .text:
                 let alpha = value.alpha
                 value = value.mixed(with: background, amount: 1 - base).mixed(with: target, amount: boost)
                 value.alpha = alpha
-            } else if token.isBorder {
+            case .border:
                 value.alpha *= base
                 value = value.mixed(with: RGBA(red: text.red, green: text.green, blue: text.blue, alpha: value.alpha), amount: borderBoost)
-            } else {
+            case .fixed:
                 continue
             }
             colors[token] = value

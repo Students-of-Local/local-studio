@@ -46,7 +46,7 @@ struct UsagePage: View {
                 DashboardTab(title: tab.title, active: mode == tab) { mode = tab }
             }
             Spacer(minLength: 12)
-            if mode != .limits, let report = pages.usage {
+            if mode.metric != nil, let report = pages.usage {
                 Text(TokenSummary.since(report.lifetime))
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.secondaryText)
@@ -55,11 +55,11 @@ struct UsagePage: View {
         }
         .padding(.leading, -7)
         if let report = pages.usage {
-            if mode == .limits {
+            if let metric = mode.metric {
+                UsageDashboard(report: report, metric: metric, period: pages.usagePeriod) { pages.loadUsage($0) }
+            } else {
                 UsageLimits(limits: report.limits, providers: pages.providers)
                     .padding(.top, 34)
-            } else {
-                UsageDashboard(report: report, metric: mode == .cost ? .cost : .tokens, period: pages.usagePeriod) { pages.loadUsage($0) }
             }
         } else if let error = pages.usageError {
             PageEmptyState(symbol: "exclamationmark.triangle.fill", title: "Couldn’t load usage", message: error)
@@ -96,11 +96,15 @@ enum UsagePeriods {
 enum UsageMode: CaseIterable {
     case tokens, cost, limits
 
-    var title: String {
+    var metric: UsageMetric? {
         switch self {
-        case .tokens: "Tokens"
-        case .cost: "Cost"
-        case .limits: "Limits"
+        case .tokens: .tokens
+        case .cost: .cost
+        case .limits: nil
         }
+    }
+
+    var title: String {
+        metric?.title ?? "Limits"
     }
 }

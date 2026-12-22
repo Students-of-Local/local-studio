@@ -55,10 +55,10 @@ struct SettingsView: View {
                 .toolbar {
                     ToolbarItem(placement: .navigation) {
                         ControlGroup {
-                            Button("Back", systemImage: "chevron.left", action: goBack)
+                            Button("Back", systemImage: "chevron.left") { travel(from: &backStack, to: &forwardStack) }
                                 .help("Back")
                                 .disabled(backStack.isEmpty)
-                            Button("Forward", systemImage: "chevron.right", action: goForward)
+                            Button("Forward", systemImage: "chevron.right") { travel(from: &forwardStack, to: &backStack) }
                                 .help("Forward")
                                 .disabled(forwardStack.isEmpty)
                         }
@@ -103,12 +103,12 @@ struct SettingsView: View {
         case .general: GeneralSettings(store: store)
         case .appearance: AppearanceSettings(pages: store.pages)
         case .keybindings: KeybindingsSettings(pages: store.pages)
-        case .snapshots: SnapShotSettings(pages: store.pages) { navigate(to: $0) }
+        case .snapshots: SnapShotSettings(pages: store.pages) { selection = $0 }
         case .providers: ProvidersSettings(store: store)
         case .sourceControl: SourceControlSettings(store: store)
         case .storage: StorageSettings(pages: store.pages)
         case .local: LocalSettings(store: store)
-        case .connections: ConnectionsSettings(store: store, open: { navigate(to: $0) })
+        case .connections: ConnectionsSettings(store: store, open: { selection = $0 })
         case .archive: ArchivePage(store: store, embedded: true)
         }
     }
@@ -133,20 +133,9 @@ struct SettingsView: View {
         return store.pages.keybindings.contains { KeybindingsSettings.matches($0, query) }
     }
 
-    private func navigate(to pane: SettingsPane) {
-        selection = pane
-    }
-
-    private func goBack() {
-        guard let target = backStack.popLast() else { return }
-        if let selection { forwardStack.append(selection) }
-        travelling = true
-        selection = target
-    }
-
-    private func goForward() {
-        guard let target = forwardStack.popLast() else { return }
-        if let selection { backStack.append(selection) }
+    private func travel(from source: inout [SettingsPane], to destination: inout [SettingsPane]) {
+        guard let target = source.popLast() else { return }
+        if let selection { destination.append(selection) }
         travelling = true
         selection = target
     }
@@ -226,14 +215,10 @@ struct ModelChoicePicker: View {
     }
 
     private var groups: [(provider: String, models: [ModelOption])] {
-        let configured = models.filter(\.configured)
-        var order: [String] = []
-        var grouped: [String: [ModelOption]] = [:]
-        for option in configured {
-            if grouped[option.provider] == nil { order.append(option.provider) }
-            grouped[option.provider, default: []].append(option)
-        }
-        return order.map { ($0, grouped[$0] ?? []) }
+        models
+            .filter(\.configured)
+            .groupedInOrder(by: \.provider)
+            .map { (provider: $0.key, models: $0.items) }
     }
 }
 

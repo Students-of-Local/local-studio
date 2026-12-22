@@ -18,7 +18,7 @@ enum PageCommands {
             perform: { ThemeEditorWindow.shared.toggle(pages: pages) }
         )
         store.commands.register(
-            "snapshot.capture", owner: owner,
+            SnapShotService.command, owner: owner,
             enabled: { pages.settings?.snapshotEnabled == true },
             perform: { SnapShotService.shared.capture(.window) }
         )

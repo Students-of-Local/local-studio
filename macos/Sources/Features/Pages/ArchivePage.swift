@@ -59,22 +59,19 @@ struct ArchivePage: View {
     }
 
     private var countLabel: String {
-        pages.archived.count == 1 ? "1 thread" : "\(pages.archived.count) threads"
+        PageFormat.plural(pages.archived.count, "thread")
     }
 
     private var groups: [(id: String, name: String, threads: [ThreadRow])] {
         let filter = embedded && !SettingKey.archivedThreads.matches(query) ? query : ""
-        var order: [String] = []
-        var grouped: [String: [ThreadRow]] = [:]
-        for thread in pages.archived where filter.isEmpty || thread.title.localizedCaseInsensitiveContains(filter) {
-            let key = thread.project ?? ""
-            if grouped[key] == nil { order.append(key) }
-            grouped[key, default: []].append(thread)
-        }
-        return order.map { key in
-            let name = key.isEmpty ? "No project" : (store.inbox.project(key)?.name ?? URL(filePath: key).lastPathComponent)
-            return (key, name, grouped[key] ?? [])
-        }
+        return pages.archived
+            .filter { filter.isEmpty || $0.title.localizedCaseInsensitiveContains(filter) }
+            .groupedInOrder { $0.project ?? "" }
+            .map { group in
+                let key = group.key
+                let name = key.isEmpty ? "No project" : (store.inbox.project(key)?.name ?? URL(filePath: key).lastPathComponent)
+                return (key, name, group.items)
+            }
     }
 }
 
@@ -120,8 +117,7 @@ private struct ArchiveRow: View {
     }
 
     private var detail: String {
-        let age = PageFormat.relative(thread.updatedAt)
-        var parts: [String] = [age == "now" ? "Updated just now" : "Updated \(age) ago"]
+        var parts = ["Updated \(PageFormat.ago(thread.updatedAt))"]
         if let branch = thread.branch { parts.append(branch) }
         if thread.additions + thread.deletions > 0 { parts.append("+\(thread.additions) −\(thread.deletions)") }
         if let model = thread.model { parts.append(model) }

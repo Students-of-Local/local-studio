@@ -59,7 +59,7 @@ final class ThemeEditorModel {
     func value(_ role: String) -> RGBA {
         let colors = draft.colors(for: editing) ?? draft.colors
         let standard = ThemeLibrary.bundle?.standard[editing.rawValue] ?? [:]
-        return (colors[role] ?? standard[role]).flatMap(ThemeColorParser.parse) ?? RGBA(red: 0, green: 0, blue: 0)
+        return (colors[role] ?? standard[role]).flatMap(ThemeColorParser.parse) ?? .black
     }
 
     func set(_ role: String, _ color: RGBA) {
@@ -111,12 +111,12 @@ struct ThemeEditorView: View {
                     TextField("Name", text: $model.draft.label)
                     Picker("Editing", selection: $model.editing) {
                         ForEach(model.draft.modes, id: \.self) { mode in
-                            Text(mode == .light ? "Light" : "Dark").tag(mode)
+                            Text(mode.title).tag(mode)
                         }
                     }
                     .pickerStyle(.segmented)
                     ForEach(ThemeAppearance.allCases.filter { !model.draft.modes.contains($0) }, id: \.self) { mode in
-                        Button(mode == .light ? "Add a Light Variant" : "Add a Dark Variant") { model.addVariant(mode) }
+                        Button("Add a \(mode.title) Variant") { model.addVariant(mode) }
                     }
                 } footer: {
                     Text("Changes preview live across Local Studio. Save to keep them as a theme.")
@@ -181,14 +181,12 @@ final class ThemeEditorWindow: NSObject, NSWindowDelegate {
     static let shared = ThemeEditorWindow()
     private var panel: NSPanel?
 
-    var isOpen: Bool { panel != nil }
-
-    func toggle(pages: PagesStore, source: ThemeDefinition? = nil) {
+    func toggle(pages: PagesStore) {
         if panel != nil {
             panel?.close()
             return
         }
-        open(pages: pages, source: source)
+        open(pages: pages)
     }
 
     func open(pages: PagesStore, source: ThemeDefinition? = nil) {

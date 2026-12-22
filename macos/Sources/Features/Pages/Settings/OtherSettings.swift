@@ -6,10 +6,8 @@ struct SourceControlSettings: View {
     let store: StudioStore
 
     var body: some View {
-        if let settings = store.pages.settings {
+        SettingsLoaded(pages: store.pages) { settings in
             SourceControlForm(settings: settings, store: store)
-        } else {
-            SettingsLoading()
         }
     }
 }
@@ -97,7 +95,7 @@ struct StorageSettings: View {
     private static let retention: [UInt32] = [1, 3, 7, 14, 30, 90]
 
     var body: some View {
-        if let settings = pages.settings {
+        SettingsLoaded(pages: pages) { settings in
             let bind = SettingsBinder(settings: settings, pages: pages)
             SettingsForm {
                 SettingsSection(.worktrees, footer: "Applies to worktrees Local Studio created for threads. Worktrees with uncommitted changes are kept unless noted.") {
@@ -105,7 +103,7 @@ struct StorageSettings: View {
                         Picker(SettingKey.cleanupAfter.title, selection: bind(\.worktreeCleanupAfterDays)) {
                             Text("Never").tag(UInt32?.none)
                             ForEach(Self.retention, id: \.self) { days in
-                                Text(days == 1 ? "1 day" : "\(days) days").tag(Optional(days))
+                                Text(PageFormat.plural(days, "day")).tag(Optional(days))
                             }
                             if let days = settings.worktreeCleanupAfterDays, !Self.retention.contains(days) {
                                 Text("\(days) days").tag(Optional(days))
@@ -125,20 +123,10 @@ struct StorageSettings: View {
                 }
                 SettingsSection(.data, footer: "Projects, pins, drafts, favorites, settings and keybindings are stored here as JSON.") {
                     SettingRow(.dataLocation) {
-                        LabeledContent(SettingKey.dataLocation.title) {
-                            HStack {
-                                Text(StudioPaths.dataDirectory.path(percentEncoded: false))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .foregroundStyle(Theme.secondaryText)
-                                Button("Show in Finder") { StudioPaths.reveal(StudioPaths.dataDirectory) }
-                            }
-                        }
+                        DataFolderRow(title: SettingKey.dataLocation.title)
                     }
                 }
             }
-        } else {
-            SettingsLoading()
         }
     }
 }
@@ -147,14 +135,12 @@ struct LocalSettings: View {
     let store: StudioStore
 
     var body: some View {
-        if let settings = store.pages.settings {
+        SettingsLoaded(pages: store.pages) { settings in
             SettingsForm {
                 LocalControllerSection(settings: settings, pages: store.pages)
                 LocalFleetSections(store: store)
             }
             .localPolling(store.pages)
-        } else {
-            SettingsLoading()
         }
     }
 }
@@ -265,36 +251,37 @@ struct ConnectionsSettings: View {
 }
 
 private struct WorktreeCleanupRow: View {
+    private enum Cleanup: Equatable {
+        case idle
+        case running
+        case finished(RequestOutcome)
+    }
+
     let pages: PagesStore
-    @State private var running = false
-    @State private var result: RequestOutcome?
+    @State private var cleanup = Cleanup.idle
 
     var body: some View {
         LabeledContent {
-            Button(running ? "Cleaning Up…" : "Clean Up Now") {
-                running = true
-                result = nil
-                pages.cleanupWorktrees { outcome in
-                    running = false
-                    result = outcome
-                }
+            Button(cleanup == .running ? "Cleaning Up…" : "Clean Up Now") {
+                cleanup = .running
+                pages.cleanupWorktrees { cleanup = .finished($0) }
             }
-            .disabled(running)
+            .disabled(cleanup == .running)
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Clean up worktrees now")
-                switch result {
-                case .done(let message):
+                switch cleanup {
+                case .finished(.done(let message)):
                     Text(message.isEmpty ? "Nothing to clean up." : message)
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                         .textSelection(.enabled)
-                case .failed(let message):
+                case .finished(.failed(let message)):
                     Text(message)
                         .font(.caption)
                         .foregroundStyle(Theme.diffRemoved)
                         .textSelection(.enabled)
-                case nil:
+                case .idle, .running:
                     Text("Applies the rules above to every Local Studio worktree.")
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)

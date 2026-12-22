@@ -9,16 +9,14 @@ struct SnapShotSettings: View {
     @State private var trusted = AXIsProcessTrusted()
 
     var body: some View {
-        if let settings = pages.settings {
+        SettingsLoaded(pages: pages) { settings in
             form(settings)
-        } else {
-            SettingsLoading()
         }
     }
 
     private func form(_ settings: LocalStudioKit.Settings) -> some View {
         let bind = SettingsBinder(settings: settings, pages: pages)
-        let shortcut = pages.keybindings.first { $0.command == "snapshot.capture" }?.shortcut
+        let shortcut = SnapShotService.shortcut(in: pages.keybindings)
         return SettingsForm {
             SettingsSection(.snapshotCapture, footer: "A SnapShot captures the frontmost window of another app and attaches it to the composer as an image, so you can ask about what you are looking at.") {
                 SettingRow(.snapshotEnabled) {
@@ -31,7 +29,7 @@ struct SnapShotSettings: View {
                 SettingRow(.snapshotShortcut) {
                     LabeledContent(SettingKey.snapshotShortcut.title) {
                         HStack(spacing: 8) {
-                            Text(shortcut.map { ShortcutFormat.display($0) } ?? "None")
+                            Text(ShortcutFormat.label(shortcut))
                                 .font(.system(size: 12, weight: .medium, design: .rounded))
                                 .padding(.horizontal, 8)
                                 .frame(minHeight: 22)

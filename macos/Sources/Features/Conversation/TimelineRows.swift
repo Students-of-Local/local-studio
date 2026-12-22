@@ -477,7 +477,7 @@ private struct ToolRow: View {
                             .frame(width: 20)
                             .accessibilityHidden(true)
                         Text(summary.isEmpty ? name : summary)
-                            .foregroundStyle(hovering || expanded ? Color.primary : Theme.secondaryText)
+                            .foregroundStyle(emphasized ? Color.primary : Theme.secondaryText)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         if let change, change.additions + change.deletions > 0 {
@@ -492,7 +492,7 @@ private struct ToolRow: View {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
                             .icon(.inline, .secondary)
                             .frame(width: 14)
-                            .opacity(hovering || expanded ? 1 : 0)
+                            .opacity(emphasized ? 1 : 0)
                             .accessibilityHidden(true)
                     }
                     .font(.system(size: 12.5))
@@ -520,6 +520,10 @@ private struct ToolRow: View {
                 }
             }
         }
+    }
+
+    private var emphasized: Bool {
+        hovering || expanded
     }
 
     private func note(kind: ToolKind, state: ToolState, output: String) -> String? {

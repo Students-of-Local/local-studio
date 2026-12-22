@@ -73,13 +73,7 @@ final class LogoLoad {
             conversation.newThread.model = ModelKey(provider: "anthropic", model: "claude-haiku-5-5")
             conversation.newThread.thinkingLevel = "low"
             let text = "Run exactly this one shell command and nothing else, then reply with the single word done: sleep 75 (\(index))"
-            let known = Set(store.inbox.threads.map(\.id))
-            conversation.composer(project: project).text = text
-            conversation.submit(project: project, alternate: false, settings: store.pages.settings)
-            try await until("a thread for “\(text)”", 30) {
-                guard let thread = conversation.thread else { return false }
-                return !known.contains(thread)
-            }
+            try await StressSeed.submitNewThread(text, project: project, to: store)
         }
     }
 

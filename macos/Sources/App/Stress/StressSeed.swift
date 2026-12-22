@@ -67,6 +67,17 @@ struct StressSeed {
         return match()?.id
     }
 
+    static func submitNewThread(_ text: String, project: String, to store: StudioStore) async throws {
+        let conversation = store.conversation
+        let known = Set(store.inbox.threads.map(\.id))
+        conversation.composer(project: project).text = text
+        conversation.submit(project: project, alternate: false, settings: store.pages.settings)
+        try await until("a thread for “\(text)”", 30) {
+            guard let thread = conversation.thread, !known.contains(thread) else { return false }
+            return true
+        }
+    }
+
     static func requireHaiku(_ store: StudioStore) async throws {
         store.conversation.loadModels()
         try await until("models", 20) { store.conversation.modelsLoaded }
@@ -119,13 +130,7 @@ struct StressSeed {
     private func apiSend(_ text: String, project: String, thread: String?) async throws -> String {
         let conversation = store.conversation
         if thread == nil {
-            let known = Set(store.inbox.threads.map(\.id))
-            conversation.composer(project: project).text = text
-            conversation.submit(project: project, alternate: false, settings: store.pages.settings)
-            try await until("a thread for “\(text)”", 30) {
-                guard let thread = conversation.thread, !known.contains(thread) else { return false }
-                return true
-            }
+            try await Self.submitNewThread(text, project: project, to: store)
         } else {
             conversation.send(text, project: project, steer: false)
         }

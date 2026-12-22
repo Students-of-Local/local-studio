@@ -129,7 +129,7 @@ struct DailyHeatmap: View {
     }
 
     private func caption(_ layout: HeatmapLayout) -> String {
-        guard let values, let index = hovered ?? (values.isEmpty ? nil : values.count - 1),
+        guard let values, let index = hovered ?? values.indices.last,
               let date = layout.date(of: index) else { return " " }
         return "\(LocalFormat.day(date, year: true)): \(format(values[index]))"
     }

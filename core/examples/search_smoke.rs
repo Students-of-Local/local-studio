@@ -375,10 +375,10 @@ impl Vocabulary {
     }
 
     fn sentence(&mut self, dice: &mut Dice, out: &mut String, words: usize) -> anyhow::Result<()> {
-        for at in 0..words {
-            if at > 0 {
-                out.push(' ');
-            }
+        let mut separator = "";
+        for _ in 0..words {
+            out.push_str(separator);
+            separator = " ";
             out.push_str(self.word(dice)?);
         }
         out.push_str(". ");

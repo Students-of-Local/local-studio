@@ -122,11 +122,11 @@ impl View {
     fn answer(&self, thread: &str) -> String {
         let texts = self.transcripts.get(thread).into_iter().flatten().flat_map(|item| item.kind.answer_texts());
         let mut answer = String::new();
-        for (index, text) in texts.enumerate() {
-            if index > 0 {
-                answer.push('\n');
-            }
+        let mut separator = "";
+        for text in texts {
+            answer.push_str(separator);
             answer.push_str(text);
+            separator = "\n";
         }
         answer
     }
@@ -717,13 +717,15 @@ fn local_fleet(harness: &mut Harness, port: u16, project: &str) -> anyhow::Resul
     studio.local_snapshot(request.clone());
     harness.answer("Local controller started", &request)?;
     let deadline = Instant::now() + STEP_TIMEOUT;
-    while !harness.view.engines.iter().any(|engine| engine.port == port) {
+    let index = loop {
+        if let Some(index) = harness.view.engines.iter().position(|engine| engine.port == port) {
+            break index;
+        }
         ensure!(Instant::now() < deadline, "the controller never listed the stub engine");
         studio.load_providers();
         harness.settle(Duration::from_secs(2))?;
-    }
+    };
     println!("ok   the controller lists the stub as a fleet engine");
-    let index = harness.view.engines.iter().position(|engine| engine.port == port).context("engine")?;
     let engine = harness.view.engines.swap_remove(index);
     println!("     engine {} via {} models {:?}", engine.id, engine.base_url, engine.models);
     ensure!(!engine.added, "engine already added");

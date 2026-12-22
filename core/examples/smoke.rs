@@ -222,9 +222,7 @@ impl Harness {
                 view.partial_text |= streams_text(&item);
                 let items = view.transcripts.entry(thread).or_default();
                 let index = usize::try_from(index)?;
-                if index > items.len() {
-                    bail!("insert at {index} past {} items", items.len());
-                }
+                ensure!(index <= items.len(), "insert at {index} past {} items", items.len());
                 items.insert(index, item);
             }
             TranscriptOp::Update { index, item } => {
@@ -234,9 +232,7 @@ impl Harness {
                 let Some(slot) = items.get_mut(index) else {
                     bail!("update at {index} past {} items", items.len());
                 };
-                if slot.id != item.id {
-                    bail!("update at {index} changed item id {} to {}", slot.id, item.id);
-                }
+                ensure!(slot.id == item.id, "update at {index} changed item id {} to {}", slot.id, item.id);
                 *slot = item;
             }
         }
@@ -300,10 +296,12 @@ fn turn_done(view: &View, thread: &str) -> bool {
     finished_tool(items) && turn_summary_before_answer(items)
 }
 
-fn file_holds(dir: &Path, name: &str, text: &str) -> anyhow::Result<()> {
-    let path = dir.join(name);
-    let content = std::fs::read_to_string(&path).with_context(|| format!("the tool call did not write {name}"))?;
-    ensure!(content.trim() == text, "{} holds {content:?}, expected {text:?}", path.display());
+fn files_hold(files: &[(&Path, &str, &str)]) -> anyhow::Result<()> {
+    for &(dir, name, text) in files {
+        let path = dir.join(name);
+        let content = std::fs::read_to_string(&path).with_context(|| format!("the tool call did not write {name}"))?;
+        ensure!(content.trim() == text, "{} holds {content:?}, expected {text:?}", path.display());
+    }
     Ok(())
 }
 
@@ -311,11 +309,12 @@ fn check_summary_covers_tools(items: &[Item]) -> anyhow::Result<()> {
     for item in items {
         let ItemKind::TurnSummary { turn, duration_ms, .. } = item.kind else { continue };
         for tool in items.iter().filter(|tool| tool.turn == turn) {
-            if let ItemKind::Tool { started_at: Some(start), ended_at: Some(end), name, .. } = &tool.kind {
-                let span = u64::try_from(end - start).unwrap_or(0);
-                if duration_ms < span {
-                    bail!("turn {turn} summary lasts {duration_ms} ms, shorter than its {name} tool ({span} ms)");
-                }
+            let ItemKind::Tool { started_at: Some(start), ended_at: Some(end), name, .. } = &tool.kind else {
+                continue;
+            };
+            let span = u64::try_from(end - start).unwrap_or(0);
+            if duration_ms < span {
+                bail!("turn {turn} summary lasts {duration_ms} ms, shorter than its {name} tool ({span} ms)");
             }
         }
     }
@@ -393,9 +392,7 @@ fn kind_of(segments: &[CodeSegment], text: &str) -> Option<SyntaxKind> {
 fn expect_kinds(label: &str, segments: &[CodeSegment], expected: &[(&str, SyntaxKind)]) -> anyhow::Result<()> {
     for (text, kind) in expected {
         let found = kind_of(segments, text);
-        if found != Some(*kind) {
-            bail!("{label}: {text:?} highlighted as {found:?}, expected {kind:?}");
-        }
+        ensure!(found == Some(*kind), "{label}: {text:?} highlighted as {found:?}, expected {kind:?}");
     }
     Ok(())
 }
@@ -408,9 +405,7 @@ fn covers(segments: &[CodeSegment], text: &str) -> bool {
 fn check_highlight() -> anyhow::Result<()> {
     let rust = "use std::fmt;\n// note\npub fn add(left: i32, name: &str) -> Option<String> {\n    let total = 42;\n    println!(\"sum {}\", total);\n    self.count += 1;\n    None\n}\n";
     let segments = highlight(rust, Some("rs".to_owned()), None);
-    if !covers(&segments, rust) {
-        bail!("rust highlight does not cover the input");
-    }
+    ensure!(covers(&segments, rust), "rust highlight does not cover the input");
     expect_kinds(
         "rust",
         &segments,
@@ -452,15 +447,14 @@ fn check_highlight() -> anyhow::Result<()> {
     )?;
     let unknown = "frobnicate the widgets\n";
     let segments = highlight(unknown, Some("zzz-unknown".to_owned()), None);
-    if !matches!(segments.as_slice(), [CodeSegment { text, kind: SyntaxKind::Plain }] if text == unknown) {
-        bail!("unknown language was not plain: {segments:?}");
-    }
+    ensure!(
+        matches!(segments.as_slice(), [CodeSegment { text, kind: SyntaxKind::Plain }] if text == unknown),
+        "unknown language was not plain: {segments:?}"
+    );
     let lines =
         highlight_lines(&["/* open".to_owned(), "still */ let x = 1;".to_owned()], None, Some("web/app.js".to_owned()));
     let continued = lines.get(1).and_then(|line| line.first()).map(|segment| (segment.text.as_str(), segment.kind));
-    if continued != Some(("still */", SyntaxKind::Comment)) {
-        bail!("highlight_lines lost the comment state: {lines:?}");
-    }
+    ensure!(continued == Some(("still */", SyntaxKind::Comment)), "highlight_lines lost the comment state: {lines:?}");
     println!("ok   highlight: rust and typescript kinds, unknown language plain, line state carried");
     Ok(())
 }
@@ -558,8 +552,7 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     for item in harness.view.items(&first) {
         println!("     item {:?}", item.kind);
     }
-    file_holds(work, "smoke.txt", MARK)?;
-    file_holds(work, "again.txt", MARK)?;
+    files_hold(&[(work, "smoke.txt", MARK), (work, "again.txt", MARK)])?;
     println!("ok   both real bash calls ran unasked and wrote their files");
     check_summary_covers_tools(harness.view.items(&first))?;
     println!("ok   turn summary covers every tool span of its turn");
@@ -588,9 +581,11 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     let live = shape(harness.view.items(&first));
     studio.select_thread(Some(second.clone()));
     harness.pump_until("second thread focused", |view| view.resets.get(&second).is_some_and(|count| *count >= 1))?;
-    if !turn_done(&harness.view, &second) {
-        bail!("the background thread's transcript lacks its turn: {:#?}", harness.view.items(&second));
-    }
+    ensure!(
+        turn_done(&harness.view, &second),
+        "the background thread's transcript lacks its turn: {:#?}",
+        harness.view.items(&second)
+    );
     check_summary_covers_tools(harness.view.items(&second))?;
     let before = harness.view.resets.get(&first).copied().unwrap_or_default();
     studio.select_thread(Some(first.clone()));
@@ -667,8 +662,7 @@ fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Resul
     harness.pump_until("a run report arrived for the turn that wrote outside the project", |view| {
         report_at(view.items(thread)).is_some() && idle(view, thread)
     })?;
-    file_holds(work, "undo.txt", UNDONE)?;
-    file_holds(&outside, "kept.txt", KEPT)?;
+    files_hold(&[(work, "undo.txt", UNDONE), (outside.as_path(), "kept.txt", KEPT)])?;
     let items = harness.view.items(thread);
     let at = report_at(items).context("no run report")?;
     let user = items.iter().rposition(|item| user_says(item, &command)).context("the prompt is missing")?;
@@ -715,9 +709,7 @@ fn run_report(harness: &mut Harness, work: &Path, thread: &str) -> anyhow::Resul
         !work.join("undo.txt").exists() && !work.join("mine.txt").exists(),
         "undo left undo.txt or mine.txt on disk"
     );
-    file_holds(work, "smoke.txt", MARK)?;
-    file_holds(work, "again.txt", MARK)?;
-    file_holds(&outside, "kept.txt", KEPT)?;
+    files_hold(&[(work, "smoke.txt", MARK), (work, "again.txt", MARK), (outside.as_path(), "kept.txt", KEPT)])?;
     ensure!(
         not_undone == listed,
         "the undo does not name exactly the steps the run report listed as the ones it cannot take back: {not_undone:?}, report {listed:?}"
@@ -1137,15 +1129,14 @@ fn model_path() -> anyhow::Result<PathBuf> {
 }
 
 fn seed_model() -> anyhow::Result<()> {
-    let path = model_path()?;
-    let mut file: ModelFile = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let mut file = learned_file()?;
     for (word, count) in SEEDED {
         file.words.insert(word.to_owned(), count);
     }
     for index in 0..FILLERS {
         file.words.insert(format!("filler{index}"), 1);
     }
-    std::fs::write(&path, serde_json::to_vec(&file)?)?;
+    std::fs::write(model_path()?, serde_json::to_vec(&file)?)?;
     println!("     autocomplete.json seeded with {} entries", file.words.len());
     Ok(())
 }

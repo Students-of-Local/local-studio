@@ -27,13 +27,6 @@ const SLOW_FOR: Duration = Duration::from_secs(4);
 const HANG_FOR: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_secs(3);
 
-#[derive(Clone, Copy)]
-enum Mode {
-    Answer,
-    Slow,
-    Hang,
-}
-
 #[derive(Serialize)]
 struct ModelEntry<'a> {
     id: &'a str,
@@ -86,12 +79,12 @@ struct ControllerConfig<'a> {
 
 struct Stub {
     port: u16,
-    mode: Arc<Mutex<Mode>>,
+    delay: Arc<Mutex<Duration>>,
     alive: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
-fn serve(mut stream: TcpStream, model: &str, mode: Mode) -> anyhow::Result<()> {
+fn serve(mut stream: TcpStream, model: &str, delay: Duration) -> anyhow::Result<()> {
     let mut request = Vec::new();
     let mut buffer = [0_u8; 1024];
     while !request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -100,11 +93,7 @@ fn serve(mut stream: TcpStream, model: &str, mode: Mode) -> anyhow::Result<()> {
         request.extend_from_slice(chunk);
     }
     let models = request.split(|&byte| byte == b' ').nth(1).is_some_and(|path| path.ends_with(b"/models"));
-    match mode {
-        Mode::Slow => thread::sleep(SLOW_FOR),
-        Mode::Hang => thread::sleep(HANG_FOR),
-        Mode::Answer => {}
-    }
+    thread::sleep(delay);
     let (status, body) = if models {
         (
             "200 OK",
@@ -127,30 +116,30 @@ impl Stub {
         let listener = TcpListener::bind((host, 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
-        let mode = Arc::new(Mutex::new(Mode::Answer));
+        let delay = Arc::new(Mutex::new(Duration::ZERO));
         let alive = Arc::new(AtomicBool::new(true));
-        let (worker_mode, worker_alive) = (Arc::clone(&mode), Arc::clone(&alive));
+        let (worker_delay, worker_alive) = (Arc::clone(&delay), Arc::clone(&alive));
         let model: Arc<str> = Arc::from(model);
         let worker = thread::spawn(move || {
             while worker_alive.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(false);
-                        let mode = *worker_mode.lock().unwrap_or_else(PoisonError::into_inner);
+                        let delay = *worker_delay.lock().unwrap_or_else(PoisonError::into_inner);
                         let model = Arc::clone(&model);
                         thread::spawn(move || {
-                            let _ = serve(stream, &model, mode);
+                            let _ = serve(stream, &model, delay);
                         });
                     }
                     Err(_) => thread::sleep(Duration::from_millis(25)),
                 }
             }
         });
-        Ok(Self { port, mode, alive, worker: Some(worker) })
+        Ok(Self { port, delay, alive, worker: Some(worker) })
     }
 
-    fn set(&self, mode: Mode) {
-        *self.mode.lock().unwrap_or_else(PoisonError::into_inner) = mode;
+    fn set(&self, delay: Duration) {
+        *self.delay.lock().unwrap_or_else(PoisonError::into_inner) = delay;
     }
 
     fn stop(&mut self) {
@@ -391,8 +380,8 @@ fn drive(harness: &mut Harness, local: &mut Stub, remote: &mut Stub) -> anyhow::
         println!("ok   real endpoint on {}: {}", machine.name, Described(real));
         ensure!(real.state == LocalEngineState::Loaded, "the real endpoint is loaded");
     }
-    local.set(Mode::Slow);
-    remote.set(Mode::Slow);
+    local.set(SLOW_FOR);
+    remote.set(SLOW_FOR);
     let started = Instant::now();
     harness.until("a slow engine (4 s per /v1/models) stays loaded for 45 s", Duration::from_secs(60), |snapshot| {
         for port in [lp, rp] {
@@ -402,8 +391,8 @@ fn drive(harness: &mut Harness, local: &mut Stub, remote: &mut Stub) -> anyhow::
         let remote_latency = find(snapshot, rp).and_then(|(_, endpoint)| endpoint.latency_ms).unwrap_or(0);
         Ok(started.elapsed() > Duration::from_secs(45) && remote_latency >= 3500)
     })?;
-    local.set(Mode::Hang);
-    remote.set(Mode::Hang);
+    local.set(HANG_FOR);
+    remote.set(HANG_FOR);
     let mut stale = [false; 2];
     harness.until(
         "an engine that stops answering turns stale, then unreachable",
@@ -419,8 +408,8 @@ fn drive(harness: &mut Harness, local: &mut Stub, remote: &mut Stub) -> anyhow::
         },
     )?;
     ensure!(stale == [true; 2], "both engines showed 'loaded, stale' before 'unreachable'");
-    local.set(Mode::Answer);
-    remote.set(Mode::Answer);
+    local.set(Duration::ZERO);
+    remote.set(Duration::ZERO);
     harness.until("both engines recover", Duration::from_secs(90), |snapshot| {
         Ok(loaded(snapshot, lp) && loaded(snapshot, rp))
     })?;

@@ -84,7 +84,7 @@ fn pump(
     step: &str,
     bound: Duration,
     done: impl Fn(&Watch) -> bool,
-) -> anyhow::Result<Duration> {
+) -> anyhow::Result<()> {
     let started = Instant::now();
     let deadline = started + bound;
     loop {
@@ -92,9 +92,8 @@ fn pump(
             apply(watch, update);
         }
         if done(watch) {
-            let took = started.elapsed();
-            println!("ok   {step} ({:.1} s)", took.as_secs_f64());
-            return Ok(took);
+            println!("ok   {step} ({:.1} s)", started.elapsed().as_secs_f64());
+            return Ok(());
         }
         let Some(left) = deadline.checked_duration_since(Instant::now()) else {
             bail!("timed out after {} s waiting for: {step}", bound.as_secs());
@@ -275,8 +274,7 @@ fn start_long_turn(studio: &Studio, signal: &Signal, watch: &mut Watch, draft: &
 
 fn delete(studio: &Studio, signal: &Signal, watch: &mut Watch, thread: &str, step: &str) -> anyhow::Result<()> {
     studio.delete_thread(thread.to_string());
-    pump(studio, signal, watch, step, DELETE_BOUND, |watch| watch.row(thread).is_none())?;
-    Ok(())
+    pump(studio, signal, watch, step, DELETE_BOUND, |watch| watch.row(thread).is_none())
 }
 
 fn stop(

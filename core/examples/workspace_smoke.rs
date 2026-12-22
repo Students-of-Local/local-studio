@@ -283,25 +283,48 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8(output.stdout).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }
 
+fn git_each(dir: &Path, commands: &[&[&str]]) -> anyhow::Result<()> {
+    commands.iter().try_for_each(|args| git(dir, args).map(drop))
+}
+
+fn write_files(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<()> {
+    files.iter().try_for_each(|(path, text)| std::fs::write(dir.join(path), text))
+}
+
 fn make_repo(repo: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(repo.join("src"))?;
-    git(repo, &["init", "--quiet", "-b", "main"])?;
-    git(repo, &["config", "user.name", "Local Studio Smoke"])?;
-    git(repo, &["config", "user.email", "smoke@localhost"])?;
-    git(repo, &["config", "commit.gpgsign", "false"])?;
-    std::fs::write(repo.join("README.md"), "# Smoke\n\nfirst line\nsecond line\nthird line\n")?;
-    std::fs::write(repo.join("src/main.rs"), "fn main() {\n    println!(\"hello workspace\");\n}\n")?;
-    std::fs::write(repo.join(".gitignore"), "ignored.txt\n")?;
+    git_each(
+        repo,
+        &[
+            &["init", "--quiet", "-b", "main"],
+            &["config", "user.name", "Local Studio Smoke"],
+            &["config", "user.email", "smoke@localhost"],
+            &["config", "commit.gpgsign", "false"],
+        ],
+    )?;
+    write_files(
+        repo,
+        &[
+            ("README.md", "# Smoke\n\nfirst line\nsecond line\nthird line\n"),
+            ("src/main.rs", "fn main() {\n    println!(\"hello workspace\");\n}\n"),
+            (".gitignore", "ignored.txt\n"),
+        ],
+    )?;
     std::fs::write(repo.join("logo.png"), PNG)?;
-    git(repo, &["add", "-A"])?;
-    git(repo, &["commit", "--quiet", "-m", "Initial commit"])?;
-    git(repo, &["checkout", "--quiet", "-b", "feature"])?;
+    git_each(
+        repo,
+        &[&["add", "-A"], &["commit", "--quiet", "-m", "Initial commit"], &["checkout", "--quiet", "-b", "feature"]],
+    )?;
     std::fs::write(repo.join("src/lib.rs"), "pub fn feature() -> u32 {\n    42\n}\n")?;
-    git(repo, &["add", "-A"])?;
-    git(repo, &["commit", "--quiet", "-m", "Add feature"])?;
-    std::fs::write(repo.join("README.md"), "# Smoke\n\nfirst line\nsecond line changed\nthird line\n")?;
-    std::fs::write(repo.join("notes.txt"), "untracked notes\n")?;
-    std::fs::write(repo.join("ignored.txt"), "ignored\n")?;
+    git_each(repo, &[&["add", "-A"], &["commit", "--quiet", "-m", "Add feature"]])?;
+    write_files(
+        repo,
+        &[
+            ("README.md", "# Smoke\n\nfirst line\nsecond line changed\nthird line\n"),
+            ("notes.txt", "untracked notes\n"),
+            ("ignored.txt", "ignored\n"),
+        ],
+    )?;
     std::os::unix::fs::symlink("/etc/hosts", repo.join("escape"))?;
     Ok(())
 }
@@ -380,10 +403,8 @@ fn serve_stub_engine(listener: &TcpListener, born: Instant) {
         let mut request = Vec::new();
         let mut buffer = [0_u8; 1024];
         while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-            match stream.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(read) => request.extend_from_slice(buffer.get(..read).unwrap_or_default()),
-            }
+            let Ok(read @ 1..) = stream.read(&mut buffer) else { break };
+            request.extend_from_slice(buffer.get(..read).unwrap_or_default());
         }
         let path = request.split(|&byte| byte == b' ').nth(1).unwrap_or_default();
         let elapsed = born.elapsed().as_millis();
@@ -411,11 +432,14 @@ fn serve_stub_engine(listener: &TcpListener, born: Instant) {
     }
 }
 
-fn start_stub_engine(bin: &Path) -> anyhow::Result<u16> {
+fn write_executable(path: &Path, script: &str) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let smi = bin.join("nvidia-smi");
-    std::fs::write(&smi, FAKE_NVIDIA_SMI)?;
-    std::fs::set_permissions(&smi, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::write(path, script)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+}
+
+fn start_stub_engine(bin: &Path) -> anyhow::Result<u16> {
+    write_executable(&bin.join("nvidia-smi"), FAKE_NVIDIA_SMI)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let born = Instant::now();
@@ -424,18 +448,21 @@ fn start_stub_engine(bin: &Path) -> anyhow::Result<u16> {
 }
 
 fn install_fake_gh(root: &Path) -> anyhow::Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let bin = root.join("bin");
     let fixtures = root.join("fake-gh");
-    std::fs::create_dir_all(&bin)?;
-    std::fs::create_dir_all(&fixtures)?;
-    std::fs::write(fixtures.join("pr-view.json"), PR_VIEW)?;
-    std::fs::write(fixtures.join("pr-diff.patch"), PR_DIFF)?;
-    std::fs::write(fixtures.join("review-comments.json"), REVIEW_COMMENTS)?;
-    std::fs::write(fixtures.join("pr-list.json"), PR_LIST)?;
-    let gh = bin.join("gh");
-    std::fs::write(&gh, FAKE_GH)?;
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755))?;
+    for dir in [&bin, &fixtures] {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_files(
+        &fixtures,
+        &[
+            ("pr-view.json", PR_VIEW),
+            ("pr-diff.patch", PR_DIFF),
+            ("review-comments.json", REVIEW_COMMENTS),
+            ("pr-list.json", PR_LIST),
+        ],
+    )?;
+    write_executable(&bin.join("gh"), FAKE_GH)?;
     let path = std::env::var_os("PATH").unwrap_or_default();
     let joined = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))?;
     std::env::set_var("PATH", joined);
@@ -456,7 +483,7 @@ fn main() -> anyhow::Result<()> {
     make_repo(&repo)?;
     let repo = repo.canonicalize()?;
     let port = free_port()?;
-    install_fake_gh(&root)?;
+    let fixtures = install_fake_gh(&root)?;
     let engine = start_stub_engine(&root.join("bin"))?;
     println!("     stub engine on port {engine}");
     std::env::set_var("LOCAL_STUDIO_DATA_DIR", &data);
@@ -470,7 +497,7 @@ fn main() -> anyhow::Result<()> {
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
         controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_owned()),
     };
-    let outcome = drive(config, &repo, port);
+    let outcome = drive(config, &repo, port, &fixtures);
     let stopped = stop_daemon(&socket);
     outcome?;
     stopped?;
@@ -478,14 +505,15 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn drive(config: StudioConfig, repo: &Path, port: u16) -> anyhow::Result<()> {
+fn drive(config: StudioConfig, repo: &Path, port: u16, fixtures: &Path) -> anyhow::Result<()> {
     let mut harness = Harness::new(config.clone())?;
-    let outcome = first_run(&mut harness, repo, port);
+    let outcome = first_run(&mut harness, repo, port, fixtures);
     harness.studio.shutdown();
     outcome?;
-    if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-        bail!("the Local controller on port {port} is still running after shutdown");
-    }
+    ensure!(
+        TcpStream::connect(("127.0.0.1", port)).is_err(),
+        "the Local controller on port {port} is still running after shutdown"
+    );
     println!("ok   controller stopped with the studio");
     let mut restarted = Harness::new(config)?;
     let outcome = second_run(&mut restarted, &repo.to_string_lossy());
@@ -493,18 +521,18 @@ fn drive(config: StudioConfig, repo: &Path, port: u16) -> anyhow::Result<()> {
     outcome
 }
 
-fn first_run(harness: &mut Harness, repo: &Path, port: u16) -> anyhow::Result<()> {
+fn first_run(harness: &mut Harness, repo: &Path, port: u16, fixtures: &Path) -> anyhow::Result<()> {
     let project = git_basics(harness, repo)?;
     diffs_and_worktree(harness, &project)?;
     files(harness, &project)?;
     terminal_and_commit(harness, &project)?;
-    forge(harness, &project)?;
+    forge(harness, &project, fixtures)?;
     devices(harness)?;
     settings_providers_usage(harness, &project)?;
     project_scripts_and_settings(harness, &project)?;
     worktree_setup(harness, &project)?;
-    thread_links_and_forge(harness, &project)?;
-    text_generation_and_cleanup(harness, &project)?;
+    thread_links_and_forge(harness, &project, fixtures)?;
+    text_generation_and_cleanup(harness, &project, fixtures)?;
     local(harness, port)
 }
 
@@ -564,6 +592,8 @@ fn thread_settings(worktree: WorktreeChoice) -> ThreadSettings {
     real_model::thread_settings(worktree)
 }
 
+type SetupStop = fn(&Studio, &str);
+
 fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     harness.studio.start_thread(
         "setup-draft".to_string(),
@@ -598,7 +628,11 @@ fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     harness.pump_until("slow setup script saved", |view| {
         view.project_scripts.last().is_some_and(|(_, scripts)| scripts.iter().any(|script| script.id == "slow"))
     })?;
-    for (draft, branch, cancel) in [("cancel-draft", "smoke/cancel", true), ("local-draft", "smoke/local", false)] {
+    let stops: [(&str, &str, SetupStop, &str, bool); 2] = [
+        ("cancel-draft", "smoke/cancel", Studio::cancel_worktree_setup, "setup cancelled", true),
+        ("local-draft", "smoke/local", Studio::skip_worktree_setup, "work locally skips the setup", false),
+    ];
+    for (draft, branch, stop, step, cancel) in stops {
         harness.studio.start_thread(
             draft.to_string(),
             Some(project.to_owned()),
@@ -610,12 +644,8 @@ fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
                 owner == draft && stages.iter().any(|stage| stage.output_tail.contains("slow-started"))
             })
         })?;
-        if cancel {
-            harness.studio.cancel_worktree_setup(draft);
-        } else {
-            harness.studio.skip_worktree_setup(draft);
-        }
-        harness.pump_until(if cancel { "setup cancelled" } else { "work locally skips the setup" }, |view| {
+        stop(&harness.studio, draft);
+        harness.pump_until(step, |view| {
             view.setups.iter().any(|(owner, _, done, error)| {
                 owner == draft && *done && (error.as_deref().is_some_and(|text| text.contains("cancelled")) == cancel)
             })
@@ -634,7 +664,7 @@ fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn thread_links_and_forge(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
+fn thread_links_and_forge(harness: &mut Harness, project: &str, fixtures: &Path) -> anyhow::Result<()> {
     harness.pump_until("thread rows carry their branch PR and merged PRs auto-settle", |view| {
         view.threads.iter().any(|row| {
             row.branch.as_deref() == Some("watched")
@@ -656,7 +686,6 @@ fn thread_links_and_forge(harness: &mut Harness, project: &str) -> anyhow::Resul
         view.status(&worktree).is_some_and(|status| status.branch.as_deref() == Some("pr-7"))
     })?;
 
-    let fixtures = PathBuf::from(std::env::var_os("FAKE_GH_DIR").context("fake gh")?);
     let request = harness.request();
     harness.studio.merge_pull_request(request.clone(), project.to_owned(), 7, None);
     harness.answer("merge with the repository default method", &request)?;
@@ -681,10 +710,11 @@ fn thread_links_and_forge(harness: &mut Harness, project: &str) -> anyhow::Resul
     Ok(())
 }
 
-fn text_generation_and_cleanup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
-    git(Path::new(project), &["fetch", "--quiet", "origin"])?;
-    git(Path::new(project), &["reset", "--quiet", "--hard", "origin/watched"])?;
-    let fixtures = PathBuf::from(std::env::var_os("FAKE_GH_DIR").context("fake gh")?);
+fn text_generation_and_cleanup(harness: &mut Harness, project: &str, fixtures: &Path) -> anyhow::Result<()> {
+    git_each(
+        Path::new(project),
+        &[&["fetch", "--quiet", "origin"], &["reset", "--quiet", "--hard", "origin/watched"]],
+    )?;
     let mut settings = harness.view.settings.take().context("settings")?;
     settings.text_generation_provider = Some(real_model::PROVIDER.to_string());
     settings.text_generation_model = Some(real_model::MODEL.to_string());
@@ -729,8 +759,7 @@ fn text_generation_and_cleanup(harness: &mut Harness, project: &str) -> anyhow::
     Ok(())
 }
 
-fn forge(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
-    let fixtures = PathBuf::from(std::env::var_os("FAKE_GH_DIR").context("fake gh")?);
+fn forge(harness: &mut Harness, project: &str, fixtures: &Path) -> anyhow::Result<()> {
     let request = harness.request();
     harness.studio.publish_repository(request.clone(), project.to_owned(), "smoke-repo".to_string(), true);
     harness.answer("publish repository through gh repo create", &request)?;
@@ -745,13 +774,13 @@ fn forge(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     ensure!(harness.view.failure(&request).is_some_and(|message| message.contains("origin")), "refused");
 
     let clone = fixtures.join("clone");
-    git(&fixtures, &["clone", "--quiet", "--branch", "watched", "remote.git", "clone"])?;
-    git(&clone, &["config", "user.name", "Remote Smoke"])?;
-    git(&clone, &["config", "user.email", "remote@localhost"])?;
+    git(fixtures, &["clone", "--quiet", "--branch", "watched", "remote.git", "clone"])?;
+    git_each(&clone, &[&["config", "user.name", "Remote Smoke"], &["config", "user.email", "remote@localhost"]])?;
     std::fs::write(clone.join("REMOTE.md"), "from the remote\n")?;
-    git(&clone, &["add", "-A"])?;
-    git(&clone, &["commit", "--quiet", "-m", "Remote change"])?;
-    git(&clone, &["push", "--quiet", "origin", "watched"])?;
+    git_each(
+        &clone,
+        &[&["add", "-A"], &["commit", "--quiet", "-m", "Remote change"], &["push", "--quiet", "origin", "watched"]],
+    )?;
     let request = harness.request();
     harness.studio.pull(request.clone(), project.to_owned());
     harness.answer("fast-forward pull", &request)?;
@@ -762,11 +791,9 @@ fn forge(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     );
 
     std::fs::write(clone.join("REMOTE.md"), "remote again\n")?;
-    git(&clone, &["commit", "--quiet", "-am", "Remote again"])?;
-    git(&clone, &["push", "--quiet", "origin", "watched"])?;
+    git_each(&clone, &[&["commit", "--quiet", "-am", "Remote again"], &["push", "--quiet", "origin", "watched"]])?;
     std::fs::write(Path::new(project).join("LOCAL.md"), "local work\n")?;
-    git(Path::new(project), &["add", "LOCAL.md"])?;
-    git(Path::new(project), &["commit", "--quiet", "-m", "Local change"])?;
+    git_each(Path::new(project), &[&["add", "LOCAL.md"], &["commit", "--quiet", "-m", "Local change"]])?;
     let request = harness.request();
     harness.studio.pull(request.clone(), project.to_owned());
     harness.pump_until("diverged pull refused", |view| view.answered(&request))?;

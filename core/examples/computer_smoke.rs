@@ -90,7 +90,6 @@ struct Watch {
     synced: bool,
     computer: HashMap<String, ComputerUse>,
     driven: Vec<String>,
-    screens: usize,
     in_use_notes: HashMap<String, usize>,
     violation: Option<Violation>,
     access: HashMap<String, ComputerAccess>,
@@ -387,26 +386,20 @@ fn newest_screen(items: &[Item]) -> Option<&ImageThumbnail> {
     }
 }
 
-fn judge(watch: &Watch, thread: &str) -> Result<bool, Violation> {
+fn judge(watch: &Watch, thread: &str) -> Option<Violation> {
     let card = running_card(&watch.items);
     let (shown, screen) = match watch.computer.get(thread) {
         Some(ComputerUse::Driving { call, screen, .. }) => (Some(call.as_str()), screen.as_ref()),
         Some(ComputerUse::Idle) | None => (None, None),
     };
     if card != shown {
-        return Err(Violation::Card { shown: shown.map(str::to_owned), card: card.map(str::to_owned) });
-    }
-    if shown.is_none() {
-        return Ok(false);
+        return Some(Violation::Card { shown: shown.map(str::to_owned), card: card.map(str::to_owned) });
     }
     let newest = newest_screen(&watch.items);
-    if screen != newest {
-        return Err(Violation::Screen {
-            shown: screen.map(|shot| shot.data.len()),
-            newest: newest.map(|shot| shot.data.len()),
-        });
-    }
-    Ok(screen.is_some())
+    (shown.is_some() && screen != newest).then(|| Violation::Screen {
+        shown: screen.map(|shot| shot.data.len()),
+        newest: newest.map(|shot| shot.data.len()),
+    })
 }
 
 fn check_computer(watch: &mut Watch) {
@@ -414,11 +407,7 @@ fn check_computer(watch: &mut Watch) {
     if !watch.synced || watch.violation.is_some() {
         return;
     }
-    match judge(watch, thread) {
-        Ok(true) => watch.screens += 1,
-        Ok(false) => {}
-        Err(violation) => watch.violation = Some(violation),
-    }
+    watch.violation = judge(watch, thread);
 }
 
 struct Session {
@@ -472,15 +461,19 @@ impl Session {
         self.start(draft, PROMPT.to_owned(), Watch::answered)
     }
 
-    fn start(&mut self, draft: &str, text: String, done: fn(&Watch) -> bool) -> anyhow::Result<String> {
+    fn begin(&mut self, draft: &str, text: String, step: &str) -> anyhow::Result<String> {
         self.studio.start_thread(
             draft.to_owned(),
             self.watch.projects.first().cloned(),
             PromptDraft { text, images: Vec::new(), files: Vec::new() },
             real_model::thread_settings(WorktreeChoice::Local),
         );
-        self.pump("thread started", |watch| thread_of(watch, draft).is_some())?;
-        let thread = take_thread(&mut self.watch, draft).context("thread id")?;
+        self.pump(step, |watch| thread_of(watch, draft).is_some())?;
+        take_thread(&mut self.watch, draft).context("thread id")
+    }
+
+    fn start(&mut self, draft: &str, text: String, done: fn(&Watch) -> bool) -> anyhow::Result<String> {
+        let thread = self.begin(draft, text, "thread started")?;
         self.show(&thread);
         self.pump("the turn ended with a reply", done)?;
         Ok(thread)
@@ -586,22 +579,14 @@ fn write_computer(agent_dir: &Path, enabled: bool, apps: &[&str]) -> anyhow::Res
 }
 
 fn tool_offered(socket: &Path, thread: &str) -> anyhow::Result<ComputerAccess> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
-        let active = live_session(&client, thread).await?;
-        let data = client
-            .request_ok(DaemonCommand::GetToolDefinition {
-                id: None,
-                active_session_id: active,
-                name: OBSERVE.to_owned(),
-                rest: daemon::no_rest(),
-            })
-            .await?;
-        client.close();
-        let offered = Option::<ToolReply>::deserialize(&data)?.is_some_and(|reply| reply.offered);
-        Ok(if offered { ComputerAccess::Offered } else { ComputerAccess::NotOffered })
-    })
+    let data = ask_live(socket, thread, |active| DaemonCommand::GetToolDefinition {
+        id: None,
+        active_session_id: active,
+        name: OBSERVE.to_owned(),
+        rest: daemon::no_rest(),
+    })?;
+    let offered = Option::<ToolReply>::deserialize(&data)?.is_some_and(|reply| reply.offered);
+    Ok(if offered { ComputerAccess::Offered } else { ComputerAccess::NotOffered })
 }
 
 fn daemon_switch(socket: &Path, work: &Path) -> anyhow::Result<bool> {
@@ -700,7 +685,7 @@ fn switched(config: StudioConfig, socket: &Path, agent_dir: &Path, work: &Path) 
             "a thread opened after turning it on shows {:?}",
             session.watch.access.get(&after)
         );
-        let observed = shown_shots(&session.watch.items).count();
+        let observed = shown_shots(&session.watch).count();
         ensure!(
             observed > 0,
             "a thread opened after turning it on made no computer_observe call that shows a screenshot"
@@ -728,7 +713,7 @@ fn switched(config: StudioConfig, socket: &Path, agent_dir: &Path, work: &Path) 
             session.watch.observes().skip(calls).all(|seen| seen.state == ToolState::Failed),
             "after turning it off, a computer_observe call in the open thread was not refused"
         );
-        ensure!(shown_shots(&session.watch.items).count() == observed, "after turning it off, a new screenshot shows");
+        ensure!(shown_shots(&session.watch).count() == observed, "after turning it off, a new screenshot shows");
         println!(
             "ok   turning it off: the switch and a new session agree, and the open thread that still lists the tools ({:?} by the daemon) shows NotOffered, as Eukhe refuses its call",
             tool_offered(socket, &after)?
@@ -741,9 +726,15 @@ fn switched(config: StudioConfig, socket: &Path, agent_dir: &Path, work: &Path) 
     outcome
 }
 
-fn refused(config: StudioConfig, work: &Path, sessions: &Path) -> anyhow::Result<(String, String)> {
+fn with_session<T>(config: StudioConfig, body: impl FnOnce(&mut Session) -> anyhow::Result<T>) -> anyhow::Result<T> {
     let mut session = Session::open(config)?;
-    let outcome = (|| {
+    let outcome = body(&mut session);
+    session.studio.shutdown();
+    outcome
+}
+
+fn refused(config: StudioConfig, work: &Path, sessions: &Path) -> anyhow::Result<(String, String)> {
+    with_session(config, |session| {
         session.studio.add_project(work.to_string_lossy().into_owned());
         session.pump("project added", |watch| watch.projects.len() == 1)?;
         session.pump("the switch shows its state", |watch| watch.switch.is_some())?;
@@ -767,14 +758,11 @@ fn refused(config: StudioConfig, work: &Path, sessions: &Path) -> anyhow::Result
         ensure!(stored == 0, "the session files hold {stored} image(s) after a refused call");
         session.load_none("image-refused", &thread, &call, 0, "a refused call")?;
         Ok((thread, call))
-    })();
-    session.studio.shutdown();
-    outcome
+    })
 }
 
 fn allowed(config: StudioConfig, sessions: &Path, other: &(String, String)) -> anyhow::Result<(String, Vec<Shot>)> {
-    let mut session = Session::open(config)?;
-    let outcome = (|| {
+    with_session(config, |session| {
         session.pump("project listed", |watch| watch.projects.len() == 1)?;
         let thread = session.observe("draft-allowed")?;
         session.settle(RUN_END);
@@ -827,14 +815,11 @@ fn allowed(config: StudioConfig, sessions: &Path, other: &(String, String)) -> a
         session.pump("usage report loaded", |watch| watch.usage.is_some())?;
         real_model::check_usage(session.watch.usage.as_ref().context("usage")?)?;
         Ok((thread, shots))
-    })();
-    session.studio.shutdown();
-    outcome
+    })
 }
 
 fn reopened(config: StudioConfig, thread: &str, shots: &[Shot]) -> anyhow::Result<()> {
-    let mut session = Session::open(config)?;
-    let outcome = (|| {
+    with_session(config, |session| {
         let [first, second] = shots else { bail!("expected one screenshot per test window") };
         session.show(thread);
         session.pump("reopened thread shows both observe calls", |watch| {
@@ -861,9 +846,7 @@ fn reopened(config: StudioConfig, thread: &str, shots: &[Shot]) -> anyhow::Resul
         session.pump("the other item shows its own thumbnail after its load", |watch| {
             matches!(watch.image(&first.call), Some(ToolImage::Shown { thumbnail }) if *thumbnail == first.thumbnail)
         })
-    })();
-    session.studio.shutdown();
-    outcome
+    })
 }
 
 fn driving_followed(watch: &Watch, thread: &str) -> anyhow::Result<()> {
@@ -911,17 +894,24 @@ async fn live_session(client: &DaemonClient, thread: &str) -> anyhow::Result<Str
         .context("the daemon lists no live session for the thread")
 }
 
-fn daemon_streaming(socket: &Path, thread: &str) -> anyhow::Result<bool> {
+fn ask_live(socket: &Path, thread: &str, command: impl FnOnce(String) -> DaemonCommand) -> anyhow::Result<Json> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
         let (client, _events) = DaemonClient::connect(socket).await?;
         let active = live_session(&client, thread).await?;
-        let state = client
-            .request_ok(DaemonCommand::GetState { id: None, active_session_id: active, rest: daemon::no_rest() })
-            .await?;
+        let data = client.request_ok(command(active)).await?;
         client.close();
-        SessionState::deserialize(&state)?.is_streaming.context("the daemon state has no isStreaming")
+        Ok(data)
     })
+}
+
+fn daemon_streaming(socket: &Path, thread: &str) -> anyhow::Result<bool> {
+    let state = ask_live(socket, thread, |active| DaemonCommand::GetState {
+        id: None,
+        active_session_id: active,
+        rest: daemon::no_rest(),
+    })?;
+    SessionState::deserialize(&state)?.is_streaming.context("the daemon state has no isStreaming")
 }
 
 fn thread_of<'a>(watch: &'a Watch, draft: &str) -> Option<&'a str> {
@@ -949,14 +939,9 @@ fn observe_prompt(windows: &[&str]) -> Result<String, fmt::Error> {
     Ok(prompt)
 }
 
-fn shown_shots(items: &[Item]) -> impl Iterator<Item = &ImageThumbnail> {
-    items.iter().filter_map(|item| match &item.kind {
-        ItemKind::Tool { name, state: ToolState::Succeeded, images, .. } if name == OBSERVE => {
-            match images.as_slice() {
-                [ToolImage::Shown { thumbnail }] => Some(thumbnail),
-                _ => None,
-            }
-        }
+fn shown_shots(watch: &Watch) -> impl Iterator<Item = &ImageThumbnail> {
+    watch.observes().filter_map(|seen| match seen.images {
+        [ToolImage::Shown { thumbnail }] if seen.state == ToolState::Succeeded => Some(thumbnail),
         _ => None,
     })
 }
@@ -975,21 +960,12 @@ fn driving(watch: &Watch, thread: &str) -> bool {
     matches!(watch.computer.get(thread), Some(ComputerUse::Driving { .. }))
 }
 
-fn other_thread(
-    session: &mut Session,
-    thread: &str,
-    project: Option<String>,
-    newest: &ImageThumbnail,
-) -> anyhow::Result<String> {
-    let other_draft = "draft-other";
-    session.studio.start_thread(
-        other_draft.to_owned(),
-        project,
-        PromptDraft { text: observe_prompt(&WINDOWS[1..])?, images: Vec::new(), files: Vec::new() },
-        real_model::thread_settings(WorktreeChoice::Local),
-    );
-    session.pump("a second thread started while the first types", |watch| thread_of(watch, other_draft).is_some())?;
-    let other = take_thread(&mut session.watch, other_draft).context("thread id")?;
+fn other_thread(session: &mut Session, thread: &str, newest: &ImageThumbnail) -> anyhow::Result<String> {
+    let other = session.begin(
+        "draft-other",
+        observe_prompt(&WINDOWS[1..])?,
+        "a second thread started while the first types",
+    )?;
     session.pump("the second thread used the computer and stopped", |watch| {
         watch.shown_screens.contains_key(&other) && matches!(watch.computer.get(&other), Some(ComputerUse::Idle))
     })?;
@@ -1014,7 +990,7 @@ fn other_thread(
     println!("ok   a second thread's computer call left the selected thread's bar and screen alone and showed no screen of its own");
     session.show(&other);
     session.pump("the second thread answered", Watch::answered)?;
-    let mut theirs = shown_shots(&session.watch.items);
+    let mut theirs = shown_shots(&session.watch);
     ensure!(
         matches!((theirs.next(), theirs.next()), (Some(shot), None) if shot != newest),
         "the second thread does not show one screenshot of its own window"
@@ -1100,11 +1076,10 @@ fn stopped(config: StudioConfig, socket: &Path, gtk: &Path) -> anyhow::Result<()
     let mut session = Session::open(config)?;
     let outcome = (|| {
         session.pump("project listed", |watch| watch.projects.len() == 1)?;
-        let project = session.watch.projects.first().cloned();
         let draft = "draft-stopped";
         session.studio.start_thread(
             draft.to_owned(),
-            project.clone(),
+            session.watch.projects.first().cloned(),
             PromptDraft { text: observe_prompt(&[TYPING_TITLE, WINDOWS[0]])?, images: Vec::new(), files: Vec::new() },
             real_model::thread_settings(WorktreeChoice::Local),
         );
@@ -1112,7 +1087,7 @@ fn stopped(config: StudioConfig, socket: &Path, gtk: &Path) -> anyhow::Result<()
         let thread = take_thread(&mut session.watch, draft).context("thread id")?;
         session.show(&thread);
         session.pump("the observe turn ended with a reply", Watch::answered)?;
-        let shots: Vec<&ImageThumbnail> = shown_shots(&session.watch.items).collect();
+        let shots: Vec<&ImageThumbnail> = shown_shots(&session.watch).collect();
         let (Some(&oldest), Some(&newest)) = (shots.first(), shots.last()) else {
             bail!("the observe turn shows no screenshot");
         };
@@ -1153,7 +1128,7 @@ fn stopped(config: StudioConfig, socket: &Path, gtk: &Path) -> anyhow::Result<()
             "ok   while typing ({typed} characters), the thread shows computer use with its own newest screenshot"
         );
 
-        let other = other_thread(&mut session, &thread, project, &newest)?;
+        let other = other_thread(&mut session, &thread, &newest)?;
         session.show(&thread);
         session
             .pump("the typing thread is shown again", |watch| watch.synced && running_card(&watch.items).is_some())?;

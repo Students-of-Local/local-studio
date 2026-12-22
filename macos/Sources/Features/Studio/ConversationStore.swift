@@ -787,7 +787,7 @@ final class ConversationStore {
             return level
         }
         let levels = thinkingLevels(settings: settings)
-        return daemonThinkingLevel.flatMap { levels.contains($0) ? $0 : nil } ?? levels.first
+        return levels.first { $0 == daemonThinkingLevel } ?? levels.first
     }
 
     func thinkingLevels(settings: Settings?) -> [String] {

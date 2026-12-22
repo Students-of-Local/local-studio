@@ -5,7 +5,7 @@ import SwiftUI
 struct PullRequestsPage: View {
     let store: StudioStore
     var leadingInset: CGFloat = 0
-    var tab: PullTab = .summary
+    var tab: PullRequestTab = .summary
     @State private var filter: PullFilter = .open
     @State private var query = ""
     @State private var selected: UInt64?
@@ -189,21 +189,17 @@ private struct PullRow: View {
     }
 }
 
-enum PullTab: Hashable {
-    case summary, code, timeline, checks
-}
-
 private struct PullDetailView: View {
     let store: StudioStore
     let project: String
     let pull: PullRequest
     let detail: PullRequestDetail?
     let error: String?
-    @State private var tab: PullTab
+    @State private var tab: PullRequestTab
     @State private var diff: DiffModel?
     @State private var actions = PullRequestActionState()
 
-    init(store: StudioStore, project: String, pull: PullRequest, detail: PullRequestDetail?, error: String?, tab: PullTab = .summary) {
+    init(store: StudioStore, project: String, pull: PullRequest, detail: PullRequestDetail?, error: String?, tab: PullRequestTab = .summary) {
         self.store = store
         self.project = project
         self.pull = pull
@@ -219,10 +215,10 @@ private struct PullDetailView: View {
                 .padding(.top, 16)
                 .padding(.bottom, 12)
             Picker("Section", selection: $tab) {
-                Text("Summary").tag(PullTab.summary)
-                Text(detail.map { "Code (\($0.files.count))" } ?? "Code").tag(PullTab.code)
-                Text("Timeline").tag(PullTab.timeline)
-                Text(detail.map { "Checks (\($0.checks.count))" } ?? "Checks").tag(PullTab.checks)
+                Text("Summary").tag(PullRequestTab.summary)
+                Text(detail.map { "Code (\($0.files.count))" } ?? "Code").tag(PullRequestTab.code)
+                Text("Timeline").tag(PullRequestTab.timeline)
+                Text(detail.map { "Checks (\($0.checks.count))" } ?? "Checks").tag(PullRequestTab.checks)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -278,7 +274,7 @@ private struct PullDetailView: View {
         return parts.compactMap { $0 }.joined(separator: " · ")
     }
 
-    @ViewBuilder private func body(for tab: PullTab) -> some View {
+    @ViewBuilder private func body(for tab: PullRequestTab) -> some View {
         if let detail {
             switch tab {
             case .summary: PullSummary(detail: detail)

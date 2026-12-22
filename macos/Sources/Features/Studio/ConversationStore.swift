@@ -299,22 +299,23 @@ final class ConversationStore {
         focusedPending = nil
         self.thread = thread
         let cached = thread.flatMap { transcripts[$0] }
+        let shown = cached ?? .empty
         info = thread.flatMap { infoCache[$0] }.map { Self.reconciled($0, row: row) }
-        entries = cached?.entries ?? []
-        rows = cached?.rows ?? []
-        if anchors != cached?.anchors ?? [] {
-            anchors = cached?.anchors ?? []
+        entries = shown.entries
+        rows = shown.rows
+        if anchors != shown.anchors {
+            anchors = shown.anchors
         }
-        if queued != cached?.queued ?? [] {
-            queued = cached?.queued ?? []
+        if queued != shown.queued {
+            queued = shown.queued
         }
-        if expandedFolds != cached?.expandedFolds ?? [] {
-            expandedFolds = cached?.expandedFolds ?? []
+        if expandedFolds != shown.expandedFolds {
+            expandedFolds = shown.expandedFolds
         }
-        if followsEnd != cached?.scroll.followsEnd ?? true {
-            followsEnd = cached?.scroll.followsEnd ?? true
+        if followsEnd != shown.scroll.followsEnd {
+            followsEnd = shown.scroll.followsEnd
         }
-        scrollTop = cached?.scroll.top
+        scrollTop = shown.scroll.top
         awaitingReset = cached != nil
         let loading = thread != nil && cached == nil
         if self.loading != loading {
@@ -1048,6 +1049,10 @@ private struct CachedTranscript {
     let expandedFolds: Set<UInt64>
     let queued: [QueuedMessage]
     let scroll: ThreadScroll
+
+    static var empty: CachedTranscript {
+        CachedTranscript(entries: [], rows: [], anchors: [], expandedFolds: [], queued: [], scroll: ThreadScroll())
+    }
 }
 
 @MainActor

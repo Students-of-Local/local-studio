@@ -197,7 +197,7 @@ struct CommandPalette: View {
     }
 
     private var commandItems: [PaletteItem] {
-        let vim = store.pages.settings?.vimMode == true
+        let vim = store.vimKeys
         let toggle = PaletteItem(id: "vim", group: "Commands", title: vim ? "Turn Off Vim Keys" : "Turn On Vim Keys", icon: .symbol("keyboard")) {
             store.shell.palette = nil
             store.setVimMode(!vim)

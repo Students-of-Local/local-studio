@@ -18,7 +18,8 @@ struct ComposerView: View {
         let source = ComposerSuggestionSource(store: store)
         let suggestions = trigger.map { source.items(for: $0) } ?? []
         let resting = isResting(draft)
-        let textHeight = resting ? lineHeight : min(max(height, lineHeight), 220)
+        let expanded = min(max(height, lineHeight), 220)
+        let textHeight = resting ? lineHeight : expanded
         VStack(alignment: .leading, spacing: 0) {
             if let trigger, !resting {
                 SuggestionList(
@@ -83,7 +84,7 @@ struct ComposerView: View {
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.input))
         .onHover { hovering = $0 }
         .animation(Self.motion, value: resting)
-        .frame(height: resting ? Self.textTop + min(max(height, lineHeight), 220) + Self.controlsBand : nil, alignment: .bottom)
+        .frame(height: resting ? Self.textTop + expanded + Self.controlsBand : nil, alignment: .bottom)
         .task(id: project) {
             conversation.draftProject = project
         }

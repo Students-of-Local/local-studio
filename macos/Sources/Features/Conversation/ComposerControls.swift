@@ -278,11 +278,12 @@ struct ModelPickerPanel: View {
                                         .padding(.bottom, 3)
                                         .accessibilityAddTraits(.isHeader)
                                     ForEach(section.models, id: \.key) { model in
-                                        let firstAppearance = section.id == "favorites" || !conversation.isFavorite(model)
+                                        let favorite = conversation.isFavorite(model)
+                                        let firstAppearance = section.id == "favorites" || !favorite
                                         ModelRow(
                                             model: model,
                                             selected: multi ? options.isFanOut(model) : current?.provider == model.provider && current?.id == model.id,
-                                            favorite: conversation.isFavorite(model),
+                                            favorite: favorite,
                                             hidden: conversation.isHidden(model),
                                             jump: firstAppearance ? jumps.firstIndex { $0.key == model.key }.flatMap { $0 < 9 ? $0 + 1 : nil } : nil
                                         ) {

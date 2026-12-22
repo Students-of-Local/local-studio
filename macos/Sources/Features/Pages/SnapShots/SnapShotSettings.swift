@@ -31,7 +31,7 @@ struct SnapShotSettings: View {
                 SettingRow(.snapshotShortcut) {
                     LabeledContent(SettingKey.snapshotShortcut.title) {
                         HStack(spacing: 8) {
-                            Text(shortcut.map { ShortcutFormat.display($0) } ?? "None")
+                            Text(ShortcutFormat.label(shortcut))
                                 .font(.system(size: 12, weight: .medium, design: .rounded))
                                 .padding(.horizontal, 8)
                                 .frame(minHeight: 22)

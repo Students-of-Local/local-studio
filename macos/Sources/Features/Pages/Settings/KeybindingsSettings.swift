@@ -134,7 +134,7 @@ private struct ShortcutRecorder: View {
         Button {
             recording.toggle()
         } label: {
-            Text(recording ? "Press shortcut…" : label)
+            Text(recording ? "Press shortcut…" : ShortcutFormat.label(shortcut))
                 .font(.system(size: 12, weight: .medium, design: recording ? .default : .rounded))
                 .foregroundStyle(recording ? Theme.primary : (shortcut == nil ? Theme.secondaryText : .primary))
                 .padding(.horizontal, 8)
@@ -148,15 +148,11 @@ private struct ShortcutRecorder: View {
                 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(recording ? "Recording shortcut" : "Shortcut \(label)")
+        .accessibilityLabel(recording ? "Recording shortcut" : "Shortcut \(ShortcutFormat.label(shortcut))")
         .onChange(of: recording) { _, active in
             active ? start() : stop()
         }
         .onDisappear(perform: stop)
-    }
-
-    private var label: String {
-        shortcut == nil ? "None" : ShortcutFormat.display(shortcut)
     }
 
     private func start() {
@@ -211,6 +207,10 @@ enum ShortcutFormat {
         let (held, key) = parse(shortcut)
         let glyphs = modifierGlyphs.filter { held.contains($0.name) }.map(\.glyph).joined()
         return glyphs + (names[key] ?? key.uppercased())
+    }
+
+    static func label(_ shortcut: String?) -> String {
+        shortcut.map { display($0) } ?? "None"
     }
 
     static func parse(_ shortcut: String) -> (modifiers: Set<String>, key: String) {

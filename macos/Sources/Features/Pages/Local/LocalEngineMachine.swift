@@ -52,8 +52,7 @@ struct LocalEngineMachine: View {
     }
 
     private var tone: Color {
-        if controller.status == .engineUnreachable || controller.endpoints.contains(where: \.stale) { return Theme.warning }
-        return Theme.secondaryText
+        controller.warns ? Theme.warning : Theme.secondaryText
     }
 }
 

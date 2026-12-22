@@ -57,7 +57,7 @@ struct OnboardingView: View {
             }
         case .daemon:
             OnboardingPage(symbol: "server.rack", title: "Connect to Eukhe", detail: "Local Studio starts the Eukhe daemon bundled with the app and talks to it over a local socket.") {
-                StatusLine(tint: daemonTint, symbol: daemonSymbol, text: daemonText)
+                daemonLine
             }
         case .providers:
             OnboardingPage(symbol: "cpu", title: "Model providers", detail: providerDetail) {
@@ -160,27 +160,11 @@ struct OnboardingView: View {
         return "\(configuredProviders.counted("provider")) configured with \(models.counted("model"))."
     }
 
-    private var daemonTint: Color {
+    private var daemonLine: StatusLine {
         switch store.connection {
-        case .ready: Theme.success
-        case .connecting: Theme.warning
-        case .lost: Theme.danger
-        }
-    }
-
-    private var daemonSymbol: String {
-        switch store.connection {
-        case .ready: "checkmark"
-        case .connecting: "hourglass"
-        case .lost: "xmark"
-        }
-    }
-
-    private var daemonText: String {
-        switch store.connection {
-        case .ready: "Connected to the Eukhe daemon"
-        case .connecting: "Connecting…"
-        case .lost(let reason): "Not connected: \(reason)"
+        case .ready: StatusLine(tint: Theme.success, symbol: "checkmark", text: "Connected to the Eukhe daemon")
+        case .connecting: StatusLine(tint: Theme.warning, symbol: "hourglass", text: "Connecting…")
+        case .lost(let reason): StatusLine(tint: Theme.danger, symbol: "xmark", text: "Not connected: \(reason)")
         }
     }
 

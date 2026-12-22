@@ -15,6 +15,16 @@ extension ProvidersSmoke: Automation {}
 extension KernelSmoke: Automation {}
 extension KeysHarness: Automation {}
 
+extension StudioStore {
+    func quitAutomation(passed: Bool) {
+        guard passed else {
+            stop()
+            exit(1)
+        }
+        NSApp.terminate(nil)
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store: StudioStore

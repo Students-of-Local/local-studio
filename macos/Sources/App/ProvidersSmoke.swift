@@ -196,12 +196,7 @@ final class ProvidersSmoke {
         poll?.cancel()
         stub.stop()
         print(passed ? "PASS macOS providers smoke: \(detail)" : "FAIL macOS providers smoke: \(detail)")
-        if passed {
-            NSApp.terminate(nil)
-        } else {
-            store.stop()
-            exit(1)
-        }
+        store.quitAutomation(passed: passed)
     }
 }
 

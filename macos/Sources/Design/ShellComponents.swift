@@ -271,14 +271,15 @@ struct CoreShortcut {
     private struct Modifier {
         let names: [String]
         let flag: EventModifiers
+        let eventFlag: NSEvent.ModifierFlags
         let glyph: String
     }
 
     private static let modifiers = [
-        Modifier(names: ["ctrl"], flag: .control, glyph: "⌃"),
-        Modifier(names: ["option", "alt"], flag: .option, glyph: "⌥"),
-        Modifier(names: ["shift"], flag: .shift, glyph: "⇧"),
-        Modifier(names: ["cmd"], flag: .command, glyph: "⌘"),
+        Modifier(names: ["ctrl"], flag: .control, eventFlag: .control, glyph: "⌃"),
+        Modifier(names: ["option", "alt"], flag: .option, eventFlag: .option, glyph: "⌥"),
+        Modifier(names: ["shift"], flag: .shift, eventFlag: .shift, glyph: "⇧"),
+        Modifier(names: ["cmd"], flag: .command, eventFlag: .command, glyph: "⌘"),
     ]
 
     private struct NamedKey {
@@ -300,20 +301,31 @@ struct CoreShortcut {
     ]
 
     static func parse(_ value: String?) -> KeyboardShortcut? {
-        guard let value, !value.isEmpty else { return nil }
-        var parts = value.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
-        if value.hasSuffix("++") {
+        guard let value, let parts = split(value), let flags = modifierFlags(parts.modifiers, \.flag), let key = key(parts.key) else { return nil }
+        return KeyboardShortcut(key, modifiers: flags)
+    }
+
+    static func split(_ spec: String) -> (modifiers: [String], key: String)? {
+        var parts = spec.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+        if spec.hasSuffix("++") {
             parts.removeLast(2)
             parts.append("+")
         }
-        guard let keyName = parts.popLast(), !keyName.isEmpty else { return nil }
-        var flags: EventModifiers = []
-        for part in parts {
-            guard let modifier = modifiers.first(where: { $0.names.contains(part) }) else { return nil }
-            flags.insert(modifier.flag)
+        guard let key = parts.popLast(), !key.isEmpty else { return nil }
+        return (parts, key)
+    }
+
+    static func eventFlags(_ names: [String]) -> NSEvent.ModifierFlags? {
+        modifierFlags(names, \.eventFlag)
+    }
+
+    private static func modifierFlags<Flags: OptionSet>(_ names: [String], _ flag: KeyPath<Modifier, Flags>) -> Flags? where Flags.Element == Flags {
+        var flags: Flags = []
+        for name in names {
+            guard let modifier = modifiers.first(where: { $0.names.contains(name) }) else { return nil }
+            flags.insert(modifier[keyPath: flag])
         }
-        guard let key = key(keyName) else { return nil }
-        return KeyboardShortcut(key, modifiers: flags)
+        return flags
     }
 
     static func display(_ value: String?) -> String? {

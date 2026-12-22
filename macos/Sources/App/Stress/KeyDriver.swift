@@ -13,22 +13,8 @@ struct KeyChord: Equatable, CustomStringConvertible {
     }
 
     static func parse(_ spec: String) -> KeyChord? {
-        var parts = spec.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
-        if spec.hasSuffix("++") {
-            parts.removeLast(2)
-            parts.append("+")
-        }
-        guard let name = parts.popLast(), !name.isEmpty else { return nil }
-        var flags: NSEvent.ModifierFlags = []
-        for part in parts {
-            switch part {
-            case "cmd": flags.insert(.command)
-            case "ctrl": flags.insert(.control)
-            case "option", "alt": flags.insert(.option)
-            case "shift": flags.insert(.shift)
-            default: return nil
-            }
-        }
+        guard let parts = CoreShortcut.split(spec), var flags = CoreShortcut.eventFlags(parts.modifiers) else { return nil }
+        let name = parts.key
         if let special = special[name] {
             let text = String(Character(UnicodeScalar(special.scalar) ?? " "))
             if special.function { flags.formUnion([.function]) }

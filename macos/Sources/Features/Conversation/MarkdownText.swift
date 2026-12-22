@@ -578,10 +578,8 @@ final class MarkdownNSTextView: NSTextView {
 
     override func layout() {
         super.layout()
-        let boxes = codeBoxes()
-        for (index, header) in headers.enumerated() {
-            guard index < boxes.count else { break }
-            header.frame = NSRect(x: boxes[index].minX, y: boxes[index].minY, width: boxes[index].width, height: MarkdownMetrics.codeHeader)
+        for (header, box) in zip(headers, codeBoxes()) {
+            header.frame = NSRect(x: box.minX, y: box.minY, width: box.width, height: MarkdownMetrics.codeHeader)
         }
     }
 

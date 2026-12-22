@@ -242,7 +242,6 @@ private struct LocalMachineDashboard: View {
     @State private var width: CGFloat = 900
 
     private var endpoint: LocalEndpoint? { controller.endpoints.first(where: \.isServing) }
-    private var model: String? { endpoint.map { $0.models.joined(separator: ", ") } }
     private var column: CGFloat { max(160, width / 3) }
 
     var body: some View {
@@ -352,7 +351,7 @@ private struct LocalMachineDashboard: View {
             }
             .buttonStyle(DashboardButtonStyle(bordered: true))
             .disabled(loading)
-            if let endpoint, let model {
+            if let endpoint {
                 OptimizeButton(controller: controller, endpoint: endpoint, pages: pages, models: models, symbol: "gauge.with.needle")
                     .buttonStyle(DashboardButtonStyle())
                 let unloading = pages.isPending(.unload(target, endpoint.port))
@@ -361,7 +360,7 @@ private struct LocalMachineDashboard: View {
                 }
                 .buttonStyle(DashboardButtonStyle())
                 .disabled(unloading)
-                .confirmationDialog("Stop \(model)?", isPresented: $stopping) {
+                .confirmationDialog("Stop \(endpoint.models.joined(separator: ", "))?", isPresented: $stopping) {
                     Button("Stop model", role: .destructive) {
                         pages.perform(.stopPort(controller: target, port: endpoint.port), pending: .unload(target, endpoint.port))
                     }

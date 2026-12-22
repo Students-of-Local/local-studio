@@ -167,14 +167,10 @@ struct Harness {
 }
 
 impl Harness {
-    fn new(config: StudioConfig) -> anyhow::Result<Self> {
+    fn run(config: StudioConfig, steps: impl FnOnce(&mut Self) -> anyhow::Result<()>) -> anyhow::Result<()> {
         let signal = Arc::new(Signal::default());
         let studio = Studio::new(config, Arc::clone(&signal) as Arc<dyn Waker>)?;
-        Ok(Self { studio, signal, view: View::default(), next: 0 })
-    }
-
-    fn run(config: StudioConfig, steps: impl FnOnce(&mut Self) -> anyhow::Result<()>) -> anyhow::Result<()> {
-        let mut harness = Self::new(config)?;
+        let mut harness = Self { studio, signal, view: View::default(), next: 0 };
         let outcome = steps(&mut harness);
         harness.studio.shutdown();
         outcome
@@ -344,10 +340,6 @@ fn make_repo(repo: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn free_port() -> anyhow::Result<u16> {
-    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
-}
-
 const GENERATED_MARK: &str = "smokegen";
 
 const PR_TEMPLATE: &str = "## Summary\n\n## Testing\n";
@@ -497,7 +489,7 @@ fn main() -> anyhow::Result<()> {
     let _credentials = real_model::install(&agent_dir)?;
     make_repo(&repo)?;
     let repo = repo.canonicalize()?;
-    let port = free_port()?;
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
     let fixtures = install_fake_gh(&root)?;
     let engine = start_stub_engine(&root.join("bin"))?;
     println!("     stub engine on port {engine}");
@@ -530,16 +522,17 @@ fn drive(config: StudioConfig, repo: &Path, port: u16, fixtures: &Path) -> anyho
 
 fn first_run(harness: &mut Harness, repo: &Path, port: u16, fixtures: &Path) -> anyhow::Result<()> {
     let project = git_basics(harness, repo)?;
-    diffs_and_worktree(harness, &project)?;
-    files(harness, &project)?;
-    terminal_and_commit(harness, &project)?;
+    for step in [diffs_and_worktree, files, terminal_and_commit] {
+        step(harness, &project)?;
+    }
     forge(harness, &project, fixtures)?;
     devices(harness)?;
-    settings_providers_usage(harness, &project)?;
-    project_scripts_and_settings(harness, &project)?;
-    worktree_setup(harness, &project)?;
-    thread_links_and_forge(harness, &project, fixtures)?;
-    text_generation_and_cleanup(harness, &project, fixtures)?;
+    for step in [settings_providers_usage, project_scripts_and_settings, worktree_setup] {
+        step(harness, &project)?;
+    }
+    for step in [thread_links_and_forge, text_generation_and_cleanup] {
+        step(harness, &project, fixtures)?;
+    }
     local(harness, port)
 }
 

@@ -165,7 +165,6 @@ struct View {
     answers: HashMap<String, Vec<ThreadSearchHit>>,
     newest: String,
     superseded: usize,
-    settled: Vec<String>,
     usage: Option<UsageReport>,
 }
 
@@ -188,7 +187,6 @@ fn apply(view: &mut View, update: Update) {
             view.superseded += usize::from(request != view.newest);
             view.answers.insert(request, hits);
         }
-        Update::RequestDone { request, .. } => view.settled.push(request),
         Update::Usage { report, .. } => view.usage = Some(report),
         Update::Notice { level, text } => println!("     notice {level:?}: {text}"),
         Update::Transcript { .. }
@@ -233,7 +231,8 @@ fn apply(view: &mut View, update: Update) {
         | Update::WorktreeSetup { .. }
         | Update::Daemon { .. }
         | Update::Kernel { .. }
-        | Update::RequestFailed { .. } => {}
+        | Update::RequestFailed { .. }
+        | Update::RequestDone { .. } => {}
     }
 }
 
@@ -299,8 +298,11 @@ impl Session {
         }
     }
 
-    fn close(self) {
-        self.studio.shutdown();
+    fn run<T>(config: StudioConfig, body: impl FnOnce(&mut Self, Duration) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let (mut session, connected) = Self::open(config)?;
+        let outcome = body(&mut session, connected);
+        session.studio.shutdown();
+        outcome
     }
 }
 
@@ -524,8 +526,8 @@ fn write_session(
     let count = usize::from(named) + 1 + text.matches("\n\n").count() + 1;
     let ids: Vec<String> = (1..=count).map(|index| format!("{index:08x}")).collect();
     let link = |at: usize| -> anyhow::Result<Link<'_>> {
-        Ok(Link {
-            id: ids.get(at).context("a line past the planned ids")?,
+        ids.get(at).context("a line past the planned ids").map(|id| Link {
+            id,
             parent_id: at.checked_sub(1).and_then(|before| ids.get(before)).map(String::as_str),
             timestamp: &stamp,
         })
@@ -575,7 +577,7 @@ fn plant(sessions: &Path, work: &Path) -> anyhow::Result<Planted> {
     let mut bytes = 0;
     for (number, name) in (0..THREADS).zip(PROJECTS.iter().cycle()) {
         let project = work.join(name);
-        let verb = VERBS.get(dice.below(VERBS.len())?).context("a verb past the list")?;
+        let verb = cycled(&VERBS, dice.below(VERBS.len())?);
         let mut title = format!("{verb} the {} ", vocabulary.word(&mut dice)?);
         title.push_str(vocabulary.word(&mut dice)?);
         title.push_str(" in the ");
@@ -701,9 +703,8 @@ fn ranking(session: &mut Session, planted: &Planted) -> anyhow::Result<()> {
 }
 
 fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Result<String> {
-    let (mut session, connected) = Session::open(config)?;
-    println!("     core connected after {} ms", connected.as_millis());
-    let outcome = (|| {
+    Session::run(config, |session, connected| {
+        println!("     core connected after {} ms", connected.as_millis());
         let listed =
             session.pump(&format!("thread list holds all {THREADS} threads"), |view| view.threads.len() >= THREADS)?;
         session.studio.delete_thread(planted.doomed.clone());
@@ -717,7 +718,7 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
         let ready = connected + listed + searchable;
         println!("ok   thread list shown and searchable {} ms after the core started", ready.as_millis());
         ensure!(ready <= LIST_BOUND, "the thread list took {} ms to be searchable", ready.as_millis());
-        let hits = timed(&mut session, "deleted while the index was built", DOOMED)?;
+        let hits = timed(session, "deleted while the index was built", DOOMED)?;
         ensure!(
             hits.iter().all(|hit| hit.thread != planted.doomed),
             "a thread deleted while the index was being built is still found"
@@ -726,8 +727,8 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
             session.studio.add_project(work.join(name).to_string_lossy().into_owned());
         }
         session.pump("projects added", |view| view.projects.len() == PROJECTS.len())?;
-        timed(&mut session, "after projects were added", TYPED)?;
-        ranking(&mut session, planted)?;
+        timed(session, "after projects were added", TYPED)?;
+        ranking(session, planted)?;
         session.studio.select_thread(Some(planted.title.clone()));
         session.pump("planted thread opened", |view| view.opened.contains(&planted.title))?;
         session.studio.select_thread(Some(planted.text.clone()));
@@ -736,10 +737,10 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
         session
             .pump("planted thread renamed", |view| view.row(&planted.text).is_some_and(|row| row.title == RENAMED))?;
         session.studio.select_thread(None);
-        ranked_first(&mut session, "after a rename", "xylophone", &planted.text)?;
+        ranked_first(session, "after a rename", "xylophone", &planted.text)?;
         session.studio.delete_thread(planted.title.clone());
         session.pump("planted thread deleted", |view| view.row(&planted.title).is_none())?;
-        let hits = timed(&mut session, "after a delete", "zeppelin")?;
+        let hits = timed(session, "after a delete", "zeppelin")?;
         ensure!(hits.iter().all(|hit| hit.thread != planted.title), "a deleted thread is still found");
         ensure!(
             hits.iter().any(|hit| hit.thread == planted.typed),
@@ -758,7 +759,7 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
         session.pump("real thread answered", |view| {
             view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Done | ThreadStatus::Idle))
         })?;
-        ranked_first(&mut session, "a message just sent", APPENDED, &fresh)?;
+        ranked_first(session, "a message just sent", APPENDED, &fresh)?;
         let prompt =
             format!("Run the bash command `sleep 5`, then reply with only the word ok. Ignore this tag: {SENT}");
         session.studio.send(
@@ -770,7 +771,7 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
         session.pump("second prompt running", |view| {
             view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Working))
         })?;
-        ranked_first(&mut session, "a message sent while its run is going", SENT, &fresh)?;
+        ranked_first(session, "a message sent while its run is going", SENT, &fresh)?;
         ensure!(
             session.view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Working)),
             "precondition: the run of the second prompt ended before its search was answered"
@@ -779,29 +780,24 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
             view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Done | ThreadStatus::Idle))
         })?;
         Ok(fresh)
-    })();
-    session.close();
-    outcome
+    })
 }
 
 fn second_run(config: StudioConfig, planted: &Planted, fresh: &str) -> anyhow::Result<()> {
-    let (mut session, connected) = Session::open(config)?;
-    let outcome = (|| {
+    Session::run(config, |session, connected| {
         let listed = session.pump("thread list after a restart", |view| view.threads.len() >= LISTED_AFTER_RESTART)?;
         let (hits, searchable) = session.search(TYPED)?;
         ensure!(hits.iter().any(|hit| hit.thread == planted.typed), "the first search did not find {TYPED:?}");
         let ready = connected + listed + searchable;
         println!("ok   thread list shown and searchable {} ms after a restart", ready.as_millis());
         ensure!(ready <= LIST_BOUND, "the thread list took {} ms to be searchable after a restart", ready.as_millis());
-        ranked_first(&mut session, "renamed, after a restart", "xylophone", &planted.text)?;
-        ranked_first(&mut session, "sent, after a restart", APPENDED, fresh)?;
-        ranked_first(&mut session, "sent while running, after a restart", SENT, fresh)?;
+        ranked_first(session, "renamed, after a restart", "xylophone", &planted.text)?;
+        ranked_first(session, "sent, after a restart", APPENDED, fresh)?;
+        ranked_first(session, "sent while running, after a restart", SENT, fresh)?;
         session.studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
         session.pump("usage report loaded", |view| view.usage.is_some())?;
         real_model::check_usage(session.view.usage.as_ref().context("usage")?)
-    })();
-    session.close();
-    outcome
+    })
 }
 
 #[derive(Serialize)]

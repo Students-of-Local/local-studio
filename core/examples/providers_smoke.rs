@@ -484,25 +484,30 @@ fn discovery(harness: &mut Harness, port: u16) -> anyhow::Result<()> {
     })?;
 
     let closed = free_port()?;
-    let request = harness.request();
-    studio.discover_provider_models(
-        request.clone(),
-        format!("http://127.0.0.1:{closed}/v1"),
-        ProviderApi::OpenAiCompatible,
-        None,
-        None,
-    );
-    harness.failure("discovery against a closed port surfaces the error", &request, "Could not connect")?;
-
-    let request = harness.request();
-    studio.discover_provider_models(
-        request.clone(),
-        format!("http://127.0.0.1:{port}"),
-        ProviderApi::OpenAiCompatible,
-        Some(WRONG_KEY.to_string()),
-        None,
-    );
-    harness.failure("discovery with a wrong key surfaces the rejection", &request, "rejected the API key")?;
+    for (base_url, key, step, expected) in [
+        (
+            format!("http://127.0.0.1:{closed}/v1"),
+            None,
+            "discovery against a closed port surfaces the error",
+            "Could not connect",
+        ),
+        (
+            format!("http://127.0.0.1:{port}"),
+            Some(WRONG_KEY),
+            "discovery with a wrong key surfaces the rejection",
+            "rejected the API key",
+        ),
+    ] {
+        let request = harness.request();
+        studio.discover_provider_models(
+            request.clone(),
+            base_url,
+            ProviderApi::OpenAiCompatible,
+            key.map(str::to_owned),
+            None,
+        );
+        harness.failure(step, &request, expected)?;
+    }
 
     let request = harness.request();
     studio.discover_provider_models(

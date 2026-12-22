@@ -95,14 +95,10 @@ struct Harness {
 }
 
 impl Harness {
-    fn new(config: StudioConfig) -> anyhow::Result<Self> {
+    fn run<T>(config: StudioConfig, body: impl FnOnce(&mut Self) -> anyhow::Result<T>) -> anyhow::Result<T> {
         let signal = Arc::new(Signal::default());
         let studio = Studio::new(config, Arc::clone(&signal) as Arc<dyn Waker>)?;
-        Ok(Self { studio, signal, view: View::default() })
-    }
-
-    fn run<T>(config: StudioConfig, body: impl FnOnce(&mut Self) -> anyhow::Result<T>) -> anyhow::Result<T> {
-        let mut harness = Self::new(config)?;
+        let mut harness = Self { studio, signal, view: View::default() };
         let outcome = body(&mut harness);
         harness.studio.shutdown();
         outcome
@@ -356,14 +352,18 @@ fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(agent_dir.join("skills").join("smoke-skill"))?;
     let _credentials = real_model::install(&agent_dir)?;
     std::fs::create_dir_all(agent_dir.join("prompts"))?;
-    std::fs::write(
-        agent_dir.join("skills").join("smoke-skill").join("SKILL.md"),
-        "---\nname: smoke-skill\ndescription: Answers the smoke check\n---\nSay smoke-skill-body.",
-    )?;
-    std::fs::write(
-        agent_dir.join("prompts").join("smoke-template.md"),
-        "---\ndescription: A smoke template\n---\nTemplate says $1",
-    )?;
+    for (path, text) in [
+        (
+            agent_dir.join("skills").join("smoke-skill").join("SKILL.md"),
+            "---\nname: smoke-skill\ndescription: Answers the smoke check\n---\nSay smoke-skill-body.",
+        ),
+        (
+            agent_dir.join("prompts").join("smoke-template.md"),
+            "---\ndescription: A smoke template\n---\nTemplate says $1",
+        ),
+    ] {
+        std::fs::write(path, text)?;
+    }
     git(&work, &["init", "-q", "-b", "main"])?;
     git(
         &work,
@@ -454,7 +454,7 @@ fn check_highlight() -> anyhow::Result<()> {
     let unknown = "frobnicate the widgets\n";
     let segments = highlight(unknown, Some("zzz-unknown".to_owned()), None);
     ensure!(
-        matches!(segments.as_slice(), [CodeSegment { text, kind: SyntaxKind::Plain }] if text == unknown),
+        segments == [CodeSegment { text: unknown.to_owned(), kind: SyntaxKind::Plain }],
         "unknown language was not plain: {segments:?}"
     );
     let lines =
@@ -555,7 +555,7 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     check_summary_covers_tools(harness.view.items(&first))?;
     println!("ok   turn summary covers every tool span of its turn");
     for id in [&first, &second] {
-        let row = harness.view.threads.iter().find(|row| &row.id == id).context("thread row missing")?;
+        let row = harness.view.row(id).context("thread row missing")?;
         println!(
             "     row {} {:?} {:?} project={:?} title={:?} history={:?}",
             row.id,
@@ -841,9 +841,10 @@ fn curate(harness: &mut Harness, ids: &mut Ids) -> anyhow::Result<()> {
 }
 
 fn round_four(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
-    round_four_resources(harness, ids)?;
-    round_four_settings(harness, ids)?;
-    round_four_sessions(harness, ids)
+    for round in [round_four_resources, round_four_settings, round_four_sessions] {
+        round(harness, ids)?;
+    }
+    Ok(())
 }
 
 struct User<'a> {
@@ -955,16 +956,18 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
 fn round_four_settings(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     let studio = Arc::clone(&harness.studio);
     let first = ids.first.as_str();
-    let mut settings = harness.view.settings.take().context("no settings update")?;
-    settings.follow_up_behavior = FollowUpBehavior::Steer;
-    settings.response_streaming = ResponseStreaming::Turn;
-    studio.update_settings(settings);
-    harness.pump_until("settings applied", |view| {
-        view.settings.as_ref().is_some_and(|settings| {
+    change_settings(
+        harness,
+        "settings applied",
+        |settings| {
+            settings.follow_up_behavior = FollowUpBehavior::Steer;
+            settings.response_streaming = ResponseStreaming::Turn;
+        },
+        |settings| {
             settings.follow_up_behavior == FollowUpBehavior::Steer
                 && settings.response_streaming == ResponseStreaming::Turn
-        })
-    })?;
+        },
+    )?;
     harness.view.partial_text = false;
     let slow = bash_prompt("sleep 8 && echo slept");
     studio.send("send-slow".to_owned(), first.to_owned(), prompt(slow.as_str()), Delivery::Queue);
@@ -1075,12 +1078,21 @@ fn no_stale_suggestion(harness: &mut Harness, learned: &Suggestion) -> anyhow::R
     Ok(())
 }
 
-fn set_autocomplete(harness: &mut Harness, on: bool) -> anyhow::Result<()> {
+fn change_settings(
+    harness: &mut Harness,
+    step: &str,
+    change: impl FnOnce(&mut Settings),
+    applied: impl Fn(&Settings) -> bool,
+) -> anyhow::Result<()> {
     let mut settings = harness.view.settings.take().context("no settings update")?;
-    settings.autocomplete = on;
+    change(&mut settings);
     harness.studio.update_settings(settings);
+    harness.pump_until(step, |view| view.settings.as_ref().is_some_and(&applied))
+}
+
+fn set_autocomplete(harness: &mut Harness, on: bool) -> anyhow::Result<()> {
     let step = if on { "autocomplete turned on" } else { "autocomplete turned off" };
-    harness.pump_until(step, |view| view.settings.as_ref().is_some_and(|settings| settings.autocomplete == on))
+    change_settings(harness, step, |settings| settings.autocomplete = on, |settings| settings.autocomplete == on)
 }
 
 fn autocomplete_switch(harness: &mut Harness) -> anyhow::Result<()> {

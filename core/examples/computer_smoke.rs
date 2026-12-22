@@ -214,8 +214,10 @@ struct ActStep<'a> {
 
 struct Seen<'a> {
     call: &'a str,
+    name: &'a str,
     kind: ToolKind,
     summary: &'a str,
+    arguments: &'a str,
     state: ToolState,
     output: &'a str,
     images: &'a [ToolImage],
@@ -227,20 +229,23 @@ struct Shot {
     thumbnail: ImageThumbnail,
 }
 
+fn tools(items: &[Item]) -> impl DoubleEndedIterator<Item = Seen<'_>> {
+    items.iter().filter_map(|item| match &item.kind {
+        ItemKind::Tool { call_id, name, kind, summary, arguments, state, output, images, .. } => {
+            Some(Seen { call: call_id, name, kind: *kind, summary, arguments, state: *state, output, images })
+        }
+        ItemKind::User { .. }
+        | ItemKind::Assistant { .. }
+        | ItemKind::TurnSummary { .. }
+        | ItemKind::Notice { .. }
+        | ItemKind::Compaction { .. }
+        | ItemKind::RunReport { .. } => None,
+    })
+}
+
 impl Watch {
     fn observes(&self) -> impl Iterator<Item = Seen<'_>> {
-        self.items.iter().filter_map(|item| match &item.kind {
-            ItemKind::Tool { call_id, name, kind, summary, state, output, images, .. } if name == OBSERVE => {
-                Some(Seen { call: call_id, kind: *kind, summary, state: *state, output, images })
-            }
-            ItemKind::Tool { .. }
-            | ItemKind::User { .. }
-            | ItemKind::Assistant { .. }
-            | ItemKind::TurnSummary { .. }
-            | ItemKind::Notice { .. }
-            | ItemKind::Compaction { .. }
-            | ItemKind::RunReport { .. } => None,
-        })
+        tools(&self.items).filter(|seen| seen.name == OBSERVE)
     }
 
     fn observed(&self, window: &str) -> Option<Seen<'_>> {
@@ -257,18 +262,7 @@ impl Watch {
     }
 
     fn images(&self) -> usize {
-        self.items
-            .iter()
-            .map(|item| match &item.kind {
-                ItemKind::Tool { images, .. } => images.len(),
-                ItemKind::User { .. }
-                | ItemKind::Assistant { .. }
-                | ItemKind::TurnSummary { .. }
-                | ItemKind::Notice { .. }
-                | ItemKind::Compaction { .. }
-                | ItemKind::RunReport { .. } => 0,
-            })
-            .sum()
+        tools(&self.items).map(|seen| seen.images.len()).sum()
     }
 
     fn replied(&self) -> bool {
@@ -276,8 +270,7 @@ impl Watch {
     }
 
     fn answered(&self) -> bool {
-        matches!(self.items.last().map(|item| &item.kind), Some(ItemKind::Assistant { streaming: false, .. }))
-            && self.items.iter().any(|item| matches!(item.kind, ItemKind::TurnSummary { .. }))
+        self.replied() && self.items.iter().any(|item| matches!(item.kind, ItemKind::TurnSummary { .. }))
     }
 }
 
@@ -370,23 +363,19 @@ fn apply(watch: &mut Watch, update: Update) {
 }
 
 fn running_card(items: &[Item]) -> Option<&str> {
-    items.iter().rev().find_map(|item| match &item.kind {
-        ItemKind::Tool { call_id, name, kind: ToolKind::Computer, state: ToolState::Running, .. }
-            if name == OBSERVE || name == ACT =>
-        {
-            Some(call_id.as_str())
-        }
-        _ => None,
-    })
+    tools(items)
+        .rev()
+        .filter(|seen| seen.name == OBSERVE || seen.name == ACT)
+        .find(|seen| seen.kind == ToolKind::Computer && seen.state == ToolState::Running)
+        .map(|seen| seen.call)
 }
 
 fn newest_screen(items: &[Item]) -> Option<&ImageThumbnail> {
-    let newest = items.iter().rev().find_map(|item| match &item.kind {
-        ItemKind::Tool {
-            kind: ToolKind::Computer, state: ToolState::Succeeded | ToolState::Failed, images, ..
-        } => images.last(),
-        _ => None,
-    })?;
+    let newest = tools(items)
+        .rev()
+        .filter(|seen| seen.kind == ToolKind::Computer)
+        .filter(|seen| matches!(seen.state, ToolState::Succeeded | ToolState::Failed))
+        .find_map(|seen| seen.images.last())?;
     match newest {
         ToolImage::Shown { thumbnail } => Some(thumbnail),
         ToolImage::NotLoaded | ToolImage::Unreadable => None,
@@ -864,9 +853,7 @@ fn driving_followed(watch: &Watch, thread: &str) -> anyhow::Result<()> {
     ensure!(!watch.driven.is_empty(), "no computer call was ever shown as using the computer");
     for call in &watch.driven {
         ensure!(
-            watch.items.iter().any(
-                |item| matches!(&item.kind, ItemKind::Tool { call_id, kind: ToolKind::Computer, .. } if call_id == call)
-            ),
+            tools(&watch.items).any(|seen| seen.kind == ToolKind::Computer && seen.call == call),
             "the thread was shown using the computer for {call}, which is no computer call of this thread"
         );
     }
@@ -950,19 +937,17 @@ fn observe_prompt(windows: &[&str]) -> Result<String, fmt::Error> {
 }
 
 fn shown_shots(watch: &Watch) -> impl Iterator<Item = &ImageThumbnail> {
-    watch.observes().filter_map(|seen| match seen.images {
-        [ToolImage::Shown { thumbnail }] if seen.state == ToolState::Succeeded => Some(thumbnail),
+    watch.observes().filter(|seen| seen.state == ToolState::Succeeded).filter_map(|seen| match seen.images {
+        [ToolImage::Shown { thumbnail }] => Some(thumbnail),
         _ => None,
     })
 }
 
 fn running_acts(items: &[Item]) -> impl Iterator<Item = (&str, &str)> {
-    items.iter().rev().filter_map(|item| match &item.kind {
-        ItemKind::Tool { call_id, name, state: ToolState::Running, arguments, .. } if name == ACT => {
-            Some((call_id.as_str(), arguments.as_str()))
-        }
-        _ => None,
-    })
+    tools(items)
+        .rev()
+        .filter(|seen| seen.name == ACT && seen.state == ToolState::Running)
+        .map(|seen| (seen.call, seen.arguments))
 }
 
 fn typed_len(items: &[Item]) -> Option<usize> {

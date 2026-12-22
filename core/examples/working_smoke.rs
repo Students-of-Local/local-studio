@@ -474,8 +474,7 @@ fn main() -> anyhow::Result<()> {
     };
     let outcome = drive(config, &work, &socket);
     let stopped = stop_daemon(&socket);
-    outcome?;
-    stopped?;
+    outcome.and(stopped)?;
     println!("PASS working smoke");
     Ok(())
 }

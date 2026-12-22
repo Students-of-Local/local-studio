@@ -898,11 +898,10 @@ final class DeviceModel {
     }
 
     private static func ordered(_ devices: [Device]) -> [Device] {
-        devices.enumerated().sorted { left, right in
-            let leftBooted = left.element.state == "Booted"
-            let rightBooted = right.element.state == "Booted"
-            return leftBooted != rightBooted ? leftBooted : left.offset < right.offset
-        }
-        .map(\.element)
+        devices.filter(\.booted) + devices.filter { !$0.booted }
     }
+}
+
+extension Device {
+    var booted: Bool { state == "Booted" }
 }

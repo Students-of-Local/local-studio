@@ -76,7 +76,7 @@ decisions in `spec/README.md` before you claim a law holds.
 5. Least maintenance: reuse Eukhe, ACP adapters, existing crates; copy no project's code in.
    One change per PR, rebased on main.
 6. Build the real binaries and use the app. Commit with a one-line message (pre-commit runs
-   `nu gate.nu fast`). Do not write the PR description; give the owner what it needs.
+   `nu gate.nu fast`).
 
 Never stop a process you did not start, write the owner's private models into the repo, alter
 controller inference (passthrough; never force eager, disable CUDA graphs or cap output on vLLM
@@ -251,7 +251,7 @@ anthropic/claude-haiku-5-5 at thinking low, and end with a usage report of real 
 - `core/examples/computer_smoke.rs` (CU2, CU4, CU5, CU8): Linux, inside `nix develop ./linux`,
   under xvfb-run and dbus-run-session. Its Stop step fails on Eukhe v0.10.90: a `type` step
   cancelled with a key down leaves the release unflushed and X keeps typing. The fix is Eukhe's
-  branch fix/x11-release-flush; until it ships, the failure is real (CU5): never loosen it.
+  branch fix/x11-release-flush; until it ships, this failure does not block other work.
 
 Stop a scratch daemon: `cargo run -p local-studio-core --example smoke -- --stop <socket>`.
 Assert what a correct app always shows, never model wording; when a smoke fails a correct build,

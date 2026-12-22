@@ -422,13 +422,15 @@ final class InboxStore {
         guard let id, let position = visibleOrder.firstIndex(of: id) else {
             return offset > 0 ? visibleOrder.first : visibleOrder.last
         }
-        let target = position + offset
-        return visibleOrder.indices.contains(target) ? visibleOrder[target] : nil
+        return visibleThread(at: position + offset)
     }
 
     func jumpTarget(_ number: Int) -> String? {
-        let position = number - 1
-        return visibleOrder.indices.contains(position) ? visibleOrder[position] : nil
+        visibleThread(at: number - 1)
+    }
+
+    private func visibleThread(at position: Int) -> String? {
+        visibleOrder.indices.contains(position) ? visibleOrder[position] : nil
     }
 
     func extendSelection(to id: String) {

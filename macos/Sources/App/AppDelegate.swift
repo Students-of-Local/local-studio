@@ -20,13 +20,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
         if let flag = arguments.firstIndex(of: "+snapshot") {
-            let directory = arguments.indices.contains(flag + 1) ? arguments[flag + 1] : NSTemporaryDirectory() + "local-studio-snapshots"
-            let filter = arguments.indices.contains(flag + 2) ? arguments[flag + 2] : nil
+            let directory = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + "local-studio-snapshots"
+            let filter = Self.argument(arguments, after: flag, 2)
             exit(Snapshots.run(into: URL(fileURLWithPath: directory, isDirectory: true), matching: filter))
         }
         if let flag = arguments.firstIndex(of: "+motion") {
-            let directory = arguments.indices.contains(flag + 1) ? arguments[flag + 1] : NSTemporaryDirectory() + "local-studio-motion"
-            let filter = arguments.indices.contains(flag + 2) ? arguments[flag + 2] : nil
+            let directory = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + "local-studio-motion"
+            let filter = Self.argument(arguments, after: flag, 2)
             exit(MotionCheck.run(into: URL(fileURLWithPath: directory, isDirectory: true), matching: filter))
         }
         SyntaxHighlighter.shared.warm()
@@ -68,14 +68,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             automation.append(smoke)
         }
         if let flag = arguments.firstIndex(of: "+smoke-panels") {
-            let path = arguments.indices.contains(flag + 1) ? arguments[flag + 1] : NSTemporaryDirectory() + "ls-smoke-panels-diff.png"
+            let path = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + "ls-smoke-panels-diff.png"
             let smoke = PanelSmoke(store: store, output: URL(fileURLWithPath: path))
             smoke.start()
             automation.append(smoke)
         }
         if let flag = stressFlag {
-            let seconds = arguments.indices.contains(flag + 1) ? TimeInterval(arguments[flag + 1]) : nil
-            let seed = arguments.indices.contains(flag + 2) ? UInt64(arguments[flag + 2]) : nil
+            let seconds = Self.argument(arguments, after: flag).flatMap { TimeInterval($0) }
+            let seed = Self.argument(arguments, after: flag, 2).flatMap { UInt64($0) }
             let harness = StressHarness(store: store, duration: seconds ?? 60, seed: seed ?? 1)
             harness.start()
             automation.append(harness)
@@ -86,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             automation.append(smoke)
         }
         if let flag = arguments.firstIndex(of: "+smoke-kernel") {
-            let expectation = arguments.indices.contains(flag + 1) ? arguments[flag + 1] : "install"
+            let expectation = Self.argument(arguments, after: flag) ?? "install"
             let smoke = KernelSmoke(store: store, expectInstall: expectation != "installed")
             smoke.start()
             automation.append(smoke)
@@ -218,6 +218,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if store.shell.commandHeld {
             store.shell.commandHeld = false
         }
+    }
+
+    private static func argument(_ arguments: [String], after flag: Int, _ offset: Int = 1) -> String? {
+        arguments.indices.contains(flag + offset) ? arguments[flag + offset] : nil
     }
 
     private static func bundledController() -> String? {

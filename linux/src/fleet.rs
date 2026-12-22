@@ -48,11 +48,9 @@ struct Skills {
 
 impl Skills {
     fn of(state: &State) -> Self {
-        Self {
-            bundled: state.optimizer_bundled,
-            runs: state.optimizer_runs.clone(),
-            pending: state.optimize_pending.values().cloned().collect(),
-        }
+        let mut pending: Vec<(String, u16)> = state.optimize_pending.values().cloned().collect();
+        pending.sort_unstable();
+        Self { bundled: state.optimizer_bundled, runs: state.optimizer_runs.clone(), pending }
     }
 }
 

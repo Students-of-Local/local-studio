@@ -198,6 +198,7 @@ fn distill_row(app: &Weak<App>, state: &State, distill: &DistillState, now: i64)
     if let Some(at) = distill.judged_at {
         status.push_str(" · judged ");
         status.push_str(&format::relative(at, now));
+        status.push_str(" ago");
     }
     let mut subtitle = String::new();
     if let Some(skill) = &distill.skill {

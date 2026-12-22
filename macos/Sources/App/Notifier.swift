@@ -37,12 +37,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             if context.inApp {
                 toast(kind == .failed ? .error : .info, body.isEmpty ? heading : "\(heading): \(body)")
             }
-            if context.mode.plays {
-                play(kind)
-            }
-            return
-        }
-        if context.mode.posts {
+        } else if context.mode.posts {
             post(thread: thread, heading: heading, body: body)
         }
         if context.mode.plays {

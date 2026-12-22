@@ -154,20 +154,16 @@ enum MotionCheck {
         var run = Run()
         run.start = capture(stage.host, crop: scene.crop)
         scene.forward(stage)
-        let began = Date.now
         var pending = interrupting
-        while Date.now.timeIntervalSince(began) < scene.duration {
-            settle(interval)
-            if let action = pending, Date.now.timeIntervalSince(began) >= scene.interruptAfter {
+        var interruptedAt: Int?
+        (run.frames, run.times) = film(stage, crop: scene.crop, for: scene.duration) { elapsed, captured in
+            if let action = pending, elapsed >= scene.interruptAfter {
                 action(stage)
                 pending = nil
-                run.interruptedAt = run.frames.count
-            }
-            if let image = capture(stage.host, crop: scene.crop) {
-                run.frames.append(image)
-                run.times.append(Date.now.timeIntervalSince(began))
+                interruptedAt = captured
             }
         }
+        run.interruptedAt = interruptedAt
         settle(0.5)
         run.end = capture(stage.host, crop: scene.crop)
         if interrupting == nil {
@@ -185,17 +181,25 @@ enum MotionCheck {
         var run = Run()
         run.start = capture(stage.host, crop: scene.crop)
         scene.forward(stage)
-        let began = Date.now
-        while Date.now.timeIntervalSince(began) < 0.4 {
-            settle(interval)
-            if let image = capture(stage.host, crop: scene.crop) {
-                run.frames.append(image)
-                run.times.append(Date.now.timeIntervalSince(began))
-            }
-        }
+        (run.frames, run.times) = film(stage, crop: scene.crop, for: 0.4) { _, _ in }
         run.end = capture(stage.host, crop: scene.crop)
         stage.window.close()
         return run
+    }
+
+    private static func film(_ stage: Stage, crop: CGRect, for duration: Double, each: (Double, Int) -> Void) -> ([CGImage], [Double]) {
+        var frames: [CGImage] = []
+        var times: [Double] = []
+        let began = Date.now
+        while Date.now.timeIntervalSince(began) < duration {
+            settle(interval)
+            each(Date.now.timeIntervalSince(began), frames.count)
+            if let image = capture(stage.host, crop: crop) {
+                frames.append(image)
+                times.append(Date.now.timeIntervalSince(began))
+            }
+        }
+        return (frames, times)
     }
 
     private static func settle(_ seconds: TimeInterval) {

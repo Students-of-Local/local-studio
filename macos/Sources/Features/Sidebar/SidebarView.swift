@@ -88,9 +88,9 @@ struct SidebarView: View {
                     }
                     Spacer(minLength: 10)
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        shelf(.working, rows: sections.working, now: now, hints: hints, variant: .card)
-                        shelf(.snoozed, rows: sections.snoozed, now: now, hints: hints, variant: .slim)
-                        shelf(.settled, rows: sections.settled, now: now, hints: hints, variant: .slim)
+                        shelf(.working, now: now, hints: hints, variant: .card)
+                        shelf(.snoozed, now: now, hints: hints, variant: .slim)
+                        shelf(.settled, now: now, hints: hints, variant: .slim)
                     }
                 }
                 .padding(.horizontal, Theme.Metrics.sidebarInset)
@@ -110,18 +110,19 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func shelf(_ shelf: InboxShelf, rows: [ThreadRow], now: Date, hints: [String: Int], variant: InboxRowView.Variant) -> some View {
+    private func shelf(_ shelf: InboxShelf, now: Date, hints: [String: Int], variant: InboxRowView.Variant) -> some View {
+        let rows = store.inbox.sections[shelf]
         if !rows.isEmpty {
             let expanded = !store.inbox.collapsed.contains(shelf)
             ShelfHeader(shelf: shelf, count: rows.count, expanded: expanded) { store.inbox.toggleShelf(shelf) }
             if expanded {
-                let visible = shelf == .settled ? Array(rows.prefix(store.inbox.settledLimit)) : rows
+                let visible = store.inbox.expandedRows(shelf)
                 ForEach(keyed(visible), id: \.key) { item in
                     let row = item.row
                     InboxRowView(store: store, row: row, variant: variant, now: now, jump: hints[row.id])
                         .equatable()
                 }
-                if shelf == .settled, rows.count > visible.count {
+                if rows.count > visible.count {
                     Button("Show \(min(InboxStore.settledPage, rows.count - visible.count)) more") {
                         store.inbox.showMoreSettled()
                     }

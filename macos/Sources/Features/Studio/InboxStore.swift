@@ -12,6 +12,14 @@ struct InboxSections: Equatable {
     var isEmpty: Bool {
         pinned.isEmpty && active.isEmpty && working.isEmpty && snoozed.isEmpty && settled.isEmpty
     }
+
+    subscript(shelf: InboxShelf) -> [ThreadRow] {
+        switch shelf {
+        case .working: working
+        case .snoozed: snoozed
+        case .settled: settled
+        }
+    }
 }
 
 enum InboxShelf: String, CaseIterable {
@@ -423,6 +431,10 @@ final class InboxStore {
         settledLimit += Self.settledPage
     }
 
+    func expandedRows(_ shelf: InboxShelf) -> [ThreadRow] {
+        Array(sections[shelf].prefix(shelf == .settled ? settledLimit : .max))
+    }
+
     func neighbor(of id: String?, offset: Int) -> String? {
         guard !visibleOrder.isEmpty else { return nil }
         guard let id, let position = visibleOrder.firstIndex(of: id) else {
@@ -517,9 +529,7 @@ final class InboxStore {
 
     private func rebuildOrder() {
         var order = sections.pinned.map(\.id) + sections.active.map(\.id)
-        if !collapsed.contains(.working) { order += sections.working.map(\.id) }
-        if !collapsed.contains(.snoozed) { order += sections.snoozed.map(\.id) }
-        if !collapsed.contains(.settled) { order += sections.settled.prefix(settledLimit).map(\.id) }
+            + InboxShelf.allCases.filter { !collapsed.contains($0) }.flatMap { expandedRows($0).map(\.id) }
         if !trimmedQuery.isEmpty {
             order = searchEntries.map(\.id)
         }

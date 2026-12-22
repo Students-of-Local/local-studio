@@ -247,26 +247,9 @@ pub fn markdown(text: &str) -> Vec<Markdown> {
             }
             continue;
         }
-        if let Some((level, heading)) = heading(trimmed) {
+        if let Some(block) = line_block(line, trimmed) {
             flush(&mut paragraph, &mut blocks);
-            blocks.push(Markdown::Heading(level, inline(heading)));
-            continue;
-        }
-        if trimmed.chars().all(|ch| matches!(ch, '-' | '*' | '_')) && trimmed.len() >= 3 {
-            flush(&mut paragraph, &mut blocks);
-            blocks.push(Markdown::Rule);
-            continue;
-        }
-        if let Some((marker, item)) = bullet(trimmed) {
-            flush(&mut paragraph, &mut blocks);
-            let indent: usize =
-                line.chars().take_while(|ch| ch.is_whitespace()).map(|ch| if ch == '\t' { 4 } else { 1 }).sum();
-            blocks.push(Markdown::Bullet((indent / 2).min(3), marker, inline(item)));
-            continue;
-        }
-        if let Some(quote) = trimmed.strip_prefix('>') {
-            flush(&mut paragraph, &mut blocks);
-            blocks.push(Markdown::Quote(inline(quote.trim_start())));
+            blocks.push(block);
             continue;
         }
         if !paragraph.is_empty() {
@@ -305,28 +288,36 @@ fn divider(cells: &[&str]) -> bool {
 }
 
 fn heading(line: &str) -> Option<(u8, &str)> {
-    let level = line.chars().take_while(|ch| *ch == '#').count();
-    let rest = line.get(level..)?;
-    (1..=6).contains(&level).then_some(())?;
-    let text = rest.strip_prefix(' ')?;
-    Some((u8::try_from(level).unwrap_or(6), text))
+    let rest = line.trim_start_matches('#');
+    let level = u8::try_from(line.len() - rest.len()).ok().filter(|level| (1..=6).contains(level))?;
+    Some((level, rest.strip_prefix(' ')?))
+}
+
+fn line_block(line: &str, trimmed: &str) -> Option<Markdown> {
+    heading(trimmed)
+        .map(|(level, text)| Markdown::Heading(level, inline(text)))
+        .or_else(|| {
+            let rule = trimmed.chars().all(|ch| matches!(ch, '-' | '*' | '_')) && trimmed.len() >= 3;
+            rule.then_some(Markdown::Rule)
+        })
+        .or_else(|| {
+            bullet(trimmed).map(|(marker, item)| {
+                let indent: usize =
+                    line.chars().take_while(|ch| ch.is_whitespace()).map(|ch| if ch == '\t' { 4 } else { 1 }).sum();
+                Markdown::Bullet((indent / 2).min(3), marker, inline(item))
+            })
+        })
+        .or_else(|| trimmed.strip_prefix('>').map(|quote| Markdown::Quote(inline(quote.trim_start()))))
 }
 
 fn bullet(line: &str) -> Option<(Cow<'static, str>, &str)> {
-    for marker in ["- ", "* ", "+ "] {
-        if let Some(rest) = line.strip_prefix(marker) {
-            let rest = rest.strip_prefix("[ ] ").map_or(rest, |todo| todo);
-            return Some((Cow::Borrowed("•"), rest));
-        }
+    if let Some(rest) = ["- ", "* ", "+ "].into_iter().find_map(|marker| line.strip_prefix(marker)) {
+        return Some((Cow::Borrowed("•"), rest.strip_prefix("[ ] ").unwrap_or(rest)));
     }
     let digits = line.chars().take_while(char::is_ascii_digit).count();
-    if digits > 0 {
-        let (number, rest) = line.split_at_checked(digits)?;
-        if let Some(item) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
-            return Some((Cow::Owned(format!("{number}.")), item));
-        }
-    }
-    None
+    let (number, rest) = line.split_at_checked(digits).filter(|(number, _)| !number.is_empty())?;
+    let item = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") "))?;
+    Some((Cow::Owned(format!("{number}.")), item))
 }
 
 fn inline(text: &str) -> Vec<Span> {
@@ -340,50 +331,41 @@ fn push_inline(text: &str, style: Style, link: Option<&str>, spans: &mut Vec<Spa
     let mut rest = text;
     let mut chars = rest.chars();
     while let Some(ch) = chars.next() {
-        if let Some((code, tail)) = rest.strip_prefix('`').and_then(|after| after.split_once('`')) {
-            push_span(spans, &std::mem::take(&mut plain), style, link);
-            push_span(spans, code, Style { code: true, ..style }, link);
-            rest = tail;
-            chars = rest.chars();
+        let nested = rest
+            .strip_prefix('`')
+            .and_then(|after| after.split_once('`'))
+            .map(|(code, tail)| (code, Style { code: true, ..style }, link, tail))
+            .or_else(|| {
+                rest.strip_prefix("**")
+                    .map(|after| ("**", after))
+                    .or_else(|| rest.strip_prefix("__").map(|after| ("__", after)))
+                    .and_then(|(marker, after)| after.split_once(marker))
+                    .filter(|(inner, _)| !inner.is_empty())
+                    .map(|(inner, tail)| (inner, Style { bold: true, ..style }, link, tail))
+            })
+            .or_else(|| {
+                rest.strip_prefix('[').and_then(self::link).map(|(label, url, tail)| (label, style, Some(url), tail))
+            })
+            .or_else(|| emphasis(rest, ch).map(|(inner, tail)| (inner, Style { italic: true, ..style }, link, tail)));
+        let Some((inner, inner_style, inner_link, tail)) = nested else {
+            plain.push(ch);
+            rest = chars.as_str();
             continue;
+        };
+        push_span(spans, &std::mem::take(&mut plain), style, link);
+        if inner_style.code {
+            push_span(spans, inner, inner_style, inner_link);
+        } else {
+            push_inline(inner, inner_style, inner_link, spans);
         }
-        let bold = rest.strip_prefix("**").map(|after| ("**", after));
-        if let Some((inner, tail)) = bold
-            .or_else(|| rest.strip_prefix("__").map(|after| ("__", after)))
-            .and_then(|(marker, after)| after.split_once(marker))
-            .filter(|(inner, _)| !inner.is_empty())
-        {
-            push_span(spans, &std::mem::take(&mut plain), style, link);
-            push_inline(inner, Style { bold: true, ..style }, link, spans);
-            rest = tail;
-            chars = rest.chars();
-            continue;
-        }
-        if let Some((label, url, tail)) = rest.strip_prefix('[').and_then(self::link) {
-            push_span(spans, &std::mem::take(&mut plain), style, link);
-            push_inline(label, style, Some(url), spans);
-            rest = tail;
-            chars = rest.chars();
-            continue;
-        }
-        if let Some((inner, tail)) = emphasis(rest, ch) {
-            push_span(spans, &std::mem::take(&mut plain), style, link);
-            push_inline(inner, Style { italic: true, ..style }, link, spans);
-            rest = tail;
-            chars = rest.chars();
-            continue;
-        }
-        plain.push(ch);
-        rest = chars.as_str();
+        rest = tail;
+        chars = rest.chars();
     }
     push_span(spans, &plain, style, link);
 }
 
 fn emphasis(rest: &str, ch: char) -> Option<(&str, &str)> {
-    if ch != '*' && ch != '_' {
-        return None;
-    }
-    let after = rest.strip_prefix(ch)?;
+    let after = rest.strip_prefix(ch).filter(|_| matches!(ch, '*' | '_'))?;
     after.chars().next().filter(|next| !next.is_whitespace() && *next != ch)?;
     let (inner, tail) = after.split_once(ch).filter(|(inner, _)| !inner.is_empty())?;
     let boundary = tail.chars().next().is_none_or(|next| !next.is_alphanumeric());
@@ -402,10 +384,7 @@ fn push_span(spans: &mut Vec<Span>, text: &str, style: Style, link: Option<&str>
 }
 
 fn link(after: &str) -> Option<(&str, &str, &str)> {
-    let (label, tail) = after.split_once("](")?;
-    if label.contains('[') {
-        return None;
-    }
+    let (label, tail) = after.split_once("](").filter(|(label, _)| !label.contains('['))?;
     let (url, rest) = tail.split_once(')')?;
     (!url.contains(char::is_whitespace)).then_some((label, url, rest))
 }

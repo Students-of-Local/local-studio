@@ -93,14 +93,13 @@ impl PullDetail {
             let group = adw::PreferencesGroup::builder().title("Checks").build();
             for check in &detail.checks {
                 let row = adw::ActionRow::builder().title(format::escape(&check.name)).build();
-                let known = |names: &[&str]| names.iter().any(|name| check.state.eq_ignore_ascii_case(name));
-                let (icon, class) = if known(&["success", "passing", "pass", "completed"]) {
-                    (icons::DONE, "status-done")
-                } else if known(&["failure", "failing", "fail", "error"]) {
-                    (icons::ERROR, "status-failed")
-                } else {
-                    (icons::WORKING, "status-working")
-                };
+                let (icon, class) = [
+                    (["success", "passing", "pass", "completed"], icons::DONE, "status-done"),
+                    (["failure", "failing", "fail", "error"], icons::ERROR, "status-failed"),
+                ]
+                .into_iter()
+                .find(|(names, ..)| names.iter().any(|name| check.state.eq_ignore_ascii_case(name)))
+                .map_or((icons::WORKING, "status-working"), |(_, icon, class)| (icon, class));
                 row.add_prefix(&icons::styled(icon, class));
                 row.add_suffix(&meta_label(&check.state));
                 group.add(&row);

@@ -178,11 +178,19 @@ pub fn compact_f64(value: f64) -> String {
 
 pub fn tokens(value: f64) -> String {
     let value = rounded(value);
-    format!("{} token{}", compact(value), if value == 1 { "" } else { "s" })
+    format!("{} token{}", compact(value), plural_suffix(value))
 }
 
 pub fn plural(count: u64, noun: &str) -> String {
-    format!("{} {noun}{}", self::count(count), if count == 1 { "" } else { "s" })
+    format!("{} {noun}{}", self::count(count), plural_suffix(count))
+}
+
+fn plural_suffix(count: u64) -> &'static str {
+    if count == 1 {
+        ""
+    } else {
+        "s"
+    }
 }
 
 pub fn cost(usd: f64) -> String {
@@ -279,16 +287,13 @@ pub fn day(days: i64, year: bool) -> String {
 pub fn loaded(milliseconds: i64) -> Cow<'static, str> {
     let seconds = (crate::format::now_ms() - milliseconds).max(0) / 1000;
     let (amount, unit) = match seconds {
-        0..=59 => (0, ""),
+        0..=59 => return Cow::Borrowed("Loaded just now"),
         60..=3599 => (seconds / 60, "minute"),
         3600..=86_399 => (seconds / 3600, "hour"),
         _ => (seconds / 86_400, "day"),
     };
-    if amount == 0 {
-        return Cow::Borrowed("Loaded just now");
-    }
-    let plural = if amount == 1 { "" } else { "s" };
-    Cow::Owned(format!("Loaded {} {unit}{plural} ago", count(amount.unsigned_abs())))
+    let amount = amount.unsigned_abs();
+    Cow::Owned(format!("Loaded {} {unit}{} ago", count(amount), plural_suffix(amount)))
 }
 
 pub fn ago(milliseconds: i64) -> String {

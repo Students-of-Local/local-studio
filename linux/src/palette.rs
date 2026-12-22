@@ -85,15 +85,13 @@ pub fn open(app: &Rc<App>) {
         };
         let group = group_at(row.index());
         let previous = before.and_then(|before| group_at(before.index()));
-        match group.filter(|group| Some(*group) != previous) {
-            Some(group) => {
-                let label = gtk::Label::new(Some(group));
-                label.add_css_class("ls-palette-group");
-                label.set_xalign(0.0);
-                row.set_header(Some(&label));
-            }
-            None => row.set_header(None::<&gtk::Widget>),
-        }
+        let header = group.filter(|group| Some(*group) != previous).map(|group| {
+            let label = gtk::Label::new(Some(group));
+            label.add_css_class("ls-palette-group");
+            label.set_xalign(0.0);
+            label
+        });
+        row.set_header(header.as_ref());
     });
     fill(&list, &scroller, &entries, "", &visible);
     let refill_list = list.clone();

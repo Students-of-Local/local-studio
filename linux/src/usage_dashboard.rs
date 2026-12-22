@@ -154,48 +154,28 @@ impl UsageView {
         for (period, button) in &self.periods {
             parts::set_bordered(button, *period == selected);
         }
-        self.fill_hero(report, metric);
-        let figures = [
-            other_metric(report, metric),
-            requests(report),
-            top_model(report, metric),
-            read(report),
-            written(report),
-            per_request(report),
-        ];
-        self.figures[0].set_title(match metric {
-            Metric::Tokens => "Cost",
-            Metric::Cost => "Tokens",
-        });
+        self.fill_charts(report, metric);
+        let (other_title, other) = other_metric(report, metric);
+        let figures =
+            [other, requests(report), top_model(report, metric), read(report), written(report), per_request(report)];
+        self.figures[0].set_title(other_title);
         for (view, figure) in self.figures.iter().zip(figures.iter()) {
             view.set(figure);
         }
         self.summary.set(Some(&report.lifetime), "Counted from saved agent sessions as models answer.");
         self.summary.set_extra(0, Some(&numbers::cost(report.lifetime_cost_usd)));
-        let last_day = report.lifetime.last_day.as_str();
-        match metric {
-            Metric::Tokens => self.heatmap.set(
-                Some((parts::token_values(&report.lifetime), last_day)),
-                numbers::tokens,
-                "Tokens per day, last year",
-            ),
-            Metric::Cost => self.heatmap.set(
-                Some((report.daily_cost_usd.iter().copied(), last_day)),
-                numbers::cost,
-                "Cost per day, last year",
-            ),
-        }
         self.fill_table(report, metric);
     }
 
     #[expect(clippy::disallowed_methods, reason = "a period heading is shown in lower case inside the chart title")]
-    fn fill_hero(&self, report: &UsageReport, metric: Metric) {
+    fn fill_charts(&self, report: &UsageReport, metric: Metric) {
         #[expect(clippy::cast_precision_loss, reason = "a bucket count is exact in f64")]
         let buckets = report.series.len().max(1) as f64;
         let unit = if report.series_step_ms < DAY_MS { "hour" } else { "day" };
         let chart = format!("{}, {}", metric.title(), period_heading(report.period).to_lowercase());
         self.chart_title.set_label(&chart);
         self.sparkline.area.update_property(&[gtk::accessible::Property::Label(&chart)]);
+        let last_day = report.lifetime.last_day.as_str();
         match metric {
             Metric::Tokens => {
                 #[expect(clippy::cast_precision_loss, reason = "a token count shown as an average")]
@@ -209,6 +189,11 @@ impl UsageView {
                 #[expect(clippy::cast_precision_loss, reason = "a token count plots as f64")]
                 let series: Vec<f64> = report.series.iter().map(|bucket| bucket.tokens as f64).collect();
                 self.sparkline.set(&series);
+                self.heatmap.set(
+                    Some((parts::token_values(&report.lifetime), last_day)),
+                    numbers::tokens,
+                    "Tokens per day, last year",
+                );
             }
             Metric::Cost => {
                 self.hero.set(
@@ -219,6 +204,11 @@ impl UsageView {
                 );
                 let series: Vec<f64> = report.series.iter().map(|bucket| bucket.cost_usd).collect();
                 self.sparkline.set(&series);
+                self.heatmap.set(
+                    Some((report.daily_cost_usd.iter().copied(), last_day)),
+                    numbers::cost,
+                    "Cost per day, last year",
+                );
             }
         }
     }
@@ -288,10 +278,12 @@ fn per_million(report: &UsageReport) -> Option<String> {
         .then(|| format!("{} per million tokens", numbers::cost(report.cost_usd / tokens * 1_000_000.0)))
 }
 
-fn other_metric(report: &UsageReport, metric: Metric) -> Figure {
+fn other_metric(report: &UsageReport, metric: Metric) -> (&'static str, Figure) {
     match metric {
-        Metric::Tokens => Figure::new(Some(numbers::cost(report.cost_usd)), "", per_million(report)),
-        Metric::Cost => Figure::new(Some(numbers::compact(report.total_tokens)), "tokens", per_million(report)),
+        Metric::Tokens => ("Cost", Figure::new(Some(numbers::cost(report.cost_usd)), "", per_million(report))),
+        Metric::Cost => {
+            ("Tokens", Figure::new(Some(numbers::compact(report.total_tokens)), "tokens", per_million(report)))
+        }
     }
 }
 

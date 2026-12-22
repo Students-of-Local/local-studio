@@ -327,11 +327,7 @@ impl Inner {
         share.set_valign(gtk::Align::Center);
         let weak = Rc::downgrade(self);
         let target = controller.target.clone();
-        share.connect_clicked(move |_| {
-            if let Some(fleet) = weak.upgrade() {
-                fleet.act(LocalAction::PreviewShare { controller: target.clone(), port });
-            }
-        });
+        share.connect_clicked(move |_| act_on(&weak, LocalAction::PreviewShare { controller: target.clone(), port }));
         endpoint_row.add_suffix(&share);
         endpoint_row
     }
@@ -355,9 +351,7 @@ impl Inner {
         let target = controller.target.clone();
         let run = job.id.clone();
         cancel.connect_clicked(move |_| {
-            if let Some(fleet) = weak.upgrade() {
-                fleet.act(LocalAction::StopRun { controller: target.clone(), run: run.clone() });
-            }
+            act_on(&weak, LocalAction::StopRun { controller: target.clone(), run: run.clone() });
         });
         job_row.add_suffix(&cancel);
         job_row
@@ -429,9 +423,7 @@ impl Inner {
                 let weak = Rc::downgrade(self);
                 button.connect_clicked(move |button| {
                     button.set_sensitive(false);
-                    if let Some(fleet) = weak.upgrade() {
-                        fleet.act(action.clone());
-                    }
+                    act_on(&weak, action.clone());
                 });
                 row.add_suffix(&button);
                 group.add(&row);
@@ -478,9 +470,7 @@ impl Inner {
             create.connect_clicked(move |button| {
                 button.set_label("Creating PR…");
                 button.set_sensitive(false);
-                if let Some(fleet) = weak.upgrade() {
-                    fleet.act(LocalAction::Share { controller: controller.clone(), port });
-                }
+                act_on(&weak, LocalAction::Share { controller: controller.clone(), port });
             });
             group.add(&create);
         }
@@ -572,9 +562,7 @@ impl Inner {
         let weak = Rc::downgrade(self);
         let (target, record) = (controller.to_string(), variant.id.clone());
         inspect.connect_clicked(move |_| {
-            if let Some(fleet) = weak.upgrade() {
-                fleet.act(LocalAction::Inspect { controller: target.clone(), record: record.clone() });
-            }
+            act_on(&weak, LocalAction::Inspect { controller: target.clone(), record: record.clone() });
         });
         child.add_suffix(&inspect);
         let download = gtk::Button::with_label(if downloading { "Downloading…" } else { "Download" });
@@ -586,12 +574,16 @@ impl Inner {
         download.connect_clicked(move |button| {
             button.set_label("Downloading…");
             button.set_sensitive(false);
-            if let Some(fleet) = weak.upgrade() {
-                fleet.act(LocalAction::Download { controller: target.clone(), record: record.clone() });
-            }
+            act_on(&weak, LocalAction::Download { controller: target.clone(), record: record.clone() });
         });
         child.add_suffix(&download);
         child
+    }
+}
+
+fn act_on(fleet: &Weak<Inner>, action: LocalAction) {
+    if let Some(fleet) = fleet.upgrade() {
+        fleet.act(action);
     }
 }
 

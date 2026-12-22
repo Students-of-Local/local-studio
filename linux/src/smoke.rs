@@ -56,12 +56,7 @@ enum Phase {
 
 pub fn start(app: &Rc<App>, failed: Rc<Cell<bool>>) {
     let phase = Rc::new(Cell::new(Phase::Connecting));
-    let project = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from).join("smoke-project");
-    if let Err(error) = std::fs::create_dir_all(&project) {
-        finish(app, &phase, &failed, false, &format!("create {}: {error}", project.display()));
-        return;
-    }
-    let project = project.to_string_lossy().into_owned();
+    let Some(project) = scratch_project(app, &phase, &failed, "smoke-project", &[]) else { return };
     drive(app, phase, failed, TIMEOUT, move |app, phase, failed| advance(app, phase, failed, &project));
 }
 
@@ -75,11 +70,16 @@ pub fn start_providers(app: &Rc<App>, failed: Rc<Cell<bool>>) {
     drive(app, phase, failed, TIMEOUT, move |app, phase, failed| providers(app, phase, failed, &base));
 }
 
-fn kernel_project(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) -> Option<String> {
-    let project = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from).join("kernel-smoke");
-    let created = std::fs::create_dir_all(&project).and_then(|()| {
-        ["alpha.txt", "beta.txt", "gamma.txt"].iter().try_for_each(|name| std::fs::write(project.join(name), name))
-    });
+fn scratch_project(
+    app: &Rc<App>,
+    phase: &Rc<Cell<Phase>>,
+    failed: &Rc<Cell<bool>>,
+    name: &str,
+    files: &[&str],
+) -> Option<String> {
+    let project = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from).join(name);
+    let created = std::fs::create_dir_all(&project)
+        .and_then(|()| files.iter().try_for_each(|file| std::fs::write(project.join(file), file)));
     if let Err(error) = created {
         finish(app, phase, failed, false, &format!("create {}: {error}", project.display()));
         return None;
@@ -89,7 +89,8 @@ fn kernel_project(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>
 
 pub fn start_kernel(app: &Rc<App>, failed: Rc<Cell<bool>>, expect_install: bool) {
     let phase = Rc::new(Cell::new(Phase::Kernel));
-    let Some(project) = kernel_project(app, &phase, &failed) else { return };
+    let files = ["alpha.txt", "beta.txt", "gamma.txt"];
+    let Some(project) = scratch_project(app, &phase, &failed, "kernel-smoke", &files) else { return };
     let installing = Cell::new(false);
     drive(app, phase, failed, KERNEL_TIMEOUT, move |app, phase, failed| {
         kernel(app, phase, failed, &project, expect_install, &installing);
@@ -180,7 +181,7 @@ fn turn_done(app: &Rc<App>) -> Option<Ref<'_, Vec<local_studio_core::Item>>> {
 
 fn has_reply(item: &local_studio_core::Item) -> bool {
     matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
-        if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
+        if blocks.iter().filter_map(Block::text).any(|text| !text.trim().is_empty()))
 }
 
 fn kernel_reply(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {

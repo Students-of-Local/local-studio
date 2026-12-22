@@ -42,8 +42,7 @@ pub fn install(app: &Rc<App>) {
 }
 
 fn install_window(app: &Rc<App>) {
-    let window = &app.window;
-    let plain: [(&str, AppAction); 9] = [
+    let plain: [(&str, AppAction); 10] = [
         ("new-thread", |app| app.new_thread(None)),
         ("new-thread-without-project", |app| {
             app.new_thread(None);
@@ -57,8 +56,16 @@ fn install_window(app: &Rc<App>) {
         ("local", |app| app.open_page(Page::Local)),
         ("toggle-terminal", |app| app.drawer.toggle(app)),
         ("toggle-diff", |app| app.panel.toggle(Surface::Diff)),
+        ("search", |app| {
+            app.split.set_show_sidebar(true);
+            app.sidebar.focus_search();
+        }),
     ];
-    for (name, activate) in plain {
+    add_actions(app, &plain);
+}
+
+pub fn add_actions(app: &Rc<App>, actions: &[(&str, AppAction)]) {
+    for &(name, activate) in actions {
         let action = gio::SimpleAction::new(name, None);
         let weak = Rc::downgrade(app);
         action.connect_activate(move |_, _| {
@@ -66,17 +73,8 @@ fn install_window(app: &Rc<App>) {
                 activate(&app);
             }
         });
-        window.add_action(&action);
+        app.window.add_action(&action);
     }
-    let search = gio::SimpleAction::new("search", None);
-    let weak = Rc::downgrade(app);
-    search.connect_activate(move |_, _| {
-        if let Some(app) = weak.upgrade() {
-            app.split.set_show_sidebar(true);
-            app.sidebar.focus_search();
-        }
-    });
-    window.add_action(&search);
 }
 
 fn install_threads(app: &Rc<App>) {
@@ -130,7 +128,7 @@ fn install_threads(app: &Rc<App>) {
         ("thread-filter", |app, id| {
             let project = app.state.borrow().row(&id).and_then(|row| row.project.clone());
             let mut state = app.state.borrow_mut();
-            state.filter = if state.filter == project { None } else { project };
+            state.filter = project.filter(|candidate| state.filter.as_ref() != Some(candidate));
             drop(state);
             app.render(crate::app::Dirty { sidebar: true, ..crate::app::Dirty::default() });
         }),
@@ -164,34 +162,12 @@ fn install_global(app: &Rc<App>) {
         ("git-view-pr", view_pull_request),
         ("palette", crate::palette::open),
     ];
-    for (name, activate) in extra {
-        let action = gio::SimpleAction::new(name, None);
-        let weak = Rc::downgrade(app);
-        action.connect_activate(move |_, _| {
-            if let Some(app) = weak.upgrade() {
-                activate(&app);
-            }
-        });
-        app.window.add_action(&action);
-    }
-    let open = gio::SimpleAction::new("open-thread", Some(glib::VariantTy::STRING));
-    let weak = Rc::downgrade(app);
-    open.connect_activate(move |_, parameter| {
-        let (Some(app), Some(id)) = (weak.upgrade(), parameter.and_then(glib::Variant::get::<String>)) else {
-            return;
-        };
+    add_actions(app, &extra);
+    app.application.add_action(&string_action(app, "open-thread", |app, id| {
         app.window.present();
         app.select_thread(Some(id));
-    });
-    app.application.add_action(&open);
-    let stop = gio::SimpleAction::new("thread-stop", Some(glib::VariantTy::STRING));
-    let weak = Rc::downgrade(app);
-    stop.connect_activate(move |_, parameter| {
-        if let (Some(app), Some(id)) = (weak.upgrade(), parameter.and_then(glib::Variant::get::<String>)) {
-            app.core.run(|studio| studio.abort(id));
-        }
-    });
-    app.application.add_action(&stop);
+    }));
+    app.application.add_action(&string_action(app, "thread-stop", |app, id| app.core.run(|studio| studio.abort(id))));
 
     for (action, accels) in [
         ("win.new-thread", &["<Control>n"][..]),
@@ -254,6 +230,10 @@ fn view_pull_request(app: &Rc<App>) {
 }
 
 fn add_string_action(app: &Rc<App>, name: &str, activate: impl Fn(&Rc<App>, String) + 'static) {
+    app.window.add_action(&string_action(app, name, activate));
+}
+
+fn string_action(app: &Rc<App>, name: &str, activate: impl Fn(&Rc<App>, String) + 'static) -> gio::SimpleAction {
     let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
     let weak = Rc::downgrade(app);
     action.connect_activate(move |_, parameter| {
@@ -262,7 +242,7 @@ fn add_string_action(app: &Rc<App>, name: &str, activate: impl Fn(&Rc<App>, Stri
         };
         activate(&app, id);
     });
-    app.window.add_action(&action);
+    action
 }
 
 pub fn thread_menu(state: &State, id: &str) -> gio::Menu {
@@ -310,7 +290,8 @@ pub fn thread_menu(state: &State, id: &str) -> gio::Menu {
     item(&second, "Regenerate Title", "thread-regenerate-title");
     item(&second, if unread { "Mark as Read" } else { "Mark Unread" }, "thread-unread");
     item(&second, "Fork Thread", "thread-fork");
-    if let Some(branch) = row.and_then(|row| row.branch.as_deref()) {
+    let branch = row.and_then(|row| row.branch.as_deref());
+    if let Some(branch) = branch {
         item(&second, &format!("New Thread on {branch}"), "thread-new-on-branch");
     }
     item(&second, "Restart Agent Session", "thread-restart");
@@ -323,14 +304,12 @@ pub fn thread_menu(state: &State, id: &str) -> gio::Menu {
     }
     let copy = gio::Menu::new();
     item(&copy, "Thread ID", "thread-copy-id");
-    if let Some(row) = row {
-        let path = row.worktree.as_deref().or(row.project.as_deref());
-        for (label, value) in [("Path", path), ("Branch", row.branch.as_deref())] {
-            if let Some(value) = value {
-                let entry = gio::MenuItem::new(Some(label), None);
-                entry.set_action_and_target_value(Some("win.copy-text"), Some(&value.to_variant()));
-                copy.append_item(&entry);
-            }
+    let path = row.and_then(|row| row.worktree.as_deref()).or(project);
+    for (label, value) in [("Path", path), ("Branch", branch)] {
+        if let Some(value) = value {
+            let entry = gio::MenuItem::new(Some(label), None);
+            entry.set_action_and_target_value(Some("win.copy-text"), Some(&value.to_variant()));
+            copy.append_item(&entry);
         }
     }
     second.append_submenu(Some("Copy"), &copy);

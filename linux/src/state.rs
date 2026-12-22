@@ -117,35 +117,30 @@ impl State {
     }
 
     pub fn current_project(&self) -> Option<&str> {
-        if let Some(selected) = &self.selected {
-            if let Some(project) = self.info.as_ref().and_then(|info| info.project.as_deref()) {
-                return Some(project);
-            }
-            if let Some(project) = self.row(selected).and_then(|row| row.project.as_deref()) {
-                return Some(project);
-            }
-        }
-        if self.selected.is_none() && self.draft_project.is_some() {
-            return self.draft_project.as_deref();
-        }
-        self.filter
+        self.selected
             .as_deref()
+            .map_or(self.draft_project.as_deref(), |selected| {
+                self.info
+                    .as_ref()
+                    .and_then(|info| info.project.as_deref())
+                    .or_else(|| self.row(selected).and_then(|row| row.project.as_deref()))
+            })
+            .or(self.filter.as_deref())
             .or_else(|| self.threads.iter().find_map(|row| row.project.as_deref()))
             .or_else(|| self.projects.first().map(|project| project.id.as_str()))
     }
 
     pub fn workspace_dir(&self) -> Option<&str> {
-        if self.selected.is_some() {
-            if let Some(info) = &self.info {
-                if let Some(worktree) = info.worktree.as_deref().filter(|path| !path.is_empty()) {
-                    return Some(worktree);
-                }
-                if !info.cwd.is_empty() {
-                    return Some(&info.cwd);
-                }
-            }
-        }
-        self.current_project()
+        self.selected
+            .as_ref()
+            .and(self.info.as_ref())
+            .and_then(|info| {
+                info.worktree
+                    .as_deref()
+                    .filter(|path| !path.is_empty())
+                    .or_else(|| Some(info.cwd.as_str()).filter(|cwd| !cwd.is_empty()))
+            })
+            .or_else(|| self.current_project())
     }
 
     pub fn model_option(&self, key: &ModelKey) -> Option<&ModelOption> {
@@ -164,41 +159,41 @@ impl State {
             .model
             .as_ref()
             .map(Cow::Borrowed)
-            .or_else(|| match (&self.settings.default_provider, &self.settings.default_model) {
-                (Some(provider), Some(model)) => {
-                    Some(Cow::Owned(ModelKey { provider: provider.clone(), model: model.clone() }))
-                }
-                _ => None,
+            .or_else(|| {
+                self.settings
+                    .default_provider
+                    .as_ref()
+                    .zip(self.settings.default_model.as_ref())
+                    .map(|(provider, model)| Cow::Owned(ModelKey { provider: provider.clone(), model: model.clone() }))
             })
             .or_else(|| self.daemon_model.as_ref().map(Cow::Borrowed))
     }
 
     pub fn thinking_levels(&self) -> &[String] {
-        if self.selected.is_some() {
-            if let Some(info) = &self.info {
-                if !info.thinking_levels.is_empty() {
-                    return &info.thinking_levels;
-                }
-            }
-        }
-        self.active_model()
-            .and_then(|key| self.model_option(&key))
-            .map_or(&[], |model| model.thinking_levels.as_slice())
+        self.selected
+            .as_ref()
+            .and(self.info.as_ref())
+            .map(|info| info.thinking_levels.as_slice())
+            .filter(|levels| !levels.is_empty())
+            .or_else(|| {
+                self.active_model()
+                    .and_then(|key| self.model_option(&key))
+                    .map(|model| model.thinking_levels.as_slice())
+            })
+            .unwrap_or_default()
     }
 
     pub fn active_thinking(&self) -> Option<&str> {
         if self.selected.is_some() {
             return self.info.as_ref().map(|info| info.thinking_level.as_str()).filter(|level| !level.is_empty());
         }
-        if let Some(level) = self.draft_settings.thinking.as_deref().or(self.settings.default_thinking_level.as_deref())
-        {
-            return Some(level);
-        }
-        let levels = self.thinking_levels();
-        self.daemon_thinking
-            .as_deref()
-            .filter(|level| levels.iter().any(|known| known == level))
-            .or_else(|| levels.first().map(String::as_str))
+        self.draft_settings.thinking.as_deref().or(self.settings.default_thinking_level.as_deref()).or_else(|| {
+            let levels = self.thinking_levels();
+            self.daemon_thinking
+                .as_deref()
+                .filter(|level| levels.iter().any(|known| known == level))
+                .or_else(|| levels.first().map(String::as_str))
+        })
     }
 
     pub fn run_start(&self, thread: &str, reported: Option<i64>) -> Option<i64> {
@@ -208,10 +203,7 @@ impl State {
             .as_ref()
             .filter(|info| info.busy && info.thread == thread && self.selected.as_deref() == Some(thread))
             .and_then(|info| info.run_started_at);
-        match shown {
-            Some(start) if start <= reported && reported - start < START_SKEW => Some(start),
-            _ => Some(reported),
-        }
+        Some(shown.filter(|&start| start <= reported && reported - start < START_SKEW).unwrap_or(reported))
     }
 }
 

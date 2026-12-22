@@ -280,12 +280,16 @@ pub fn code_family() -> String {
     })
 }
 
-pub fn preview(theme: &crate::themes::Theme) {
-    adw::StyleManager::default().set_color_scheme(if theme.dark {
+fn force_scheme(dark: bool) {
+    adw::StyleManager::default().set_color_scheme(if dark {
         adw::ColorScheme::ForceDark
     } else {
         adw::ColorScheme::ForceLight
     });
+}
+
+pub fn preview(theme: &crate::themes::Theme) {
+    force_scheme(theme.dark);
     let css = LAST.with(|last| format!("{}{}", last.borrow(), theme.css()));
     DYNAMIC.with(|provider| provider.load_from_string(&css));
 }
@@ -293,20 +297,12 @@ pub fn preview(theme: &crate::themes::Theme) {
 pub fn apply(settings: &local_studio_core::Settings) {
     SETTINGS.with(|last| last.replace(Some(settings.clone())));
     let theme = crate::themes::find(settings);
-    match &theme {
-        Some(theme) if !theme.adaptive() => {
-            adw::StyleManager::default().set_color_scheme(if theme.dark {
-                adw::ColorScheme::ForceDark
-            } else {
-                adw::ColorScheme::ForceLight
-            });
-        }
-        _ => color_scheme(settings.color_scheme),
+    let fixed = theme.as_ref().filter(|theme| !theme.adaptive());
+    match fixed {
+        Some(theme) => force_scheme(theme.dark),
+        None => color_scheme(settings.color_scheme),
     }
-    let dark = match &theme {
-        Some(theme) if !theme.adaptive() => theme.dark,
-        _ => adw::StyleManager::default().is_dark(),
-    };
+    let dark = fixed.map_or_else(|| adw::StyleManager::default().is_dark(), |theme| theme.dark);
     let colors = crate::colors::resolve(settings.theme.as_deref(), dark);
     crate::colors::set_current(colors);
     let mut css = settings_css(settings);

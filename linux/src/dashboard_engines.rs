@@ -86,10 +86,11 @@ impl ElsewhereLink {
 }
 
 fn row(endpoint: &LocalEndpoint) -> gtk::Box {
-    let status = match endpoint.state {
-        LocalEngineState::Loaded => LocalMachineStatus::Serving,
-        LocalEngineState::Empty => LocalMachineStatus::NoModel,
-        LocalEngineState::Unreachable => LocalMachineStatus::EngineUnreachable,
+    let (status, state) = match endpoint.state {
+        LocalEngineState::Loaded if endpoint.stale => (LocalMachineStatus::Serving, "loaded, not confirmed recently"),
+        LocalEngineState::Loaded => (LocalMachineStatus::Serving, "loaded"),
+        LocalEngineState::Empty => (LocalMachineStatus::NoModel, "no model loaded"),
+        LocalEngineState::Unreachable => (LocalMachineStatus::EngineUnreachable, "not answering"),
     };
     let name = if endpoint.models.is_empty() {
         label("No models listed", &["ls-dash-name"])
@@ -98,12 +99,6 @@ fn row(endpoint: &LocalEndpoint) -> gtk::Box {
     };
     name.set_selectable(true);
     name.set_ellipsize(pango::EllipsizeMode::Middle);
-    let state = match endpoint.state {
-        LocalEngineState::Loaded if endpoint.stale => "loaded, not confirmed recently",
-        LocalEngineState::Loaded => "loaded",
-        LocalEngineState::Empty => "no model loaded",
-        LocalEngineState::Unreachable => "not answering",
-    };
     let calm = endpoint.state == LocalEngineState::Loaded && !endpoint.stale;
     let state = label(state, &[if calm { "dim-label" } else { "warning" }, "ls-dash-small"]);
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);

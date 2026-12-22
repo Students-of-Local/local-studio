@@ -13,22 +13,17 @@ use crate::format;
 use crate::icons;
 use crate::pulls::{pull_row, PullDetail};
 
-fn header(back: Option<&gtk::Button>, title: &gtk::Label, extra: Option<&gtk::Widget>) -> gtk::Box {
+fn header(back: &gtk::Button, title: &gtk::Label) -> gtk::Box {
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     bar.set_margin_start(8);
     bar.set_margin_end(8);
     bar.set_margin_bottom(4);
-    if let Some(back) = back {
-        bar.append(back);
-    }
+    bar.append(back);
     title.set_xalign(0.0);
     title.set_hexpand(true);
     title.set_ellipsize(gtk::pango::EllipsizeMode::Start);
     title.add_css_class("ls-meta");
     bar.append(title);
-    if let Some(extra) = extra {
-        bar.append(extra);
-    }
     bar
 }
 
@@ -74,14 +69,14 @@ impl FilesSurface {
             .child(&column)
             .build();
         let tree = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        tree.append(&header(Some(&up), &path, None));
+        tree.append(&header(&up, &path));
         tree.append(&scroller);
         let back = back_button();
         let file_title = gtk::Label::new(None);
         let preview = adw::Bin::new();
         preview.set_vexpand(true);
         let file = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        file.append(&header(Some(&back), &file_title, None));
+        file.append(&header(&back, &file_title));
         file.append(&preview);
         let root = gtk::Stack::new();
         root.add_named(&tree, Some("tree"));
@@ -272,7 +267,7 @@ impl PullsSurface {
         let title = gtk::Label::new(Some("Pull request"));
         let detail = PullDetail::new();
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        page.append(&header(Some(&back), &title, None));
+        page.append(&header(&back, &title));
         page.append(&detail.root);
         let root = gtk::Stack::new();
         root.add_named(&scroller, Some("list"));
@@ -482,10 +477,10 @@ impl DevicesSurface {
                 DevicePlatform::AndroidEmulator => "Android Emulator",
                 DevicePlatform::AndroidDevice => "Android device",
             };
-            let subtitle = match &device.runtime {
-                Some(runtime) => Cow::Owned(format!("{platform} · {runtime}")),
-                None => Cow::Borrowed(platform),
-            };
+            let subtitle = device
+                .runtime
+                .as_ref()
+                .map_or(Cow::Borrowed(platform), |runtime| Cow::Owned(format!("{platform} · {runtime}")));
             let row = adw::ActionRow::builder()
                 .title(format::escape(&device.name))
                 .subtitle(format::escape(&subtitle))

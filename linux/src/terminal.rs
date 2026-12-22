@@ -555,22 +555,18 @@ impl TerminalView {
 
     fn install_focus(&self, sink: &Sink) {
         let focus = gtk::EventControllerFocus::new();
-        let (enter_sink, entered, area) = (Rc::clone(sink), Rc::clone(&self.focused), self.area.downgrade());
-        focus.connect_enter(move |_| {
-            entered.set(true);
-            if let Some(area) = area.upgrade() {
-                area.queue_draw();
+        let notify = |state: bool| {
+            let (sink, focused, area) = (Rc::clone(sink), Rc::clone(&self.focused), self.area.downgrade());
+            move |_: &gtk::EventControllerFocus| {
+                focused.set(state);
+                if let Some(area) = area.upgrade() {
+                    area.queue_draw();
+                }
+                sink(Input::Focus(state));
             }
-            enter_sink(Input::Focus(true));
-        });
-        let (leave_sink, left, area) = (Rc::clone(sink), Rc::clone(&self.focused), self.area.downgrade());
-        focus.connect_leave(move |_| {
-            left.set(false);
-            if let Some(area) = area.upgrade() {
-                area.queue_draw();
-            }
-            leave_sink(Input::Focus(false));
-        });
+        };
+        focus.connect_enter(notify(true));
+        focus.connect_leave(notify(false));
         self.area.add_controller(focus);
     }
 }

@@ -109,10 +109,14 @@ impl Line {
     fn has_break(self) -> bool {
         self.end > self.contents_end
     }
+}
 
-    fn is_blank(self) -> bool {
-        self.contents_end == self.start
-    }
+fn advance(location: usize, count: usize, limit: usize) -> usize {
+    location.max(location.saturating_add(count).min(limit))
+}
+
+fn retreat(location: usize, count: usize, limit: usize) -> usize {
+    location.min(location.saturating_sub(count).max(limit))
 }
 
 struct Text {
@@ -166,23 +170,14 @@ impl Text {
     fn rest(&self, location: usize) -> usize {
         let at = location.min(self.length());
         let line = self.line(at);
-        if at >= line.contents_end {
-            if line.is_blank() {
-                line.start
-            } else {
-                self.previous(line.contents_end)
-            }
-        } else {
-            at
-        }
+        at.min(self.previous(line.contents_end)).max(line.start)
     }
 
     fn kind(&self, location: usize) -> Kind {
         match self.chars.get(location) {
-            None => Kind::Space,
-            Some(ch) if ch.is_whitespace() => Kind::Space,
             Some(ch) if *ch == '_' || ch.is_alphanumeric() => Kind::Word,
-            Some(_) => Kind::Punctuation,
+            Some(ch) if !ch.is_whitespace() => Kind::Punctuation,
+            Some(_) | None => Kind::Space,
         }
     }
 
@@ -190,26 +185,6 @@ impl Text {
         (line.start..line.contents_end)
             .find(|location| self.kind(*location) != Kind::Space)
             .unwrap_or(line.contents_end)
-    }
-
-    fn advance(&self, location: usize, count: usize, limit: usize) -> usize {
-        let mut position = location;
-        for _ in 0..count {
-            if position < limit {
-                position = self.next(position);
-            }
-        }
-        position.min(limit.max(location))
-    }
-
-    fn retreat(&self, location: usize, count: usize, limit: usize) -> usize {
-        let mut position = location;
-        for _ in 0..count {
-            if position > limit {
-                position = self.previous(position);
-            }
-        }
-        position.max(limit.min(location))
     }
 
     fn word_forward(&self, location: usize) -> usize {
@@ -389,9 +364,9 @@ impl Machine {
                 self.operator = Operator::parse(input);
                 self.operator_count = raw;
             }
-            'x' => self.perform(view, Operator::Delete, caret, text.advance(caret, count, line.contents_end)),
-            'X' => self.perform(view, Operator::Delete, text.retreat(caret, count, line.start), caret),
-            's' => self.perform(view, Operator::Change, caret, text.advance(caret, count, line.contents_end)),
+            'x' => self.perform(view, Operator::Delete, caret, advance(caret, count, line.contents_end)),
+            'X' => self.perform(view, Operator::Delete, retreat(caret, count, line.start), caret),
+            's' => self.perform(view, Operator::Change, caret, advance(caret, count, line.contents_end)),
             'D' => self.perform(view, Operator::Delete, caret, caret.max(line.contents_end)),
             'C' => self.perform(view, Operator::Change, caret, caret.max(line.contents_end)),
             'S' => self.linewise(view, Operator::Change, count),
@@ -405,7 +380,7 @@ impl Machine {
     fn enter(&mut self, view: &gtk::TextView, input: char, caret: usize, line: Line, text: &Text) {
         match input {
             'i' => self.enter_insert(view, caret),
-            'a' => self.enter_insert(view, if caret < line.contents_end { text.next(caret) } else { caret }),
+            'a' => self.enter_insert(view, advance(caret, 1, line.contents_end)),
             'A' => self.enter_insert(view, line.contents_end),
             'I' => self.enter_insert(view, text.first_non_blank(line)),
             'o' if replace(view, line.contents_end, line.contents_end, "\n") => {
@@ -465,36 +440,22 @@ impl Machine {
         let count = raw.max(1);
         let line = text.line(caret);
         match motion {
-            Motion::Left => Some(text.retreat(caret, count, line.start)),
-            Motion::Right => Some(text.advance(caret, count, line.contents_end)),
+            Motion::Left => Some(retreat(caret, count, line.start)),
+            Motion::Right => Some(advance(caret, count, line.contents_end)),
             Motion::Down | Motion::Up => {
                 let destination = text.vertical(line, count, motion == Motion::Down)?;
                 let goal = self.column.unwrap_or(caret - line.start);
                 self.column = Some(goal);
-                Some(if goal >= destination.contents_end - destination.start {
-                    destination.contents_end
-                } else {
-                    destination.start + goal
-                })
+                Some(destination.start + goal.min(destination.contents_end - destination.start))
             }
             Motion::NextLine => text.vertical(line, count, true).map(|below| text.first_non_blank(below)),
-            Motion::WordForward | Motion::WordBackward | Motion::WordEnd => {
-                let mut position = caret;
-                for _ in 0..count {
-                    position = match motion {
-                        Motion::WordForward => text.word_forward(position),
-                        Motion::WordBackward => text.word_backward(position),
-                        _ => text.word_end(position),
-                    };
-                }
-                Some(position)
-            }
+            Motion::WordForward => Some((0..count).fold(caret, |position, _| text.word_forward(position))),
+            Motion::WordBackward => Some((0..count).fold(caret, |position, _| text.word_backward(position))),
+            Motion::WordEnd => Some((0..count).fold(caret, |position, _| text.word_end(position))),
             Motion::LineStart => Some(line.start),
             Motion::FirstNonBlank => Some(text.first_non_blank(line)),
             Motion::LineEnd => Some(text.vertical(line, count - 1, true).unwrap_or(line).contents_end),
-            Motion::DocumentStart => {
-                Some(text.first_non_blank(if raw > 0 { text.line_number(raw) } else { text.line(0) }))
-            }
+            Motion::DocumentStart => Some(text.first_non_blank(text.line_number(count))),
             Motion::DocumentEnd => {
                 Some(text.first_non_blank(if raw > 0 { text.line_number(raw) } else { text.last_line() }))
             }
@@ -582,18 +543,21 @@ impl Machine {
             }
             return;
         }
-        let (location, inserted) = if after && line.has_break() {
-            (line.end, body)
+        let (location, inserted, start) = if after && line.has_break() {
+            (line.end, body, line.end)
         } else if after {
-            (line.contents_end, format!("\n{}", body.chars().take(length.saturating_sub(1)).collect::<String>()))
+            (
+                line.contents_end,
+                format!("\n{}", body.chars().take(length.saturating_sub(1)).collect::<String>()),
+                line.contents_end + 1,
+            )
         } else {
-            (line.start, body)
+            (line.start, body, line.start)
         };
         if !replace(view, location, location, &inserted) {
             return;
         }
         let updated = content(view);
-        let start = if after && !line.has_break() { location + 1 } else { location };
         place(view, updated.rest(updated.first_non_blank(updated.line(start))));
     }
 

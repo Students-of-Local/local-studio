@@ -93,37 +93,15 @@ fn tag_name(kind: SyntaxKind) -> &'static str {
     }
 }
 
+type Slot<T> = fn(&mut Store) -> &mut HashMap<Key, Rc<[T]>>;
+
 pub fn segments(
     code: &str,
     language: Option<&str>,
     path: Option<&str>,
     ready: impl FnOnce(Segments) + 'static,
 ) -> Option<Segments> {
-    let key = key(&code, language, path);
-    if let Some(found) = STORE.with(|store| store.borrow().segments.get(&key).cloned()) {
-        return Some(found);
-    }
-    let (language, path) = (language.map(str::to_owned), path.map(str::to_owned));
-    if code.len() <= ASYNC_BYTES {
-        let found: Segments = local_studio_core::highlight(code, language, path).into();
-        remember_segments(key, &found);
-        return Some(found);
-    }
-    if !STORE.with(|store| store.borrow_mut().pending.insert(key)) {
-        return None;
-    }
-    let code = code.to_owned();
-    let handle = gio::spawn_blocking(move || local_studio_core::highlight(&code, language, path));
-    glib::MainContext::default().spawn_local(async move {
-        let result = handle.await;
-        STORE.with(|store| store.borrow_mut().pending.remove(&key));
-        if let Ok(found) = result {
-            let found: Segments = found.into();
-            remember_segments(key, &found);
-            ready(found);
-        }
-    });
-    None
+    cached(code, code.len(), language, path, |store| &mut store.segments, local_studio_core::highlight, ready)
 }
 
 pub fn lines(
@@ -132,51 +110,59 @@ pub fn lines(
     path: Option<&str>,
     ready: impl FnOnce(Lines) + 'static,
 ) -> Option<Lines> {
-    let key = key(&lines, language, path);
-    if let Some(found) = STORE.with(|store| store.borrow().lines.get(&key).cloned()) {
+    let bytes: usize = lines.iter().map(String::len).sum();
+    cached(lines, bytes, language, path, |store| &mut store.lines, local_studio_core::highlight_lines, ready)
+}
+
+fn cached<S, T>(
+    source: &S,
+    bytes: usize,
+    language: Option<&str>,
+    path: Option<&str>,
+    slot: Slot<T>,
+    run: fn(&S, Option<String>, Option<String>) -> Vec<T>,
+    ready: impl FnOnce(Rc<[T]>) + 'static,
+) -> Option<Rc<[T]>>
+where
+    S: Hash + ToOwned + ?Sized + 'static,
+    S::Owned: Send + 'static,
+    T: Send + 'static,
+{
+    let key = key(&source, language, path);
+    if let Some(found) = STORE.with(|store| slot(&mut store.borrow_mut()).get(&key).cloned()) {
         return Some(found);
     }
-    let bytes: usize = lines.iter().map(String::len).sum();
     let (language, path) = (language.map(str::to_owned), path.map(str::to_owned));
     if bytes <= ASYNC_BYTES {
-        let found: Lines = local_studio_core::highlight_lines(lines, language, path).into();
-        remember_lines(key, &found);
+        let found: Rc<[T]> = run(source, language, path).into();
+        remember(key, slot, &found);
         return Some(found);
     }
     if !STORE.with(|store| store.borrow_mut().pending.insert(key)) {
         return None;
     }
-    let owned = lines.to_vec();
-    let handle = gio::spawn_blocking(move || local_studio_core::highlight_lines(&owned, language, path));
+    let owned = source.to_owned();
+    let handle = gio::spawn_blocking(move || run(std::borrow::Borrow::borrow(&owned), language, path));
     glib::MainContext::default().spawn_local(async move {
         let result = handle.await;
         STORE.with(|store| store.borrow_mut().pending.remove(&key));
         if let Ok(found) = result {
-            let found: Lines = found.into();
-            remember_lines(key, &found);
+            let found: Rc<[T]> = found.into();
+            remember(key, slot, &found);
             ready(found);
         }
     });
     None
 }
 
-fn remember_segments(key: Key, found: &Segments) {
+fn remember<T>(key: Key, slot: Slot<T>, found: &Rc<[T]>) {
     STORE.with(|store| {
         let mut store = store.borrow_mut();
-        if store.segments.len() >= CACHE_LIMIT {
-            store.segments.clear();
+        let map = slot(&mut store);
+        if map.len() >= CACHE_LIMIT {
+            map.clear();
         }
-        store.segments.insert(key, Rc::clone(found));
-    });
-}
-
-fn remember_lines(key: Key, found: &Lines) {
-    STORE.with(|store| {
-        let mut store = store.borrow_mut();
-        if store.lines.len() >= CACHE_LIMIT {
-            store.lines.clear();
-        }
-        store.lines.insert(key, Rc::clone(found));
+        map.insert(key, Rc::clone(found));
     });
 }
 

@@ -379,15 +379,10 @@ impl App {
                 dirty.settings = true;
             }
             Update::ThreadStarted { draft, thread } => {
-                let ours = {
-                    let mut state = self.state.borrow_mut();
-                    let ours = state.draft.as_deref() == Some(draft.as_str()) || draft.starts_with("fork:");
-                    if ours {
-                        state.draft = None;
-                    }
-                    ours
-                };
-                if ours {
+                let mut state = self.state.borrow_mut();
+                if state.draft.as_deref() == Some(draft.as_str()) || draft.starts_with("fork:") {
+                    state.draft = None;
+                    drop(state);
                     self.select_thread(Some(thread));
                 }
             }
@@ -1004,32 +999,32 @@ impl App {
     }
 
     pub fn terminal_focus(&self, focused: bool) {
-        if focused == self.saved_accels.borrow().is_some() {
-            return;
-        }
-        if focused {
-            let saved: SavedAccels = self
-                .application
-                .list_action_descriptions()
-                .into_iter()
-                .map(|action| {
-                    let accels = self.application.accels_for_action(&action);
-                    (action, accels)
-                })
-                .filter(|(action, accels)| {
-                    !accels.is_empty() && !crate::keyboard::TERMINAL_ACCELS.contains(&action.as_str())
-                })
-                .collect();
-            for (action, _) in &saved {
-                self.application.set_accels_for_action(action, &[]);
-            }
-            self.saved_accels.replace(Some(saved));
-        } else if let Some(saved) = self.saved_accels.take() {
-            for (action, accels) in saved {
+        if !focused {
+            for (action, accels) in self.saved_accels.take().into_iter().flatten() {
                 let accels: Vec<&str> = accels.iter().map(gtk::glib::GString::as_str).collect();
                 self.application.set_accels_for_action(&action, &accels);
             }
+            return;
         }
+        if self.saved_accels.borrow().is_some() {
+            return;
+        }
+        let saved: SavedAccels = self
+            .application
+            .list_action_descriptions()
+            .into_iter()
+            .map(|action| {
+                let accels = self.application.accels_for_action(&action);
+                (action, accels)
+            })
+            .filter(|(action, accels)| {
+                !accels.is_empty() && !crate::keyboard::TERMINAL_ACCELS.contains(&action.as_str())
+            })
+            .collect();
+        for (action, _) in &saved {
+            self.application.set_accels_for_action(action, &[]);
+        }
+        self.saved_accels.replace(Some(saved));
     }
 
     pub fn toast(&self, text: &str) {
@@ -1167,21 +1162,20 @@ impl Hero {
     }
 
     fn render(&self, state: &State) {
-        if state.projects.is_empty() {
-            self.title.set_label("What should we work on?");
+        let empty = state.projects.is_empty();
+        let title = state
+            .project_name(state.draft_project.as_deref())
+            .filter(|_| !empty)
+            .map_or(Cow::Borrowed("What should we work on?"), |name| {
+                Cow::Owned(format!("What should we build in {name}?"))
+            });
+        self.title.set_label(&title);
+        self.subtitle.set_visible(empty);
+        self.actions.set_visible(empty);
+        self.project.button.set_visible(!empty);
+        if empty {
             self.subtitle.set_label("Add a project, or start without one.");
-            self.subtitle.set_visible(true);
-            self.actions.set_visible(true);
-            self.project.button.set_visible(false);
         } else {
-            let project = state.draft_project.as_deref().and_then(|project| state.project_name(Some(project)));
-            match project {
-                Some(name) => self.title.set_label(&format!("What should we build in {name}?")),
-                None => self.title.set_label("What should we work on?"),
-            }
-            self.subtitle.set_visible(false);
-            self.actions.set_visible(false);
-            self.project.button.set_visible(true);
             crate::picker::render_projects(&self.project, state);
         }
     }

@@ -692,28 +692,17 @@ fn install_row_dnd(app: &Weak<App>, item: &gtk::ListItem, holder: &adw::Bin) {
             _ => None,
         })
         .flatten();
-        match verb {
-            Some(verb) => {
-                holder.set_tooltip_text(Some(verb));
-                holder.add_css_class("ls-drop-target");
-                gdk::DragAction::MOVE
-            }
-            None => gdk::DragAction::empty(),
-        }
+        verb.map_or(gdk::DragAction::empty(), |verb| {
+            holder.set_tooltip_text(Some(verb));
+            holder.add_css_class("ls-drop-target");
+            gdk::DragAction::MOVE
+        })
     });
     let badge_holder = holder.downgrade();
-    drop.connect_leave(move |_| {
-        if let Some(holder) = badge_holder.upgrade() {
-            holder.remove_css_class("ls-drop-target");
-            holder.set_tooltip_text(None);
-        }
-    });
+    drop.connect_leave(move |_| clear_drop_badge(&badge_holder));
     let (weak, item_ref, badge_holder) = (Weak::clone(app), item.downgrade(), holder.downgrade());
     drop.connect_drop(move |_, value, _, _| {
-        if let Some(holder) = badge_holder.upgrade() {
-            holder.remove_css_class("ls-drop-target");
-            holder.set_tooltip_text(None);
-        }
+        clear_drop_badge(&badge_holder);
         let (Some(app), Some(item), Ok(dragged)) = (weak.upgrade(), item_ref.upgrade(), value.get::<String>()) else {
             return false;
         };
@@ -736,6 +725,13 @@ fn install_row_dnd(app: &Weak<App>, item: &gtk::ListItem, holder: &adw::Bin) {
         }
     });
     holder.add_controller(drop);
+}
+
+fn clear_drop_badge(holder: &glib::WeakRef<adw::Bin>) {
+    if let Some(holder) = holder.upgrade() {
+        holder.remove_css_class("ls-drop-target");
+        holder.set_tooltip_text(None);
+    }
 }
 
 fn drop_verb(shelf: Shelf) -> &'static str {

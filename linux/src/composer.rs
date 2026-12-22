@@ -217,13 +217,9 @@ impl Composer {
             let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
             let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
             if control && !shift && app.composer.markdown.get() {
-                let marker = match key.to_lower() {
-                    gdk::Key::b => Some("**"),
-                    gdk::Key::i => Some("_"),
-                    gdk::Key::e => Some("`"),
-                    _ => None,
-                };
-                if let Some(marker) = marker {
+                let lower = key.to_lower();
+                let markers = [(gdk::Key::b, "**"), (gdk::Key::i, "_"), (gdk::Key::e, "`")];
+                if let Some((_, marker)) = markers.into_iter().find(|(known, _)| *known == lower) {
                     app.composer.wrap_selection(marker);
                     return glib::Propagation::Stop;
                 }

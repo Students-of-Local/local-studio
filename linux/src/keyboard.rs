@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, glib};
 use local_studio_core::{Settings, ThreadStatus, Update};
 
 use crate::app::App;
@@ -82,16 +82,7 @@ pub fn install(app: &Rc<App>) {
         }),
         ("vim-toggle", toggle_vim),
     ];
-    for (name, activate) in plain {
-        let action = gio::SimpleAction::new(name, None);
-        let weak = Rc::downgrade(app);
-        action.connect_activate(move |_, _| {
-            if let Some(app) = weak.upgrade() {
-                activate(&app);
-            }
-        });
-        app.window.add_action(&action);
-    }
+    crate::actions::add_actions(app, &plain);
     for (action, accels) in [
         (NEW_THREAD_HERE, &["<Control>t"][..]),
         ("win.thread-close", &["<Control>w"][..]),

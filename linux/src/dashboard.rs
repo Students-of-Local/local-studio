@@ -496,6 +496,10 @@ impl LocalPage {
     pub fn select(&self, url: &str) {
         self.selected.replace(Some(url.to_string()));
         let Some(app) = self.app.upgrade() else { return };
+        self.render_now(&app);
+    }
+
+    fn render_now(&self, app: &App) {
         let state = app.state.try_borrow();
         if let Ok(state) = &state {
             self.render(state);
@@ -521,11 +525,7 @@ impl LocalPage {
         let request = app.core.request();
         self.pending.borrow_mut().insert(request.clone(), key);
         app.core.run(|studio| studio.local_action(request, action));
-        let state = app.state.try_borrow();
-        if let Ok(state) = &state {
-            self.render(state);
-        }
-        drop(state);
+        self.render_now(app);
     }
 
     fn loading(&self, controller: &str) -> bool {

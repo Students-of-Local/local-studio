@@ -222,9 +222,7 @@ impl Extras {
 
     pub fn pulls_loaded(&self, pulls: Vec<PullRequest>) {
         self.pulls.replace(pulls);
-        if let Some(trigger) = self.trigger.borrow().as_ref().filter(|trigger| trigger.kind == Kind::Pull) {
-            self.show_pulls(&trigger.query);
-        }
+        self.refresh(Kind::Pull, Self::show_pulls);
     }
 
     #[expect(clippy::disallowed_methods, reason = "folds case for a search match and a shown badge")]
@@ -274,15 +272,17 @@ impl Extras {
 
     pub fn skills_loaded(&self, skills: Vec<SkillEntry>) {
         self.skills.replace(skills);
-        if let Some(trigger) = self.trigger.borrow().as_ref().filter(|trigger| trigger.kind == Kind::Skill) {
-            self.show_skills(&trigger.query);
-        }
+        self.refresh(Kind::Skill, Self::show_skills);
     }
 
     pub fn commands_loaded(&self, commands: Vec<SlashCommand>) {
         self.commands.replace(commands);
-        if let Some(trigger) = self.trigger.borrow().as_ref().filter(|trigger| trigger.kind == Kind::Command) {
-            self.show_commands(&trigger.query);
+        self.refresh(Kind::Command, Self::show_commands);
+    }
+
+    fn refresh(&self, kind: Kind, show: impl FnOnce(&Self, &str)) {
+        if let Some(trigger) = self.trigger.borrow().as_ref().filter(|trigger| trigger.kind == kind) {
+            show(self, &trigger.query);
         }
     }
 

@@ -476,14 +476,10 @@ impl Inner {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         widget.add_css_class("ls-picker-row");
         let tall = row.subtitle.is_some();
-        if tall {
-            widget.add_css_class("tall");
-        }
-        if row.checked {
-            widget.add_css_class("checked");
-        }
-        if row.destructive {
-            widget.add_css_class("destructive");
+        for (class, on) in [("tall", tall), ("checked", row.checked), ("destructive", row.destructive)] {
+            if on {
+                widget.add_css_class(class);
+            }
         }
         widget.set_sensitive(!row.disabled);
         if let Some(icon) = row.icon {

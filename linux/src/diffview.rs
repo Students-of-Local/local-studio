@@ -188,34 +188,17 @@ impl DiffView {
             }
             app.panel.diff.refresh(&app);
         });
-        let weak = Weak::clone(app);
-        self.base.connect_selected_notify(move |_| {
-            if let Some(app) = weak.upgrade() {
-                if !app.panel.diff.syncing.get() {
-                    app.panel.diff.refresh(&app);
-                }
-            }
-        });
-        let weak = Weak::clone(app);
-        self.split.connect_toggled(move |button| {
-            let Some(app) = weak.upgrade() else { return };
-            if app.panel.diff.syncing.get() {
-                return;
-            }
+        self.base.connect_selected_notify(unless_syncing(app, |app, _: &gtk::DropDown| app.panel.diff.refresh(app)));
+        self.split.connect_toggled(unless_syncing(app, |app, button: &gtk::ToggleButton| {
             let layout = if button.is_active() { DiffLayout::Split } else { DiffLayout::Stacked };
-            update_setting(&app, |settings| settings.diff_layout = layout);
+            update_setting(app, |settings| settings.diff_layout = layout);
             app.panel.diff.render();
-        });
-        let weak = Weak::clone(app);
-        self.whitespace.connect_toggled(move |button| {
-            let Some(app) = weak.upgrade() else { return };
-            if app.panel.diff.syncing.get() {
-                return;
-            }
+        }));
+        self.whitespace.connect_toggled(unless_syncing(app, |app, button: &gtk::ToggleButton| {
             let hide = button.is_active();
-            update_setting(&app, |settings| settings.hide_whitespace = hide);
-            app.panel.diff.refresh(&app);
-        });
+            update_setting(app, |settings| settings.hide_whitespace = hide);
+            app.panel.diff.refresh(app);
+        }));
         let weak = Weak::clone(app);
         self.wrap.connect_toggled(move |button| {
             let Some(app) = weak.upgrade() else { return };
@@ -224,12 +207,7 @@ impl DiffView {
                 view.set_wrap_mode(mode);
             }
         });
-        let weak = Weak::clone(app);
-        self.collapse.connect_toggled(move |button| {
-            let Some(app) = weak.upgrade() else { return };
-            if app.panel.diff.syncing.get() {
-                return;
-            }
+        self.collapse.connect_toggled(unless_syncing(app, |app, button: &gtk::ToggleButton| {
             let diff = &app.panel.diff;
             let all: HashSet<String> = if button.is_active() {
                 diff.files.borrow().iter().map(|file| file.path.clone()).collect()
@@ -238,7 +216,7 @@ impl DiffView {
             };
             diff.collapsed.replace(all);
             diff.render();
-        });
+        }));
         let shown = self.tree_box.clone();
         self.tree_toggle.connect_toggled(move |button| shown.set_visible(button.is_active()));
         let weak = Weak::clone(app);
@@ -704,6 +682,16 @@ fn comment_popover(app: &Rc<App>, view: &gtk::TextView, path: &str, line: &str, 
     });
     popover.popup();
     entry.grab_focus();
+}
+
+fn unless_syncing<W: 'static>(app: &Weak<App>, run: impl Fn(&Rc<App>, &W) + 'static) -> impl Fn(&W) + 'static {
+    let weak = Weak::clone(app);
+    move |widget| {
+        let Some(app) = weak.upgrade() else { return };
+        if !app.panel.diff.syncing.get() {
+            run(&app, widget);
+        }
+    }
 }
 
 pub fn update_setting(app: &Rc<App>, change: impl FnOnce(&mut Settings)) {

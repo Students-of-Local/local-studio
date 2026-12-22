@@ -235,23 +235,17 @@ impl Drawer {
             Layout::Stacked => gtk::Orientation::Vertical,
             Layout::SideBySide => gtk::Orientation::Horizontal,
         };
-        let content = panes.iter().rev().fold(None::<gtk::Widget>, |rest, pane| match rest {
-            None => Some(pane.root.clone().upcast()),
-            Some(rest) => {
-                let widget = pane.root.upcast_ref::<gtk::Widget>();
+        let content =
+            panes.iter().rev().map(|pane| pane.root.clone().upcast::<gtk::Widget>()).reduce(|rest, widget| {
                 let split = gtk::Paned::new(orientation);
-                split.set_start_child(Some(widget));
+                split.set_start_child(Some(&widget));
                 split.set_end_child(Some(&rest));
                 split.set_wide_handle(false);
                 split.set_shrink_start_child(false);
                 split.set_shrink_end_child(false);
-                Some(split.upcast())
-            }
-        });
-        match content {
-            Some(content) => self.area.set_child(Some(&content)),
-            None => self.area.set_child(Some(&self.empty)),
-        }
+                split.upcast()
+            });
+        self.area.set_child(Some(content.as_ref().unwrap_or(self.empty.upcast_ref::<gtk::Widget>())));
     }
 
     fn pane(&self) -> Rc<Pane> {
@@ -336,9 +330,10 @@ impl Drawer {
     pub fn exited(&self, terminal: &str, code: Option<i32>) {
         let Some(pane) = self.pane_by_id(terminal) else { return };
         pane.id.replace(None);
-        match code {
-            Some(code) if code != 0 => pane.status.set_label(&format!("Process exited with code {code}")),
-            _ => pane.status.set_label("Process exited"),
+        if let Some(code) = code.filter(|code| *code != 0) {
+            pane.status.set_label(&format!("Process exited with code {code}"));
+        } else {
+            pane.status.set_label("Process exited");
         }
         pane.status.set_visible(true);
     }

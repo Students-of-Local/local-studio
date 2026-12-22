@@ -850,10 +850,10 @@ fn toggle_row(
 }
 
 fn detail_box(text: &str) -> gtk::Widget {
-    let text = match text.get(..text.floor_char_boundary(DETAIL_LIMIT)) {
-        Some(head) if text.len() > DETAIL_LIMIT => Cow::Owned(format!("{head}\n…")),
-        _ => Cow::Borrowed(text),
-    };
+    let text = text
+        .get(..text.floor_char_boundary(DETAIL_LIMIT))
+        .filter(|_| text.len() > DETAIL_LIMIT)
+        .map_or(Cow::Borrowed(text), |head| Cow::Owned(format!("{head}\n…")));
     let label = gtk::Label::new(Some(&text));
     label.set_xalign(0.0);
     label.set_yalign(0.0);

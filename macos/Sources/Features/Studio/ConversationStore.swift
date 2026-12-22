@@ -784,7 +784,7 @@ final class ConversationStore {
         if let level = newThread.thinkingLevel ?? settings?.defaultThinkingLevel {
             return level
         }
-        let levels = currentModel(settings: settings)?.thinkingLevels ?? []
+        let levels = thinkingLevels(settings: settings)
         return daemonThinkingLevel.flatMap { levels.contains($0) ? $0 : nil } ?? levels.first
     }
 

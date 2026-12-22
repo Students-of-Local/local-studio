@@ -48,7 +48,7 @@ final class StudioStore {
     }
 
     func start() throws {
-        let config = StudioConfig(socketPath: nil, sessionDir: nil, dataDir: nil, launch: launch, controllerMain: controllerMain, optimizerSkill: nil)
+        let config = StudioConfig(socketPath: nil, sessionDir: nil, dataDir: nil, launch: launch, controllerMain: controllerMain, optimizerSkill: nil, browserExecutable: nil)
         let pump = UpdatePump { [weak self] studio, updates in
             guard let self, self.core.studio === studio else { return }
             self.receive(updates)
@@ -200,6 +200,8 @@ final class StudioStore {
             inbox.setComputerBar(thread)
         case .computerSwitch(let on):
             inbox.setComputerSwitch(on)
+        case .browserUse:
+            break
         case .gitStatus(let project, let status):
             workspace.setGitStatus(project: project, status: status)
         case .branches(let request, let branches, let total):

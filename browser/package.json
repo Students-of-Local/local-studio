@@ -1,0 +1,8 @@
+{
+  "name": "local-studio-browser",
+  "private": true,
+  "dependencies": {
+    "@playwright/mcp": "0.0.88"
+  },
+  "trustedDependencies": []
+}

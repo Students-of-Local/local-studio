@@ -269,6 +269,7 @@ impl Harness {
             | Update::ComputerUse { .. }
             | Update::ComputerBar { .. }
             | Update::ComputerSwitch { .. }
+            | Update::BrowserUse { .. }
             | Update::GitStatus { .. }
             | Update::Branches { .. }
             | Update::Diff { .. }
@@ -414,6 +415,7 @@ fn run(daemon: &Path, root: &Path, stub: Option<u16>) -> anyhow::Result<()> {
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
         controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_owned()),
         optimizer_skill: None,
+        browser_executable: None,
     };
     let outcome = Harness::new(config).and_then(|mut harness| {
         let outcome = drive(&mut harness, &agent, &work, stub, &original);

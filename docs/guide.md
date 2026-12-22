@@ -130,6 +130,9 @@ bundled controller. `Studio` calls include `start_thread`, `start_threads` (fan-
   NotBundled, RemoteEngine or NotLoaded). The glue is `core/src/studio/skill_runs.rs`. Only
   macOS draws them (`macos/Sources/Features/Pages/Settings/DistillSettings.swift`,
   `macos/Sources/Features/Pages/Local/OptimizeControls.swift`); Linux has no buttons yet.
+- Browser use (`spec/browser.md` BR1): `core/src/browser.rs` adds the `browser/` package (a
+  pinned `@playwright/mcp`) to Eukhe with `eukhe mcp add` (`Studio::set_browser_use`); the core
+  reports `Update::BrowserUse`. Linux has the switch in Settings › General; macOS has none.
 
 ## 5. Autocomplete and thread search
 
@@ -211,7 +214,7 @@ rejected).
 - `nu gate.nu push`, pre-push, each pushed tip: also `controller-test`, `linux-clippy`,
   `linux-build`, `macos`, `smokes`, `selftest`.
 - `nu gate.nu full`: every check on `HEAD`, comments since `gate.nu:SINCE`; then names what no
-  check runs (`gate.nu:unwired`): `local_smoke`, the GUI smokes and snapshots,
+  check runs (`gate.nu:unwired`): `local_smoke`, `browser_smoke`, the GUI smokes and snapshots,
   `linux/bundle.nu`, `release.nu` and the release workflow, `computer_smoke` off Linux.
 - `nu gate.nu selftest [plant ...] [--at <rev>]`: plants each break of `gate.nu:plants` in a
   scratch clone; each must be rejected by exactly its checks, for its own reason (else
@@ -257,6 +260,8 @@ anthropic/claude-haiku-5-5 at thinking low, and end with a usage report of real 
 - `providers_smoke` (PRV1-3) starts its sibling `provider_stub`, so build the examples
   (`cargo build -p local-studio-core --examples`) and run it from `<target>/debug/examples/`.
   `local_smoke` (LOC1-2) needs no login, port 18091 free and `bun`.
+- `--example browser_smoke -- <eukhe> <scratch> <chromium>` (BR1): `bun install` in `browser/`
+  first, with `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`.
 - `core/examples/computer_smoke.rs` (CU2, CU4, CU5, CU8): Linux, inside `nix develop ./linux`,
   under xvfb-run and dbus-run-session. Its Stop step needs Eukhe v0.10.103 or later, which
   releases and flushes a key a cancelled `type` step left down.

@@ -32,6 +32,7 @@ use tokio::time::Instant;
 mod skill_runs;
 
 use crate::autocomplete::{self, Ask};
+use crate::browser::{Browser, BrowserUse};
 use crate::computer;
 use crate::daemon::{self, DaemonQuery};
 use crate::distill::DistillRequest;
@@ -88,6 +89,7 @@ pub struct StudioConfig {
     pub launch: Option<DaemonLaunch>,
     pub controller_main: Option<String>,
     pub optimizer_skill: Option<String>,
+    pub browser_executable: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -406,6 +408,10 @@ enum Command {
         request: String,
         enabled: bool,
     },
+    SetBrowserUse {
+        request: String,
+        on: bool,
+    },
     RestartThread {
         thread: String,
     },
@@ -511,6 +517,7 @@ impl Studio {
             text.clone(),
         );
         workspace.start_kernel(daemon::kernel_program(config.launch.as_ref()));
+        let browser = Browser::find(config.launch.as_ref(), config.browser_executable);
         let autocomplete = autocomplete::spawn(&data_dir, Arc::clone(&mailbox), workspace.settings());
         let settings = workspace.settings();
         let pull_requests = workspace.pull_requests_changed();
@@ -560,6 +567,8 @@ impl Studio {
             computer: HashMap::new(),
             computer_bar: None,
             computer_switch: None,
+            browser,
+            browser_use: None,
             notice_due: None,
             search: Arc::clone(&shared),
             reindex_all: true,
@@ -773,6 +782,10 @@ impl Studio {
 
     pub fn set_computer_use(&self, request: String, enabled: bool) {
         self.send_command(Command::SetComputerUse { request, enabled });
+    }
+
+    pub fn set_browser_use(&self, request: String, on: bool) {
+        self.send_command(Command::SetBrowserUse { request, on });
     }
 
     pub fn restart_thread(&self, thread: String) {
@@ -1158,6 +1171,8 @@ struct Actor {
     computer: HashMap<String, ComputerUse>,
     computer_bar: Option<String>,
     computer_switch: Option<bool>,
+    browser: Browser,
+    browser_use: Option<BrowserUse>,
     notice_due: Option<Instant>,
     search: Arc<search::Shared>,
     reindex_all: bool,
@@ -1237,6 +1252,9 @@ impl Actor {
         self.settle_stored_distills();
         self.push_distills();
         self.mailbox.push(Update::Optimizer { bundled: self.optimizer_skill.is_some() });
+        if let Err(error) = self.read_browser_use() {
+            self.mailbox.notice(NoticeLevel::Warning, format!("Could not read whether browser use is on: {error}"));
+        }
         let launch = self.launch.clone();
         self.bundled =
             tokio::task::spawn_blocking(move || daemon::bundled_version(launch.as_ref())).await.ok().flatten();
@@ -1652,6 +1670,17 @@ impl Actor {
                     Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
                 }
             }
+            Command::SetBrowserUse { request, on } => match self.set_browser_use(on).await {
+                Ok(()) => self.mailbox.push(Update::RequestDone {
+                    request,
+                    message: if on {
+                        "Browser use is on for threads opened from now on.".to_string()
+                    } else {
+                        "Browser use is off for threads opened from now on.".to_string()
+                    },
+                }),
+                Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
+            },
             Command::RestartThread { thread } => {
                 if let Err(error) = self.restart_thread(&thread).await {
                     self.mailbox.notice(NoticeLevel::Error, format!("Could not restart the thread: {error}"));
@@ -2912,6 +2941,30 @@ impl Actor {
         } else {
             Err(format!("Eukhe still opens new threads with computer use {}.", if on { "on" } else { "off" }))
         }
+    }
+
+    async fn set_browser_use(&mut self, on: bool) -> Result<(), String> {
+        let set = self.browser.set(on).await;
+        let state = self.read_browser_use()?;
+        set?;
+        if (state == BrowserUse::On) == on {
+            Ok(())
+        } else {
+            Err(if on {
+                "Eukhe did not add the browser server to settings.json.".to_string()
+            } else {
+                "Eukhe still lists the browser server in settings.json.".to_string()
+            })
+        }
+    }
+
+    fn read_browser_use(&mut self) -> Result<BrowserUse, String> {
+        let state = self.browser.state()?;
+        if self.browser_use != Some(state) {
+            self.browser_use = Some(state);
+            self.mailbox.push(Update::BrowserUse { state });
+        }
+        Ok(state)
     }
 
     fn take_switch(&mut self, on: bool) {

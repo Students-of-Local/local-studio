@@ -5,15 +5,17 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use local_studio_core::{
-    ChatWidth, ColorScheme, DiffColors, DiffLayout, FollowUpBehavior, KernelState, LinkTarget, MergeMethod,
-    ModelOption, NewThreadWorkspace, NotificationMode, QuitConfirmation, ResponseStreaming, SendShortcut, Settings,
-    TimeFormat, WritingStyle,
+    browser_use_reason, BrowserUse, ChatWidth, ColorScheme, DiffColors, DiffLayout, FollowUpBehavior, KernelState,
+    LinkTarget, MergeMethod, ModelOption, NewThreadWorkspace, NotificationMode, QuitConfirmation, ResponseStreaming,
+    SendShortcut, Settings, TimeFormat, WritingStyle,
 };
 
 use crate::app::App;
 use crate::format;
 use crate::icons;
 use crate::state::{Page, State};
+
+const BROWSER_SUBTITLE: &str = "Lets agents open and read web pages in a headless Chromium with a fresh profile. A thread gets the browser when it opens with this on.";
 
 #[derive(Clone)]
 pub struct SettingsDialog {
@@ -33,6 +35,7 @@ struct Inner {
     kernel: adw::ActionRow,
     kernel_button: gtk::Button,
     computer: adw::SwitchRow,
+    browser: adw::SwitchRow,
 }
 
 impl SettingsDialog {
@@ -41,7 +44,7 @@ impl SettingsDialog {
         dialog.set_search_enabled(true);
         let weak = Rc::downgrade(app);
         let state = app.state.borrow();
-        let (general, computer) = general_page(&weak, &state);
+        let (general, computer, browser) = general_page(&weak, &state);
         let diagnostics = group(&general, "Diagnostics");
         let kernel_button =
             gtk::Button::builder().action_name("win.install-kernel").valign(gtk::Align::Center).visible(false).build();
@@ -76,6 +79,7 @@ impl SettingsDialog {
                 kernel,
                 kernel_button,
                 computer,
+                browser,
             }),
         };
         settings.refresh(app);
@@ -117,6 +121,11 @@ impl SettingsDialog {
     fn refresh_computer(&self, state: &State) {
         self.inner.computer.set_sensitive(state.computer_switch.is_some());
         self.inner.computer.set_active(state.computer_switch == Some(true));
+        let browser = state.browser_use;
+        self.inner.browser.set_sensitive(matches!(browser, Some(BrowserUse::On | BrowserUse::Off)));
+        self.inner.browser.set_active(browser == Some(BrowserUse::On));
+        let reason = browser.and_then(browser_use_reason);
+        self.inner.browser.set_subtitle(reason.as_deref().unwrap_or(BROWSER_SUBTITLE));
     }
 
     fn refresh_kernel(&self, state: &State) {
@@ -523,7 +532,7 @@ fn model_combo(
 }
 
 #[expect(clippy::too_many_lines, reason = "one general page built in place")]
-fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::SwitchRow) {
+fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::SwitchRow, adw::SwitchRow) {
     let page = page("general", "General", icons::SETTINGS);
     let defaults = group(&page, "Project defaults");
     model_combo(
@@ -575,6 +584,24 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
         app.core.run(|studio| studio.set_computer_use(request, on));
     });
     computer.add(&computer_row);
+
+    let browser = group(&page, "Browser use");
+    let browser_row = adw::SwitchRow::builder()
+        .title("Browser use for new threads")
+        .subtitle(BROWSER_SUBTITLE)
+        .sensitive(false)
+        .build();
+    let weak = Weak::clone(app);
+    browser_row.connect_active_notify(move |row| {
+        let Some(app) = weak.upgrade() else { return };
+        let on = row.is_active();
+        if (app.state.borrow().browser_use == Some(BrowserUse::On)) == on {
+            return;
+        }
+        let request = app.core.request();
+        app.core.run(|studio| studio.set_browser_use(request, on));
+    });
+    browser.add(&browser_row);
 
     let organization = group(&page, "Organization");
     switch(
@@ -874,7 +901,7 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
             settings.context_window_meter = value;
         },
     );
-    (page, computer_row)
+    (page, computer_row, browser_row)
 }
 
 #[expect(clippy::too_many_lines, reason = "one appearance page built in place")]

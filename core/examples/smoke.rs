@@ -184,6 +184,7 @@ impl Harness {
             | Update::ComputerUse { .. }
             | Update::ComputerBar { .. }
             | Update::ComputerSwitch { .. }
+            | Update::BrowserUse { .. }
             | Update::Subagents { .. }
             | Update::GitStatus { .. }
             | Update::Branches { .. }
@@ -383,6 +384,7 @@ fn main() -> anyhow::Result<()> {
         data_dir: None,
         controller_main: None,
         optimizer_skill: None,
+        browser_executable: None,
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
     };
     let outcome = drive(config, &work, &data.join(AUTOCOMPLETE_FILE));

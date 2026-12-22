@@ -521,6 +521,10 @@ impl App {
                 self.state.borrow_mut().computer_switch = Some(on);
                 dirty.settings = true;
             }
+            Update::BrowserUse { state } => {
+                self.state.borrow_mut().browser_use = Some(state);
+                dirty.settings = true;
+            }
             Update::GitStatus { project, status } => {
                 self.state.borrow_mut().git.insert(project, status);
                 dirty.header = true;

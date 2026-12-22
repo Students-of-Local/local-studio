@@ -280,6 +280,7 @@ impl Harness {
             | Update::ComputerUse { .. }
             | Update::ComputerBar { .. }
             | Update::ComputerSwitch { .. }
+            | Update::BrowserUse { .. }
             | Update::ArchivedThreads { .. }
             | Update::ThreadSearch { .. }
             | Update::Daemon { .. }
@@ -513,6 +514,7 @@ fn main() -> anyhow::Result<()> {
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
         controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_owned()),
         optimizer_skill: None,
+        browser_executable: None,
     };
     let outcome = drive(config, &repo, port, &fixtures);
     outcome.and(stop_daemon(&socket))?;

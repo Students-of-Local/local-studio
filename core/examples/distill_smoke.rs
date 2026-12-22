@@ -97,6 +97,7 @@ fn apply(watch: &mut Watch, update: local_studio_core::Update) {
         | Update::ComputerUse { .. }
         | Update::ComputerBar { .. }
         | Update::ComputerSwitch { .. }
+        | Update::BrowserUse { .. }
         | Update::GitStatus { .. }
         | Update::Branches { .. }
         | Update::Diff { .. }
@@ -400,6 +401,7 @@ fn main() -> anyhow::Result<()> {
         data_dir: None,
         controller_main: None,
         optimizer_skill: None,
+        browser_executable: None,
         launch: Some(local_studio_core::DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
     };
     let work = root.join("work");

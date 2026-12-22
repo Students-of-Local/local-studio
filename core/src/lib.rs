@@ -1,4 +1,5 @@
 mod autocomplete;
+mod browser;
 mod computer;
 mod daemon;
 mod distill;
@@ -21,6 +22,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GUIDE: &str = include_str!("../../docs/guide.md");
 
 pub use autocomplete::ghost_text;
+pub use browser::{browser_use_reason, BrowserUse};
 pub use distill::{Confirmed, DistillPhase, DistillRequest, DistillState};
 pub use highlight::{highlight, highlight_lines, CodeSegment, SyntaxKind};
 pub use model::{

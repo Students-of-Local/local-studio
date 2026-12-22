@@ -187,6 +187,7 @@ fn apply(watch: &mut Watch, update: Update) {
         | Update::ComputerUse { .. }
         | Update::ComputerBar { .. }
         | Update::ComputerSwitch { .. }
+        | Update::BrowserUse { .. }
         | Update::GitStatus { .. }
         | Update::Branches { .. }
         | Update::Diff { .. }
@@ -474,6 +475,7 @@ fn main() -> anyhow::Result<()> {
         data_dir: None,
         controller_main: None,
         optimizer_skill: None,
+        browser_executable: None,
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
     };
     let outcome = drive(config, &work, &socket);

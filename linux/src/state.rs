@@ -2,9 +2,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use local_studio_core::{
-    ComputerUse, Connection, DaemonMismatch, GitStatus, KernelState, Keybinding, LocalDashboard, LocalEngine,
-    LocalSnapshot, ModelKey, ModelOption, Project, ProjectScript, ProjectSettings, ProviderStatus, QueuedMessage,
-    Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsagePeriod, UsageReport,
+    BrowserUse, ComputerUse, Connection, DaemonMismatch, GitStatus, KernelState, Keybinding, LocalDashboard,
+    LocalEngine, LocalSnapshot, ModelKey, ModelOption, Project, ProjectScript, ProjectSettings, ProviderStatus,
+    QueuedMessage, Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsagePeriod, UsageReport,
 };
 
 #[derive(Clone, Default)]
@@ -95,6 +95,7 @@ pub struct State {
     pub computer: HashMap<String, ComputerUse>,
     pub computer_bar: Option<String>,
     pub computer_switch: Option<bool>,
+    pub browser_use: Option<BrowserUse>,
 }
 
 impl State {

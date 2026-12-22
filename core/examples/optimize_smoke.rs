@@ -196,6 +196,7 @@ fn apply(watch: &mut Watch, update: Update) {
         | Update::ComputerUse { .. }
         | Update::ComputerBar { .. }
         | Update::ComputerSwitch { .. }
+        | Update::BrowserUse { .. }
         | Update::GitStatus { .. }
         | Update::Branches { .. }
         | Update::Diff { .. }
@@ -451,6 +452,7 @@ fn main() -> anyhow::Result<()> {
         launch: Some(local_studio_core::DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
         controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_owned()),
         optimizer_skill: Some(skill.to_string_lossy().into_owned()),
+        browser_executable: None,
     };
     let outcome = run(config, &data, &stub, &skill, &fleet_key);
     stub.stop();

@@ -325,6 +325,7 @@ fn apply(watch: &mut Watch, update: Update) {
             *watch.in_use_notes.entry(thread).or_default() += 1;
         }
         Update::Threads { .. }
+        | Update::BrowserUse { .. }
         | Update::ArchivedThreads { .. }
         | Update::ThreadSearch { .. }
         | Update::Transcript { .. }
@@ -1163,6 +1164,7 @@ fn main() -> anyhow::Result<()> {
         data_dir: None,
         controller_main: None,
         optimizer_skill: None,
+        browser_executable: None,
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
     };
     let outcome = (|| {

@@ -29,6 +29,7 @@ impl Core {
             launch: eukhe_program().map(|program| DaemonLaunch { program }),
             controller_main: controller_main(),
             optimizer_skill: None,
+            browser_executable: std::env::var("LOCAL_STUDIO_BROWSER").ok(),
         };
         let studio = Studio::new(config, Arc::new(ChannelWaker(sender)))?;
         self.studio.replace(Some(studio));

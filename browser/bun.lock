@@ -1,0 +1,20 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "local-studio-browser",
+      "dependencies": {
+        "@playwright/mcp": "0.0.88",
+      },
+    },
+  },
+  "trustedDependencies": [],
+  "packages": {
+    "@playwright/mcp": ["@playwright/mcp@0.0.88", "", { "dependencies": { "playwright": "1.67.0-alpha-2026-12-17", "playwright-core": "1.67.0-alpha-2026-12-17" }, "bin": { "playwright-mcp": "cli.js" } }, "sha512-NvUihuqaANa3zfMz3wS5NmbqfgH+ZPEYOkdydz6fIeQaKXgzIZrxEE9tSjUl3JPeuLVwbo0s5LLPWPEDGjz3qQ=="],
+
+    "playwright": ["playwright@1.67.0-alpha-2026-12-17", "", { "dependencies": { "playwright-core": "1.67.0-alpha-2026-12-17" }, "bin": { "playwright": "cli.js" } }, "sha512-jj00ij7YPDBogv8AoxQwwf88fpXatfeDM/BJ3D7u+9i9/jQzvKJVvdqh7a8O7yQqmS2YpthvQRnwX2NPIKaYng=="],
+
+    "playwright-core": ["playwright-core@1.67.0-alpha-2026-12-17", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-LymChEMSLzy078m76/4pJppfkzZvLmxzh/B0HGxWD/c5sKZgFidW+FWrKTZLhgws1l+83xIWSbbBuKeoZ9bzgA=="],
+  }
+}

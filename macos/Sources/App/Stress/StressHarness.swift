@@ -103,6 +103,7 @@ final class StressHarness: NSObject {
     private var watched: NSWindow?
     private var pendingSeen: [String: TimeInterval] = [:]
     private var pendingReported: Set<String> = []
+    private var failedCounted: Set<String> = []
     private var pendingOutcomes: [String: Int] = [:]
     private var knownRows: Set<String> = []
     private var rowsRevision = -1
@@ -638,8 +639,7 @@ final class StressHarness: NSObject {
             if store.inbox.thread(start.draft) == nil {
                 record("pending row missing", "pending “\(start.info.title)” has no sidebar row")
             }
-            guard start.failure == nil, now - first > Self.pendingDeadline, !pendingReported.contains(start.draft) else { continue }
-            pendingReported.insert(start.draft)
+            guard start.failure == nil, now - first > Self.pendingDeadline, pendingReported.insert(start.draft).inserted else { continue }
             let state = start.thread == nil ? "neither started nor failed" : "started as \(start.thread ?? "") but never listed"
             record("pending stuck", "pending “\(start.info.title)” \(state) after \(Int(Self.pendingDeadline)) s")
         }
@@ -661,8 +661,7 @@ final class StressHarness: NSObject {
             record("row vanished", "sidebar row \(gone) disappeared without an archive or delete")
         }
         knownRows = current
-        for start in store.conversation.pendings where start.failure != nil && !pendingReported.contains("failed:\(start.draft)") {
-            pendingReported.insert("failed:\(start.draft)")
+        for start in store.conversation.pendings where start.failure != nil && failedCounted.insert(start.draft).inserted {
             pendingOutcomes["failed", default: 0] += 1
         }
     }

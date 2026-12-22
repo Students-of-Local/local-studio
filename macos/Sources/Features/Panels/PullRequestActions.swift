@@ -10,14 +10,9 @@ final class PullRequestActionState {
         case merge(MergeMethod)
     }
 
-    enum Notice {
-        case done(String)
-        case failed(String)
-    }
-
     private(set) var busy: Busy?
     private(set) var worktree: String?
-    private(set) var notice: Notice?
+    private(set) var notice: ActionNotice?
     @ObservationIgnored private(set) var request: String?
 
     func checkOut(_ store: StudioStore, project: String, number: UInt64) {
@@ -144,7 +139,7 @@ struct PullRequestActionBar: View {
         return defaultMethod == .repositoryDefault ? "Merge" : Self.title(defaultMethod)
     }
 
-    private static func style(_ notice: PullRequestActionState.Notice) -> (text: String, symbol: String, tint: Color) {
+    private static func style(_ notice: ActionNotice) -> (text: String, symbol: String, tint: Color) {
         switch notice {
         case .done(let text): (text, "checkmark", Theme.diffAdded)
         case .failed(let text): (text, "exclamationmark.triangle.fill", Theme.diffRemoved)

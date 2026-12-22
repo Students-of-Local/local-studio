@@ -126,6 +126,11 @@ struct PanelSurface: Identifiable {
     }
 }
 
+enum ActionNotice {
+    case done(String)
+    case failed(String)
+}
+
 enum LoadPhase: Equatable {
     case idle
     case loading
@@ -831,8 +836,7 @@ final class DeviceModel {
     private(set) var phase: LoadPhase = .idle
     private(set) var devices: [Device] = []
     private(set) var busy: Set<String> = []
-    private(set) var status: String?
-    private(set) var actionFailed = false
+    private(set) var status: ActionNotice?
     var reason: String?
 
     @ObservationIgnored private(set) var request: String?
@@ -882,8 +886,7 @@ final class DeviceModel {
 
     func actionFinished(device: String, message: String, failed: Bool) {
         busy.remove(device)
-        status = message
-        actionFailed = failed
+        status = failed ? .failed(message) : .done(message)
         load()
     }
 

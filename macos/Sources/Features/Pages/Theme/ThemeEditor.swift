@@ -59,7 +59,7 @@ final class ThemeEditorModel {
     func value(_ role: String) -> RGBA {
         let colors = draft.colors(for: editing) ?? draft.colors
         let standard = ThemeLibrary.bundle?.standard[editing.rawValue] ?? [:]
-        return (colors[role] ?? standard[role]).flatMap(ThemeColorParser.parse) ?? RGBA(red: 0, green: 0, blue: 0)
+        return (colors[role] ?? standard[role]).flatMap(ThemeColorParser.parse) ?? .black
     }
 
     func set(_ role: String, _ color: RGBA) {

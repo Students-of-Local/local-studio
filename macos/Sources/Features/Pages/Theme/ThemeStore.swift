@@ -312,7 +312,7 @@ final class ThemeStore {
         let base = min(contrast, 100) / 100
         let boost = max(contrast - 100, 0) / 100
         let borderBoost = boost / 4
-        let target = appearance == .dark ? RGBA(red: 1, green: 1, blue: 1) : RGBA(red: 0, green: 0, blue: 0)
+        let target = appearance.ink
         let background = palette[.canvas]
         let text = palette[.text]
         var colors = palette.colors

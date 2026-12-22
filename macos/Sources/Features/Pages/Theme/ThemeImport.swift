@@ -39,7 +39,7 @@ enum ThemeImport {
         }
         guard !colors.isEmpty else { throw ThemeImportError.noColors }
         let name = (object["name"] as? String) ?? (object["label"] as? String) ?? "Imported theme"
-        let appearance = (object["appearance"] as? String).flatMap(ThemeAppearance.init(rawValue:)) ?? appearanceOf(colors["canvas"])
+        let appearance = (object["appearance"] as? String).flatMap(ThemeAppearance.init(rawValue:)) ?? colors["canvas"].flatMap(ThemeColorParser.parse)?.appearance ?? .dark
         var variants: [String: [String: String]] = [:]
         for (key, value) in object["variants"] as? [String: Any] ?? [:] {
             guard let mode = ThemeAppearance(rawValue: key), mode != appearance, let roles = value as? [String: Any] else { continue }
@@ -50,11 +50,6 @@ enum ThemeImport {
         let id = requested.flatMap { taken.contains($0) || builtInIds.contains($0) ? nil : $0 }
             ?? ThemeLibrary.identifier(for: name, taken: taken)
         return ThemeDefinition(id: id, label: String(name.prefix(48)), appearance: appearance, colors: colors, variants: variants.isEmpty ? nil : variants)
-    }
-
-    private static func appearanceOf(_ canvas: String?) -> ThemeAppearance {
-        guard let canvas = canvas.flatMap(ThemeColorParser.parse) else { return .dark }
-        return canvas.luminance < 0.179 ? .dark : .light
     }
 
     private static func humanize(_ raw: String) -> String {
@@ -71,14 +66,14 @@ enum ThemeImport {
             keys.lazy.compactMap { (raw[$0] as? String).flatMap(ThemeColorParser.parse) }.first
         }
         guard let canvasColor = pick(["editor.background", "editorPane.background"]) else { throw ThemeImportError.noCanvas }
-        let canvas = canvasColor.flattened(over: RGBA(red: 0, green: 0, blue: 0))
+        let canvas = canvasColor.flattened(over: .black)
         let type = (object["type"] as? String)?.lowercased()
         let appearance: ThemeAppearance = switch type {
         case "light", "hc-light": .light
         case "dark", "hc-black": .dark
-        default: canvas.luminance < 0.179 ? .dark : .light
+        default: canvas.appearance
         }
-        let ink = appearance == .dark ? RGBA(red: 1, green: 1, blue: 1) : RGBA(red: 0, green: 0, blue: 0)
+        let ink = appearance.ink
         func readable(_ surface: RGBA, _ fallback: RGBA, _ keys: String...) -> RGBA {
             for key in keys {
                 if let text = raw[key] as? String, let color = ThemeColorParser.parse(text) {
@@ -87,7 +82,7 @@ enum ThemeImport {
                 }
             }
             if fallback.contrast(with: surface) >= 4.5 { return fallback }
-            return surface.luminance < 0.179 ? RGBA(red: 1, green: 1, blue: 1) : RGBA(red: 0, green: 0, blue: 0)
+            return surface.appearance.ink
         }
         func solid(_ base: RGBA, _ keys: String...) -> RGBA? {
             pick(keys)?.flattened(over: base)
@@ -95,7 +90,7 @@ enum ThemeImport {
         let text = readable(canvas, canvas.mixed(with: ink, amount: 0.9), "editor.foreground", "foreground")
         let muted = readable(canvas, text.mixed(with: canvas, amount: 0.42), "descriptionForeground", "disabledForeground")
         let sidebar = solid(canvas, "sideBar.background", "activityBar.background")
-            ?? (appearance == .dark ? canvas.mixed(with: RGBA(red: 0, green: 0, blue: 0), amount: 0.25) : canvas.mixed(with: text, amount: 0.02))
+            ?? (appearance == .dark ? canvas.mixed(with: .black, amount: 0.25) : canvas.mixed(with: text, amount: 0.02))
         let sidebarText = readable(sidebar, text, "sideBar.foreground")
         let accent = solid(canvas, "focusBorder", "button.background", "textLink.foreground", "activityBarBadge.background", "progressBar.background", "badge.background")
             ?? ThemeColorParser.parse(ThemeLibrary.bundle?.standard[appearance.rawValue]?["accent"] ?? "") ?? RGBA(red: 0.2, green: 0.42, blue: 0.94)
@@ -114,12 +109,12 @@ enum ThemeImport {
             "secondaryLabel": muted, "iconMuted": muted, "mutedForeground": muted,
             "border": solid(canvas, "panel.border", "editorGroup.border", "contrastBorder") ?? canvas.mixed(with: text, amount: 0.1),
             "input": solid(canvas, "input.border", "dropdown.border") ?? canvas.mixed(with: text, amount: 0.14),
-            "focus": accent, "accent": accent, "accentForeground": readable(accent, RGBA(red: 1, green: 1, blue: 1), "button.foreground"),
+            "focus": accent, "accent": accent, "accentForeground": readable(accent, .white, "button.foreground"),
             "errorForeground": readable(canvas, ThemeColorParser.parse(colors["errorForeground"] ?? "") ?? text, "editorError.foreground", "errorForeground"),
             "warningForeground": readable(canvas, ThemeColorParser.parse(colors["warningForeground"] ?? "") ?? text, "editorWarning.foreground"),
             "accentSurface": solid(canvas, "list.activeSelectionBackground", "list.hoverBackground") ?? canvas.mixed(with: text, amount: 0.07),
             "messageSurface": canvas.mixed(with: text, amount: 0.07), "messageForeground": text,
-            "messageAction": action, "messageActionForeground": readable(action, RGBA(red: 1, green: 1, blue: 1), "button.foreground"),
+            "messageAction": action, "messageActionForeground": readable(action, .white, "button.foreground"),
             "codeBackground": solid(canvas, "textCodeBlock.background") ?? canvas.mixed(with: text, amount: 0.035), "codeForeground": text,
             "sidebar": sidebar, "sidebarForeground": sidebarText, "sidebarMutedForeground": sidebarText.mixed(with: sidebar, amount: 0.4),
             "sidebarBorder": solid(sidebar, "sideBar.border") ?? sidebar.mixed(with: sidebarText, amount: 0.08),

@@ -4,6 +4,13 @@ import Foundation
 enum ThemeAppearance: String, Codable, CaseIterable, Sendable {
     case light
     case dark
+
+    var ink: RGBA {
+        switch self {
+        case .light: .black
+        case .dark: .white
+        }
+    }
 }
 
 struct ThemeDefinition: Codable, Equatable, Identifiable, Sendable {
@@ -47,6 +54,9 @@ struct ThemeFile: Codable {
 }
 
 struct RGBA: Equatable, Sendable {
+    static let white = RGBA(red: 1, green: 1, blue: 1)
+    static let black = RGBA(red: 0, green: 0, blue: 0)
+
     var red: Double
     var green: Double
     var blue: Double
@@ -66,6 +76,10 @@ struct RGBA: Equatable, Sendable {
             value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
         }
         return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+    }
+
+    var appearance: ThemeAppearance {
+        luminance < 0.179 ? .dark : .light
     }
 
     init(red: Double, green: Double, blue: Double, alpha: Double = 1) {

@@ -8,6 +8,8 @@ use tokio::sync::watch;
 
 use crate::daemon::no_rest;
 
+const WRITER_PROMPT: &str = "You write short text from what the user gives you: commit messages, pull request titles and descriptions, thread titles. Everything you need is in the message. Use no tools and read no files. Reply with only the text asked for, in the form asked for.";
+
 #[derive(Clone)]
 pub(crate) struct TextGen {
     client: watch::Receiver<Option<DaemonClient>>,
@@ -19,6 +21,7 @@ pub(crate) struct TextGen {
 #[serde(rename_all = "camelCase")]
 struct Config<'a> {
     cwd: &'a str,
+    system_prompt: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_dir: Option<Cow<'a, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,6 +62,7 @@ impl TextGen {
         let (provider, model) = provider.zip(model).unzip();
         let config = Config {
             cwd: &self.home,
+            system_prompt: WRITER_PROMPT,
             session_dir: self.session_dir.as_deref().map(|dir| dir.to_string_lossy()),
             provider,
             model,

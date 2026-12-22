@@ -233,14 +233,17 @@ private struct TimestampText: View {
 
     static func format(_ date: Date, _ format: TimeFormat) -> String {
         switch format {
-        case .locale:
-            return date.formatted(.dateTime.hour().minute())
-        case .twelveHour, .twentyFourHour:
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = format == .twelveHour ? "h:mm a" : "HH:mm"
-            return formatter.string(from: date)
+        case .locale: date.formatted(.dateTime.hour().minute())
+        case .twelveHour: posix("h:mm a").string(from: date)
+        case .twentyFourHour: posix("HH:mm").string(from: date)
         }
+    }
+
+    private static func posix(_ pattern: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = pattern
+        return formatter
     }
 }
 

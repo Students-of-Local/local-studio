@@ -144,7 +144,7 @@ private struct GeneralSettingsForm: View {
             SettingRow(.inactiveDays) {
                 LabeledContent(SettingKey.inactiveDays.title) {
                     HStack(spacing: 6) {
-                        Text(settings.autoSettleInactiveDays == 1 ? "1 day" : "\(settings.autoSettleInactiveDays) days")
+                        Text(PageFormat.plural(settings.autoSettleInactiveDays, "day"))
                             .monospacedDigit()
                         Stepper(SettingKey.inactiveDays.title, value: bind(\.autoSettleInactiveDays), in: 1...90)
                             .labelsHidden()

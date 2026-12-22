@@ -41,7 +41,7 @@ private struct AppearanceForm: View {
                     HStack {
                         Button("Import Theme…") { importError = pages.importTheme() }
                         Spacer()
-                        Button("New Theme…") { ThemeEditorWindow.shared.open(pages: pages, source: ThemeStore.shared.active) }
+                        Button("New Theme…") { ThemeEditorWindow.shared.open(pages: pages) }
                         Button(ThemeStore.shared.editorOpen ? "Close Theme Editor" : "Open Theme Editor") {
                             ThemeEditorWindow.shared.toggle(pages: pages)
                         }

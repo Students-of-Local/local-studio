@@ -181,12 +181,12 @@ final class ThemeEditorWindow: NSObject, NSWindowDelegate {
     static let shared = ThemeEditorWindow()
     private var panel: NSPanel?
 
-    func toggle(pages: PagesStore, source: ThemeDefinition? = nil) {
+    func toggle(pages: PagesStore) {
         if panel != nil {
             panel?.close()
             return
         }
-        open(pages: pages, source: source)
+        open(pages: pages)
     }
 
     func open(pages: PagesStore, source: ThemeDefinition? = nil) {

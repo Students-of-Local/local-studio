@@ -57,9 +57,7 @@ extension StudioStore {
     }
 
     func newThread(in project: String?) {
-        if conversation.thread != nil {
-            shell.record(from: conversation.thread, to: nil)
-        }
+        shell.record(from: conversation.thread, to: nil)
         inbox.selectProject(project)
         shell.route = .thread
         shell.palette = nil

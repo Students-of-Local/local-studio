@@ -593,7 +593,7 @@ private struct TimelineFooter: View {
         let conversation = store.conversation
         VStack(alignment: .leading, spacing: 14) {
             if live {
-                if let info = conversation.info, info.busy {
+                if let info = runningInfo {
                     WorkingRow(info: info, probe: store.shell.probe)
                 }
                 ForEach(conversation.queued, id: \.id) { message in
@@ -610,10 +610,13 @@ private struct TimelineFooter: View {
         }
     }
 
+    private var runningInfo: ThreadInfo? {
+        store.conversation.info.flatMap { $0.busy ? $0 : nil }
+    }
+
     private var workingProbe: WorkingProbe {
-        let conversation = store.conversation
-        guard let info = conversation.info, info.busy else { return WorkingProbe(thread: conversation.thread, shown: false, started: nil) }
-        return WorkingProbe(thread: conversation.thread, shown: true, started: info.runStartedAt)
+        let running = runningInfo
+        return WorkingProbe(thread: store.conversation.thread, shown: running != nil, started: running?.runStartedAt)
     }
 }
 

@@ -332,21 +332,15 @@ impl<'a> Builder<'a> {
             self.insert(language, &[]);
         }
         let count = code.split('\n').count();
-        let mut start = 0;
+        let first = self.starts.len();
         for (index, line) in code.split('\n').enumerate() {
-            let mut tags = vec!["code"];
-            if index == 0 && language.is_none() {
-                tags.push("code-top");
-            }
-            if index + 1 == count {
-                tags.push("code-bottom");
-            }
+            let edges = [(index == 0 && language.is_none(), "code-top"), (index + 1 == count, "code-bottom")];
+            let tags: Vec<&'static str> =
+                std::iter::once("code").chain(edges.into_iter().filter_map(|(on, tag)| on.then_some(tag))).collect();
             self.begin(Kind::Code, &tags);
-            if index == 0 {
-                start = self.buffer.char_count();
-            }
             self.insert(line, &[]);
         }
+        let start = self.starts.get(first).map_or(0, |line| line.offset);
         let end = self.buffer.char_count();
         self.jobs.push(Job { start, end, code, language });
     }
@@ -355,7 +349,7 @@ impl<'a> Builder<'a> {
         let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
         let mut widths = vec![0; columns];
         for (index, row) in rows.iter().enumerate() {
-            for (column, cell) in row.iter().enumerate() {
+            for (width, cell) in widths.iter_mut().zip(row) {
                 let text: String = cell.iter().map(|span| span.text.as_str()).collect();
                 let layout = self.view.create_pango_layout(None);
                 if index == 0 {
@@ -363,9 +357,7 @@ impl<'a> Builder<'a> {
                 } else {
                     layout.set_text(&text);
                 }
-                if let Some(width) = widths.get_mut(column) {
-                    *width = (*width).max(layout.pixel_size().0);
-                }
+                *width = (*width).max(layout.pixel_size().0);
             }
         }
         let name = format!("table-{}", self.tables);
@@ -506,11 +498,12 @@ fn copy_text(buffer: &gtk::TextBuffer, doc: &Doc) -> Option<String> {
             }
             Kind::Cell => {
                 separate(&mut result, &mut previous, info.group);
-                for (index, cell) in slice(line_start).split('\t').enumerate() {
-                    if index > 0 {
-                        result.push('\t');
-                    }
-                    result.push_str(cell.trim());
+                let text = slice(line_start);
+                let mut cells = text.split('\t').map(str::trim);
+                result.extend(cells.next());
+                for cell in cells {
+                    result.push('\t');
+                    result.push_str(cell);
                 }
             }
             Kind::Text { prefix, skip } => {

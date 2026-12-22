@@ -289,17 +289,8 @@ pub fn teardown(app: &Rc<App>) {
 }
 
 fn first_expander(widget: &impl IsA<gtk::Widget>) -> Option<adw::ExpanderRow> {
-    let mut child = widget.as_ref().first_child();
-    while let Some(current) = child {
-        if let Some(row) = current.downcast_ref::<adw::ExpanderRow>() {
-            return Some(row.clone());
-        }
-        if let Some(found) = first_expander(&current) {
-            return Some(found);
-        }
-        child = current.next_sibling();
-    }
-    None
+    std::iter::successors(widget.as_ref().first_child(), gtk::prelude::WidgetExt::next_sibling)
+        .find_map(|child| child.downcast_ref::<adw::ExpanderRow>().cloned().or_else(|| first_expander(&child)))
 }
 
 pub fn conversation(app: &Rc<App>, live: bool) {

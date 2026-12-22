@@ -317,17 +317,15 @@ impl Inner {
     fn step(&self, forward: bool) {
         let rows = self.rows.borrow();
         let Some(last) = enabled(&rows).count().checked_sub(1) else { return };
-        let index = match self.current_index(&rows) {
-            Some(index) if forward => (index + 1).min(last),
-            Some(index) => index.saturating_sub(1),
-            None if forward => 0,
-            None => last,
+        let current = self.current_index(&rows);
+        let index = if forward {
+            current.map_or(0, |index| (index + 1).min(last))
+        } else {
+            current.map_or(last, |index| index.saturating_sub(1))
         };
         let next = enabled(&rows).nth(index).map(|row| row.id.clone());
         drop(rows);
-        if next.is_some() {
-            self.highlight(next, true);
-        }
+        self.highlight(next, true);
     }
 
     #[expect(clippy::disallowed_methods, reason = "folds case for a type-ahead match")]
@@ -438,22 +436,19 @@ impl Inner {
         if let Some(title) = self.title {
             self.list.append(&header(title, true));
         }
-        let mut started = false;
-        let mut current: Option<&str> = None;
+        let mut current = None;
         for row in &items {
-            let section = row.section;
-            if !started || section != current {
-                match section {
-                    Some(text) => self.list.append(&header(text, !started && self.title.is_none())),
-                    None if started => {
+            if current != Some(row.section) {
+                match (row.section, current) {
+                    (Some(text), _) => self.list.append(&header(text, current.is_none() && self.title.is_none())),
+                    (None, Some(_)) => {
                         let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
                         separator.add_css_class("ls-picker-separator");
                         self.list.append(&separator);
                     }
-                    None => {}
+                    (None, None) => {}
                 }
-                started = true;
-                current = section;
+                current = Some(row.section);
             }
             let widget = self.row_widget(row);
             self.list.append(&widget);
@@ -476,10 +471,9 @@ impl Inner {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         widget.add_css_class("ls-picker-row");
         let tall = row.subtitle.is_some();
-        for (class, on) in [("tall", tall), ("checked", row.checked), ("destructive", row.destructive)] {
-            if on {
-                widget.add_css_class(class);
-            }
+        let classes = [("tall", tall), ("checked", row.checked), ("destructive", row.destructive)];
+        for (class, _) in classes.into_iter().filter(|&(_, on)| on) {
+            widget.add_css_class(class);
         }
         widget.set_sensitive(!row.disabled);
         if let Some(icon) = row.icon {

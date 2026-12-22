@@ -327,12 +327,14 @@ impl Timeline {
     fn refresh_item(&self, id: Option<u64>) {
         let Some(id) = id else { return };
         let found = self.items.try_borrow().ok().and_then(|items| {
-            items.iter().enumerate().find(|(_, item)| item.id == id).map(|(position, item)| (position, item.clone()))
+            items
+                .iter()
+                .enumerate()
+                .find(|(_, item)| item.id == id)
+                .and_then(|(position, item)| u32::try_from(position).ok().map(|position| (position, item.clone())))
         });
         if let Some((position, item)) = found {
-            if let Ok(position) = u32::try_from(position) {
-                self.store.splice(position, 1, &[glib::BoxedAnyObject::new(item)]);
-            }
+            self.store.splice(position, 1, &[glib::BoxedAnyObject::new(item)]);
         }
     }
 

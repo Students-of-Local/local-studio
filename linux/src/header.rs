@@ -159,16 +159,16 @@ impl Header {
 
     fn render_computer(&self, state: &State, on_thread: bool) {
         let access = state.selected.as_ref().and(state.info.as_ref()).map(|info| info.computer);
-        let note = match access {
-            Some(ComputerAccess::Offered) => Some("This thread can use the computer"),
-            Some(ComputerAccess::Unknown) => Some("Unknown whether this thread can use the computer"),
+        let shown = match access {
+            Some(ComputerAccess::Offered) => Some(("This thread can use the computer", 1.0)),
+            Some(ComputerAccess::Unknown) => Some(("Unknown whether this thread can use the computer", 0.5)),
             Some(ComputerAccess::NotOffered) | None => None,
         };
-        self.computer.set_visible(on_thread && note.is_some());
-        if let Some(note) = note {
+        self.computer.set_visible(on_thread && shown.is_some());
+        if let Some((note, opacity)) = shown {
             icons::describe(&self.computer, note);
             self.computer.set_tooltip_text(Some(note));
-            self.computer.set_opacity(if access == Some(ComputerAccess::Offered) { 1.0 } else { 0.5 });
+            self.computer.set_opacity(opacity);
         }
     }
 
@@ -187,36 +187,33 @@ impl Header {
             Page::Usage => "Usage",
             Page::PullRequests => "Pull Requests",
         });
-        let project = match &state.selected {
-            Some(thread) => state
+        let project = state.selected.as_deref().map_or(state.draft_project.as_deref(), |thread| {
+            state
                 .info
                 .as_ref()
                 .and_then(|info| info.project.as_deref())
-                .or_else(|| state.row(thread).and_then(|row| row.project.as_deref())),
-            None => state.draft_project.as_deref(),
-        };
+                .or_else(|| state.row(thread).and_then(|row| row.project.as_deref()))
+        });
         let project_name = state.project_name(project);
         self.project.set_label(project_name.as_deref().unwrap_or_default());
         self.slash.set_visible(project_name.is_some());
         self.render_scripts(state, project, workspace);
         self.project.set_visible(project_name.is_some());
-        let title = match &state.selected {
-            Some(thread) => state
+        let title = state.selected.as_deref().map_or("New thread", |thread| {
+            state
                 .info
                 .as_ref()
                 .map(|info| info.title.as_str())
                 .filter(|title| !title.is_empty())
                 .or_else(|| state.row(thread).map(|row| row.title.as_str()))
-                .unwrap_or("Thread"),
-            None => "New thread",
-        };
+                .unwrap_or("Thread")
+        });
         self.title.set_label(title);
         self.render_computer(state, on_thread);
-        let menu = match state.selected.as_deref() {
-            Some(thread) => Some(actions::thread_menu(state, thread)),
-            None if !state.projects.is_empty() => Some(actions::draft_menu(state)),
-            None => None,
-        };
+        let menu = state.selected.as_deref().map_or_else(
+            || (!state.projects.is_empty()).then(|| actions::draft_menu(state)),
+            |thread| Some(actions::thread_menu(state, thread)),
+        );
         self.chevron.set_visible(menu.is_some());
         self.crumb.set_menu_model(menu.as_ref());
         let status = state
@@ -225,14 +222,10 @@ impl Header {
             .or_else(|| state.current_project().and_then(|project| state.git.get(project)));
         let branch = status.and_then(|status| {
             let mut line = status.branch.clone()?;
-            if status.ahead > 0 {
-                write!(line, " ↑{}", status.ahead).ok();
-            }
-            if status.behind > 0 {
-                write!(line, " ↓{}", status.behind).ok();
-            }
-            if status.changed_files > 0 {
-                write!(line, " · {} changed", status.changed_files).ok();
+            let counts =
+                [(" ↑", status.ahead, ""), (" ↓", status.behind, ""), (" · ", status.changed_files, " changed")];
+            for (before, count, after) in counts.into_iter().filter(|&(_, count, _)| count > 0) {
+                write!(line, "{before}{count}{after}").ok();
             }
             Some(Cow::Owned(line))
         });
@@ -247,21 +240,24 @@ impl Header {
         self.branch.set_visible(on_thread && branch.is_some());
         self.branch.set_label(branch.as_deref().unwrap_or_default());
         let primary = status.filter(|status| status.is_repo).and_then(|status| {
-            if status.dirty || status.changed_files > 0 {
-                Some(("Commit", "win.git-commit", "Commit every change (message generated from the changed paths)"))
-            } else if status.behind > 0 {
-                Some(("Pull", "win.git-pull", "Fast-forward this branch from its upstream"))
-            } else if !status.has_remote {
-                Some(("Publish", "win.git-publish", "Create a GitHub repository for this project"))
-            } else if status.ahead > 0 || (status.upstream.is_none() && status.branch.is_some()) {
-                Some(("Push", "win.git-push", "Push this branch"))
-            } else if status.pull_request.is_some() {
-                Some(("View PR", "win.git-view-pr", "Open the pull request"))
-            } else if status.branch.is_some() && status.branch != status.default_branch {
-                Some(("Create PR", "win.git-pr", "Create a pull request for this branch"))
-            } else {
-                None
-            }
+            let rules = [
+                (
+                    status.dirty || status.changed_files > 0,
+                    ("Commit", "win.git-commit", "Commit every change (message generated from the changed paths)"),
+                ),
+                (status.behind > 0, ("Pull", "win.git-pull", "Fast-forward this branch from its upstream")),
+                (!status.has_remote, ("Publish", "win.git-publish", "Create a GitHub repository for this project")),
+                (
+                    status.ahead > 0 || (status.upstream.is_none() && status.branch.is_some()),
+                    ("Push", "win.git-push", "Push this branch"),
+                ),
+                (status.pull_request.is_some(), ("View PR", "win.git-view-pr", "Open the pull request")),
+                (
+                    status.branch.is_some() && status.branch != status.default_branch,
+                    ("Create PR", "win.git-pr", "Create a pull request for this branch"),
+                ),
+            ];
+            rules.into_iter().find_map(|(due, button)| due.then_some(button))
         });
         self.git.set_visible(on_thread && primary.is_some());
         if let Some((label, action, tooltip)) = primary {

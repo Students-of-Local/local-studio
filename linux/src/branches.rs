@@ -107,19 +107,11 @@ impl BranchBar {
         for branch in branches {
             let chosen = matches!(&*pick, Pick::Branch(current) if current.name == branch.name);
             let mut row = Row::new(choices.len().to_string(), &branch.name).checked(chosen);
-            let mut badges = String::new();
-            for (show, text) in
-                [(branch.current, "current"), (branch.remote, "remote"), (branch.worktree.is_some(), "worktree")]
-            {
-                if show {
-                    if !badges.is_empty() {
-                        badges.push_str(" · ");
-                    }
-                    badges.push_str(text);
-                }
-            }
+            let flags =
+                [(branch.current, "current"), (branch.remote, "remote"), (branch.worktree.is_some(), "worktree")];
+            let badges: Vec<&str> = flags.into_iter().filter_map(|(show, text)| show.then_some(text)).collect();
             if !badges.is_empty() {
-                row = row.detail(badges);
+                row = row.detail(badges.join(" · "));
             }
             if let Some(worktree) = &branch.worktree {
                 row = row.subtitle(worktree);
@@ -152,10 +144,10 @@ impl BranchBar {
             self.branch.button.set_tooltip_text(Some("Branch for the new worktree"));
             let label = match &*self.pick.borrow() {
                 Pick::Fresh => Cow::Borrowed("New branch"),
-                Pick::Branch(branch) => match branch.worktree {
-                    Some(_) => Cow::Owned(format!("{} (existing worktree)", branch.name)),
-                    None => Cow::Owned(branch.name.clone()),
-                },
+                Pick::Branch(Branch { name, worktree: Some(_), .. }) => {
+                    Cow::Owned(format!("{name} (existing worktree)"))
+                }
+                Pick::Branch(branch) => Cow::Owned(branch.name.clone()),
                 Pick::Create(name) => Cow::Owned(format!("{name} (new)")),
             };
             self.branch.set_label(&label);

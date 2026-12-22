@@ -423,10 +423,8 @@ impl TerminalView {
             let printable = key.to_unicode().is_some_and(|ch| !ch.is_control());
             if printable && !modifiers.control && !modifiers.alt && !modifiers.super_key {
                 pending.set(Some((code, modifiers, unshifted)));
-                if let Some(event) = controller.current_event() {
-                    if press_im.filter_keypress(&event) {
-                        return glib::Propagation::Stop;
-                    }
+                if controller.current_event().is_some_and(|event| press_im.filter_keypress(&event)) {
+                    return glib::Propagation::Stop;
                 }
                 pending.set(None);
             }

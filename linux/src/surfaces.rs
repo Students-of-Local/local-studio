@@ -374,24 +374,19 @@ impl AgentsSurface {
                 .duration_ms
                 .or_else(|| agent.started_at.map(|start| u64::try_from(now - start).unwrap_or(0)))
                 .map(format::duration);
+            let tokens = (agent.tokens > 0).then(|| format::tokens(agent.tokens));
+            let parts = [
+                agent.model.as_ref().map(|model| ("", model, "")),
+                elapsed.as_ref().map(|elapsed| ("", elapsed, "")),
+                tokens.as_ref().map(|tokens| ("", tokens, " tokens")),
+                agent.current_tool.as_ref().filter(|_| agent.running).map(|tool| ("running ", tool, "")),
+            ];
             let mut subtitle = String::new();
-            let mut part = |text: &dyn std::fmt::Display| {
+            for (before, text, after) in parts.into_iter().flatten() {
                 if !subtitle.is_empty() {
                     subtitle.push_str(" · ");
                 }
-                write!(subtitle, "{text}").ok();
-            };
-            if let Some(model) = &agent.model {
-                part(model);
-            }
-            if let Some(elapsed) = &elapsed {
-                part(elapsed);
-            }
-            if agent.tokens > 0 {
-                part(&format_args!("{} tokens", format::tokens(agent.tokens)));
-            }
-            if let Some(tool) = agent.current_tool.as_ref().filter(|_| agent.running) {
-                part(&format_args!("running {tool}"));
+                write!(subtitle, "{before}{text}{after}").ok();
             }
             let row = adw::ExpanderRow::builder()
                 .title(format::escape(if agent.title.is_empty() { &agent.id } else { &agent.title }))

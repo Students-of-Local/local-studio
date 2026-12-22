@@ -140,13 +140,9 @@ impl Panel {
             let Some(letter) = key.to_unicode().map(|letter| letter.to_ascii_lowercase()) else {
                 return glib::Propagation::Proceed;
             };
-            match Surface::from_letter(letter) {
-                Some(kind) => {
-                    app.open_surface(kind);
-                    glib::Propagation::Stop
-                }
-                None => glib::Propagation::Proceed,
-            }
+            let Some(kind) = Surface::from_letter(letter) else { return glib::Propagation::Proceed };
+            app.open_surface(kind);
+            glib::Propagation::Stop
         });
         launcher.add_controller(keys);
 
@@ -298,12 +294,11 @@ impl Panel {
             index += 1;
             kept
         });
-        match self.active.get() {
-            Some(kind) if self.open.borrow().contains(&kind) => self.render_strip(),
-            _ => {
-                let first = self.open.borrow().first().copied();
-                self.activate_or_launch(first);
-            }
+        if self.active.get().is_some_and(|kind| self.open.borrow().contains(&kind)) {
+            self.render_strip();
+        } else {
+            let first = self.open.borrow().first().copied();
+            self.activate_or_launch(first);
         }
     }
 

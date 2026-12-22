@@ -41,21 +41,12 @@ impl Metric {
 
 pub const PERIODS: [UsagePeriod; 4] = [UsagePeriod::Day, UsagePeriod::Week, UsagePeriod::Month, UsagePeriod::Quarter];
 
-fn period_title(period: UsagePeriod) -> &'static str {
+fn period_names(period: UsagePeriod) -> (&'static str, &'static str) {
     match period {
-        UsagePeriod::Day => "24h",
-        UsagePeriod::Week => "7 days",
-        UsagePeriod::Month => "30 days",
-        UsagePeriod::Quarter => "90 days",
-    }
-}
-
-fn period_heading(period: UsagePeriod) -> &'static str {
-    match period {
-        UsagePeriod::Day => "Last 24 hours",
-        UsagePeriod::Week => "Last 7 days",
-        UsagePeriod::Month => "Last 30 days",
-        UsagePeriod::Quarter => "Last 90 days",
+        UsagePeriod::Day => ("24h", "Last 24 hours"),
+        UsagePeriod::Week => ("7 days", "Last 7 days"),
+        UsagePeriod::Month => ("30 days", "Last 30 days"),
+        UsagePeriod::Quarter => ("90 days", "Last 90 days"),
     }
 }
 
@@ -93,7 +84,7 @@ impl UsageView {
         buttons.set_valign(gtk::Align::Start);
         let mut periods = Vec::new();
         for period in PERIODS {
-            let button = parts::button(&gtk::Label::new(Some(period_title(period))), false);
+            let button = parts::button(&gtk::Label::new(Some(period_names(period).0)), false);
             let weak = Weak::clone(app);
             button.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
@@ -141,7 +132,7 @@ impl UsageView {
     }
 
     pub fn fill(&self, report: &UsageReport, metric: Metric, selected: UsagePeriod) {
-        self.heading.set_label(period_heading(report.period));
+        self.heading.set_label(period_names(report.period).1);
         self.detail.set_label(&if report.sessions > 0 {
             Cow::Owned(format!(
                 "{} · {}",
@@ -172,7 +163,7 @@ impl UsageView {
         #[expect(clippy::cast_precision_loss, reason = "a bucket count is exact in f64")]
         let buckets = report.series.len().max(1) as f64;
         let unit = if report.series_step_ms < DAY_MS { "hour" } else { "day" };
-        let chart = format!("{}, {}", metric.title(), period_heading(report.period).to_lowercase());
+        let chart = format!("{}, {}", metric.title(), period_names(report.period).1.to_lowercase());
         self.chart_title.set_label(&chart);
         self.sparkline.area.update_property(&[gtk::accessible::Property::Label(&chart)]);
         let last_day = report.lifetime.last_day.as_str();
@@ -296,13 +287,12 @@ fn requests(report: &UsageReport) -> Figure {
 }
 
 fn top_model(report: &UsageReport, metric: Metric) -> Figure {
-    let top = match metric {
-        Metric::Cost => report.by_model.iter().max_by(|left, right| left.cost_usd.total_cmp(&right.cost_usd)),
-        Metric::Tokens => report.by_model.first(),
+    let (top, what) = match metric {
+        Metric::Cost => (report.by_model.iter().max_by(|left, right| left.cost_usd.total_cmp(&right.cost_usd)), "cost"),
+        Metric::Tokens => (report.by_model.first(), "tokens"),
     };
     let Some(top) = top else { return Figure::new(None, "", None) };
     let share = metric.share(top, report);
-    let what = if metric == Metric::Cost { "cost" } else { "tokens" };
     Figure::new(
         Some(top.model.clone()),
         "",

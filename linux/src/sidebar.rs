@@ -307,11 +307,8 @@ impl Sidebar {
             let last = order.len().checked_sub(1)?;
             let index =
                 self.cursor.borrow().as_deref().and_then(|cursor| order.iter().position(|known| *known == cursor));
-            let next = match index {
-                Some(index) => index.saturating_add_signed(offset).min(last),
-                None if offset > 0 => 0,
-                None => last,
-            };
+            let next =
+                index.map_or(if offset > 0 { 0 } else { last }, |index| index.saturating_add_signed(offset).min(last));
             Some(order.get(next).map(|id| (*id).to_owned()))
         });
         if let Some(next) = next {
@@ -748,19 +745,18 @@ fn move_to_shelf(app: &Rc<App>, thread: &str, from: Shelf, to: Shelf) {
     }
     let thread = thread.to_string();
     app.core.run(|studio| {
-        match from {
-            Shelf::Pinned => studio.set_pinned(thread.clone(), false),
-            Shelf::Settled => studio.set_settled(thread.clone(), false),
-            Shelf::Snoozed => studio.snooze(thread.clone(), None),
-            _ => {}
-        }
-        match to {
-            Shelf::Pinned => studio.set_pinned(thread, true),
-            Shelf::Settled => studio.set_settled(thread, true),
-            Shelf::Snoozed => studio.snooze(thread, Some(crate::format::now_ms() + 24 * 60 * 60 * 1000)),
-            _ => {}
-        }
+        shelve(studio, thread.clone(), from, false);
+        shelve(studio, thread, to, true);
     });
+}
+
+fn shelve(studio: &local_studio_core::Studio, thread: String, shelf: Shelf, on: bool) {
+    match shelf {
+        Shelf::Pinned => studio.set_pinned(thread, on),
+        Shelf::Settled => studio.set_settled(thread, on),
+        Shelf::Snoozed => studio.snooze(thread, on.then(|| crate::format::now_ms() + 24 * 60 * 60 * 1000)),
+        Shelf::Active | Shelf::Working => {}
+    }
 }
 
 fn activate(app: &Rc<App>, entry: &Entry, modifiers: gdk::ModifierType) {
@@ -976,14 +972,9 @@ fn thread_widget(app: &Weak<App>, card: &Card) -> gtk::Widget {
     let project = card.project.as_deref();
     let column = gtk::Box::new(gtk::Orientation::Vertical, 3);
     column.add_css_class("ls-thread");
-    if card.selected {
-        column.add_css_class("selected");
-    }
-    if card.marked {
-        column.add_css_class("marked");
-    }
-    if row.unread {
-        column.add_css_class("unread");
+    let flags = [(card.selected, "selected"), (card.marked, "marked"), (row.unread, "unread")];
+    for class in flags.into_iter().filter_map(|(on, class)| on.then_some(class)) {
+        column.add_css_class(class);
     }
     let title: gtk::Widget = if card.renaming {
         rename_entry(app, row)

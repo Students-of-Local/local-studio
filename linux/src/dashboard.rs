@@ -189,10 +189,9 @@ fn header_detail<'a>(
             .and_then(|dashboard| dashboard.engines.iter().find(|engine| engine.port == endpoint.port))
             .and_then(|engine| engine.loaded_at_ms)
     });
-    match loaded {
-        Some(at) => Cow::Owned(format!("{} · {}", numbers::loaded(at), controller.detail)),
-        None => Cow::Borrowed(&controller.detail),
-    }
+    loaded.map_or(Cow::Borrowed(controller.detail.as_str()), |at| {
+        Cow::Owned(format!("{} · {}", numbers::loaded(at), controller.detail))
+    })
 }
 
 fn decode_hint(dashboard: Option<&LocalDashboard>) -> Cow<'static, str> {
@@ -223,10 +222,7 @@ fn figures(dashboard: Option<&LocalDashboard>) -> [Figure; 6] {
         .filter(|waiting| *waiting > 0)
         .map(|waiting| format!("{waiting} waiting"));
     let peak = dashboard.and_then(|dashboard| dashboard.running_peak).map(|peak| format!("peak {peak}"));
-    let flight_hint = match (peak, waiting) {
-        (Some(peak), Some(waiting)) => Some(format!("{peak}, {waiting}")),
-        (peak, waiting) => peak.or(waiting),
-    };
+    let flight_hint = peak.into_iter().chain(waiting).reduce(|peak, waiting| format!("{peak}, {waiting}"));
     let in_flight = Figure::new(
         running.as_ref().map(ToString::to_string),
         if running == Some(1) { "request" } else { "requests" },
@@ -279,51 +275,27 @@ fn power_figure(dashboard: Option<&LocalDashboard>) -> Figure {
     Figure { value: Some(numbers::whole(watts)), unit: Cow::Borrowed("W"), hint, tone }
 }
 
-#[derive(Clone, Copy)]
-enum Flag {
-    Warm(f64),
-    OverLimit(f64),
-    Hot(f64),
-}
-
-impl Flag {
-    fn rank(self) -> u8 {
-        match self {
-            Self::Warm(_) => 1,
-            Self::OverLimit(_) => 2,
-            Self::Hot(_) => 3,
-        }
-    }
-}
-
 fn gpu_flag(gpus: &[LocalGpuTelemetry]) -> Option<(String, Tone)> {
     let flags = gpus.iter().flat_map(|gpu| {
-        let hot = gpu.temperature_c.filter(|temperature| *temperature >= 88.0).map(Flag::Hot);
+        let index = gpu.index;
+        let hot = gpu
+            .temperature_c
+            .filter(|temperature| *temperature >= 88.0)
+            .map(|temperature| (3, format!("G{index} too hot, {} °C", numbers::whole(temperature)), Tone::Danger));
         let over = gpu
             .power_watts
             .zip(gpu.power_limit_watts)
             .filter(|(watts, limit)| watts.round() > limit.round())
-            .map(|(watts, limit)| Flag::OverLimit(watts.round() - limit.round()));
-        let warm = gpu.temperature_c.filter(|temperature| (80.0..88.0).contains(temperature)).map(Flag::Warm);
-        [hot, over, warm].into_iter().flatten().map(move |flag| (gpu.index, flag))
+            .map(|(watts, limit)| {
+                (2, format!("G{index} {} W over limit", numbers::whole(watts.round() - limit.round())), Tone::Warning)
+            });
+        let warm = gpu.temperature_c.filter(|temperature| (80.0..88.0).contains(temperature)).map(|temperature| {
+            (1, format!("G{index} running warm, {} °C", numbers::whole(temperature)), Tone::Warning)
+        });
+        [hot, over, warm].into_iter().flatten()
     });
     let others = flags.clone().count().saturating_sub(1);
-    let (index, flag) = flags.rev().max_by_key(|(_, flag)| flag.rank())?;
-    let mut text = String::new();
-    let tone = match flag {
-        Flag::Hot(temperature) => {
-            write!(text, "G{index} too hot, {} °C", numbers::whole(temperature)).ok();
-            Tone::Danger
-        }
-        Flag::OverLimit(over) => {
-            write!(text, "G{index} {} W over limit", numbers::whole(over)).ok();
-            Tone::Warning
-        }
-        Flag::Warm(temperature) => {
-            write!(text, "G{index} running warm, {} °C", numbers::whole(temperature)).ok();
-            Tone::Warning
-        }
-    };
+    let (_, mut text, tone) = flags.rev().max_by_key(|(rank, _, _)| *rank)?;
     if others > 0 {
         write!(text, ", {others} more").ok();
     }

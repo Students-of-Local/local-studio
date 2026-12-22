@@ -314,8 +314,7 @@ private struct TerminalPane: NSViewRepresentable {
         let view = TerminalSurfaceView(palette: palette, fontName: fontName, fontSize: fontSize)
         view.onFocus = onFocus
         view.blinkEnabled = blink
-        context.coordinator.scheme = colorScheme
-        context.coordinator.revision = revision
+        context.coordinator.paletteKey = paletteKey
         context.coordinator.actions = actions
         context.coordinator.attach(view)
         view.menu = context.coordinator.contextMenu(for: view)
@@ -329,15 +328,18 @@ private struct TerminalPane: NSViewRepresentable {
         if view.blinkEnabled != blink {
             view.blinkEnabled = blink
         }
-        if context.coordinator.scheme != colorScheme || context.coordinator.revision != revision {
+        if context.coordinator.paletteKey != paletteKey {
             view.setPalette(palette)
         }
-        context.coordinator.scheme = colorScheme
-        context.coordinator.revision = revision
+        context.coordinator.paletteKey = paletteKey
     }
 
     static func dismantleNSView(_ view: TerminalSurfaceView, coordinator: TerminalPaneCoordinator) {
         coordinator.detach()
+    }
+
+    private var paletteKey: TerminalPaletteKey {
+        TerminalPaletteKey(scheme: colorScheme, revision: revision)
     }
 
     private var palette: ThemePalette {
@@ -346,12 +348,16 @@ private struct TerminalPane: NSViewRepresentable {
     }
 }
 
+struct TerminalPaletteKey: Equatable {
+    let scheme: SwiftUI.ColorScheme
+    let revision: Int
+}
+
 @MainActor
 final class TerminalPaneCoordinator: NSObject {
     let session: TerminalSession
     var actions: TerminalActions?
-    var scheme: SwiftUI.ColorScheme?
-    var revision: Int?
+    var paletteKey: TerminalPaletteKey?
     private weak var view: TerminalSurfaceView?
 
     init(session: TerminalSession) {

@@ -24,13 +24,7 @@ struct DaemonNotice: View {
                 Spacer(minLength: 8)
                 Button("Restart Daemon") { store.restartDaemon() }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(maxWidth: 460)
-            .fixedSize(horizontal: false, vertical: true)
-            .background(Theme.overlay, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
-            .shadow(color: Theme.shadow, radius: 14, y: 6)
+            .noticeCard(maxWidth: 460)
         }
     }
 }

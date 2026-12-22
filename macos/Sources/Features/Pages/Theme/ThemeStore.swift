@@ -288,22 +288,19 @@ final class ThemeStore {
     }
 
     static func resolve(_ theme: ThemeDefinition, _ appearance: ThemeAppearance) -> ThemePalette {
-        let legacy = LegacyPalette.palette(appearance)
         let source = theme.colors(for: appearance) ?? theme.colors(for: theme.appearance) ?? [:]
         let standard = ThemeLibrary.bundle?.standard[appearance.rawValue] ?? [:]
         func role(_ name: String) -> RGBA? {
             (source[name] ?? standard[name]).flatMap(ThemeColorParser.parse)
         }
-        var colors = legacy.colors
+        var palette = LegacyPalette.palette(appearance)
         for token in ThemeToken.allCases {
-            if let name = token.role, let value = role(name) { colors[token] = value }
+            if let name = token.role, let value = role(name) { palette.colors[token] = value }
         }
-        if source["syntaxDefault"] == nil, let code = colors[.codeText] { colors[.syntaxDefault] = code }
-        let text = colors[.text] ?? legacy[.text]
-        let canvas = colors[.canvas] ?? legacy[.canvas]
-        colors[.selectionStroke] = (colors[.input] ?? legacy[.input]).mixed(with: text, amount: 0.06)
-        colors[.tertiaryText] = (colors[.tertiaryText] ?? legacy[.tertiaryText]).mixed(with: canvas, amount: 0.3)
-        return ThemePalette(colors: colors)
+        if source["syntaxDefault"] == nil { palette.colors[.syntaxDefault] = palette[.codeText] }
+        palette.colors[.selectionStroke] = palette[.input].mixed(with: palette[.text], amount: 0.06)
+        palette.colors[.tertiaryText] = palette[.tertiaryText].mixed(with: palette[.canvas], amount: 0.3)
+        return palette
     }
 
     static func adjust(_ palette: ThemePalette, contrast: Double, appearance: ThemeAppearance) -> ThemePalette {

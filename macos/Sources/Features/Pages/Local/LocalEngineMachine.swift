@@ -63,7 +63,7 @@ private struct LocalEngineRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 MachineDot(status: status)
-                Text(endpoint.models.isEmpty ? "No models listed" : endpoint.models.joined(separator: ", "))
+                Text(endpoint.modelList)
                     .font(.system(size: 14, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)

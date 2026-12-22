@@ -355,7 +355,7 @@ private struct EndpointRow: View {
     var body: some View {
         HStack(spacing: 8) {
             dot
-            Text(endpoint.models.isEmpty ? "No models listed" : endpoint.models.joined(separator: ", "))
+            Text(endpoint.modelList)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 8)

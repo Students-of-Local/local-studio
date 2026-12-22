@@ -118,6 +118,7 @@ struct LocalPage: View {
 
 extension LocalEndpoint {
     var isServing: Bool { state == .loaded && !controllerId.isEmpty }
+    var modelList: String { models.isEmpty ? "No models listed" : models.joined(separator: ", ") }
 }
 
 extension LocalController {

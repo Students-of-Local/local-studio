@@ -174,7 +174,7 @@ private struct MarkdownStringBuilder {
                 table(rows, spacing: block.spacing)
             }
         }
-        if output.length > 0, output.string.hasSuffix("\n") {
+        if output.string.hasSuffix("\n") {
             output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
         }
     }

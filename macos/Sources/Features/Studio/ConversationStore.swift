@@ -493,14 +493,18 @@ final class ConversationStore {
         settleOutgoing()
     }
 
+    private var suggestionComposer: String {
+        thread ?? ""
+    }
+
     func suggest(text: String, caret: Int) {
         let (before, after) = Self.split(text, at: caret)
-        let composer = thread ?? ""
+        let composer = suggestionComposer
         core.run { $0.suggest(composer: composer, before: before, after: after) }
     }
 
     func setSuggestion(composer: String, suggestion: Suggestion?) {
-        guard composer == (thread ?? "") else { return }
+        guard composer == suggestionComposer else { return }
         self.suggestion = suggestion
     }
 
@@ -511,7 +515,7 @@ final class ConversationStore {
     }
 
     func acceptSuggestion() {
-        let composer = thread ?? ""
+        let composer = suggestionComposer
         core.run { $0.acceptSuggestion(composer: composer) }
     }
 

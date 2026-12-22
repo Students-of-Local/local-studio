@@ -18,7 +18,7 @@ final class UserSender {
     }
 
     private let store: StudioStore
-    let turnLimit: TimeInterval
+    let turnLimit: TimeInterval = 150
     var record: (String, String) -> Void = { _, _ in }
     var jitter: (Int) -> Int = { _ in 0 }
     var context: (String) -> Void = { _ in }
@@ -26,7 +26,6 @@ final class UserSender {
 
     init(store: StudioStore) {
         self.store = store
-        turnLimit = 150
         store.shell.probe.drawn = []
     }
 

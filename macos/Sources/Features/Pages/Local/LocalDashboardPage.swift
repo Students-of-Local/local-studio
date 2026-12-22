@@ -51,7 +51,7 @@ struct LocalPage: View {
     private var subtitle: String {
         guard !controllers.isEmpty else { return LocalControllerAddress.effective(pages.settings) }
         let online = controllers.filter(\.reachable).count
-        return "\(online) of \(controllers.count) machine\(controllers.count == 1 ? "" : "s") online"
+        return "\(online) of \(controllers.count.counted("machine")) online"
     }
 
     @ViewBuilder private var content: some View {
@@ -379,7 +379,7 @@ private struct LocalMachineDashboard: View {
     private var stopMessage: String {
         let idle = "\(controller.name) serves nothing until a model loads again."
         guard let running = dashboard?.running, running > 0 else { return idle }
-        return "Its \(running) request\(running == 1 ? "" : "s") in flight end\(running == 1 ? "s" : "") now, and \(idle)"
+        return "Its \(running.counted("request")) in flight end\(running == 1 ? "s" : "") now, and \(idle)"
     }
 
     private var decodeSeries: [Double] { dashboard?.decodeSeries ?? [] }

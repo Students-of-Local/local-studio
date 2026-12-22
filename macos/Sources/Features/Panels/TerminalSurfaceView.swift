@@ -268,9 +268,8 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         let cursor = grid.cursor
         guard cursor.visible, marked.length == 0, Int(cursor.row) < grid.rows.count else { return }
         let rect = cursorRect(cursor)
-        let active = focused && (window?.isKeyWindow ?? false)
-        let shape: TerminalCursorShape = active ? cursor.shape : .blockHollow
-        if active && !blinkVisible && blinking { return }
+        let shape: TerminalCursorShape = hasKeyFocus ? cursor.shape : .blockHollow
+        if hasKeyFocus && !blinkVisible && blinking { return }
         context.setFillColor(palette.cursor)
         context.setStrokeColor(palette.cursor)
         let line = fonts.lineWidth
@@ -322,9 +321,12 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         return !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
+    private var hasKeyFocus: Bool {
+        focused && (window?.isKeyWindow ?? false)
+    }
+
     private func updateBlink() {
-        let active = focused && (window?.isKeyWindow ?? false)
-        guard active, blinking else {
+        guard hasKeyFocus, blinking else {
             stopBlink()
             return
         }
@@ -356,8 +358,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
     }
 
     private func focusChanged() {
-        let active = focused && (window?.isKeyWindow ?? false)
-        session?.focus(active)
+        session?.focus(hasKeyFocus)
         blinkVisible = true
         if let session {
             setNeedsDisplay(cursorRect(session.grid.cursor))

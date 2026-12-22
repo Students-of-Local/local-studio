@@ -1,9 +1,16 @@
 import AppKit
 import LocalStudioKit
 
-extension StudioStore {
-    private static let positiveClauses = ["terminalFocus", "previewFocus", "modelPickerOpen", "usagePageOpen", "timelineFocus", "editableFocus"]
+enum ChordClause: String, CaseIterable {
+    case terminalFocus
+    case previewFocus
+    case modelPickerOpen
+    case usagePageOpen
+    case timelineFocus
+    case editableFocus
+}
 
+extension StudioStore {
     func routeChord(_ event: NSEvent, responder: NSResponder?) -> Bool {
         guard let spec = ShortcutFormat.record(event) else { return false }
         let flags = event.modifierFlags.intersection([.command, .control])
@@ -40,25 +47,25 @@ extension StudioStore {
     }
 
     private func holds(_ name: String, responder: NSResponder?) -> Bool {
-        switch name {
-        case "terminalFocus": responder is TerminalSurfaceView
-        case "previewFocus": shell.route == .thread && shell.region == .rightPanel && responder?.capturesKeys != true
-        case "modelPickerOpen": conversation.modelPickerPresented
-        case "usagePageOpen": shell.route == .usage
-        case "timelineFocus": shell.route == .thread && shell.region == .timeline && responder?.capturesKeys != true
-        case "editableFocus": responder?.capturesKeys == true
-        default: true
+        guard let clause = ChordClause(rawValue: name) else { return true }
+        switch clause {
+        case .terminalFocus: return responder is TerminalSurfaceView
+        case .previewFocus: return shell.route == .thread && shell.region == .rightPanel && responder?.capturesKeys != true
+        case .modelPickerOpen: return conversation.modelPickerPresented
+        case .usagePageOpen: return shell.route == .usage
+        case .timelineFocus: return shell.route == .thread && shell.region == .timeline && responder?.capturesKeys != true
+        case .editableFocus: return responder?.capturesKeys == true
         }
     }
 
     private static func specificity(_ when: String?) -> Int {
         guard let when else { return 0 }
-        return positiveClauses.filter(when.asserts).count
+        return ChordClause.allCases.filter(when.asserts).count
     }
 }
 
 extension String {
-    func asserts(_ clause: String) -> Bool {
-        contains(clause) && !contains("!\(clause)")
+    func asserts(_ clause: ChordClause) -> Bool {
+        contains(clause.rawValue) && !contains("!\(clause.rawValue)")
     }
 }

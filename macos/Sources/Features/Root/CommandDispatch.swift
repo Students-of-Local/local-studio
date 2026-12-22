@@ -3,7 +3,7 @@ import LocalStudioKit
 import SwiftUI
 
 extension StudioStore {
-    private static let focusClauses = ["terminalFocus", "previewFocus", "modelPickerOpen", "usagePageOpen", "timelineFocus"]
+    private static let focusClauses: [ChordClause] = [.terminalFocus, .previewFocus, .modelPickerOpen, .usagePageOpen, .timelineFocus]
     private static let editChords: Set<String> = ["cmd+c", "cmd+x", "cmd+v", "cmd+a"]
 
     func binding(_ command: String) -> Keybinding? {
@@ -41,8 +41,8 @@ extension StudioStore {
         if Self.isFocusScoped(binding) {
             let collides = pages.keybindingIndex.sharing(chord).contains { $0.command != command && !Self.isFocusScoped($0) }
             if collides || Self.editChords.contains(chord.lowercased()) { return nil }
-            if binding.when?.contains("usagePageOpen") == true, shell.route != .usage { return nil }
-            if binding.when?.contains("timelineFocus") == true, shell.region != .timeline || shell.route != .thread { return nil }
+            if binding.when?.contains(ChordClause.usagePageOpen.rawValue) == true, shell.route != .usage { return nil }
+            if binding.when?.contains(ChordClause.timelineFocus.rawValue) == true, shell.region != .timeline || shell.route != .thread { return nil }
         } else {
             let peers = pages.keybindingIndex.sharing(chord).filter { !Self.isFocusScoped($0) }
             if peers.count > 1 {
@@ -60,8 +60,8 @@ extension StudioStore {
 
     private func clauseHolds(_ binding: Keybinding) -> Bool {
         guard let when = binding.when else { return true }
-        if when.asserts("previewFocus") { return shell.region == .rightPanel }
-        if when.asserts("timelineFocus") { return shell.region == .timeline }
+        if when.asserts(.previewFocus) { return shell.region == .rightPanel }
+        if when.asserts(.timelineFocus) { return shell.region == .timeline }
         return true
     }
 

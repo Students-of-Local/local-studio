@@ -534,15 +534,13 @@ final class PanelState {
         let project = project
         let status = gitStatus(project)
         return PanelSurfaceKind.launcher.map { kind in
-            let available: Bool
-            switch kind {
-            case .browser: available = true
-            case .terminal, .files: available = project != nil
-            case .diff, .pullRequests: available = isGit(project)
-            case .pullRequest: available = status?.pullRequest != nil
-            case .agents: available = thread != nil
-            case .device: available = true
-            case .file: available = false
+            let available = switch kind {
+            case .browser, .device: true
+            case .terminal, .files: project != nil
+            case .diff, .pullRequests: isGit(project)
+            case .pullRequest: status?.pullRequest != nil
+            case .agents: thread != nil
+            case .file: false
             }
             return PanelLauncherAction(kind: kind, available: available, badge: kind == .agents ? liveAgentCount : 0)
         }

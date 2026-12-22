@@ -10,12 +10,13 @@ enum TerminalStatus: Equatable {
     case closed
     case failed(String)
 
-    var message: String? {
+    var banner: (symbol: String, text: String)? {
         switch self {
         case .starting, .running: nil
-        case .exited: "Process exited"
-        case .closed: "Terminal closed"
-        case .failed(let message): message
+        case .exited(let code?) where code != 0: ("stop.fill", "Process exited with code \(code)")
+        case .exited: ("stop.fill", "Process exited")
+        case .closed: ("xmark", "Terminal closed")
+        case .failed(let message): ("stop.fill", message)
         }
     }
 }

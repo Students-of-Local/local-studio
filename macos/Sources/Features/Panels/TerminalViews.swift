@@ -260,12 +260,12 @@ struct TerminalPaneView: View {
             )
             .padding(.leading, 8)
             .padding(.top, 4)
-            if let message = session.status.message {
+            if let banner = session.status.banner {
                 HStack(spacing: 6) {
-                    Image(systemName: session.status == .closed ? "xmark" : "stop.fill")
+                    Image(systemName: banner.symbol)
                         .icon(.inline)
                         .accessibilityHidden(true)
-                    Text(statusText(message))
+                    Text(banner.text)
                         .font(.system(size: 11.5))
                     Spacer()
                 }
@@ -286,13 +286,6 @@ struct TerminalPaneView: View {
     private var fontName: String {
         if let font = settings?.terminalFont, !font.isEmpty { return font }
         return settings?.codeFont ?? ""
-    }
-
-    private func statusText(_ message: String) -> String {
-        if case .exited(let code?) = session.status, code != 0 {
-            return "\(message) with code \(code)"
-        }
-        return message
     }
 }
 

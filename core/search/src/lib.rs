@@ -20,18 +20,14 @@ const MATCH_CACHE: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
-    Title,
-    Project,
-    Text,
+    Title = 1,
+    Project = 2,
+    Text = 4,
 }
 
 impl Field {
     const fn bit(self) -> u8 {
-        match self {
-            Self::Title => 1,
-            Self::Project => 2,
-            Self::Text => 4,
-        }
+        self as u8
     }
 
     const fn weight(self) -> u32 {
@@ -45,20 +41,15 @@ impl Field {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Fit {
-    Typo,
-    Inside,
-    Prefix,
-    Whole,
+    Typo = 1,
+    Inside = 2,
+    Prefix = 3,
+    Whole = 4,
 }
 
 impl Fit {
     const fn score(self) -> u32 {
-        match self {
-            Self::Typo => 1,
-            Self::Inside => 2,
-            Self::Prefix => 3,
-            Self::Whole => 4,
-        }
+        self as u32
     }
 }
 
@@ -239,11 +230,7 @@ impl Index {
         doc.mark = self.mark;
         doc.recency = entry.recency;
         let current = *doc.title == *entry.title && (Arc::ptr_eq(&doc.text, entry.text) || *doc.text == **entry.text);
-        let moved = match (doc.project.as_deref(), entry.project) {
-            (Some(id), Some((new_id, _))) => id != new_id,
-            (None, None) => false,
-            (Some(_), None) | (None, Some(_)) => true,
-        };
+        let moved = doc.project.as_deref() != entry.project.map(|(id, _)| id);
         if moved {
             doc.project = entry.project.map(|(id, _)| Arc::from(id));
         }

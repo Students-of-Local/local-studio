@@ -29,6 +29,14 @@ impl Metric {
             Self::Cost => "Cost",
         }
     }
+
+    fn share(self, row: &UsageByModel, report: &UsageReport) -> f64 {
+        match self {
+            Self::Cost => (report.cost_usd > 0.0).then(|| row.cost_usd / report.cost_usd),
+            Self::Tokens => ratio(row.tokens, report.total_tokens),
+        }
+        .unwrap_or(0.0)
+    }
 }
 
 pub const PERIODS: [UsagePeriod; 4] = [UsagePeriod::Day, UsagePeriod::Week, UsagePeriod::Month, UsagePeriod::Quarter];
@@ -252,11 +260,7 @@ impl UsageView {
             name.append(&model);
             name.append(&label(&row.provider, &["dim-label", "ls-dash-small"]));
             grid.attach(&name, 0, line + 1, 1, 1);
-            let fraction = match metric {
-                Metric::Cost => (report.cost_usd > 0.0).then(|| row.cost_usd / report.cost_usd),
-                Metric::Tokens => ratio(row.tokens, report.total_tokens),
-            }
-            .unwrap_or(0.0);
+            let fraction = metric.share(row, report);
             let share = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             share.set_valign(gtk::Align::Center);
             share.append(&share_bar(fraction, 120, false));
@@ -305,11 +309,7 @@ fn top_model(report: &UsageReport, metric: Metric) -> Figure {
         Metric::Tokens => report.by_model.first(),
     };
     let Some(top) = top else { return Figure::new(None, "", None) };
-    let share = match metric {
-        Metric::Cost => (report.cost_usd > 0.0).then(|| top.cost_usd / report.cost_usd),
-        Metric::Tokens => ratio(top.tokens, report.total_tokens),
-    }
-    .unwrap_or(0.0);
+    let share = metric.share(top, report);
     let what = if metric == Metric::Cost { "cost" } else { "tokens" };
     Figure::new(
         Some(top.model.clone()),

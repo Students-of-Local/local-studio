@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
+use crate::distill::DistillRun;
 use crate::model::ModelKey;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const FILE: &str = "state.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +61,8 @@ struct StateFile<'a> {
     favorites: Cow<'a, [ModelKey]>,
     #[serde(default)]
     hidden: Cow<'a, [ModelKey]>,
+    #[serde(default)]
+    distills: Cow<'a, [DistillRun]>,
 }
 
 #[derive(Debug)]
@@ -69,6 +72,7 @@ pub(crate) struct Store {
     pub(crate) threads: BTreeMap<String, ThreadFlags>,
     pub(crate) favorites: Vec<ModelKey>,
     pub(crate) hidden: Vec<ModelKey>,
+    pub(crate) distills: Vec<DistillRun>,
 }
 
 impl Store {
@@ -83,6 +87,7 @@ impl Store {
                 threads: Cow::Owned(BTreeMap::new()),
                 favorites: Cow::Borrowed(&[]),
                 hidden: Cow::Borrowed(&[]),
+                distills: Cow::Borrowed(&[]),
             },
             Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
         };
@@ -99,6 +104,7 @@ impl Store {
             threads: file.threads.into_owned(),
             favorites: file.favorites.into_owned(),
             hidden: file.hidden.into_owned(),
+            distills: file.distills.into_owned(),
         })
     }
 
@@ -134,6 +140,7 @@ impl Store {
             threads: Cow::Borrowed(&self.threads),
             favorites: Cow::Borrowed(&self.favorites),
             hidden: Cow::Borrowed(&self.hidden),
+            distills: Cow::Borrowed(&self.distills),
         };
         let bytes = serde_json::to_vec_pretty(&file)?;
         let directory = self.path.parent().context("the state file has no directory")?;

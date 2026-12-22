@@ -362,7 +362,10 @@ fn apply(watch: &mut Watch, update: Update) {
         | Update::ProjectSettings { .. }
         | Update::WorktreeSetup { .. }
         | Update::Daemon { .. }
-        | Update::Kernel { .. } => {}
+        | Update::Kernel { .. }
+        | Update::Distills { .. }
+        | Update::Optimizer { .. }
+        | Update::Optimization { .. } => {}
     }
 }
 
@@ -1159,6 +1162,7 @@ fn main() -> anyhow::Result<()> {
         session_dir: Some(sessions.to_string_lossy().into_owned()),
         data_dir: None,
         controller_main: None,
+        optimizer_skill: None,
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
     };
     let outcome = (|| {

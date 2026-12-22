@@ -16,6 +16,14 @@ enum LocalPendingKey: Hashable {
     case download(String)
     case previewShare(String, UInt16)
     case share(String, UInt16)
+    case optimize(String, UInt16)
+}
+
+struct OptimizerRun {
+    let thread: String
+    let controller: String
+    let port: UInt16
+    var outcome: OptimizeOutcome?
 }
 
 struct KeybindingIndex {
@@ -72,13 +80,19 @@ final class PagesStore {
     private(set) var pullDetailNumber: UInt64?
     private(set) var pullDetailRequest: String?
     private(set) var pullDetailError: String?
+    private(set) var distills: [DistillState] = []
+    private(set) var optimizerBundled = false
+    private(set) var optimizerRuns: [OptimizerRun] = []
 
+    @ObservationIgnored var openThread: (String) -> Void = { _ in }
+    @ObservationIgnored var onOptimizeFailure: (String) -> Void = { _ in }
     @ObservationIgnored private let core: CoreHandle
     @ObservationIgnored private let requests: RequestCenter
     @ObservationIgnored private var usageRequest: String?
     @ObservationIgnored private var localRequest: String?
     @ObservationIgnored private var dashboardTarget: String?
     @ObservationIgnored private var discoveries: [String: (DiscoveryOutcome) -> Void] = [:]
+    @ObservationIgnored private var skillStarts: Set<String> = []
 
     init(core: CoreHandle, requests: RequestCenter) {
         self.core = core
@@ -358,6 +372,77 @@ final class PagesStore {
         core.run { $0.cleanupWorktrees(request: request) }
     }
 
+    func setDistills(_ distills: [DistillState]) {
+        self.distills = distills
+    }
+
+    func setOptimizer(bundled: Bool) {
+        optimizerBundled = bundled
+    }
+
+    func setOptimization(thread: String, outcome: OptimizeOutcome) {
+        guard let index = optimizerRuns.lastIndex(where: { $0.thread == thread }) else { return }
+        optimizerRuns[index].outcome = outcome
+    }
+
+    func startsSkill(_ draft: String) -> Bool {
+        skillStarts.contains(draft)
+    }
+
+    func distillSkill(_ distill: DistillRequest, finished: @escaping (RequestOutcome) -> Void) {
+        guard live else {
+            finished(.failed("Local Studio is not connected to the agent daemon."))
+            return
+        }
+        var request = ""
+        request = requests.issue { [weak self] outcome in
+            self?.skillStarts.remove(request)
+            finished(outcome)
+        }
+        skillStarts.insert(request)
+        core.run { $0.distillSkill(request: request, distill: distill) }
+    }
+
+    func cancelDistill(_ id: String) {
+        core.run { $0.cancelDistill(id: id) }
+    }
+
+    func forgetDistill(_ id: String) {
+        distills.removeAll { $0.id == id }
+        core.run { $0.forgetDistill(id: id) }
+    }
+
+    func optimizer(_ controller: LocalController, _ endpoint: LocalEndpoint) -> OptimizerAvailability {
+        optimizerAvailability(
+            bundled: optimizerBundled, localController: controller.local, state: endpoint.state, hasModel: !endpoint.models.isEmpty
+        )
+    }
+
+    func optimizerRun(controller: String, port: UInt16) -> OptimizerRun? {
+        optimizerRuns.last { $0.controller == controller && $0.port == port }
+    }
+
+    func optimize(_ target: OptimizeTarget) {
+        guard live else { return }
+        localActionError = nil
+        var request = ""
+        request = requests.issue { [weak self] outcome in
+            guard let self else { return }
+            localPending[request] = nil
+            skillStarts.remove(request)
+            switch outcome {
+            case .done(let thread):
+                optimizerRuns.append(OptimizerRun(thread: thread, controller: target.controller, port: target.port))
+                openThread(thread)
+            case .failed(let message):
+                localActionError = message
+                onOptimizeFailure("The optimizer could not start: \(message)")
+            }
+        }
+        localPending[request] = .optimize(target.controller, target.port)
+        skillStarts.insert(request)
+        core.run { $0.optimizeInference(request: request, target: target) }
+    }
 }
 
 enum DiscoveryOutcome {

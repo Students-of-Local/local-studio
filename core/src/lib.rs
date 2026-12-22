@@ -1,10 +1,12 @@
 mod autocomplete;
 mod computer;
 mod daemon;
+mod distill;
 mod highlight;
 mod images;
 mod model;
 mod oneshot;
+mod optimize;
 mod scratch;
 mod search;
 mod session;
@@ -19,6 +21,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GUIDE: &str = include_str!("../../docs/guide.md");
 
 pub use autocomplete::ghost_text;
+pub use distill::{Confirmed, DistillPhase, DistillRequest, DistillState};
 pub use highlight::{highlight, highlight_lines, CodeSegment, SyntaxKind};
 pub use model::{
     Block, CommandKind, ComputerAccess, ComputerUse, Connection, ContextUsage, DaemonMismatch, Delivery, FileChange,
@@ -27,6 +30,7 @@ pub use model::{
     Suggestion, ThreadInfo, ThreadRow, ThreadSearchHit, ThreadSettings, ThreadStatus, ToolImage, ToolKind, ToolState,
     TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
+pub use optimize::{optimizer_availability, OptimizeGoal, OptimizeOutcome, OptimizeTarget, OptimizerAvailability};
 pub use scratch::{check_scratch_agent, stored_keys_empty};
 pub use studio::{DaemonLaunch, Studio, StudioConfig, StudioError, Waker};
 pub use workspace::model::*;

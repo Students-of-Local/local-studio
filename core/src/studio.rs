@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use decide::{Phase, Report, Run, Seen};
 use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent, RequestRejected};
 use eukhe_client::saved_sessions;
+use eukhe_types::acceptance::AcceptanceSeed;
 use eukhe_types::ai::{ImageContent, ServiceTier, UserContent, UserContentBlock};
 use eukhe_types::daemon::{
     DaemonClientKind, DaemonCommand, DaemonErrorInfo, DaemonServerCapability, DaemonSessionClosedReason,
@@ -28,9 +29,12 @@ use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
+mod skill_runs;
+
 use crate::autocomplete::{self, Ask};
 use crate::computer;
 use crate::daemon::{self, DaemonQuery};
+use crate::distill::DistillRequest;
 use crate::images;
 use crate::model::{
     Block, ComputerAccess, ComputerUse, Connection, ContextUsage, DaemonMismatch, Delivery, ItemKind, ModelKey,
@@ -38,6 +42,7 @@ use crate::model::{
     ThreadRow, ThreadSearchHit, ThreadSettings, TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
 use crate::oneshot::TextGen;
+use crate::optimize::OptimizeTarget;
 use crate::search;
 use crate::session::{self, Lane, LiveState};
 use crate::skills::Resources;
@@ -82,6 +87,7 @@ pub struct StudioConfig {
     pub data_dir: Option<String>,
     pub launch: Option<DaemonLaunch>,
     pub controller_main: Option<String>,
+    pub optimizer_skill: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -438,6 +444,24 @@ enum Command {
     RestartDaemon {
         force: bool,
     },
+    DistillSkill {
+        request: String,
+        distill: DistillRequest,
+    },
+    CancelDistill {
+        id: String,
+    },
+    ForgetDistill {
+        id: String,
+    },
+    OptimizeInference {
+        request: String,
+        target: OptimizeTarget,
+    },
+    SkillRunEnded {
+        thread: String,
+        failed: bool,
+    },
     Shutdown {
         done: std::sync::mpsc::Sender<()>,
     },
@@ -542,6 +566,9 @@ impl Studio {
             retext: Vec::new(),
             no_text: Arc::from(""),
             autocomplete: autocomplete.clone(),
+            data_dir,
+            optimizer_skill: config.optimizer_skill.filter(|value| !value.is_empty()).map(PathBuf::from),
+            skill_roles: HashMap::new(),
         };
         runtime.spawn(actor.run(receiver));
         let (asks, asked) = std::sync::mpsc::channel();
@@ -551,6 +578,22 @@ impl Studio {
             .spawn(move || search::serve(&shared, &searcher, &asked))
             .map_err(|error| StudioError::Runtime { message: error.to_string() })?;
         Ok(Arc::new(Self { commands, asks, mailbox, workspace, autocomplete, _runtime: runtime }))
+    }
+
+    pub fn distill_skill(&self, request: String, distill: DistillRequest) {
+        self.send_command(Command::DistillSkill { request, distill });
+    }
+
+    pub fn cancel_distill(&self, id: String) {
+        self.send_command(Command::CancelDistill { id });
+    }
+
+    pub fn forget_distill(&self, id: String) {
+        self.send_command(Command::ForgetDistill { id });
+    }
+
+    pub fn optimize_inference(&self, request: String, target: OptimizeTarget) {
+        self.send_command(Command::OptimizeInference { request, target });
     }
 
     pub fn tick(&self) -> Vec<Update> {
@@ -969,6 +1012,10 @@ struct SessionConfig<'a> {
     cwd: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_dir: Option<Cow<'a, str>>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    skills: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acceptance: Option<&'a AcceptanceSeed>,
 }
 
 #[derive(Serialize)]
@@ -1117,6 +1164,33 @@ struct Actor {
     retext: Vec<String>,
     no_text: Arc<str>,
     autocomplete: std::sync::mpsc::Sender<Ask>,
+    data_dir: PathBuf,
+    optimizer_skill: Option<PathBuf>,
+    skill_roles: HashMap<String, skill_runs::SkillRole>,
+}
+
+#[derive(Default)]
+struct SessionExtras {
+    skills: Vec<String>,
+    acceptance: Option<AcceptanceSeed>,
+}
+
+static NO_EXTRAS: SessionExtras = SessionExtras { skills: Vec::new(), acceptance: None };
+
+struct ChosenModel {
+    provider: Option<String>,
+    model: Option<String>,
+    thinking: Option<String>,
+}
+
+struct NewSession<'a> {
+    draft: &'a str,
+    cwd: String,
+    project: Option<String>,
+    fan_out: Option<String>,
+    prompt: &'a str,
+    chosen: ChosenModel,
+    extras: SessionExtras,
 }
 
 struct Fresh {
@@ -1160,6 +1234,9 @@ async fn wait_until(at: Option<Instant>) {
 impl Actor {
     async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
         self.push_projects();
+        self.settle_stored_distills();
+        self.push_distills();
+        self.mailbox.push(Update::Optimizer { bundled: self.optimizer_skill.is_some() });
         let launch = self.launch.clone();
         self.bundled =
             tokio::task::spawn_blocking(move || daemon::bundled_version(launch.as_ref())).await.ok().flatten();
@@ -1627,6 +1704,11 @@ impl Actor {
             Command::Verify { thread, attempt, relink } => self.verify(&thread, attempt, relink).await,
             Command::StopCheck { thread } => self.stop_check(&thread).await,
             Command::RestartDaemon { force } => self.restart_daemon(force).await,
+            Command::DistillSkill { request, distill } => self.distill_skill(request, distill).await,
+            Command::CancelDistill { id } => self.cancel_distill(&id).await,
+            Command::ForgetDistill { id } => self.forget_distill(&id).await,
+            Command::OptimizeInference { request, target } => self.optimize_inference(request, target).await,
+            Command::SkillRunEnded { thread, failed } => self.skill_run_ended(&thread, failed).await,
             Command::Shutdown { done } => self.stop(&done).await,
         }
     }
@@ -1962,8 +2044,13 @@ impl Actor {
         self.threads.get(id).and_then(|thread| thread.live.as_ref()).map(|live| live.active.as_str())
     }
 
-    fn session_config<'a>(&'a self, cwd: &'a str) -> SessionConfig<'a> {
-        SessionConfig { cwd, session_dir: self.session_dir.as_deref().map(Path::to_string_lossy) }
+    fn session_config<'a>(&'a self, cwd: &'a str, extras: &'a SessionExtras) -> SessionConfig<'a> {
+        SessionConfig {
+            cwd,
+            session_dir: self.session_dir.as_deref().map(Path::to_string_lossy),
+            skills: &extras.skills,
+            acceptance: extras.acceptance.as_ref(),
+        }
     }
 
     fn client(&self) -> Result<&DaemonClient, String> {
@@ -2041,7 +2128,7 @@ impl Actor {
             .filter(|cwd| !cwd.is_empty())
             .unwrap_or(&self.home)
             .to_owned();
-        let created = saved_sessions::create_resident(client, Some(path), wire(self.session_config(&cwd))?)
+        let created = saved_sessions::create_resident(client, Some(path), wire(self.session_config(&cwd, &NO_EXTRAS))?)
             .await
             .map_err(|error| format!("{error:#}"))?;
         let entry = self.threads.entry(id.to_string()).or_default();
@@ -2215,7 +2302,7 @@ impl Actor {
         fan_out: Option<String>,
         prompt: &str,
     ) -> Result<String, String> {
-        let client = self.client()?;
+        self.client()?;
         let project_path = match project {
             Some(project) => Some(self.store.project_id(project).ok_or_else(|| format!("Unknown project {project}."))?),
             None => None,
@@ -2244,7 +2331,36 @@ impl Actor {
             (WorktreeChoice::Local | WorktreeChoice::Default, Some(project)) => project.to_owned(),
             (WorktreeChoice::Local | WorktreeChoice::Default, None) => self.home.clone(),
         };
-        let created = saved_sessions::create_resident(client, None, wire(self.session_config(&cwd))?)
+        let chosen = ChosenModel {
+            provider: settings.provider.or(effective.default_provider),
+            model: settings.model.or(effective.default_model),
+            thinking: settings.thinking_level.or(effective.default_thinking_level),
+        };
+        self.create_at(NewSession {
+            draft,
+            cwd,
+            project: project_path,
+            fan_out,
+            prompt,
+            chosen,
+            extras: SessionExtras::default(),
+        })
+        .await
+    }
+
+    async fn create_at(&mut self, new: NewSession<'_>) -> Result<String, String> {
+        let NewSession { draft, cwd, project, fan_out, prompt, chosen, mut extras } = new;
+        if let (Some(provider), Some(model)) = (chosen.provider.as_deref(), chosen.model.as_deref()) {
+            extras.skills.extend(
+                self.store
+                    .distills
+                    .iter()
+                    .filter(|run| run.capable() && run.student.provider == provider && run.student.model == model)
+                    .map(|run| run.skill_dir().to_string_lossy().into_owned()),
+            );
+        }
+        let client = self.client()?;
+        let created = saved_sessions::create_resident(client, None, wire(self.session_config(&cwd, &extras))?)
             .await
             .map_err(|error| format!("{error:#}"))?;
         let id = created.session_id;
@@ -2260,14 +2376,12 @@ impl Actor {
         let now = now_ms();
         self.store.update(&id, |flags| {
             flags.activity_at = Some(now);
-            flags.project = project_path;
+            flags.project = project;
             flags.fan_out = fan_out;
         });
         self.save();
         self.attach(&id, &created.active_session_id).await?;
-        let provider = settings.provider.or(effective.default_provider);
-        let model = settings.model.or(effective.default_model);
-        let thinking = settings.thinking_level.or(effective.default_thinking_level);
+        let ChosenModel { provider, model, thinking } = chosen;
         if (provider.is_some() && model.is_some()) || thinking.is_some() {
             if let Err(error) = self.apply_model(&id, provider.as_deref(), model.as_deref(), thinking).await {
                 self.mailbox.notice(NoticeLevel::Warning, error);
@@ -2849,7 +2963,7 @@ impl Actor {
                 continue_recent: None,
                 no_session: Some(true),
                 name: None,
-                config: Some(wire(self.session_config(&self.home))?),
+                config: Some(wire(self.session_config(&self.home, &NO_EXTRAS))?),
                 runtime_metadata: None,
                 lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
                 env: None,
@@ -2914,7 +3028,7 @@ impl Actor {
                 continue_recent: None,
                 no_session: Some(true),
                 name: None,
-                config: Some(wire(self.session_config(&self.home))?),
+                config: Some(wire(self.session_config(&self.home, &NO_EXTRAS))?),
                 runtime_metadata: None,
                 lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
                 env: None,
@@ -3600,6 +3714,9 @@ impl Actor {
     }
 
     fn report_end(&mut self, id: &str, failed: bool) {
+        if self.skill_roles.contains_key(id) {
+            self.itself.send(Command::SkillRunEnded { thread: id.to_owned(), failed }).ok();
+        }
         let Some(thread) = self.threads.get_mut(id) else { return };
         if thread.failed_at.is_none() {
             if failed {

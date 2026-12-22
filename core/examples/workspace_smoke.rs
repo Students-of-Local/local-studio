@@ -284,6 +284,9 @@ impl Harness {
             | Update::ThreadSearch { .. }
             | Update::Daemon { .. }
             | Update::Kernel { .. }
+            | Update::Distills { .. }
+            | Update::Optimizer { .. }
+            | Update::Optimization { .. }
             | Update::Skills { .. }
             | Update::Subagents { .. }
             | Update::MessageImage { .. }
@@ -509,6 +512,7 @@ fn main() -> anyhow::Result<()> {
         data_dir: None,
         launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
         controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_owned()),
+        optimizer_skill: None,
     };
     let outcome = drive(config, &repo, port, &fixtures);
     outcome.and(stop_daemon(&socket))?;

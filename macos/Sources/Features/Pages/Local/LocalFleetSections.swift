@@ -205,8 +205,8 @@ private struct MachineRow: View {
                             .redacted(reason: ui.reveal ? [] : .placeholder)
                     }
                     .buttonStyle(.plain)
-                    .help(ui.reveal ? "Hide address" : "Show address")
-                    .accessibilityLabel(ui.reveal ? "Hide address" : "Show address")
+                    .help(addressAction)
+                    .accessibilityLabel(addressAction)
                 }
                 Text(controller.summary)
                     .font(.system(size: 11.5))
@@ -230,6 +230,10 @@ private struct MachineRow: View {
         case .engineUnreachable: StatusDot(color: .orange, help: "Engine not answering")
         case .noModel: StatusDot(color: Theme.input, help: "Idle")
         }
+    }
+
+    private var addressAction: String {
+        ui.reveal ? "Hide address" : "Show address"
     }
 
     private var subtitleTone: Color {

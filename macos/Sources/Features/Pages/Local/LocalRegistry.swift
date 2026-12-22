@@ -155,8 +155,8 @@ private struct VariantRow: View {
             Image(systemName: variant.fits ? "checkmark" : "xmark")
                 .icon(.inline)
                 .foregroundStyle(variant.fits ? Color.green : Theme.secondaryText)
-                .help(variant.fits ? "Fits this machine" : "Does not fit this machine")
-                .accessibilityLabel(variant.fits ? "Fits this machine" : "Does not fit this machine")
+                .help(fitness)
+                .accessibilityLabel(fitness)
             Text(Self.summarize(variant))
                 .font(.system(size: 12))
                 .lineLimit(1)
@@ -170,6 +170,10 @@ private struct VariantRow: View {
             Button(inspecting ? "Close" : "Inspect", action: inspect)
                 .controlSize(.small)
         }
+    }
+
+    private var fitness: String {
+        variant.fits ? "Fits this machine" : "Does not fit this machine"
     }
 }
 

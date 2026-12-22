@@ -346,7 +346,7 @@ struct ToastView: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol)
+            Image(systemName: notice.level.symbol)
                 .icon(.control)
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
@@ -362,14 +362,6 @@ struct ToastView: View {
             guard notice.level != .error else { return }
             try? await Task.sleep(for: .seconds(5))
             if !Task.isCancelled { dismiss() }
-        }
-    }
-
-    private var symbol: String {
-        switch notice.level {
-        case .info: "info.circle.fill"
-        case .warning: "exclamationmark.triangle.fill"
-        case .error: "xmark.octagon.fill"
         }
     }
 

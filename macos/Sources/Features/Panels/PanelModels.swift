@@ -425,11 +425,7 @@ final class DiffModel {
     }
 
     func toggle(_ path: String) {
-        if collapsed.contains(path) {
-            collapsed.remove(path)
-        } else {
-            collapsed.insert(path)
-        }
+        collapsed.formSymmetricDifference([path])
         rebuild()
     }
 

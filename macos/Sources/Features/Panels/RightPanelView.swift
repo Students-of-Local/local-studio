@@ -493,11 +493,7 @@ struct AgentsSurfaceView: View {
                                 expanded: panels.expandedAgents.contains(agent.id),
                                 cancelling: panels.cancelling.contains(agent.id)
                             ) {
-                                if panels.expandedAgents.contains(agent.id) {
-                                    panels.expandedAgents.remove(agent.id)
-                                } else {
-                                    panels.expandedAgents.insert(agent.id)
-                                }
+                                panels.expandedAgents.formSymmetricDifference([agent.id])
                             } cancel: {
                                 panels.cancelSubagent(agent.id)
                             }

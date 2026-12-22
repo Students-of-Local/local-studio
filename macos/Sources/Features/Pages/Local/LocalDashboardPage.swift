@@ -482,6 +482,7 @@ private struct LocalSwitchModelSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private var replacing: Bool { !controller.serving.isEmpty }
+    private var recipe: String? { choice ?? controller.ready.first?.id }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -493,7 +494,7 @@ private struct LocalSwitchModelSheet: View {
                     : "None of the \(controller.recipes.count) registry recipes for this hardware can load automatically yet.")
                     .foregroundStyle(Theme.secondaryText)
             } else {
-                Picker("Model", selection: Binding(get: { choice ?? controller.ready.first?.id }, set: { choice = $0 })) {
+                Picker("Model", selection: Binding(get: { recipe }, set: { choice = $0 })) {
                     ForEach(controller.ready, id: \.id) { recipe in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(recipe.model)
@@ -517,7 +518,7 @@ private struct LocalSwitchModelSheet: View {
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button(replacing ? "Switch" : "Load") {
-                    if let recipe = choice ?? controller.ready.first?.id {
+                    if let recipe {
                         pages.perform(.runRecipe(controller: controller.target, recipe: recipe, replace: replacing), pending: .load(controller.target))
                     }
                     dismiss()

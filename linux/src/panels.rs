@@ -216,7 +216,11 @@ impl Panel {
             return;
         }
         self.root.set_visible(true);
-        match self.active.get() {
+        self.activate_or_launch(self.active.get());
+    }
+
+    fn activate_or_launch(&self, kind: Option<Surface>) {
+        match kind {
             Some(kind) => self.activate(kind),
             None => self.show_launcher(),
         }
@@ -270,29 +274,21 @@ impl Panel {
         let position = self.open.borrow().iter().position(|open| *open == kind);
         let Some(position) = position else { return };
         self.open.borrow_mut().remove(position);
-        let was_active = self.active.get() == Some(kind);
-        if was_active {
-            let next = {
-                let open = self.open.borrow();
-                open.get(position).or_else(|| open.get(position.wrapping_sub(1))).copied()
-            };
-            match next {
-                Some(next) => self.activate(next),
-                None => self.show_launcher(),
-            }
-        } else {
+        if self.active.get() != Some(kind) {
             self.render_strip();
+            return;
         }
+        let next = {
+            let open = self.open.borrow();
+            open.get(position).or_else(|| open.get(position.wrapping_sub(1))).copied()
+        };
+        self.activate_or_launch(next);
     }
 
     pub fn close_active(&self) -> bool {
-        match self.active.get() {
-            Some(kind) if self.root.is_visible() => {
-                self.close_tab(kind);
-                true
-            }
-            _ => false,
-        }
+        let Some(kind) = self.active.get().filter(|_| self.root.is_visible()) else { return false };
+        self.close_tab(kind);
+        true
     }
 
     pub fn close_where(&self, keep: impl Fn(usize, Surface) -> bool) {
@@ -306,10 +302,7 @@ impl Panel {
             Some(kind) if self.open.borrow().contains(&kind) => self.render_strip(),
             _ => {
                 let first = self.open.borrow().first().copied();
-                match first {
-                    Some(first) => self.activate(first),
-                    None => self.show_launcher(),
-                }
+                self.activate_or_launch(first);
             }
         }
     }

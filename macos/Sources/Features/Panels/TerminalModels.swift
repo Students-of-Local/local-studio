@@ -354,17 +354,19 @@ final class TerminalDeck {
 
     @discardableResult
     func newTerminal() -> TerminalSession? {
-        let group = TerminalGroup(deck: self)
-        guard let session = group.add(axis: nil) else { return nil }
-        groups.append(group)
-        active = group.id
+        guard let session = makeSession() else { return nil }
+        addGroup(with: session)
         return session
     }
 
     func adopt(_ make: (Int) -> TerminalSession) {
         ordinal += 1
+        addGroup(with: make(ordinal))
+    }
+
+    private func addGroup(with session: TerminalSession) {
         let group = TerminalGroup(deck: self)
-        group.insert(make(ordinal))
+        group.insert(session)
         groups.append(group)
         active = group.id
     }

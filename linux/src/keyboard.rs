@@ -108,23 +108,21 @@ fn install_release(app: &Rc<App>) {
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(app);
     keys.connect_key_released(move |_, key, _, _| {
-        if !matches!(key, gdk::Key::Control_L | gdk::Key::Control_R | gdk::Key::Super_L | gdk::Key::Super_R) {
-            return;
-        }
-        if let Some(app) = weak.upgrade() {
-            end_recent_cycle(&app);
-        }
+        let ends = matches!(key, gdk::Key::Control_L | gdk::Key::Control_R | gdk::Key::Super_L | gdk::Key::Super_R);
+        end_recent_cycle_when(&weak, ends);
     });
     app.window.add_controller(keys);
     let weak = Rc::downgrade(app);
-    app.window.connect_is_active_notify(move |window| {
-        if window.is_active() {
-            return;
-        }
-        if let Some(app) = weak.upgrade() {
-            end_recent_cycle(&app);
-        }
-    });
+    app.window.connect_is_active_notify(move |window| end_recent_cycle_when(&weak, !window.is_active()));
+}
+
+fn end_recent_cycle_when(app: &std::rc::Weak<App>, end: bool) {
+    if !end {
+        return;
+    }
+    if let Some(app) = app.upgrade() {
+        end_recent_cycle(&app);
+    }
 }
 
 fn install_panel_escape(app: &Rc<App>) {
@@ -229,12 +227,9 @@ pub fn cycle_focus(app: &Rc<App>, offset: isize) {
     if count == 0 {
         return;
     }
-    let index = current(app).and_then(|here| order.iter().position(|known| *known == here));
-    let next = match index {
-        Some(index) => (index + count).checked_add_signed(offset).map_or(0, |next| next % count),
-        None if offset > 0 => 0,
-        None => count - 1,
-    };
+    let from = if offset > 0 { count - 1 } else { 0 };
+    let index = current(app).and_then(|here| order.iter().position(|known| *known == here)).unwrap_or(from);
+    let next = (index + count).checked_add_signed(offset).map_or(0, |next| next % count);
     if let Some(region) = order.get(next) {
         focus(app, *region);
     }
@@ -250,9 +245,7 @@ pub fn focus(app: &Rc<App>, region: Region) {
     app.timeline.set_ring(region == Region::Timeline);
     match region {
         Region::Sidebar => {
-            if !app.split.shows_sidebar() {
-                app.split.set_show_sidebar(true);
-            }
+            show_sidebar(app);
             app.sidebar.focus_list(app);
         }
         Region::Timeline => app.timeline.focus_list(&app.window),
@@ -273,10 +266,14 @@ pub fn focus(app: &Rc<App>, region: Region) {
     app.keys.region.set(Some(region));
 }
 
-pub fn focus_search(app: &Rc<App>) {
+fn show_sidebar(app: &App) {
     if !app.split.shows_sidebar() {
         app.split.set_show_sidebar(true);
     }
+}
+
+pub fn focus_search(app: &Rc<App>) {
+    show_sidebar(app);
     app.sidebar.set_ring(false);
     app.timeline.set_ring(false);
     app.keys.region.set(Some(Region::Sidebar));

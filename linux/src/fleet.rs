@@ -358,12 +358,12 @@ impl Inner {
     }
 
     fn loader(self: &Rc<Self>, controller: &LocalController) -> Option<adw::ComboRow> {
-        let ready: Vec<_> =
-            controller.recipes.iter().filter(|recipe| recipe.fits && recipe.blocked.is_none()).collect();
+        let ready: Vec<_> = controller
+            .recipes
+            .iter()
+            .filter(|recipe| controller.reachable && recipe.fits && recipe.blocked.is_none())
+            .collect();
         let first = ready.first()?;
-        if !controller.reachable {
-            return None;
-        }
         let names = gtk::StringList::new(&[]);
         for recipe in &ready {
             names.append(&format!("{} · {}", recipe.model, recipe.engine));

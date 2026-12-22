@@ -185,7 +185,7 @@ pub fn plural(count: u64, noun: &str) -> String {
     format!("{} {noun}{}", self::count(count), plural_suffix(count))
 }
 
-fn plural_suffix(count: u64) -> &'static str {
+pub fn plural_suffix(count: u64) -> &'static str {
     if count == 1 {
         ""
     } else {
@@ -281,26 +281,25 @@ pub fn day(days: i64, year: bool) -> String {
     }
 }
 
-pub fn loaded(milliseconds: i64) -> Cow<'static, str> {
+fn elapsed(milliseconds: i64) -> (i64, &'static str, Option<&'static str>) {
     let seconds = (crate::format::now_ms() - milliseconds).max(0) / 1000;
-    let (amount, unit) = match seconds {
-        0..=59 => return Cow::Borrowed("Loaded just now"),
-        60..=3599 => (seconds / 60, "minute"),
-        3600..=86_399 => (seconds / 3600, "hour"),
-        _ => (seconds / 86_400, "day"),
-    };
+    match seconds {
+        0..=59 => (seconds, "s", None),
+        60..=3599 => (seconds / 60, "min", Some("minute")),
+        3600..=86_399 => (seconds / 3600, "h", Some("hour")),
+        _ => (seconds / 86_400, "d", Some("day")),
+    }
+}
+
+pub fn loaded(milliseconds: i64) -> Cow<'static, str> {
+    let (amount, _, Some(unit)) = elapsed(milliseconds) else { return Cow::Borrowed("Loaded just now") };
     let amount = amount.unsigned_abs();
     Cow::Owned(format!("Loaded {} {unit}{} ago", count(amount), plural_suffix(amount)))
 }
 
 pub fn ago(milliseconds: i64) -> String {
-    let seconds = (crate::format::now_ms() - milliseconds).max(0) / 1000;
-    match seconds {
-        0..=59 => format!("{seconds} s ago"),
-        60..=3599 => format!("{} min ago", seconds / 60),
-        3600..=86_399 => format!("{} h ago", seconds / 3600),
-        _ => format!("{} d ago", seconds / 86_400),
-    }
+    let (amount, unit, _) = elapsed(milliseconds);
+    format!("{amount} {unit} ago")
 }
 
 pub fn gigabytes(bytes: u64) -> String {

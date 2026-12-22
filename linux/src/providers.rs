@@ -203,55 +203,51 @@ fn keys_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         .title("API Keys")
         .description("Keys are saved in Eukhe's auth.json, readable only by you, and apply without restarting. A key exported in the agent's environment works too.")
         .build();
-    let mut builtins = state.providers.iter().filter(|provider| provider.kind == ProviderKind::BuiltIn).peekable();
-    if builtins.peek().is_none() {
-        group.add(
-            &adw::ActionRow::builder()
-                .title(if state.providers_loaded { "No built-in providers." } else { "Loading providers…" })
-                .build(),
-        );
-    }
-    for provider in builtins {
-        let pending = state.provider_pending.contains(&provider.id);
-        let subtitle = if provider.model_count > 0 {
-            Cow::Owned(format!("{} · {}", credential_text(provider), models_text(provider.model_count)))
-        } else {
-            credential_text(provider)
-        };
-        let row = adw::PasswordEntryRow::builder()
-            .title(format!("{} — {}", provider.name, subtitle))
-            .show_apply_button(true)
-            .sensitive(!pending)
-            .build();
-        row.add_prefix(&dot(provider.configured));
+    let builtins = state.providers.iter().filter(|provider| provider.kind == ProviderKind::BuiltIn);
+    let empty = if state.providers_loaded { "No built-in providers." } else { "Loading providers…" };
+    add_rows(&group, builtins, empty, |provider| key_row(app, state, provider));
+    group
+}
+
+fn key_row(app: &Weak<App>, state: &State, provider: &ProviderStatus) -> adw::PasswordEntryRow {
+    let pending = state.provider_pending.contains(&provider.id);
+    let subtitle = if provider.model_count > 0 {
+        Cow::Owned(format!("{} · {}", credential_text(provider), models_text(provider.model_count)))
+    } else {
+        credential_text(provider)
+    };
+    let row = adw::PasswordEntryRow::builder()
+        .title(format!("{} — {}", provider.name, subtitle))
+        .show_apply_button(true)
+        .sensitive(!pending)
+        .build();
+    row.add_prefix(&dot(provider.configured));
+    let (weak, id) = (Weak::clone(app), provider.id.clone());
+    row.connect_apply(move |row| {
+        let Some(app) = weak.upgrade() else { return };
+        let key = row.text().trim().to_string();
+        if key.is_empty() {
+            return;
+        }
+        row.set_text("");
+        let request = track(&app, &id);
+        let id = id.clone();
+        app.core.run(|studio| studio.set_provider_key(request, id, Some(key)));
+    });
+    if provider.credential == ProviderCredential::StoredKey {
+        let remove = gtk::Button::builder().label("Remove").valign(gtk::Align::Center).sensitive(!pending).build();
+        remove.add_css_class("flat");
+        remove.add_css_class("destructive-action");
         let (weak, id) = (Weak::clone(app), provider.id.clone());
-        row.connect_apply(move |row| {
+        remove.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
-            let key = row.text().trim().to_string();
-            if key.is_empty() {
-                return;
-            }
-            row.set_text("");
             let request = track(&app, &id);
             let id = id.clone();
-            app.core.run(|studio| studio.set_provider_key(request, id, Some(key)));
+            app.core.run(|studio| studio.set_provider_key(request, id, None));
         });
-        if provider.credential == ProviderCredential::StoredKey {
-            let remove = gtk::Button::builder().label("Remove").valign(gtk::Align::Center).sensitive(!pending).build();
-            remove.add_css_class("flat");
-            remove.add_css_class("destructive-action");
-            let (weak, id) = (Weak::clone(app), provider.id.clone());
-            remove.connect_clicked(move |_| {
-                let Some(app) = weak.upgrade() else { return };
-                let request = track(&app, &id);
-                let id = id.clone();
-                app.core.run(|studio| studio.set_provider_key(request, id, None));
-            });
-            row.add_suffix(&remove);
-        }
-        group.add(&row);
+        row.add_suffix(&remove);
     }
-    group
+    row
 }
 
 fn endpoints_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
@@ -268,60 +264,56 @@ fn endpoints_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         }
     });
     group.set_header_suffix(Some(&add));
-    let mut customs = state.providers.iter().filter(|provider| provider.kind == ProviderKind::Custom).peekable();
-    if customs.peek().is_none() {
-        group.add(&adw::ActionRow::builder().title("No custom endpoints.").build());
-    }
-    for provider in customs {
-        let pending = state.provider_pending.contains(&provider.id);
-        let mut detail = String::new();
-        if let Some(base_url) = &provider.base_url {
-            write!(detail, "{base_url} · ").ok();
-        }
-        if let Some(api) = provider.api {
-            write!(detail, "{} · ", api_title(api)).ok();
-        }
-        write!(detail, "{} · {}", models_text(provider.model_count), credential_text(provider)).ok();
-        let row = adw::ActionRow::builder()
-            .title(format::escape(&provider.name))
-            .subtitle(format::escape(&detail))
-            .subtitle_lines(1)
-            .build();
-        row.add_prefix(&dot(provider.configured));
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        buttons.set_valign(gtk::Align::Center);
-        buttons.set_sensitive(!pending);
-        let refresh = icons::flat(icons::REFRESH, "Refresh models from the endpoint");
-        let (weak, id) = (Weak::clone(app), provider.id.clone());
-        refresh.connect_clicked(move |_| {
-            let Some(app) = weak.upgrade() else { return };
-            let request = track(&app, &id);
-            let id = id.clone();
-            app.core.run(|studio| studio.refresh_provider_models(request, id));
-        });
-        let edit = gtk::Button::with_label("Edit…");
-        edit.add_css_class("flat");
-        let shared = Rc::new(provider.clone());
-        let (weak, editing) = (Weak::clone(app), Rc::clone(&shared));
-        edit.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                present(&app, Some(ProviderStatus::clone(&editing)));
-            }
-        });
-        let remove = icons::flat(icons::DELETE, "Remove the endpoint");
-        let (weak, target) = (Weak::clone(app), shared);
-        remove.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                confirm_remove(&app, &target);
-            }
-        });
-        buttons.append(&refresh);
-        buttons.append(&edit);
-        buttons.append(&remove);
-        row.add_suffix(&buttons);
-        group.add(&row);
-    }
+    let customs = state.providers.iter().filter(|provider| provider.kind == ProviderKind::Custom);
+    add_rows(&group, customs, "No custom endpoints.", |provider| endpoint_row(app, state, provider));
     group
+}
+
+fn endpoint_row(app: &Weak<App>, state: &State, provider: &ProviderStatus) -> adw::ActionRow {
+    let pending = state.provider_pending.contains(&provider.id);
+    let mut detail = String::new();
+    for part in [provider.base_url.as_deref(), provider.api.map(api_title)].into_iter().flatten() {
+        write!(detail, "{part} · ").ok();
+    }
+    write!(detail, "{} · {}", models_text(provider.model_count), credential_text(provider)).ok();
+    let row = adw::ActionRow::builder()
+        .title(format::escape(&provider.name))
+        .subtitle(format::escape(&detail))
+        .subtitle_lines(1)
+        .build();
+    row.add_prefix(&dot(provider.configured));
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    buttons.set_valign(gtk::Align::Center);
+    buttons.set_sensitive(!pending);
+    let refresh = icons::flat(icons::REFRESH, "Refresh models from the endpoint");
+    let (weak, id) = (Weak::clone(app), provider.id.clone());
+    refresh.connect_clicked(move |_| {
+        let Some(app) = weak.upgrade() else { return };
+        let request = track(&app, &id);
+        let id = id.clone();
+        app.core.run(|studio| studio.refresh_provider_models(request, id));
+    });
+    let edit = gtk::Button::with_label("Edit…");
+    edit.add_css_class("flat");
+    let shared = Rc::new(provider.clone());
+    let (weak, editing) = (Weak::clone(app), Rc::clone(&shared));
+    edit.connect_clicked(move |_| {
+        if let Some(app) = weak.upgrade() {
+            present(&app, Some(ProviderStatus::clone(&editing)));
+        }
+    });
+    let remove = icons::flat(icons::DELETE, "Remove the endpoint");
+    let (weak, target) = (Weak::clone(app), shared);
+    remove.connect_clicked(move |_| {
+        if let Some(app) = weak.upgrade() {
+            confirm_remove(&app, &target);
+        }
+    });
+    buttons.append(&refresh);
+    buttons.append(&edit);
+    buttons.append(&remove);
+    row.add_suffix(&buttons);
+    row
 }
 
 fn confirm_remove(app: &Rc<App>, provider: &ProviderStatus) {
@@ -352,13 +344,25 @@ fn engines_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         .title("Local Fleet")
         .description("Engines the Local controller found running. Using one adds it as an endpoint routed through the controller.")
         .build();
-    if state.engines.is_empty() {
-        group.add(&adw::ActionRow::builder().title("No engines are running on the Local fleet.").build());
-    }
-    for engine in &state.engines {
-        group.add(&engine_row(app, state, engine));
-    }
+    add_rows(&group, state.engines.iter(), "No engines are running on the Local fleet.", |engine| {
+        engine_row(app, state, engine)
+    });
     group
+}
+
+fn add_rows<T, W: IsA<gtk::Widget>>(
+    group: &adw::PreferencesGroup,
+    items: impl Iterator<Item = T>,
+    empty: &str,
+    row: impl Fn(T) -> W,
+) {
+    let mut items = items.peekable();
+    if items.peek().is_none() {
+        group.add(&adw::ActionRow::builder().title(empty).build());
+    }
+    for item in items {
+        group.add(&row(item));
+    }
 }
 
 fn engine_row(app: &Weak<App>, state: &State, engine: &LocalEngine) -> adw::ActionRow {
@@ -549,18 +553,8 @@ pub fn present(app: &Rc<App>, editing: Option<ProviderStatus>) {
 
 impl Dialog {
     fn connect(self: &Rc<Self>, app: &Rc<App>) {
-        let (weak, me) = (Rc::downgrade(app), Rc::downgrade(self));
-        self.test.connect_clicked(move |_| {
-            if let (Some(app), Some(dialog)) = (weak.upgrade(), me.upgrade()) {
-                dialog.run_test(&app);
-            }
-        });
-        let (weak, me) = (Rc::downgrade(app), Rc::downgrade(self));
-        self.save.connect_clicked(move |_| {
-            if let (Some(app), Some(dialog)) = (weak.upgrade(), me.upgrade()) {
-                dialog.run_save(&app);
-            }
-        });
+        self.on_click(app, &self.test, Self::run_test);
+        self.on_click(app, &self.save, Self::run_save);
         let me = Rc::downgrade(self);
         self.base.connect_changed(move |entry| {
             let Some(dialog) = me.upgrade() else { return };
@@ -590,6 +584,15 @@ impl Dialog {
                 }
             });
         }
+    }
+
+    fn on_click(self: &Rc<Self>, app: &Rc<App>, button: &gtk::Button, action: fn(&Self, &Rc<App>)) {
+        let (weak, me) = (Rc::downgrade(app), Rc::downgrade(self));
+        button.connect_clicked(move |_| {
+            if let (Some(app), Some(dialog)) = (weak.upgrade(), me.upgrade()) {
+                action(&dialog, &app);
+            }
+        });
     }
 
     fn invalidate(self: &Rc<Self>) {
@@ -762,25 +765,29 @@ impl Dialog {
 
 pub fn fixture_dialog(app: &Rc<App>, editing: Option<ProviderStatus>, models: Vec<ProviderModel>, base_url: &str) {
     present(app, editing);
-    let open = DIALOG.with(|dialog| dialog.borrow().clone());
-    if let Some(dialog) = open {
+    with_dialog(|dialog| {
         dialog.name.set_text("Office vLLM");
         dialog.base.set_text(base_url);
         let request = "fixture-discover";
         dialog.discover.replace(Some(request.to_owned()));
         discovered(request, base_url, models);
+    });
+}
+
+fn with_dialog(action: impl FnOnce(&Rc<Dialog>)) {
+    if let Some(dialog) = DIALOG.with(|dialog| dialog.borrow().clone()) {
+        action(&dialog);
     }
 }
 
 pub fn open_dialog_discover(app: &Rc<App>, base_url: &str, key: &str) {
     present(app, None);
-    let open = DIALOG.with(|dialog| dialog.borrow().clone());
-    if let Some(dialog) = open {
+    with_dialog(|dialog| {
         dialog.name.set_text("Smoke Stub");
         dialog.base.set_text(base_url);
         dialog.key.set_text(key);
         dialog.run_test(app);
-    }
+    });
 }
 
 pub fn dialog_state() -> Option<(usize, bool)> {
@@ -793,8 +800,5 @@ pub fn dialog_state() -> Option<(usize, bool)> {
 }
 
 pub fn dialog_save(app: &Rc<App>) {
-    let open = DIALOG.with(|dialog| dialog.borrow().clone());
-    if let Some(dialog) = open {
-        dialog.run_save(app);
-    }
+    with_dialog(|dialog| dialog.run_save(app));
 }

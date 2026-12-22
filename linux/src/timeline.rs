@@ -11,6 +11,7 @@ use crate::app::App;
 use crate::format;
 use crate::icons;
 use crate::markdown::Views;
+use crate::numbers;
 use crate::panels::Surface;
 
 const THINKING_KEY: u64 = 1 << 63;
@@ -276,17 +277,13 @@ impl Timeline {
             .get()
             .and_then(|cursor| ids.iter().position(|id| *id == cursor))
             .map_or(last, |index| index.saturating_add_signed(offset).min(last));
-        if let Some(id) = ids.get(next) {
-            self.set_cursor(*id, &ids);
-        }
+        self.set_cursor(ids.get(next).copied(), &ids);
     }
 
     pub fn cursor_edge(&self, top: bool) {
         let ids = self.visible_ids();
         let target = if top { ids.first() } else { ids.last() };
-        if let Some(target) = target.copied() {
-            self.set_cursor(target, &ids);
-        }
+        self.set_cursor(target.copied(), &ids);
     }
 
     pub fn activate_cursor(&self) {
@@ -315,7 +312,8 @@ impl Timeline {
             .collect()
     }
 
-    fn set_cursor(&self, id: u64, ids: &[u64]) {
+    fn set_cursor(&self, id: Option<u64>, ids: &[u64]) {
+        let Some(id) = id else { return };
         let previous = self.cursor.replace(Some(id));
         if previous != Some(id) {
             self.refresh_item(previous);
@@ -679,7 +677,7 @@ fn user_widget(
         }
         column.append(&strip);
     } else if images > 0 {
-        let label = gtk::Label::new(Some(&format!("{images} image{}", if images == 1 { "" } else { "s" })));
+        let label = gtk::Label::new(Some(&format!("{images} image{}", numbers::plural_suffix(u64::from(images)))));
         label.add_css_class("ls-meta");
         label.set_halign(gtk::Align::End);
         column.append(&label);
@@ -777,8 +775,8 @@ fn changed_files_card(files: &[FileChange]) -> gtk::Widget {
     let additions: u32 = files.iter().map(|file| file.additions).sum();
     let deletions: u32 = files.iter().map(|file| file.deletions).sum();
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let title =
-        gtk::Label::new(Some(&format!("{} file{} changed", files.len(), if files.len() == 1 { "" } else { "s" })));
+    let count = u64::try_from(files.len()).unwrap_or(u64::MAX);
+    let title = gtk::Label::new(Some(&format!("{count} file{} changed", numbers::plural_suffix(count))));
     title.add_css_class("heading");
     title.set_xalign(0.0);
     title.set_hexpand(true);

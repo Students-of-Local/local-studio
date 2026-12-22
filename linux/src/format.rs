@@ -272,9 +272,7 @@ fn flush(paragraph: &mut String, blocks: &mut Vec<Markdown>) {
 }
 
 fn row(line: &str) -> Option<Vec<&str>> {
-    let inner = line.strip_prefix('|')?;
-    let inner = inner.strip_suffix('|').unwrap_or(inner);
-    Some(inner.split('|').map(str::trim).collect())
+    line.strip_prefix('|').map(|inner| inner.strip_suffix('|').unwrap_or(inner).split('|').map(str::trim).collect())
 }
 
 fn divider(cells: &[&str]) -> bool {
@@ -287,7 +285,7 @@ fn divider(cells: &[&str]) -> bool {
 fn heading(line: &str) -> Option<(u8, &str)> {
     let rest = line.trim_start_matches('#');
     let level = u8::try_from(line.len() - rest.len()).ok().filter(|level| (1..=6).contains(level))?;
-    Some((level, rest.strip_prefix(' ')?))
+    rest.strip_prefix(' ').map(|text| (level, text))
 }
 
 fn line_block(line: &str, trimmed: &str) -> Option<Markdown> {
@@ -313,8 +311,7 @@ fn bullet(line: &str) -> Option<(Cow<'static, str>, &str)> {
     }
     let digits = line.chars().take_while(char::is_ascii_digit).count();
     let (number, rest) = line.split_at_checked(digits).filter(|(number, _)| !number.is_empty())?;
-    let item = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") "))?;
-    Some((Cow::Owned(format!("{number}.")), item))
+    rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")).map(|item| (Cow::Owned(format!("{number}.")), item))
 }
 
 fn inline(text: &str) -> Vec<Span> {
@@ -362,11 +359,12 @@ fn push_inline(text: &str, style: Style, link: Option<&str>, spans: &mut Vec<Spa
 }
 
 fn emphasis(rest: &str, ch: char) -> Option<(&str, &str)> {
-    let after = rest.strip_prefix(ch).filter(|_| matches!(ch, '*' | '_'))?;
-    after.chars().next().filter(|next| !next.is_whitespace() && *next != ch)?;
-    let (inner, tail) = after.split_once(ch).filter(|(inner, _)| !inner.is_empty())?;
-    let boundary = tail.chars().next().is_none_or(|next| !next.is_alphanumeric());
-    (boundary && !inner.ends_with(' ')).then_some((inner, tail))
+    rest.strip_prefix(ch)
+        .filter(|after| {
+            matches!(ch, '*' | '_') && after.chars().next().is_some_and(|next| !next.is_whitespace() && next != ch)
+        })
+        .and_then(|after| after.split_once(ch))
+        .filter(|(inner, tail)| !inner.ends_with(' ') && tail.chars().next().is_none_or(|next| !next.is_alphanumeric()))
 }
 
 fn push_span(spans: &mut Vec<Span>, text: &str, style: Style, link: Option<&str>) {
@@ -382,6 +380,5 @@ fn push_span(spans: &mut Vec<Span>, text: &str, style: Style, link: Option<&str>
 
 fn link(after: &str) -> Option<(&str, &str, &str)> {
     let (label, tail) = after.split_once("](").filter(|(label, _)| !label.contains('['))?;
-    let (url, rest) = tail.split_once(')')?;
-    (!url.contains(char::is_whitespace)).then_some((label, url, rest))
+    tail.split_once(')').filter(|(url, _)| !url.contains(char::is_whitespace)).map(|(url, rest)| (label, url, rest))
 }

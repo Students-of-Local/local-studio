@@ -17,7 +17,8 @@ const PROVIDER: &str = "anthropic";
 const MODEL: &str = "claude-haiku-5-5";
 const THINKING: &str = "low";
 const TIMEOUT: Duration = Duration::from_secs(300);
-const TERMINAL_MARK: &str = "smoke-term";
+const TERMINAL_COMMAND: &str = "echo smoke-term-$((40 + 2))";
+const TERMINAL_OUTPUT: &str = "smoke-term-42";
 const STUB_KEY: &str = "smoke-key";
 const STUB_NAME: &str = "Smoke Stub";
 const FOLLOW_UP: &str = "Smoke follow-up: without using any tools, reply with only the word again.";
@@ -123,16 +124,15 @@ fn kernel(
                     finish(app, phase, failed, false, &format!("the kernel is unavailable: {reason}"));
                 }
                 Some(KernelState::Installed { python }) => {
+                    let (problem, how) = if expect_install {
+                        ("the kernel was never installed on a launch without one", "installed by this launch")
+                    } else {
+                        ("a launch with an installed kernel installed it again", "no install on this launch")
+                    };
                     if installing.get() != expect_install {
-                        let problem = if expect_install {
-                            "the kernel was never installed on a launch without one"
-                        } else {
-                            "a launch with an installed kernel installed it again"
-                        };
                         finish(app, phase, failed, false, problem);
                         return;
                     }
-                    let how = if installing.get() { "installed by this launch" } else { "no install on this launch" };
                     println!("ok   kernel installed at {python} ({how})");
                     phase.set(Phase::Project);
                     app.core.run(|studio| studio.add_project(project.to_string()));
@@ -282,9 +282,10 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
             }
         }
         Phase::Undoing | Phase::Undone => undo(app, phase, failed, project),
-        Phase::FollowUp | Phase::Rejected | Phase::Ghost | Phase::Accepting => {
-            follow_up(app, phase, failed, project);
-        }
+        Phase::FollowUp => follow_up(app, phase, failed),
+        Phase::Rejected => rejected_send(app, phase, failed),
+        Phase::Ghost => ghost_drawn(app, phase, failed),
+        Phase::Accepting => ghost_accepted(app, phase, failed, project),
         Phase::Workspace => {
             let mention = app.composer.extras.has_suggestion("@notes.md");
             let file = app.panel.files.has_entry("notes.md");
@@ -303,7 +304,9 @@ fn advance(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, proj
                 app.drawer.add(app, crate::drawer::Layout::SideBySide);
             }
         }
-        Phase::Terminal | Phase::Typing | Phase::Chat => terminal(app, phase),
+        Phase::Terminal => open_terminal(app, phase),
+        Phase::Typing => terminal_echo(app, phase),
+        Phase::Chat => terminal_chat(app, phase),
         Phase::Keys => keys(app, phase, failed),
         Phase::Endpoint | Phase::Discovering | Phase::Adding | Phase::Removing | Phase::Kernel | Phase::Finished => {}
     }
@@ -404,85 +407,78 @@ fn start_draft(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) 
     app.composer.submit(app);
 }
 
-fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, project: &str) {
-    match phase.get() {
-        Phase::FollowUp => {
-            let busy = app.state.borrow().info.as_ref().is_none_or(|info| info.busy);
-            if busy || app.timeline.has_local(|_| true) || app.timeline.user_count(FOLLOW_UP) != 1 {
-                return;
-            }
-            let replied = {
-                let items = app.timeline.items();
-                let asked = items
-                    .iter()
-                    .rposition(|item| matches!(&item.kind, ItemKind::User { text, .. } if text.trim() == FOLLOW_UP));
-                asked.and_then(|asked| items.get(asked..)).is_some_and(|after| after.iter().any(has_reply))
-            };
-            if !replied {
-                return;
-            }
-            println!(
-                "ok   the local bubble gave way to the core's user item and the real model answered the follow-up"
-            );
-            app.state.borrow_mut().selected = Some(MISSING.to_string());
-            app.composer.set_text(REJECTED);
-            app.composer.submit(app);
-            if !app.timeline.has_local(|text| text == REJECTED) {
-                finish(app, phase, failed, false, "the rejected send was not drawn when it was sent");
-                return;
-            }
-            phase.set(Phase::Rejected);
-        }
-        Phase::Rejected => {
-            if !app.state.borrow().pending.is_empty() {
-                return;
-            }
-            let restored = app.composer.text() == REJECTED && !app.timeline.has_local(|_| true);
-            if !restored {
-                finish(app, phase, failed, false, "a rejected send did not remove its bubble and restore the composer");
-                return;
-            }
-            println!("ok   a rejected send removed its bubble and returned the text to the composer");
-            let thread = app.state.borrow().threads.first().map(|row| row.id.clone());
-            app.select_thread(thread);
-            app.composer.type_text(app, GHOST_TYPED);
-            phase.set(Phase::Ghost);
-        }
-        Phase::Ghost => {
-            let Some(ghost) = app.composer.shown_ghost() else { return };
-            if !ghost.starts_with("rd") {
-                finish(app, phase, failed, false, &format!("the composer showed {ghost:?} after {GHOST_TYPED:?}"));
-                return;
-            }
-            app.composer.type_text(app, &format!("{GHOST_TYPED}x"));
-            if let Some(stale) = app.composer.shown_ghost() {
-                finish(app, phase, failed, false, &format!("the ghost {stale:?} stayed up after the text left it"));
-                return;
-            }
-            app.composer.type_text(app, GHOST_TYPED);
-            phase.set(Phase::Accepting);
-        }
-        Phase::Accepting => {
-            let Some(ghost) = app.composer.shown_ghost() else { return };
-            let accepted = app.composer.take_ghost(app);
-            let text = app.composer.text();
-            if !accepted || text != format!("{GHOST_TYPED}{ghost}") || app.composer.shown_ghost().is_some() {
-                finish(app, phase, failed, false, &format!("Tab on the ghost {ghost:?} left the composer at {text:?}"));
-                return;
-            }
-            println!("ok   the composer drew the learned ghost {ghost:?} at the caret, dropped it when the text left it, and Tab took it");
-            app.composer.set_text("");
-            if let Err(error) = std::fs::write(std::path::Path::new(project).join("notes.md"), "smoke notes\n") {
-                finish(app, phase, failed, false, &format!("write notes.md: {error}"));
-                return;
-            }
-            phase.set(Phase::Workspace);
-            app.composer.type_text(app, "look at @notes");
-            app.panel.show(Surface::Files);
-            app.sidebar.search_text("smoke");
-        }
-        _ => {}
+fn replied(app: &Rc<App>) -> bool {
+    let items = app.timeline.items();
+    let asked =
+        items.iter().rposition(|item| matches!(&item.kind, ItemKind::User { text, .. } if text.trim() == FOLLOW_UP));
+    asked.and_then(|asked| items.get(asked..)).is_some_and(|after| after.iter().any(has_reply))
+}
+
+fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
+    let busy = app.state.borrow().info.as_ref().is_none_or(|info| info.busy);
+    if busy || app.timeline.has_local(|_| true) || app.timeline.user_count(FOLLOW_UP) != 1 || !replied(app) {
+        return;
     }
+    println!("ok   the local bubble gave way to the core's user item and the real model answered the follow-up");
+    app.state.borrow_mut().selected = Some(MISSING.to_string());
+    app.composer.set_text(REJECTED);
+    app.composer.submit(app);
+    if !app.timeline.has_local(|text| text == REJECTED) {
+        finish(app, phase, failed, false, "the rejected send was not drawn when it was sent");
+        return;
+    }
+    phase.set(Phase::Rejected);
+}
+
+fn rejected_send(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
+    if !app.state.borrow().pending.is_empty() {
+        return;
+    }
+    let restored = app.composer.text() == REJECTED && !app.timeline.has_local(|_| true);
+    if !restored {
+        finish(app, phase, failed, false, "a rejected send did not remove its bubble and restore the composer");
+        return;
+    }
+    println!("ok   a rejected send removed its bubble and returned the text to the composer");
+    let thread = app.state.borrow().threads.first().map(|row| row.id.clone());
+    app.select_thread(thread);
+    app.composer.type_text(app, GHOST_TYPED);
+    phase.set(Phase::Ghost);
+}
+
+fn ghost_drawn(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
+    let Some(ghost) = app.composer.shown_ghost() else { return };
+    if !ghost.starts_with("rd") {
+        finish(app, phase, failed, false, &format!("the composer showed {ghost:?} after {GHOST_TYPED:?}"));
+        return;
+    }
+    app.composer.type_text(app, &format!("{GHOST_TYPED}x"));
+    if let Some(stale) = app.composer.shown_ghost() {
+        finish(app, phase, failed, false, &format!("the ghost {stale:?} stayed up after the text left it"));
+        return;
+    }
+    app.composer.type_text(app, GHOST_TYPED);
+    phase.set(Phase::Accepting);
+}
+
+fn ghost_accepted(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, project: &str) {
+    let Some(ghost) = app.composer.shown_ghost() else { return };
+    let accepted = app.composer.take_ghost(app);
+    let text = app.composer.text();
+    if !accepted || text != format!("{GHOST_TYPED}{ghost}") || app.composer.shown_ghost().is_some() {
+        finish(app, phase, failed, false, &format!("Tab on the ghost {ghost:?} left the composer at {text:?}"));
+        return;
+    }
+    println!("ok   the composer drew the learned ghost {ghost:?} at the caret, dropped it when the text left it, and Tab took it");
+    app.composer.set_text("");
+    if let Err(error) = std::fs::write(std::path::Path::new(project).join("notes.md"), "smoke notes\n") {
+        finish(app, phase, failed, false, &format!("write notes.md: {error}"));
+        return;
+    }
+    phase.set(Phase::Workspace);
+    app.composer.type_text(app, "look at @notes");
+    app.panel.show(Surface::Files);
+    app.sidebar.search_text("smoke");
 }
 
 fn verify_turn(app: &Rc<App>, items: &[local_studio_core::Item], project: &str) -> Result<(), String> {
@@ -508,30 +504,28 @@ fn verify_turn(app: &Rc<App>, items: &[local_studio_core::Item], project: &str) 
     Ok(())
 }
 
-fn terminal(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
-    let expected = format!("{TERMINAL_MARK}-42");
-    match phase.get() {
-        Phase::Terminal => {
-            if app.drawer.focused_text().trim().is_empty() {
-                return;
-            }
-            println!("ok   terminal opened and rendered a prompt");
-            phase.set(Phase::Typing);
-            app.drawer.type_text(app, &format!("echo {TERMINAL_MARK}-$((40 + 2))"));
-        }
-        Phase::Typing => {
-            if !app.drawer.focused_text().lines().any(|line| line.trim() == expected) {
-                return;
-            }
-            println!("ok   keys reached the shell through the core encoder and the output came back as frames");
-            phase.set(Phase::Chat);
-            app.drawer.add_focused_to_chat(app);
-        }
-        Phase::Chat if app.composer.extras.has_context(&expected) => {
-            println!("ok   Add to Chat put the recent terminal output in the composer");
-            phase.set(Phase::Keys);
-        }
-        _ => {}
+fn open_terminal(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
+    if app.drawer.focused_text().trim().is_empty() {
+        return;
+    }
+    println!("ok   terminal opened and rendered a prompt");
+    phase.set(Phase::Typing);
+    app.drawer.type_text(app, TERMINAL_COMMAND);
+}
+
+fn terminal_echo(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
+    if !app.drawer.focused_text().lines().any(|line| line.trim() == TERMINAL_OUTPUT) {
+        return;
+    }
+    println!("ok   keys reached the shell through the core encoder and the output came back as frames");
+    phase.set(Phase::Chat);
+    app.drawer.add_focused_to_chat(app);
+}
+
+fn terminal_chat(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
+    if app.composer.extras.has_context(TERMINAL_OUTPUT) {
+        println!("ok   Add to Chat put the recent terminal output in the composer");
+        phase.set(Phase::Keys);
     }
 }
 

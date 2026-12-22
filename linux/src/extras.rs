@@ -406,11 +406,11 @@ impl Extras {
         if history.is_empty() {
             return glib::Propagation::Proceed;
         }
-        let next = match (key, self.history_index.get()) {
-            (gdk::Key::Up, None) => Some(history.len() - 1),
-            (gdk::Key::Up, Some(index)) => Some(index.saturating_sub(1)),
-            (_, Some(index)) if index + 1 < history.len() => Some(index + 1),
-            _ => None,
+        let current = self.history_index.get();
+        let next = if key == gdk::Key::Up {
+            Some(current.unwrap_or(history.len()).saturating_sub(1))
+        } else {
+            current.map(|index| index + 1).filter(|index| *index < history.len())
         };
         self.history_index.set(next);
         buffer.set_text(next.and_then(|index| history.get(index)).copied().unwrap_or_default());
@@ -430,18 +430,20 @@ impl Extras {
         let mut end = buffer.iter_at_offset(buffer.cursor_position());
         buffer.delete(&mut start, &mut end);
         buffer.insert(&mut start, &item.insert);
-        if let Some((label, text)) = item.context {
-            self.contexts.borrow_mut().push((label, text));
-        }
+        self.contexts.borrow_mut().extend(item.context);
         if let Some(file) = item.file {
-            let mut files = self.files.borrow_mut();
-            if !files.contains(&file) {
-                files.push(file);
-            }
+            self.add_file(file);
         }
         self.close();
         self.render_chips();
         view.grab_focus();
+    }
+
+    fn add_file(&self, file: String) {
+        let mut files = self.files.borrow_mut();
+        if !files.contains(&file) {
+            files.push(file);
+        }
     }
 
     pub fn attach_paths(&self, app: &Rc<App>, paths: Vec<PathBuf>) {
@@ -460,14 +462,10 @@ impl Extras {
                 let root = root.canonicalize().ok()?;
                 canonical.strip_prefix(&root).ok().map(|relative| relative.to_string_lossy().into_owned())
             });
-            match relative {
-                Some(relative) if !relative.is_empty() => {
-                    let mut files = self.files.borrow_mut();
-                    if !files.contains(&relative) {
-                        files.push(relative);
-                    }
-                }
-                _ => outside += 1,
+            if let Some(relative) = relative.filter(|relative| !relative.is_empty()) {
+                self.add_file(relative);
+            } else {
+                outside += 1;
             }
         }
         if outside > 0 {

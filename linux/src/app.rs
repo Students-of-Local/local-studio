@@ -642,10 +642,13 @@ impl App {
                     crate::providers::discovered(&request, &base_url, models);
                 }
             }
-            Update::RequestDone { request, message } => match self.take_request(&request) {
-                Some(Target::Provider) => crate::providers::done(self, &request, &message),
-                _ => self.toast(&message),
-            },
+            Update::RequestDone { request, message } => {
+                if self.take_request(&request) == Some(Target::Provider) {
+                    crate::providers::done(self, &request, &message);
+                } else {
+                    self.toast(&message);
+                }
+            }
             Update::RequestFailed { request, message } => {
                 if self.send_failed(&request, &message) {
                     return;
@@ -723,15 +726,17 @@ impl App {
             Page::PullRequests => "pulls",
         };
         self.stack.set_visible_child_name(page);
-        for name in ["toggle-panel", "toggle-terminal", "toggle-diff"] {
-            if let Some(action) = self.window.lookup_action(name).and_downcast::<gio::SimpleAction>() {
-                action.set_enabled(state.page == Page::Thread);
-            }
+        let actions = ["toggle-panel", "toggle-terminal", "toggle-diff"]
+            .into_iter()
+            .filter_map(|name| self.window.lookup_action(name).and_downcast::<gio::SimpleAction>());
+        for action in actions {
+            action.set_enabled(state.page == Page::Thread);
         }
-        let show_hero = state.selected.is_none();
-        self.conversation.set_visible_child_name(if show_hero { "hero" } else { "timeline" });
-        if show_hero {
+        if state.selected.is_none() {
+            self.conversation.set_visible_child_name("hero");
             self.hero.render(state);
+        } else {
+            self.conversation.set_visible_child_name("timeline");
         }
     }
 
@@ -1052,23 +1057,21 @@ impl App {
         if in_app {
             self.toast(&format!("{title}: {body}"));
         }
-        let (priority, sound) = match kind {
-            NotificationKind::TurnDone => (gio::NotificationPriority::Normal, crate::sound::Sound::Completion),
-            NotificationKind::Failed | NotificationKind::ComputerInUse => {
-                (gio::NotificationPriority::High, crate::sound::Sound::Input)
-            }
+        let (priority, sound, computer) = match kind {
+            NotificationKind::TurnDone => (gio::NotificationPriority::Normal, crate::sound::Sound::Completion, false),
+            NotificationKind::Failed => (gio::NotificationPriority::High, crate::sound::Sound::Input, false),
+            NotificationKind::ComputerInUse => (gio::NotificationPriority::High, crate::sound::Sound::Input, true),
         };
         if matches!(mode, NotificationMode::Notifications | NotificationMode::NotificationsAndSound) {
             let notification = gio::Notification::new(title);
             notification.set_body(Some(body));
             notification.set_priority(priority);
             notification.set_default_action_and_target_value("app.open-thread", Some(&thread.to_variant()));
-            let id = match kind {
-                NotificationKind::ComputerInUse => {
-                    notification.add_button_with_target_value("Stop", "app.thread-stop", Some(&thread.to_variant()));
-                    format!("computer:{thread}")
-                }
-                NotificationKind::TurnDone | NotificationKind::Failed => thread.to_string(),
+            let id = if computer {
+                notification.add_button_with_target_value("Stop", "app.thread-stop", Some(&thread.to_variant()));
+                format!("computer:{thread}")
+            } else {
+                thread.to_string()
             };
             self.application.send_notification(Some(&id), &notification);
         }

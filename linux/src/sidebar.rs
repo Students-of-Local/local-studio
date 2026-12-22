@@ -404,10 +404,7 @@ impl Sidebar {
         self.entries
             .borrow()
             .iter()
-            .filter_map(|entry| match entry {
-                Entry::Thread(card) => Some(card.row.id.clone()),
-                _ => None,
-            })
+            .filter_map(|entry| if let Entry::Thread(card) = entry { Some(card.row.id.clone()) } else { None })
             .collect()
     }
 
@@ -668,9 +665,12 @@ fn install_row_dnd(app: &Weak<App>, item: &gtk::ListItem, holder: &adw::Bin) {
     let item_ref = item.downgrade();
     drag.connect_prepare(move |_, _, _| {
         let item = item_ref.upgrade()?;
-        with_entry(&item, |entry| match entry {
-            Entry::Thread(card) if !card.renaming => Some(gdk::ContentProvider::for_value(&card.row.id.to_value())),
-            _ => None,
+        with_entry(&item, |entry| {
+            if let Entry::Thread(card) = entry {
+                (!card.renaming).then(|| gdk::ContentProvider::for_value(&card.row.id.to_value()))
+            } else {
+                None
+            }
         })
         .flatten()
     });

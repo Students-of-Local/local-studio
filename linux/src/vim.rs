@@ -174,10 +174,13 @@ impl Text {
     }
 
     fn kind(&self, location: usize) -> Kind {
-        match self.chars.get(location) {
-            Some(ch) if *ch == '_' || ch.is_alphanumeric() => Kind::Word,
-            Some(ch) if !ch.is_whitespace() => Kind::Punctuation,
-            Some(_) | None => Kind::Space,
+        let ch = self.chars.get(location).copied().unwrap_or(' ');
+        if ch == '_' || ch.is_alphanumeric() {
+            Kind::Word
+        } else if ch.is_whitespace() {
+            Kind::Space
+        } else {
+            Kind::Punctuation
         }
     }
 
@@ -199,10 +202,7 @@ impl Text {
 
     fn word_end(&self, location: usize) -> usize {
         let position = self.forward_while(self.next(location), |kind| kind == Kind::Space);
-        if position >= self.length() {
-            return self.previous(self.length());
-        }
-        self.word_tail(position)
+        self.word_tail(position).min(self.previous(self.length()))
     }
 
     fn word_tail(&self, location: usize) -> usize {
@@ -222,14 +222,12 @@ impl Text {
     }
 
     fn vertical(&self, line: Line, count: usize, down: bool) -> Option<Line> {
-        let mut current = line;
-        let mut moved = 0;
-        while moved < count {
-            let next = if down { self.below(current) } else { self.above(current) };
-            let Some(next) = next else { break };
-            current = next;
-            moved += 1;
-        }
+        let step: fn(&Self, Line) -> Option<Line> = if down { Self::below } else { Self::above };
+        let (moved, current) = std::iter::successors(Some(line), |current| step(self, *current))
+            .take(count.saturating_add(1))
+            .enumerate()
+            .last()
+            .unwrap_or((0, line));
         (moved > 0 || count == 0).then_some(current)
     }
 }
@@ -322,18 +320,19 @@ impl Machine {
                 0
             };
             self.clear();
-            match motion {
-                Some(motion) => self.apply(view, operator, motion, raw),
-                None if Operator::parse(input) == Some(operator) => self.linewise(view, operator, raw.max(1)),
-                None => {}
+            if let Some(motion) = motion {
+                self.apply(view, operator, motion, raw);
+            } else if Operator::parse(input) == Some(operator) {
+                self.linewise(view, operator, raw.max(1));
             }
             return true;
         }
         let raw = self.count;
         self.clear();
-        match motion {
-            Some(motion) => self.motion(view, motion, raw),
-            None => self.command(view, input, raw),
+        if let Some(motion) = motion {
+            self.motion(view, motion, raw);
+        } else {
+            self.command(view, input, raw);
         }
         true
     }

@@ -208,10 +208,10 @@ impl Drawer {
         let remaining = self.panes.borrow().len();
         self.focused.set(index.min(remaining.saturating_sub(1)));
         self.relayout();
-        if remaining == 0 {
-            app.terminal_focus(false);
-        } else if let Some(pane) = self.panes.borrow().get(self.focused.get()) {
+        if let Some(pane) = self.panes.borrow().get(self.focused.get()) {
             pane.view.area.grab_focus();
+        } else {
+            app.terminal_focus(false);
         }
     }
 
@@ -339,15 +339,12 @@ impl Drawer {
     }
 
     pub fn text_arrived(app: &Rc<App>, target: Target, text: &str) {
-        match target {
-            Target::TerminalCopy => {
-                if text.is_empty() {
-                    app.toast("Nothing to copy.");
-                } else {
-                    app.window.clipboard().set_text(text);
-                }
-            }
-            _ => add_to_chat(app, text),
+        if target != Target::TerminalCopy {
+            add_to_chat(app, text);
+        } else if text.is_empty() {
+            app.toast("Nothing to copy.");
+        } else {
+            app.window.clipboard().set_text(text);
         }
     }
 

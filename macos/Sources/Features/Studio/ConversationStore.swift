@@ -930,9 +930,8 @@ final class ConversationStore {
 
     private func pendingInfo(_ draft: String, project: String?, title: String, settings: Settings?) -> ThreadInfo {
         let model = currentModel(settings: settings)
-        let line = title.split(whereSeparator: \.isNewline).first.map(String.init) ?? title
         return ThreadInfo(
-            thread: draft, project: project, title: String(line.prefix(80)), cwd: "",
+            thread: draft, project: project, title: String(Self.firstLine(title).prefix(80)), cwd: "",
             model: model.map { ModelRef(provider: $0.provider, id: $0.id, name: $0.name, reasoning: $0.reasoning) },
             thinkingLevel: thinkingLevel(settings: settings) ?? "", thinkingLevels: thinkingLevels(settings: settings),
             busy: true, runStartedAt: Date.now.epochMillis,
@@ -987,12 +986,15 @@ final class ConversationStore {
         }
         let next = rows.enumerated().compactMap { index, row -> TimelineAnchor? in
             guard case .entry(let entry, _) = row, case .user(let text, _, _, _) = entry.item.kind else { return nil }
-            let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
-            return TimelineAnchor(id: entry.id, order: index, preview: line)
+            return TimelineAnchor(id: entry.id, order: index, preview: Self.firstLine(text))
         }
         if next != anchors {
             anchors = next
         }
+    }
+
+    private static func firstLine(_ text: String) -> String {
+        text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
     }
 
     private var outOfSync: String {

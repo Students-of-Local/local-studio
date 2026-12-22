@@ -301,8 +301,7 @@ final class TerminalGroup: Identifiable {
         if let axis {
             self.axis = axis
         }
-        sessions.append(session)
-        focused = session.id
+        insert(session)
         return session
     }
 

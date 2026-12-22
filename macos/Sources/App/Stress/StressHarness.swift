@@ -69,6 +69,13 @@ final class StressHarness: NSObject {
         }
     }
 
+    private enum PendingOutcome: String, CaseIterable {
+        case edited
+        case failed
+        case retried
+        case started
+    }
+
     private static let pendingDeadline: TimeInterval = 10
     private static let floodCount = 4
 
@@ -104,7 +111,7 @@ final class StressHarness: NSObject {
     private var pendingSeen: [String: TimeInterval] = [:]
     private var pendingReported: Set<String> = []
     private var failedCounted: Set<String> = []
-    private var pendingOutcomes: [String: Int] = [:]
+    private var pendingOutcomes: [PendingOutcome: Int] = [:]
     private var knownRows: Set<String> = []
     private var rowsRevision = -1
     private var pendingSignature: [String] = []
@@ -491,10 +498,10 @@ final class StressHarness: NSObject {
         let start = failed[random.int(failed.count)]
         monitor.context = "Retry/Edit"
         if random.int(2) == 0 {
-            pendingOutcomes["retried", default: 0] += 1
+            pendingOutcomes[.retried, default: 0] += 1
             store.conversation.retryPending(start.draft)
         } else {
-            pendingOutcomes["edited", default: 0] += 1
+            pendingOutcomes[.edited, default: 0] += 1
             edited.insert(start.draft)
             store.conversation.editPending(start.draft)
         }
@@ -655,7 +662,7 @@ final class StressHarness: NSObject {
         let aliases = store.conversation.aliases
         for gone in knownRows.subtracting(current) {
             if let thread = aliases.first(where: { $0.value == gone })?.key, current.contains(thread) {
-                pendingOutcomes["started", default: 0] += 1
+                pendingOutcomes[.started, default: 0] += 1
                 continue
             }
             if edited.contains(gone) { continue }
@@ -663,7 +670,7 @@ final class StressHarness: NSObject {
         }
         knownRows = current
         for start in store.conversation.pendings where start.failure != nil && failedCounted.insert(start.draft).inserted {
-            pendingOutcomes["failed", default: 0] += 1
+            pendingOutcomes[.failed, default: 0] += 1
         }
     }
 
@@ -780,7 +787,7 @@ final class StressHarness: NSObject {
         if !reopenLatencies.isEmpty {
             print("⌘W on draft closed the window \(reopenLatencies.count)× and the app kept running; reopen → window " + reopenLatencies.map(ms).joined(separator: ", "))
         }
-        print("pending starts: " + pendingOutcomes.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
+        print("pending starts: " + PendingOutcome.allCases.compactMap { outcome in pendingOutcomes[outcome].map { "\(outcome.rawValue) \($0)" } }.joined(separator: ", "))
         print("actions: " + Action.allCases.compactMap { action in actions[action].map { "\(action.rawValue) \($0)" } }.joined(separator: ", "))
         print("input events: \(KeyDriver.native) through NSApp.sendEvent (window key), \(KeyDriver.emulated) through the window, views and monitors (app inactive)")
         print("clicks hit-tested in the timeline area: \(timelineClicks)")

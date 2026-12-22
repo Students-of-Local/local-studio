@@ -147,7 +147,7 @@ private struct UserBubble: View {
                 .background(Theme.message, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
             if images > 0, thumbnails.isEmpty {
-                IconLabel(images == 1 ? "1 image" : "\(images) images", symbol: "photo")
+                IconLabel(images.counted("image"), symbol: "photo")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondaryText)
                     .padding(.horizontal, 8)

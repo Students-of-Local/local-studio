@@ -80,8 +80,8 @@ export const makeScanner = (controllerId: string, jobPort: (port: number) => str
       if (got.headers.get(LOCAL_STUDIO_CONTROLLER_HEADER)) return { kind: "foreign" };
       if (got.status === 401 || got.status === 403) return { kind: "failed", error: `HTTP ${got.status}: set this port's key in engineKeys` };
       if (got.status === 408 || got.status === 429 || got.status >= 500) return { kind: "failed", error: `HTTP ${got.status} from /v1/models` };
-      const list = got.status === 200 ? decodeModels(got.body) : null;
-      if (!list || list._tag === "None") return { kind: "foreign" };
+      const list = decodeModels(got.body);
+      if (got.status !== 200 || list._tag === "None") return { kind: "foreign" };
       const models = [...new Set(list.value.data.map((m) => m.id))].sort();
       return models.length ? { kind: "models", models, ms } : { kind: "empty", ms };
     });

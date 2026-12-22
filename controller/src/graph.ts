@@ -67,6 +67,7 @@ export const makeGraph = (config: () => Config, self: () => LocalNode) => {
       frontier = [];
       for (const [url, r] of got) {
         const prev = seen.get(url);
+        let found: { node: LocalNode; at: string; error: string | null };
         if (r._tag === "Failure") {
           const misses = (prev?.misses ?? 0) + 1;
           if (prev) seen.set(url, { ...prev, misses });
@@ -74,14 +75,16 @@ export const makeGraph = (config: () => Config, self: () => LocalNode) => {
             links.push({ id: prev?.node.controller.id ?? null, name: prev?.node.controller.name ?? null, url, self: false, reachable: false, error: r.failure, seenAt: prev?.at ?? null });
             continue;
           }
-        } else seen.set(url, { node: r.success, at: now(), misses: 0 });
-        const n = r._tag === "Success" ? r.success : prev?.node;
-        if (!n) continue;
-        const error = r._tag === "Failure" ? r.failure : null;
+          found = { node: prev.node, at: prev.at, error: r.failure };
+        } else {
+          found = { node: r.success, at: now(), error: null };
+          seen.set(url, { node: found.node, at: found.at, misses: 0 });
+        }
+        const n = found.node;
         if (ids.has(n.controller.id)) continue;
         ids.add(n.controller.id);
         nodes.push({ url, depth, node: n });
-        links.push({ id: n.controller.id, name: n.controller.name, url, self: false, reachable: true, error, seenAt: seen.get(url)?.at ?? null, usage: n.usage });
+        links.push({ id: n.controller.id, name: n.controller.name, url, self: false, reachable: true, error: found.error, seenAt: found.at, usage: n.usage });
         frontier.push(...n.peers.map(normUrl).filter((p) => isLoopback(url) || !isLoopback(p)));
       }
     }

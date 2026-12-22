@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { LocalTailnet } from "./contracts.ts";
 import { type Config, decodeJson, exec, fail, fetchJson, lastLine, LEGACY_DIR } from "./core.ts";
@@ -26,8 +27,13 @@ export const scanTailnet = (linked: Set<string>): Effect.Effect<LocalTailnet> =>
           const ip = p.TailscaleIPs.find((a) => !a.includes(":")) ?? p.TailscaleIPs[0] ?? "";
           const url = `http://${ip}:18091`;
           const res = yield* Effect.option(fetchJson(`${url}/api/health`, 1_500));
-          const health = res._tag === "Some" && res.value.status === 200 ? decodeHealth(res.value.body) : null;
-          return { name: p.HostName, ip, os: p.OS, controller: health?._tag === "Some" ? { ...health.value, url } : null, linked: linked.has(normUrl(url)) };
+          const controller = res.pipe(
+            Option.filter((r) => r.status === 200),
+            Option.flatMap((r) => decodeHealth(r.body)),
+            Option.map((health) => ({ ...health, url })),
+            Option.getOrNull,
+          );
+          return { name: p.HostName, ip, os: p.OS, controller, linked: linked.has(normUrl(url)) };
         }),
       { concurrency: 16 },
     );

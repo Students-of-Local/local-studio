@@ -108,8 +108,9 @@ const loadArchived = (dir: string, commit: string) =>
     );
     const records = (yield* blobs(dir, commit, "data/registry/recipe", /\.json$/)).flatMap((t) => {
       const v = decodeJson(V1, t);
-      const reason = `captured ${v?.status} record from ${v?.recipe_source}; not an executable launch`;
-      return v ? [reference(`v1/${v.id}`, v.model_instance_id, v.hardware_id ?? "", v.engine?.name ?? "", v.hardware_count ?? 1, v.serving?.max_context_tokens ?? 0, reason)] : [];
+      if (!v) return [];
+      const reason = `captured ${v.status} record from ${v.recipe_source}; not an executable launch`;
+      return [reference(`v1/${v.id}`, v.model_instance_id, v.hardware_id ?? "", v.engine?.name ?? "", v.hardware_count ?? 1, v.serving?.max_context_tokens ?? 0, reason)];
     });
     return [...captured, ...records];
   });
@@ -119,7 +120,7 @@ const OWNED_FLAGS = new Set(["--network", "--net", "--gpus", "--name", "--rm", "
 const BLOCKED_FLAGS = new Set(["--privileged", "-v", "--volume", "--mount", "--device", "--security-opt", "--pid"]);
 
 export const weightsOf = (l: Launch): Weight[] =>
-  (Array.isArray(l.weights) ? l.weights : l.weights ? [l.weights] : []).flatMap((w) => {
+  [l.weights].flat().flatMap((w) => {
     const d = Schema.decodeUnknownOption(Weight)(w);
     return d._tag === "Some" ? [d.value] : [];
   });

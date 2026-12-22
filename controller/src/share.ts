@@ -22,8 +22,8 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(
 const secretKey = (k: string) => !/tokens$/i.test(k) && SECRET.test(k);
 const flag = (argv: string[], names: string[]) => {
   for (const [i, a] of argv.entries()) {
-    const [k, v] = a.split(/=(.*)/s);
-    if (k && names.includes(k)) return v ?? argv[i + 1] ?? null;
+    const [k = "", v] = a.split(/=(.*)/s);
+    if (names.includes(k)) return v ?? argv[i + 1] ?? null;
   }
   return null;
 };
@@ -64,8 +64,8 @@ const probe = (ep: Endpoint, model: string, key: string | undefined) =>
       signal: AbortSignal.timeout(120_000),
     });
     const body = (await r.json()) as { usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { message?: { content?: string | null } }[] };
-    return { ok: r.ok, ns: Math.round((performance.now() - t0) * 1e6), prompt: body.usage?.prompt_tokens ?? null, completion: body.usage?.completion_tokens ?? null, excerpt: (body.choices?.[0]?.message?.content ?? "").trim().slice(0, 80) };
-  }).pipe(Effect.option);
+    return r.ok ? { ns: Math.round((performance.now() - t0) * 1e6), prompt: body.usage?.prompt_tokens ?? null, completion: body.usage?.completion_tokens ?? null, excerpt: (body.choices?.[0]?.message?.content ?? "").trim().slice(0, 80) } : null;
+  }).pipe(Effect.orElseSucceed(() => null));
 
 export const scrub = (value: unknown, secrets: string[], found: Set<string>): unknown => {
   const hosts = [NodeOS.hostname(), NodeOS.hostname().split(".")[0] ?? ""].filter((h) => h.length > 4 && !/^local/i.test(h));
@@ -135,17 +135,16 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
     }
     const match = matches.find((m) => m.hardwareId);
     const count = Number(flag(argv, ["--tensor-parallel-size", "--tp-size", "--tp", "-tp"]) ?? entry?.launch.cards ?? 1) || 1;
-    const listed = yield* Effect.option(fetchJson(`${ep.base}/v1/models`, 5_000, key ? { authorization: `Bearer ${key}` } : {}));
-    const models = listed._tag === "Some" ? listed.value.body : null;
+    const models = yield* fetchJson(`${ep.base}/v1/models`, 5_000, key ? { authorization: `Bearer ${key}` } : {}).pipe(Effect.map((r) => r.body), Effect.orElseSucceed(() => null));
     const ctx = Number(flag(argv, ["--max-model-len", "--context-length", "--ctx-size", "-c", "--max-kv-size", "--max-seq-len"]) ?? decodeJson(Schema.Struct({ data: Schema.Array(Schema.Struct({ max_model_len: Schema.Number })) }), JSON.stringify(models))?.data[0]?.max_model_len ?? 0) || null;
-    const p = served ? yield* probe(ep, served, key) : null;
-    const measured = p?._tag === "Some" && p.value.ok ? p.value : null;
-    const blockers = [
-      ...(repo ? [] : ["could not identify the Hugging Face repository from the launch command or served model name"]),
-      ...(engine ? [] : ["could not identify the inference engine"]),
-      ...(match ? [] : ["this machine's hardware does not match a registry hardware record"]),
-      ...(measured ? [] : ["the server did not answer the validation probe"]),
+    const measured = served ? yield* probe(ep, served, key) : null;
+    const required: [unknown, string][] = [
+      [repo, "could not identify the Hugging Face repository from the launch command or served model name"],
+      [engine, "could not identify the inference engine"],
+      [match, "this machine's hardware does not match a registry hardware record"],
+      [measured, "the server did not answer the validation probe"],
     ];
+    const blockers = required.flatMap(([known, reason]) => (known ? [] : [reason]));
     const repoName = repo?.split("/")[1] ?? "model";
     precision ??= PRECISION.exec(repoName)?.[1]?.toLowerCase() ?? flag(argv, ["--quantization", "-q"]);
     const existing = [...lib.instances.values()].find((i) => i.repository.toLowerCase() === repo?.toLowerCase() && (!precision || i.weights.precision?.toLowerCase() === precision.toLowerCase()));
@@ -201,8 +200,9 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
       },
     };
     const params = Number([...repoName.matchAll(/(\d+(?:\.\d+)?)b\b/gi)].at(-1)?.[1] ?? 0);
-    const hfApi = !existing && !lib.models.has(modelId) && repo ? yield* Effect.option(fetchJson(`https://huggingface.co/api/models/${repo}`, 8_000)) : null;
-    const downloadCount = hfApi?._tag === "Some" ? decodeJson(Schema.Struct({ downloads: Schema.Number }), JSON.stringify(hfApi.value.body))?.downloads ?? null : null;
+    const newModel = !existing && !lib.models.has(modelId);
+    const hfInfo = newModel && repo ? yield* fetchJson(`https://huggingface.co/api/models/${repo}`, 8_000).pipe(Effect.map((r) => r.body), Effect.orElseSucceed(() => null)) : null;
+    const downloadCount = decodeJson(Schema.Struct({ downloads: Schema.Number }), JSON.stringify(hfInfo))?.downloads ?? null;
     const model = {
       schema_version: VERSION,
       id: modelId,
@@ -219,11 +219,11 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
     };
     const found = new Set<string>();
     const files = [
-      ...(existing || lib.models.has(modelId) ? [] : [{ name: "model", path: `data/registry/model/${modelId}.json`, record: model }]),
+      ...(newModel ? [{ name: "model", path: `data/registry/model/${modelId}.json`, record: model }] : []),
       ...(existing ? [] : [{ name: "model-instance", path: `data/registry/model-instance/${instanceId}.json`, record: instance }]),
       { name: "recipe", path: `data/registry/recipe/${recipeId}.json`, record: recipe },
     ].map((f) => ({ ...f, record: scrub(f.record, secrets, found) }));
-    if (files.some((f) => f.name === "model") && !(params > 0)) blockers.push(`could not read a parameter count from ${repoName} for a new model record`);
+    if (newModel && !(params > 0)) blockers.push(`could not read a parameter count from ${repoName} for a new model record`);
     const branch = `local-studio/${recipeId}`.slice(0, 120);
     return {
       target: `https://github.com/${TARGET}`,
@@ -236,7 +236,7 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
         `Scrubbed before sharing: ${[...found].join(", ") || "nothing needed"}.`,
       ].join("\n\n"),
       files: files.map(({ path, record }) => ({ path, record })),
-      reused: [...(existing ? [`model-instance ${existing.id}`] : []), ...(existing || lib.models.has(modelId) ? [`model ${modelId}`] : [])],
+      reused: [...(existing ? [`model-instance ${existing.id}`] : []), ...(newModel ? [] : [`model ${modelId}`])],
       redactions: [...found],
       issues: files.flatMap((f) => validate(lib, f.name, f.record)),
       blockers,

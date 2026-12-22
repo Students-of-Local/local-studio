@@ -478,9 +478,13 @@ final class InboxStore {
         undo = InboxUndo(label: "\(label) \(noun)", threads: ids, revert: revert)
     }
 
+    private func passesFilter(_ project: String?) -> Bool {
+        projectFilter.map { project == $0 } ?? true
+    }
+
     private func rebuild() {
         var next = InboxSections()
-        for row in pendingRows + threads where projectFilter.map({ row.project == $0 }) ?? true {
+        for row in pendingRows + threads where passesFilter(row.project) {
             switch row.shelf {
             case .pinned: next.pinned.append(row)
             case .active: next.active.append(row)
@@ -494,7 +498,7 @@ final class InboxStore {
         }
         let needle = trimmedQuery
         searchResults = needle.isEmpty ? [] : threads.filter { row in
-            (projectFilter.map { row.project == $0 } ?? true)
+            passesFilter(row.project)
                 && (row.title.localizedCaseInsensitiveContains(needle)
                     || projectName(row.project).localizedCaseInsensitiveContains(needle)
                     || (row.branch?.localizedCaseInsensitiveContains(needle) ?? false))
@@ -510,7 +514,7 @@ final class InboxStore {
             InboxSearchEntry(id: row.id, title: row.title, project: row.project, branch: row.branch, snippet: snippets[row.id], updatedAt: row.updatedAt)
         }
         let titled = Set(entries.map(\.id))
-        for hit in hits where !titled.contains(hit.thread) && (projectFilter.map { hit.project == $0 } ?? true) {
+        for hit in hits where !titled.contains(hit.thread) && passesFilter(hit.project) {
             let row = index[hit.thread]
             entries.append(InboxSearchEntry(id: hit.thread, title: hit.title, project: hit.project, branch: row?.branch, snippet: hit.snippet, updatedAt: row?.updatedAt))
         }

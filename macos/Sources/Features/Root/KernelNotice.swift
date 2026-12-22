@@ -11,7 +11,7 @@ private struct KernelNoticeContent {
     let symbol: String
     let tint: Color
     let title: String
-    let detail: String?
+    let detail: String
     let failed: Bool
 }
 
@@ -28,14 +28,12 @@ struct KernelNotice: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(content.title)
                         .font(.system(size: 13, weight: .medium))
-                    if let detail = content.detail {
-                        Text(detail)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.secondaryText)
-                            .lineLimit(content.failed ? 4 : 1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
-                    }
+                    Text(content.detail)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(content.failed ? 4 : 1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
                 }
                 Spacer(minLength: 8)
                 if content.failed {

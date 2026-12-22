@@ -201,20 +201,14 @@ final class UserSender {
         return title.hasSuffix("…") && text.hasPrefix(String(title.dropLast()))
     }
 
+    private static let unitSeconds: [Character: Int] = ["h": 3600, "m": 60, "s": 1]
+
     static func seconds(_ text: String) -> Int? {
-        var total = 0
-        var found = false
-        for token in text.split(separator: " ") {
-            guard let unit = token.last, let value = Int(token.dropLast()) else { continue }
-            switch unit {
-            case "h": total += value * 3600
-            case "m": total += value * 60
-            case "s": total += value
-            default: continue
-            }
-            found = true
+        let parts = text.split(separator: " ").compactMap { token -> Int? in
+            guard let unit = token.last.flatMap({ unitSeconds[$0] }), let value = Int(token.dropLast()) else { return nil }
+            return value * unit
         }
-        return found ? total : nil
+        return parts.isEmpty ? nil : parts.reduce(0, +)
     }
 
     private func press(_ spec: String, _ window: NSWindow) {

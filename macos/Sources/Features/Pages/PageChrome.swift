@@ -134,13 +134,7 @@ enum PageFormat {
     }
 
     static func ago(_ milliseconds: Int64) -> String {
-        let seconds = Date.now.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000))
-        switch seconds {
-        case ..<60: return "just now"
-        case ..<3600: return "\(Int(seconds / 60))m ago"
-        case ..<86_400: return "\(Int(seconds / 3600))h ago"
-        default: return "\(Int(seconds / 86_400))d ago"
-        }
+        RelativeAge.age(millis: milliseconds).map { "\($0.count)\($0.unit.letter) ago" } ?? "just now"
     }
 
     static func until(_ milliseconds: Int64) -> String {

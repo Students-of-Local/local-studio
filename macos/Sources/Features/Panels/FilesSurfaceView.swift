@@ -22,7 +22,7 @@ struct FilesSurfaceView: View {
                 PanelIconButton("Refresh", symbol: "arrow.clockwise") { model.refresh() }
             }
             if let failure = model.failure {
-                PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t list files.", detail: failure, actionTitle: "Try Again") { model.refresh() }
+                PanelMessage.failure("Couldn’t list files.", detail: failure) { model.refresh() }
             } else if model.rootLoading {
                 PanelMessage.loading("Loading files…")
             } else if model.rows.isEmpty {
@@ -39,6 +39,10 @@ struct FilesSurfaceView: View {
             }
         }
     }
+}
+
+private func fileSize(_ bytes: some BinaryInteger) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
 }
 
 private struct FileRowView: View {
@@ -73,7 +77,7 @@ private struct FileRowView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.secondaryText)
             } else if !row.entry.directory, hovering || selected {
-                Text(formattedSize)
+                Text(fileSize(row.entry.size))
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.secondaryText)
                     .monospacedDigit()
@@ -90,7 +94,7 @@ private struct FileRowView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityLabel(row.entry.name)
-        .accessibilityValue(row.entry.directory ? (row.loading ? "folder, loading" : row.expanded ? "folder, expanded" : "folder, collapsed") : formattedSize)
+        .accessibilityValue(row.entry.directory ? (row.loading ? "folder, loading" : row.expanded ? "folder, expanded" : "folder, collapsed") : fileSize(row.entry.size))
         .accessibilityAction { activate() }
         .contextMenu {
             Button(row.entry.directory ? (row.expanded ? "Collapse" : "Expand") : "Open Preview", action: activate)
@@ -99,10 +103,6 @@ private struct FileRowView: View {
                 NSPasteboard.general.setString(row.entry.relative, forType: .string)
             }
         }
-    }
-
-    private var formattedSize: String {
-        ByteCountFormatter.string(fromByteCount: Int64(clamping: row.entry.size), countStyle: .file)
     }
 }
 
@@ -145,7 +145,7 @@ struct FilePreviewView: View {
         case .idle, .loading:
             PanelMessage.loading("Loading \((model.relative as NSString).lastPathComponent)…")
         case .failed(let message):
-            PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t open this file.", detail: message, actionTitle: "Try Again") { model.load() }
+            PanelMessage.failure("Couldn’t open this file.", detail: message) { model.load() }
         case .loaded:
             switch model.content {
             case .text:
@@ -162,7 +162,7 @@ struct FilePreviewView: View {
                     }
                     .defaultScrollAnchor(.center)
                     .overlay(alignment: .bottomTrailing) {
-                        Text("\(Int(image.size.width)) × \(Int(image.size.height)) · \(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file))")
+                        Text("\(Int(image.size.width)) × \(Int(image.size.height)) · \(fileSize(data.count))")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.secondaryText)
                             .padding(10)
@@ -171,16 +171,18 @@ struct FilePreviewView: View {
                     PanelMessage(symbol: "photo", title: "This image can’t be displayed.", detail: mimeType)
                 }
             case .binary(let size):
-                PanelMessage(symbol: "doc", title: "Binary file", detail: "\(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)) · not shown as text.", actionTitle: "Open in Default App") {
-                    NSWorkspace.shared.open(absolute)
-                }
+                openElsewhere("Binary file", detail: "\(fileSize(size)) · not shown as text.")
             case .tooLarge(let size):
-                PanelMessage(symbol: "doc", title: "File too large to preview", detail: "\(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)) exceeds the 2 MB preview limit.", actionTitle: "Open in Default App") {
-                    NSWorkspace.shared.open(absolute)
-                }
+                openElsewhere("File too large to preview", detail: "\(fileSize(size)) exceeds the 2 MB preview limit.")
             case nil:
                 PanelMessage(symbol: "doc", title: "Empty file")
             }
+        }
+    }
+
+    private func openElsewhere(_ title: String, detail: String) -> PanelMessage {
+        PanelMessage(symbol: "doc", title: title, detail: detail, actionTitle: "Open in Default App") {
+            NSWorkspace.shared.open(absolute)
         }
     }
 }
@@ -235,7 +237,7 @@ private struct TextPreview: View {
                         .font(.system(size: fontSize, design: .monospaced))
                         .padding(.vertical, 1)
                         .frame(minWidth: wrap ? nil : viewport, maxWidth: wrap ? .infinity : nil, alignment: .leading)
-                        .background(model.line.map { Int($0) == index + 1 } == true ? Theme.selection : .clear)
+                        .background(model.line.map { Int($0) } == index + 1 ? Theme.selection : .clear)
                     }
                 }
                 .padding(.vertical, 8)

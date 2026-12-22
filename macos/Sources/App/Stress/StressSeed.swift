@@ -201,6 +201,6 @@ func reopenMainWindow(_ store: StudioStore) async throws -> NSWindow {
 }
 
 @MainActor
-private func visibleMainWindow(_ store: StudioStore) -> NSWindow? {
+func visibleMainWindow(_ store: StudioStore) -> NSWindow? {
     store.mainWindow.flatMap { $0.isVisible ? $0 : nil }
 }

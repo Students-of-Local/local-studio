@@ -168,7 +168,7 @@ final class StressHarness: NSObject {
             startUpdates = store.appliedUpdates
             let end = monitor.elapsed() + duration
             while monitor.elapsed() < end {
-                guard let window = visibleMainWindow else { throw StressFailure("the main window disappeared") }
+                guard let window = visibleMainWindow(store) else { throw StressFailure("the main window disappeared") }
                 try await perform(pick(), in: window)
                 monitor.progress(ticks: store.ticks)
                 try await pause()
@@ -180,7 +180,7 @@ final class StressHarness: NSObject {
                 monitor.progress(ticks: store.ticks)
                 return sender.turns.allSatisfy(\.done)
             }
-            if let window = visibleMainWindow {
+            if let window = visibleMainWindow(store) {
                 KeyDriver.release(in: window)
             }
             monitor.stop()
@@ -198,10 +198,6 @@ final class StressHarness: NSObject {
         guard let index = try await sender.send(text, in: window, to: thread) else { throw StressFailure("“\(text)” could not be sent through the composer") }
         try await sender.reply(to: index)
         return try await sender.thread(of: index)
-    }
-
-    private var visibleMainWindow: NSWindow? {
-        store.mainWindow.flatMap { $0.isVisible ? $0 : nil }
     }
 
     private func watch(_ window: NSWindow) -> NSWindow {
@@ -434,7 +430,7 @@ final class StressHarness: NSObject {
         expectClose = true
         defer { expectClose = false }
         press("cmd+w", window)
-        try await until("⌘W on an empty draft to close the main window", 3) { visibleMainWindow == nil }
+        try await until("⌘W on an empty draft to close the main window", 3) { visibleMainWindow(store) == nil }
         guard NSApp.isRunning else { throw StressFailure("⌘W on an empty draft quit the app") }
         let start = monitor.elapsed()
         let reopened = watch(try await reopenMainWindow(store))

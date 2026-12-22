@@ -239,10 +239,9 @@ final class ComposerNSTextView: NSTextView {
             return
         }
         let returnKeys: Set<UInt16> = [36, 76]
-        if returnKeys.contains(event.keyCode), event.modifierFlags.contains(.command), !hasMarkedText() {
-            if onKey?(ComposerKey(enterWith: event.modifierFlags), selectedRange().location) == true {
-                return
-            }
+        if returnKeys.contains(event.keyCode), event.modifierFlags.contains(.command), !hasMarkedText(),
+           onKey?(ComposerKey(enterWith: event.modifierFlags), selectedRange().location) == true {
+            return
         }
         keyFlags = event.modifierFlags
         super.keyDown(with: event)

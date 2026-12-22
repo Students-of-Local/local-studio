@@ -33,15 +33,10 @@ struct DiffSurfaceView: View {
     private func toolbar(_ settings: LocalStudioKit.Settings?) -> some View {
         PanelToolbar {
             Picker("Scope", selection: $model.scope) {
-                Text("Working tree").tag(DiffScopeChoice.workingTree)
-                Text("Branch changes").tag(DiffScopeChoice.branch)
+                scopeOptions([.workingTree, .branch])
                 if model.thread != nil {
                     Divider()
-                    Text("Since last prompt").tag(DiffScopeChoice.sincePrompt)
-                    Text("Latest turn").tag(DiffScopeChoice.latestTurn)
-                    ForEach(panels.settledTurns, id: \.self) { turn in
-                        Text("Turn \(turn)").tag(DiffScopeChoice.turn(turn))
-                    }
+                    scopeOptions([DiffScopeChoice.sincePrompt, .latestTurn] + panels.settledTurns.map(DiffScopeChoice.turn))
                 }
             }
             .labelsHidden()
@@ -91,6 +86,12 @@ struct DiffSurfaceView: View {
                 }
                 .pickerStyle(.inline)
             }
+        }
+    }
+
+    private func scopeOptions(_ choices: [DiffScopeChoice]) -> some View {
+        ForEach(choices, id: \.self) { choice in
+            Text(choice.label).tag(choice)
         }
     }
 

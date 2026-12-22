@@ -353,6 +353,10 @@ final class PanelState {
         surfaces.first { $0.id == activeSurface }
     }
 
+    private func isShowing(_ kind: PanelSurfaceKind) -> Bool {
+        rightPanelOpen && activeContent?.kind == kind
+    }
+
     func focus(_ thread: String?) {
         guard thread != self.thread else { return }
         let previous = self.thread
@@ -447,7 +451,7 @@ final class PanelState {
     }
 
     func togglePreview() {
-        if rightPanelOpen, activeContent?.kind == .browser {
+        if isShowing(.browser) {
             userRevision += 1
             closePanel()
         } else if let existing = surfaces.first(where: { $0.kind == .browser }) {
@@ -484,7 +488,7 @@ final class PanelState {
 
     func toggleDiff() {
         userRevision += 1
-        if rightPanelOpen, activeContent?.kind == .diff {
+        if isShowing(.diff) {
             closePanel()
         } else {
             openSurface(.diff)
@@ -506,7 +510,7 @@ final class PanelState {
 
     private func openedDiff() -> DiffModel? {
         userRevision += 1
-        if !(rightPanelOpen && activeContent?.kind == .diff) {
+        if !isShowing(.diff) {
             openSurface(.diff)
         }
         guard case .diff(let model) = activeContent?.content else { return nil }

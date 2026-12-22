@@ -73,7 +73,7 @@ private struct FileRowView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.secondaryText)
             } else if !row.entry.directory, hovering || selected {
-                Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: row.entry.size), countStyle: .file))
+                Text(formattedSize)
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.secondaryText)
                     .monospacedDigit()
@@ -90,7 +90,7 @@ private struct FileRowView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityLabel(row.entry.name)
-        .accessibilityValue(row.entry.directory ? (row.loading ? "folder, loading" : row.expanded ? "folder, expanded" : "folder, collapsed") : ByteCountFormatter.string(fromByteCount: Int64(clamping: row.entry.size), countStyle: .file))
+        .accessibilityValue(row.entry.directory ? (row.loading ? "folder, loading" : row.expanded ? "folder, expanded" : "folder, collapsed") : formattedSize)
         .accessibilityAction { activate() }
         .contextMenu {
             Button(row.entry.directory ? (row.expanded ? "Collapse" : "Expand") : "Open Preview", action: activate)
@@ -99,6 +99,10 @@ private struct FileRowView: View {
                 NSPasteboard.general.setString(row.entry.relative, forType: .string)
             }
         }
+    }
+
+    private var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: row.entry.size), countStyle: .file)
     }
 }
 

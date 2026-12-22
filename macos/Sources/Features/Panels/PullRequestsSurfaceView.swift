@@ -94,7 +94,7 @@ private struct PullRequestRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityLabel(pull.title)
-        .accessibilityValue("#\(pull.number), \(stateLabel(pull.state)), \(checksLabel(pull.checks)), \(pull.head)")
+        .accessibilityValue("#\(pull.number), \(PullStateStyle(pull.state).label), \(ChecksStyle(pull.checks).label), \(pull.head)")
         .accessibilityAction { select() }
         .contextMenu {
             Button("Open in Browser") { open(pull.url) }
@@ -221,13 +221,13 @@ private struct PullRequestSummary: View {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
                     GridRow {
                         label("State")
-                        Text(stateLabel(detail.pull.state))
+                        Text(PullStateStyle(detail.pull.state).label)
                     }
                     GridRow {
                         label("Checks")
                         HStack(spacing: 5) {
                             ChecksGlyph(checks: detail.pull.checks)
-                            Text(checksLabel(detail.pull.checks))
+                            Text(ChecksStyle(detail.pull.checks).label)
                         }
                     }
                     if let created = detail.createdAt {
@@ -463,17 +463,13 @@ struct PullStateGlyph: View {
     let state: String
 
     var body: some View {
-        let (symbol, tint): (String, Color) = switch state.uppercased() {
-        case "MERGED": ("arrow.triangle.merge", Theme.primary)
-        case "CLOSED": ("xmark", Theme.diffRemoved)
-        default: ("arrow.triangle.pull", Theme.diffAdded)
-        }
-        Image(systemName: symbol)
+        let style = PullStateStyle(state)
+        Image(systemName: style.symbol)
             .icon(.inline)
-            .foregroundStyle(tint)
+            .foregroundStyle(style.tint)
             .frame(width: 20)
-            .help(stateLabel(state))
-            .accessibilityLabel(stateLabel(state))
+            .help(style.label)
+            .accessibilityLabel(style.label)
     }
 }
 
@@ -481,41 +477,53 @@ struct ChecksGlyph: View {
     let checks: String
 
     var body: some View {
-        switch checks {
-        case "passing":
-            glyph("checkmark", Theme.diffAdded)
-        case "failing":
-            glyph("xmark", Theme.diffRemoved)
-        case "pending":
-            glyph("clock", Theme.secondaryText)
-        default:
-            EmptyView()
+        let style = ChecksStyle(checks)
+        if let glyph = style.glyph {
+            Image(systemName: glyph.symbol)
+                .icon(.inline)
+                .foregroundStyle(glyph.tint)
+                .help(style.label)
+                .accessibilityLabel(style.label)
         }
     }
+}
 
-    private func glyph(_ symbol: String, _ tint: Color) -> some View {
-        Image(systemName: symbol)
-            .icon(.inline)
-            .foregroundStyle(tint)
-            .help(checksLabel(checks))
-            .accessibilityLabel(checksLabel(checks))
+private struct PullStateStyle {
+    let symbol: String
+    let tint: Color
+    let label: String
+
+    init(_ state: String) {
+        switch state.uppercased() {
+        case "MERGED":
+            (symbol, tint, label) = ("arrow.triangle.merge", Theme.primary, "Merged")
+        case "CLOSED":
+            (symbol, tint, label) = ("xmark", Theme.diffRemoved, "Closed")
+        default:
+            (symbol, tint, label) = ("arrow.triangle.pull", Theme.diffAdded, "Open")
+        }
     }
 }
 
-private func stateLabel(_ state: String) -> String {
-    switch state.uppercased() {
-    case "MERGED": "Merged"
-    case "CLOSED": "Closed"
-    default: "Open"
-    }
-}
+private struct ChecksStyle {
+    let glyph: (symbol: String, tint: Color)?
+    let label: String
 
-private func checksLabel(_ checks: String) -> String {
-    switch checks {
-    case "passing": "All checks passed"
-    case "failing": "Some checks failed"
-    case "pending": "Checks running"
-    default: "No checks"
+    init(_ checks: String) {
+        switch checks {
+        case "passing":
+            glyph = ("checkmark", Theme.diffAdded)
+            label = "All checks passed"
+        case "failing":
+            glyph = ("xmark", Theme.diffRemoved)
+            label = "Some checks failed"
+        case "pending":
+            glyph = ("clock", Theme.secondaryText)
+            label = "Checks running"
+        default:
+            glyph = nil
+            label = "No checks"
+        }
     }
 }
 

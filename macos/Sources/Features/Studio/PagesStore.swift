@@ -26,14 +26,12 @@ struct OptimizerRun {
 }
 
 struct KeybindingIndex {
-    private var byCommand: [String: Keybinding] = [:]
+    private let byCommand: [String: Keybinding]
     private var byChord: [String: [Keybinding]] = [:]
 
     init(_ bindings: [Keybinding] = []) {
+        byCommand = Dictionary(bindings.map { ($0.command, $0) }, uniquingKeysWith: { first, _ in first })
         for binding in bindings {
-            if byCommand[binding.command] == nil {
-                byCommand[binding.command] = binding
-            }
             if let chord = binding.shortcut {
                 byChord[chord, default: []].append(binding)
             }

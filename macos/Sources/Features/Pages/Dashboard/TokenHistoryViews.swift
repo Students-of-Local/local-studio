@@ -195,7 +195,7 @@ struct HeatmapLayout: Equatable {
     func position(of index: Int) -> (column: Int, row: Int)? {
         let offset = daily.count - 1 - index
         let slot = (Self.columns - 1) * 7 + lastRow - offset
-        guard index >= 0, index < daily.count, slot >= 0 else { return nil }
+        guard daily.indices.contains(index), slot >= 0 else { return nil }
         return (slot / 7, slot % 7)
     }
 
@@ -209,7 +209,7 @@ struct HeatmapLayout: Equatable {
         let row = Int((point.y - Self.labelHeight) / pitch)
         guard column < Self.columns, row < 7 else { return nil }
         let index = daily.count - 1 - ((Self.columns - 1) * 7 + lastRow - (column * 7 + row))
-        return index >= 0 && index < daily.count ? index : nil
+        return daily.indices.contains(index) ? index : nil
     }
 
     func date(of index: Int) -> Date? {

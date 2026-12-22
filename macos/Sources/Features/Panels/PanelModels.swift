@@ -344,7 +344,7 @@ final class DiffModel {
         phase = .loaded
         if let path = pendingFocus {
             pendingFocus = nil
-            collapsed = Set(files.map(\.path)).subtracting([path])
+            collapseAll(except: path)
         }
         let current = Dictionary(files.map { ($0.path, $0) }) { first, _ in first }
         highlights = highlights.filter { path, highlight in current[path]?.hunks == highlight.hunks }
@@ -413,8 +413,12 @@ final class DiffModel {
             pendingFocus = path
             return
         }
-        collapsed = Set(files.map(\.path)).subtracting([path])
+        collapseAll(except: path)
         rebuild()
+    }
+
+    private func collapseAll(except path: String) {
+        collapsed = Set(files.map(\.path)).subtracting([path])
     }
 
     private func rebuild() {

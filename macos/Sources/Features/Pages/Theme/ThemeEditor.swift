@@ -89,9 +89,10 @@ final class ThemeEditorModel {
     func finished() -> ThemeDefinition {
         var theme = draft
         let taken = Set(ThemeStore.shared.themes.map(\.id))
-        if theme.id.isEmpty || !editsCustom {
+        let custom = editsCustom
+        if theme.id.isEmpty || !custom {
             theme.id = ThemeLibrary.identifier(for: theme.label, taken: taken)
-            if !editsCustom, sourceId != ThemeLibrary.defaultId, theme.label == ThemeStore.shared.themes.first(where: { $0.id == sourceId })?.label {
+            if !custom, sourceId != ThemeLibrary.defaultId, theme.label == ThemeStore.shared.themes.first(where: { $0.id == sourceId })?.label {
                 theme.label += " Copy"
             }
         }

@@ -2,10 +2,11 @@ import * as NodeOS from "node:os";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import formats from "ajv-formats";
 import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type { LocalRegistryMatch, LocalSharePreview, LocalShareResult } from "./contracts.ts";
 import { decodeJson, exec, fail, fetchJson, lastLine, now } from "./core.ts";
-import type { Endpoint } from "./discovery.ts";
+import { bearer, type Endpoint } from "./discovery.ts";
 import type { Library } from "./library.ts";
 import type { Entry } from "./registry.ts";
 
@@ -59,7 +60,7 @@ const probe = (ep: Endpoint, model: string, key: string | undefined) =>
     const t0 = performance.now();
     const r = await fetch(`${ep.base}/v1/chat/completions`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
+      headers: { "content-type": "application/json", ...bearer(key) },
       body: JSON.stringify({ model, temperature: 0, messages: [{ role: "user", content: "Reply with exactly: validation-ok" }] }),
       signal: AbortSignal.timeout(120_000),
     });
@@ -70,16 +71,16 @@ const probe = (ep: Endpoint, model: string, key: string | undefined) =>
 export const scrub = (value: unknown, secrets: string[], found: Set<string>): unknown => {
   const hosts = [NodeOS.hostname(), NodeOS.hostname().split(".")[0] ?? ""].filter((h) => h.length > 4 && !/^local/i.test(h));
   const str = (s: string) => {
-    let out = s.split(NodeOS.homedir()).join("~");
-    if (out !== s) found.add("home directory paths");
     const rules: [RegExp | string, string, string][] = [
+      [NodeOS.homedir(), "home directory paths", "~"],
       [/GPU-[0-9a-f-]{36}/gi, "device identifiers", "[redacted-device-id]"],
       [/\b(?:10|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}\b/g, "private addresses", "[redacted-host]"],
       ...hosts.map((h): [string, string, string] => [h, "hostnames", "[redacted-host]"]),
       ...secrets.filter((x) => x.length >= 8).map((x): [string, string, string] => [x, "credential values", "[redacted]"]),
     ];
+    let out = s;
     for (const [re, label, sub] of rules) {
-      const next = typeof re === "string" ? out.split(re).join(sub) : out.replace(re, sub);
+      const next = out.replaceAll(re, sub);
       if (next !== out) found.add(label);
       out = next;
     }
@@ -136,7 +137,7 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
     }
     const match = matches.find((m) => m.hardwareId);
     const count = Number(flag(argv, ["--tensor-parallel-size", "--tp-size", "--tp", "-tp"]) ?? entry?.launch.cards ?? 1) || 1;
-    const models = yield* fetchJson(`${ep.base}/v1/models`, 5_000, key ? { authorization: `Bearer ${key}` } : {}).pipe(Effect.map((r) => r.body), Effect.orElseSucceed(() => null));
+    const models = yield* fetchJson(`${ep.base}/v1/models`, 5_000, bearer(key)).pipe(Effect.map((r) => r.body), Effect.orElseSucceed(() => null));
     const ctx = Number(flag(argv, ["--max-model-len", "--context-length", "--ctx-size", "-c", "--max-kv-size", "--max-seq-len"]) ?? decodeJson(Schema.Struct({ data: Schema.Array(Schema.Struct({ max_model_len: Schema.Number })) }), JSON.stringify(models))?.data[0]?.max_model_len ?? 0) || null;
     const measured = served ? yield* probe(ep, served, key) : null;
     const required: [unknown, string][] = [
@@ -260,12 +261,10 @@ export const createPr = (preview: LocalSharePreview, dryRun: boolean) =>
     const login = (yield* gh(["api", "user", "--jq", ".login"])) || "<you>";
     const fork = (yield* gh(["api", "-X", "POST", `repos/${TARGET}/forks`, "--jq", ".full_name"])) || `${login}/local-ai-registry`;
     const sha = yield* gh(["api", `repos/${TARGET}/git/ref/heads/main`, "--jq", ".object.sha"]);
-    for (let i = 0; ; i++) {
-      const made = yield* Effect.result(gh(["api", "-X", "POST", `repos/${fork}/git/refs`], { ref: `refs/heads/${preview.branch}`, sha }));
-      if (made._tag === "Success") break;
-      if (i >= 5) return yield* made.failure;
-      yield* Effect.sleep("3 seconds");
-    }
+    yield* Effect.retry(gh(["api", "-X", "POST", `repos/${fork}/git/refs`], { ref: `refs/heads/${preview.branch}`, sha }), {
+      times: 5,
+      schedule: Schedule.spaced("3 seconds"),
+    });
     for (const f of preview.files)
       yield* gh(["api", "-X", "PUT", `repos/${fork}/contents/${f.path}`], { message: `Add ${f.path.split("/").slice(-2).join("/")}`, branch: preview.branch, content: Buffer.from(`${JSON.stringify(f.record, null, 2)}\n`).toString("base64") });
     const url = yield* gh(["api", "-X", "POST", `repos/${TARGET}/pulls`, "--jq", ".html_url"], { title: preview.title, body: preview.body, head: `${fork.split("/")[0]}:${preview.branch}`, base: "main" });

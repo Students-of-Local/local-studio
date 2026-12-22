@@ -14,8 +14,7 @@ interface Listener {
 }
 
 type Outcome =
-  | { kind: "models"; models: string[]; ms: number }
-  | { kind: "empty"; ms: number }
+  | { kind: "answered"; models: string[]; ms: number }
   | { kind: "failed"; error: string }
   | { kind: "foreign" };
 
@@ -58,12 +57,11 @@ export const listeners: Effect.Effect<Listener[] | null> = Effect.gen(function* 
   const raw = parse(r.stdout);
   if (r.code !== 0 || !raw.length) return null;
   const seen = new Map<number, Listener>();
-  for (const l of raw) {
-    const prev = seen.get(l.port);
-    if (!prev || (prev.host !== "127.0.0.1" && l.host === "127.0.0.1")) seen.set(l.port, l);
-  }
+  for (const l of [...raw.filter((x) => x.host === "127.0.0.1"), ...raw]) if (!seen.has(l.port)) seen.set(l.port, l);
   return [...seen.values()].sort((a, b) => a.port - b.port).slice(0, 512);
 });
+
+export const bearer = (key: string | undefined): Record<string, string> => (key ? { authorization: `Bearer ${key}` } : {});
 
 export const makeScanner = (controllerId: string, jobPort: (port: number) => string | null) => {
   const negative = new Map<string, number>();
@@ -73,7 +71,7 @@ export const makeScanner = (controllerId: string, jobPort: (port: number) => str
   const ask = (l: Listener, key: string | undefined, timeout: number): Effect.Effect<Outcome> =>
     Effect.gen(function* () {
       const started = Date.now();
-      const r = yield* Effect.result(fetchJson(`http://${l.host}:${l.port}/v1/models`, timeout, key ? { authorization: `Bearer ${key}` } : {}));
+      const r = yield* Effect.result(fetchJson(`http://${l.host}:${l.port}/v1/models`, timeout, bearer(key)));
       if (r._tag === "Failure") {
         const timedOut = /abort|timeout|timed out/i.test(r.failure);
         return { kind: "failed", error: timedOut ? `no answer to /v1/models within ${timeout / 1000} s` : r.failure };
@@ -86,7 +84,7 @@ export const makeScanner = (controllerId: string, jobPort: (port: number) => str
       const list = decodeModels(got.body);
       if (got.status !== 200 || list._tag === "None") return { kind: "foreign" };
       const models = [...new Set(list.value.data.map((m) => m.id))].sort();
-      return models.length ? { kind: "models", models, ms } : { kind: "empty", ms };
+      return { kind: "answered", models, ms };
     });
 
   const probe = (l: Listener, keys: Record<string, string>) =>
@@ -97,12 +95,9 @@ export const makeScanner = (controllerId: string, jobPort: (port: number) => str
       const outcome = yield* ask(l, keys[String(l.port)], prev ? KNOWN_PROBE_MS : NEW_PROBE_MS);
       const at = now();
       const base = { id: `${controllerId}:${l.port}`, controllerId, port: l.port, pid: l.pid, jobId: jobPort(l.port), base: `http://${l.host}:${l.port}`, checkedAt: at };
-      if (outcome.kind === "models") {
-        known.set(l.port, { ...base, models: outcome.models, live: true, state: "loaded", lastSeenAt: at, failures: 0, error: null, latencyMs: outcome.ms });
-        return;
-      }
-      if (outcome.kind === "empty") {
-        known.set(l.port, { ...base, models: [], live: false, state: "empty", lastSeenAt: at, failures: 0, error: null, latencyMs: outcome.ms });
+      if (outcome.kind === "answered") {
+        const live = outcome.models.length > 0;
+        known.set(l.port, { ...base, models: outcome.models, live, state: live ? "loaded" : "empty", lastSeenAt: at, failures: 0, error: null, latencyMs: outcome.ms });
         return;
       }
       if (!prev) {

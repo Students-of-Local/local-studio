@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { LocalJob, LocalTelemetry } from "./contracts.ts";
 import { exec, home, now, readJson, writeJson } from "./core.ts";
-import type { Endpoint } from "./discovery.ts";
+import { bearer, type Endpoint } from "./discovery.ts";
 import type { RawGpu } from "./hardware.ts";
 
 const MINUTE = 60_000;
@@ -48,7 +48,6 @@ interface Reading {
 export const parseMetrics = (text: string): Map<string, number> => {
   const out = new Map<string, number>();
   for (const line of text.split("\n")) {
-    if (!line || line.startsWith("#")) continue;
     const m = /^([A-Za-z_:][\w:]*)(?:\{.*\})?\s+(\S+)/.exec(line);
     const value = m ? Number(m[2]) : Number.NaN;
     if (m?.[1] && Number.isFinite(value)) out.set(m[1], (out.get(m[1]) ?? 0) + value);
@@ -56,13 +55,8 @@ export const parseMetrics = (text: string): Map<string, number> => {
   return out;
 };
 
-const pick = (m: Map<string, number>, names: readonly string[]): number | null => {
-  for (const n of names) {
-    const v = m.get(n);
-    if (v !== undefined) return v;
-  }
-  return null;
-};
+const pick = (m: Map<string, number>, names: readonly string[]): number | null =>
+  names.map((n) => m.get(n)).find((v) => v !== undefined) ?? null;
 
 const reading = (m: Map<string, number>): Reading => {
   const generation = pick(m, NAMES.generation);
@@ -92,7 +86,7 @@ const elapsedSeconds = (s: string): number | null => {
 const scrape = (ep: Endpoint, key: string | undefined) =>
   Effect.tryPromise({
     try: async () => {
-      const r = await fetch(`${ep.base}/metrics`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(2_500), redirect: "manual" });
+      const r = await fetch(`${ep.base}/metrics`, { headers: bearer(key), signal: AbortSignal.timeout(2_500), redirect: "manual" });
       return r.ok ? reading(parseMetrics(await r.text())) : null;
     },
     catch: () => null,
@@ -153,7 +147,7 @@ export const makeTelemetry = () => {
       for (const [i, ep] of eps.entries()) {
         const r = readings[i];
         if (!r) continue;
-        if (r.kv !== null) minute.kv = Math.max(minute.kv, r.kv);
+        minute.kv = Math.max(minute.kv, r.kv ?? 0);
         if (!r.counters) continue;
         const key = `${ep.port}:${ep.pid ?? ""}`;
         seen.add(key);
@@ -178,8 +172,7 @@ export const makeTelemetry = () => {
         const first = history[0];
         decode = (decode ?? 0) + (first && at > first.at && r.counters.generation >= first.generation ? ((r.counters.generation - first.generation) * 1000) / (at - first.at) : 0);
       }
-      const running = fold(readings.map((r) => r?.running ?? null), add);
-      if (running !== null) minute.running = Math.max(minute.running, running);
+      minute.running = Math.max(minute.running, fold(readings.map((r) => r?.running ?? null), add) ?? 0);
       for (const key of counters.keys()) if (!seen.has(key) && !eps.some((e) => key.startsWith(`${e.port}:`))) counters.delete(key);
       for (const key of recent.keys()) if (!seen.has(key)) recent.delete(key);
       live = { engines: eps.map((ep, i) => ({ ep, reading: readings[i] ?? null })), decode };

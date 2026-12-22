@@ -76,9 +76,7 @@ final class TerminalGrid {
         var line = ""
         var column = 0
         for run in row.runs {
-            if Int(run.column) > column {
-                line += String(repeating: " ", count: Int(run.column) - column)
-            }
+            line += String(repeating: " ", count: max(0, Int(run.column) - column))
             line += run.text
             column = Int(run.column) + Int(run.cells)
         }
@@ -251,13 +249,11 @@ final class TerminalSession: Identifiable {
 
     func close() {
         switch status {
-        case .running, .exited:
+        case .starting, .running, .exited:
             status = .closed
             if let terminal {
                 workspace?.command { $0.closeTerminal(terminal: terminal) }
             }
-        case .starting:
-            status = .closed
         case .closed, .failed:
             break
         }
@@ -266,13 +262,13 @@ final class TerminalSession: Identifiable {
     }
 
     private func send(_ call: @escaping (Studio, String) -> Void) {
-        guard status == .running || isExited, let terminal else { return }
-        workspace?.command { call($0, terminal) }
-    }
-
-    private var isExited: Bool {
-        if case .exited = status { return true }
-        return false
+        guard let terminal else { return }
+        switch status {
+        case .running, .exited:
+            workspace?.command { call($0, terminal) }
+        case .starting, .closed, .failed:
+            break
+        }
     }
 }
 
@@ -305,8 +301,7 @@ final class TerminalGroup: Identifiable {
         if let axis {
             self.axis = axis
         }
-        sessions.append(session)
-        focused = session.id
+        insert(session)
         return session
     }
 

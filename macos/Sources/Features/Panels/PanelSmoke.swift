@@ -194,7 +194,7 @@ final class PanelSmoke {
         }
         print("ok browser kept its page (“\(title)”) across closing and reopening the right panel")
         diff.setAllCollapsed(false)
-        if let problem = render(diff) {
+        if let problem = render(DiffSurfaceView(model: diff, panels: panels), size: CGSize(width: 520, height: 560), to: output) {
             return finish(passed: false, problem)
         }
         session?.close()
@@ -232,10 +232,6 @@ final class PanelSmoke {
         }
         guard !diff.sections.isEmpty else { return "diff rows were not built" }
         return nil
-    }
-
-    private func render(_ diff: DiffModel) -> String? {
-        render(DiffSurfaceView(model: diff, panels: store.workspace.panels), size: CGSize(width: 520, height: 560), to: output)
     }
 
     private func render(_ view: some View, size: CGSize, to url: URL) -> String? {
@@ -299,10 +295,11 @@ final class PanelSmoke {
     private func finish(passed: Bool, _ detail: String) {
         phase = .finished
         subscription = nil
-        print(passed ? "PASS panels smoke: \(detail)" : "FAIL panels smoke: \(detail)")
         if passed {
+            print("PASS panels smoke: \(detail)")
             NSApp.terminate(nil)
         } else {
+            print("FAIL panels smoke: \(detail)")
             store.stop()
             exit(1)
         }

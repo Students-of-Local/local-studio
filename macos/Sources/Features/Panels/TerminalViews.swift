@@ -139,11 +139,7 @@ private struct TerminalToolbarButtons: View {
     let focused: TerminalSession?
 
     var body: some View {
-        PanelIconButton("Add to Chat", symbol: "bubble.left", enabled: focused != nil) {
-            if let focused {
-                actions.attach(focused)
-            }
-        }
+        PanelIconButton("Add to Chat", symbol: "bubble.left", enabled: focused != nil, action: attachFocused)
         PanelIconButton("New Terminal (⌘N)", symbol: "plus", action: actions.new)
         PanelIconButton("Split Horizontally (⌘D)", symbol: "rectangle.split.2x1", action: actions.splitSideBySide)
         PanelIconButton("Split Vertically (⇧⌘D)", symbol: "rectangle.split.1x2", action: actions.splitStacked)
@@ -152,15 +148,17 @@ private struct TerminalToolbarButtons: View {
             Button("Split Horizontally", action: actions.splitSideBySide)
             Button("Split Vertically", action: actions.splitStacked)
             Divider()
-            Button("Add Selection or Recent Output to Chat") {
-                if let focused {
-                    actions.attach(focused)
-                }
-            }
-            .disabled(focused == nil)
+            Button("Add Selection or Recent Output to Chat", action: attachFocused)
+                .disabled(focused == nil)
             Divider()
             Button("Close Terminal", action: actions.close)
                 .disabled(focused == nil)
+        }
+    }
+
+    private func attachFocused() {
+        if let focused {
+            actions.attach(focused)
         }
     }
 }

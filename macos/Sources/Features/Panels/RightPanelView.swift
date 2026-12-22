@@ -152,7 +152,7 @@ private struct PanelTab: View {
                 panels.show(surface.id)
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: surface.symbol)
+                    Image(systemName: surface.kind.symbol)
                         .icon(.inline)
                         .accessibilityHidden(true)
                     Text(Self.clip(surface.title))
@@ -287,7 +287,7 @@ private struct LauncherRow: View {
                                 .background(Theme.primary, in: Capsule())
                         }
                     }
-                    if let detail = action.available ? action.kind.description : action.kind.unavailableHint {
+                    if let detail = copy.detail {
                         Text(detail)
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.secondaryText)
@@ -310,16 +310,31 @@ private struct LauncherRow: View {
         .disabled(!action.available)
         .opacity(action.available ? 1 : 0.45)
         .onHover { hovering = $0 }
-        .help(action.available ? action.kind.label : action.kind.unavailableHint)
+        .help(copy.help)
         .accessibilityLabel(action.kind.label)
-        .accessibilityValue(accessibilityValue)
-        .accessibilityHint(action.available ? "Opens the \(action.kind.label) surface. Shortcut \(String(action.kind.shortcut).uppercased())." : action.kind.unavailableHint)
+        .accessibilityValue(copy.value)
+        .accessibilityHint(copy.hint)
     }
 
-    private var accessibilityValue: String {
-        if !action.available { return action.kind.unavailableHint }
-        if action.badge > 0 { return "\(action.badge) running" }
-        return action.kind.description ?? ""
+    private struct Copy {
+        let detail: String?
+        let help: String
+        let value: String
+        let hint: String
+    }
+
+    private var copy: Copy {
+        let kind = action.kind
+        guard action.available else {
+            let hint = kind.unavailableHint
+            return Copy(detail: hint, help: hint, value: hint, hint: hint)
+        }
+        return Copy(
+            detail: kind.description,
+            help: kind.label,
+            value: action.badge > 0 ? "\(action.badge) running" : kind.description ?? "",
+            hint: "Opens the \(kind.label) surface. Shortcut \(String(kind.shortcut).uppercased())."
+        )
     }
 }
 
@@ -493,11 +508,7 @@ struct AgentsSurfaceView: View {
                                 expanded: panels.expandedAgents.contains(agent.id),
                                 cancelling: panels.cancelling.contains(agent.id)
                             ) {
-                                if panels.expandedAgents.contains(agent.id) {
-                                    panels.expandedAgents.remove(agent.id)
-                                } else {
-                                    panels.expandedAgents.insert(agent.id)
-                                }
+                                panels.expandedAgents.formSymmetricDifference([agent.id])
                             } cancel: {
                                 panels.cancelSubagent(agent.id)
                             }
@@ -623,7 +634,6 @@ private struct AgentRow: View {
     }
 
     private var style: (symbol: String, tint: Color) {
-        if agent.running { return ("hourglass", Theme.primary) }
         let status = agent.status.lowercased()
         if status.contains("fail") || status.contains("error") { return ("xmark", Theme.diffRemoved) }
         if status.contains("cancel") || status.contains("abort") || status.contains("stop") { return ("minus", Theme.secondaryText) }

@@ -94,7 +94,7 @@ private struct PullRequestRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityLabel(pull.title)
-        .accessibilityValue("#\(pull.number), \(stateLabel(pull.state)), \(checksLabel(pull.checks)), \(pull.head)")
+        .accessibilityValue("#\(pull.number), \(PullStateStyle(pull.state).label), \(ChecksStyle(pull.checks).label), \(pull.head)")
         .accessibilityAction { select() }
         .contextMenu {
             Button("Open in Browser") { open(pull.url) }
@@ -197,12 +197,7 @@ struct PullRequestDetailView: View {
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(Theme.secondaryText)
                                 Spacer()
-                                PanelIconButton(model.code.layout == .split ? "Stacked Layout" : "Split Layout", symbol: model.code.layout == .split ? "rectangle" : "rectangle.split.2x1") {
-                                    model.code.layout = model.code.layout == .split ? .stacked : .split
-                                }
-                                PanelIconButton(model.code.allCollapsed ? "Expand All Files" : "Collapse All Files", symbol: model.code.allCollapsed ? "chevron.down" : "chevron.up") {
-                                    model.code.setAllCollapsed(!model.code.allCollapsed)
-                                }
+                                DiffLayoutButtons(model: model.code)
                             }
                             DiffList(model: model.code, palette: PanelPalette.diff(settings?.diffColors), fontSize: CGFloat(settings?.codeFontSize ?? 12), panels: nil)
                         }
@@ -226,13 +221,13 @@ private struct PullRequestSummary: View {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
                     GridRow {
                         label("State")
-                        Text(stateLabel(detail.pull.state))
+                        Text(PullStateStyle(detail.pull.state).label)
                     }
                     GridRow {
                         label("Checks")
                         HStack(spacing: 5) {
                             ChecksGlyph(checks: detail.pull.checks)
-                            Text(checksLabel(detail.pull.checks))
+                            Text(ChecksStyle(detail.pull.checks).label)
                         }
                     }
                     if let created = detail.createdAt {
@@ -322,17 +317,18 @@ private struct PullRequestTimeline: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(events.enumerated()), id: \.offset) { _, event in
+                        let style = EventStyle(event.kind)
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Image(systemName: symbol(event.kind))
+                            Image(systemName: style.symbol)
                                 .icon(.inline)
-                                .foregroundStyle(tint(event.kind))
+                                .foregroundStyle(style.tint)
                                 .frame(width: 20)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 4) {
                                     Text(event.actor ?? "Someone")
                                         .fontWeight(.medium)
-                                    Text(verb(event.kind))
+                                    Text(style.verb)
                                         .foregroundStyle(Theme.secondaryText)
                                     Spacer(minLength: 4)
                                     if let created = event.createdAt {
@@ -360,37 +356,29 @@ private struct PullRequestTimeline: View {
             }
         }
     }
+}
 
-    private func symbol(_ kind: String) -> String {
-        switch kind {
-        case "opened": "arrow.triangle.pull"
-        case "commit": "circle"
-        case "comment": "bubble.left"
-        case "review": "eye"
-        case "merged": "arrow.triangle.merge"
-        case "closed": "xmark"
-        default: "circle"
-        }
-    }
+private struct EventStyle {
+    let symbol: String
+    let tint: Color
+    let verb: String
 
-    private func tint(_ kind: String) -> Color {
+    init(_ kind: String) {
         switch kind {
-        case "opened": Theme.diffAdded
-        case "merged": Theme.primary
-        case "closed": Theme.diffRemoved
-        default: Theme.secondaryText
-        }
-    }
-
-    private func verb(_ kind: String) -> String {
-        switch kind {
-        case "opened": "opened this pull request"
-        case "commit": "committed"
-        case "comment": "commented"
-        case "review": "reviewed"
-        case "merged": "merged"
-        case "closed": "closed this pull request"
-        default: kind
+        case "opened":
+            (symbol, tint, verb) = ("arrow.triangle.pull", Theme.diffAdded, "opened this pull request")
+        case "commit":
+            (symbol, tint, verb) = ("circle", Theme.secondaryText, "committed")
+        case "comment":
+            (symbol, tint, verb) = ("bubble.left", Theme.secondaryText, "commented")
+        case "review":
+            (symbol, tint, verb) = ("eye", Theme.secondaryText, "reviewed")
+        case "merged":
+            (symbol, tint, verb) = ("arrow.triangle.merge", Theme.primary, "merged")
+        case "closed":
+            (symbol, tint, verb) = ("xmark", Theme.diffRemoved, "closed this pull request")
+        default:
+            (symbol, tint, verb) = ("circle", Theme.secondaryText, kind)
         }
     }
 }
@@ -468,17 +456,13 @@ struct PullStateGlyph: View {
     let state: String
 
     var body: some View {
-        let (symbol, tint): (String, Color) = switch state.uppercased() {
-        case "MERGED": ("arrow.triangle.merge", Theme.primary)
-        case "CLOSED": ("xmark", Theme.diffRemoved)
-        default: ("arrow.triangle.pull", Theme.diffAdded)
-        }
-        Image(systemName: symbol)
+        let style = PullStateStyle(state)
+        Image(systemName: style.symbol)
             .icon(.inline)
-            .foregroundStyle(tint)
+            .foregroundStyle(style.tint)
             .frame(width: 20)
-            .help(stateLabel(state))
-            .accessibilityLabel(stateLabel(state))
+            .help(style.label)
+            .accessibilityLabel(style.label)
     }
 }
 
@@ -486,41 +470,53 @@ struct ChecksGlyph: View {
     let checks: String
 
     var body: some View {
-        switch checks {
-        case "passing":
-            glyph("checkmark", Theme.diffAdded)
-        case "failing":
-            glyph("xmark", Theme.diffRemoved)
-        case "pending":
-            glyph("clock", Theme.secondaryText)
-        default:
-            EmptyView()
+        let style = ChecksStyle(checks)
+        if let glyph = style.glyph {
+            Image(systemName: glyph.symbol)
+                .icon(.inline)
+                .foregroundStyle(glyph.tint)
+                .help(style.label)
+                .accessibilityLabel(style.label)
         }
     }
+}
 
-    private func glyph(_ symbol: String, _ tint: Color) -> some View {
-        Image(systemName: symbol)
-            .icon(.inline)
-            .foregroundStyle(tint)
-            .help(checksLabel(checks))
-            .accessibilityLabel(checksLabel(checks))
+private struct PullStateStyle {
+    let symbol: String
+    let tint: Color
+    let label: String
+
+    init(_ state: String) {
+        switch state.uppercased() {
+        case "MERGED":
+            (symbol, tint, label) = ("arrow.triangle.merge", Theme.primary, "Merged")
+        case "CLOSED":
+            (symbol, tint, label) = ("xmark", Theme.diffRemoved, "Closed")
+        default:
+            (symbol, tint, label) = ("arrow.triangle.pull", Theme.diffAdded, "Open")
+        }
     }
 }
 
-private func stateLabel(_ state: String) -> String {
-    switch state.uppercased() {
-    case "MERGED": "Merged"
-    case "CLOSED": "Closed"
-    default: "Open"
-    }
-}
+private struct ChecksStyle {
+    let glyph: (symbol: String, tint: Color)?
+    let label: String
 
-private func checksLabel(_ checks: String) -> String {
-    switch checks {
-    case "passing": "All checks passed"
-    case "failing": "Some checks failed"
-    case "pending": "Checks running"
-    default: "No checks"
+    init(_ checks: String) {
+        switch checks {
+        case "passing":
+            glyph = ("checkmark", Theme.diffAdded)
+            label = "All checks passed"
+        case "failing":
+            glyph = ("xmark", Theme.diffRemoved)
+            label = "Some checks failed"
+        case "pending":
+            glyph = ("clock", Theme.secondaryText)
+            label = "Checks running"
+        default:
+            glyph = nil
+            label = "No checks"
+        }
     }
 }
 

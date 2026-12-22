@@ -18,45 +18,21 @@ enum PanelSurfaceKind: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var label: String {
-        switch self {
-        case .browser: "Browser"
-        case .terminal: "Terminal"
-        case .files: "Files"
-        case .diff: "Diff"
-        case .pullRequest: "Pull request"
-        case .pullRequests: "Linked pull requests"
-        case .agents: "Agents"
-        case .device: "Device"
-        case .file: "File"
-        }
-    }
+    var label: String { traits.label }
+    var shortcut: Character { traits.shortcut }
+    var symbol: String { traits.symbol }
 
-    var shortcut: Character {
+    private var traits: (label: String, shortcut: Character, symbol: String) {
         switch self {
-        case .browser: "b"
-        case .terminal: "t"
-        case .files: "f"
-        case .diff: "d"
-        case .pullRequest: "p"
-        case .pullRequests: "l"
-        case .agents: "a"
-        case .device: "m"
-        case .file: "o"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .browser: "globe"
-        case .terminal: "terminal"
-        case .files: "folder"
-        case .diff: "plusminus"
-        case .pullRequest: "arrow.triangle.pull"
-        case .pullRequests: "arrow.triangle.branch"
-        case .agents: "person.2.fill"
-        case .device: "iphone"
-        case .file: "doc"
+        case .browser: ("Browser", "b", "globe")
+        case .terminal: ("Terminal", "t", "terminal")
+        case .files: ("Files", "f", "folder")
+        case .diff: ("Diff", "d", "plusminus")
+        case .pullRequest: ("Pull request", "p", "arrow.triangle.pull")
+        case .pullRequests: ("Linked pull requests", "l", "arrow.triangle.branch")
+        case .agents: ("Agents", "a", "person.2.fill")
+        case .device: ("Device", "m", "iphone")
+        case .file: ("File", "o", "doc")
         }
     }
 
@@ -131,10 +107,6 @@ struct PanelSurface: Identifiable {
         }
     }
 
-    var symbol: String {
-        kind.symbol
-    }
-
     var copyablePath: String? {
         if case .file(let model) = content {
             return (model.project as NSString).appendingPathComponent(model.relative)
@@ -152,6 +124,11 @@ struct PanelSurface: Identifiable {
             break
         }
     }
+}
+
+enum ActionNotice {
+    case done(String)
+    case failed(String)
 }
 
 enum LoadPhase: Equatable {
@@ -319,33 +296,26 @@ final class DiffModel {
 
     func load() {
         guard let workspace else { return }
-        let coreScope: DiffScope
-        switch scope {
-        case .workingTree:
-            coreScope = .workingTree
-        case .branch:
-            coreScope = .branch(base: base)
-        case .latestTurn:
-            guard let thread else { return settleEmpty() }
-            coreScope = .latestTurn(thread: thread)
-        case .turn(let turn):
-            guard let thread else { return settleEmpty() }
-            coreScope = .turn(thread: thread, turn: turn)
-        case .sincePrompt:
-            guard let thread else { return settleEmpty() }
-            phase = .loading
-            pendingScope = scopeKey
-            request = workspace.issue(.diff(self)) { studio, id in
-                studio.turnDiff(request: id, thread: thread)
-            }
-            return
+        let project = project
+        let call: (Studio, String) -> Void
+        switch (scope, thread) {
+        case (.workingTree, _):
+            call = { studio, id in studio.loadDiff(request: id, project: project, scope: .workingTree) }
+        case (.branch, _):
+            let base = base
+            call = { studio, id in studio.loadDiff(request: id, project: project, scope: .branch(base: base)) }
+        case (.latestTurn, let thread?):
+            call = { studio, id in studio.loadDiff(request: id, project: project, scope: .latestTurn(thread: thread)) }
+        case (.turn(let turn), let thread?):
+            call = { studio, id in studio.loadDiff(request: id, project: project, scope: .turn(thread: thread, turn: turn)) }
+        case (.sincePrompt, let thread?):
+            call = { studio, id in studio.turnDiff(request: id, thread: thread) }
+        case (.latestTurn, nil), (.turn, nil), (.sincePrompt, nil):
+            return settleEmpty()
         }
         phase = .loading
-        let project = project
         pendingScope = scopeKey
-        request = workspace.issue(.diff(self)) { studio, id in
-            studio.loadDiff(request: id, project: project, scope: coreScope)
-        }
+        request = workspace.issue(.diff(self), call)
     }
 
     func loadBranches() {
@@ -429,11 +399,7 @@ final class DiffModel {
     }
 
     func toggle(_ path: String) {
-        if collapsed.contains(path) {
-            collapsed.remove(path)
-        } else {
-            collapsed.insert(path)
-        }
+        collapsed.formSymmetricDifference([path])
         rebuild()
     }
 
@@ -482,8 +448,8 @@ final class DiffModel {
                 for line in hunk.lines {
                     widest = max(widest, line.oldLine ?? 0, line.newLine ?? 0)
                 }
-                let old = highlight.flatMap { $0.old.indices.contains(hunkIndex) ? $0.old[hunkIndex] : nil } ?? []
-                let new = highlight.flatMap { $0.new.indices.contains(hunkIndex) ? $0.new[hunkIndex] : nil } ?? []
+                let old = highlight.map { Self.entry($0.old, hunkIndex) } ?? []
+                let new = highlight.map { Self.entry($0.new, hunkIndex) } ?? []
                 switch layout {
                 case .stacked:
                     for (lineIndex, line) in hunk.lines.enumerated() {
@@ -493,7 +459,7 @@ final class DiffModel {
                             old: line.oldLine,
                             new: line.newLine,
                             text: Self.display(line.text),
-                            segments: side.indices.contains(lineIndex) ? side[lineIndex] : []
+                            segments: Self.entry(side, lineIndex)
                         )))
                     }
                 case .split:
@@ -509,14 +475,11 @@ final class DiffModel {
         var rows: [DiffRow] = []
         var removed: [Int] = []
         var added: [Int] = []
-        func segments(_ side: [[CodeSegment]], _ index: Int) -> [CodeSegment] {
-            side.indices.contains(index) ? side[index] : []
-        }
         func cell(_ index: Int, _ kind: DiffLineKind) -> DiffCell {
             let line = lines[index]
             return kind == .removed
-                ? DiffCell(kind: kind, number: line.oldLine, text: display(line.text), segments: segments(old, index))
-                : DiffCell(kind: kind, number: line.newLine, text: display(line.text), segments: segments(new, index))
+                ? DiffCell(kind: kind, number: line.oldLine, text: display(line.text), segments: entry(old, index))
+                : DiffCell(kind: kind, number: line.newLine, text: display(line.text), segments: entry(new, index))
         }
         func flush() {
             for index in 0..<max(removed.count, added.count) {
@@ -541,13 +504,17 @@ final class DiffModel {
                 flush()
                 let text = display(line.text)
                 rows.append(DiffRow(id: "\(prefix):s\(rows.count)", kind: .split(
-                    left: DiffCell(kind: .context, number: line.oldLine, text: text, segments: segments(old, index)),
-                    right: DiffCell(kind: .context, number: line.newLine, text: text, segments: segments(new, index))
+                    left: DiffCell(kind: .context, number: line.oldLine, text: text, segments: entry(old, index)),
+                    right: DiffCell(kind: .context, number: line.newLine, text: text, segments: entry(new, index))
                 )))
             }
         }
         flush()
         return rows
+    }
+
+    private static func entry<Element>(_ rows: [[Element]], _ index: Int) -> [Element] {
+        rows.indices.contains(index) ? rows[index] : []
     }
 
     nonisolated static func display(_ text: String) -> String {
@@ -791,7 +758,7 @@ final class PullRequestsModel {
         guard request == self.request else { return }
         self.pulls = pulls
         details = details.filter { number, _ in pulls.contains { $0.number == number } }
-        if selection == nil || !pulls.contains(where: { $0.number == selection }) {
+        if !pulls.contains(where: { $0.number == selection }) {
             selection = pulls.first?.number
         }
         if selectedDetail == nil {
@@ -869,8 +836,7 @@ final class DeviceModel {
     private(set) var phase: LoadPhase = .idle
     private(set) var devices: [Device] = []
     private(set) var busy: Set<String> = []
-    private(set) var status: String?
-    private(set) var actionFailed = false
+    private(set) var status: ActionNotice?
     var reason: String?
 
     @ObservationIgnored private(set) var request: String?
@@ -920,8 +886,7 @@ final class DeviceModel {
 
     func actionFinished(device: String, message: String, failed: Bool) {
         busy.remove(device)
-        status = message
-        actionFailed = failed
+        status = failed ? .failed(message) : .done(message)
         load()
     }
 

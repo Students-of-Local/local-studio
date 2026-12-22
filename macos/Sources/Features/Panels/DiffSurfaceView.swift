@@ -77,12 +77,7 @@ struct DiffSurfaceView: View {
                     .foregroundStyle(Theme.secondaryText)
                     .help("Not compared: \(model.skipped.joined(separator: ", "))")
             }
-            PanelIconButton(model.layout == .split ? "Stacked Layout" : "Split Layout", symbol: model.layout == .split ? "rectangle" : "rectangle.split.2x1") {
-                model.layout = model.layout == .split ? .stacked : .split
-            }
-            PanelIconButton(model.allCollapsed ? "Expand All Files" : "Collapse All Files", symbol: model.allCollapsed ? "chevron.down" : "chevron.up", enabled: !model.files.isEmpty) {
-                model.setAllCollapsed(!model.allCollapsed)
-            }
+            DiffLayoutButtons(model: model)
             PanelIconButton("Refresh", symbol: "arrow.clockwise") { model.load() }
             PanelMenuButton(title: "Diff Options", symbol: "ellipsis") {
                 Toggle("Hide Whitespace Changes", isOn: Binding(
@@ -117,6 +112,19 @@ struct DiffSurfaceView: View {
             }
         } else {
             DiffList(model: model, palette: PanelPalette.diff(settings?.diffColors), fontSize: CGFloat(settings?.codeFontSize ?? 12), panels: panels)
+        }
+    }
+}
+
+struct DiffLayoutButtons: View {
+    let model: DiffModel
+
+    var body: some View {
+        PanelIconButton(model.layout == .split ? "Stacked Layout" : "Split Layout", symbol: model.layout == .split ? "rectangle" : "rectangle.split.2x1") {
+            model.layout = model.layout == .split ? .stacked : .split
+        }
+        PanelIconButton(model.allCollapsed ? "Expand All Files" : "Collapse All Files", symbol: model.allCollapsed ? "chevron.down" : "chevron.up", enabled: !model.files.isEmpty) {
+            model.setAllCollapsed(!model.allCollapsed)
         }
     }
 }
@@ -199,9 +207,9 @@ private struct DiffFileHeaderView: View {
                     .icon(.inline, .secondary)
                     .frame(width: 16)
                     .accessibilityHidden(true)
-                Text(statusLetter)
+                Text(status.letter)
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(statusColor)
+                    .foregroundStyle(status.color)
                     .frame(width: 12)
                     .accessibilityHidden(true)
                 HStack(spacing: 0) {
@@ -259,21 +267,13 @@ private struct DiffFileHeaderView: View {
         }
     }
 
-    private var statusLetter: String {
+    private var status: (letter: String, color: Color) {
         switch header.status {
-        case "added": "A"
-        case "deleted": "D"
-        case "renamed": "R"
-        case "copied": "C"
-        default: "M"
-        }
-    }
-
-    private var statusColor: Color {
-        switch header.status {
-        case "added": palette.addedText
-        case "deleted": palette.removedText
-        default: Theme.secondaryText
+        case "added": ("A", palette.addedText)
+        case "deleted": ("D", palette.removedText)
+        case "renamed": ("R", Theme.secondaryText)
+        case "copied": ("C", Theme.secondaryText)
+        default: ("M", Theme.secondaryText)
         }
     }
 }
@@ -301,16 +301,17 @@ private struct DiffRowView: View {
                 .padding(.horizontal, 14)
                 .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
         case .line(let kind, let old, let new, let text, let segments):
+            let style = DiffLineStyle(kind, palette: palette)
             HStack(alignment: .top, spacing: 0) {
-                number(old, kind: kind)
-                number(new, kind: kind)
-                Text(sign(kind))
-                    .foregroundStyle(textColor(kind))
+                number(old, style)
+                number(new, style)
+                Text(style.sign)
+                    .foregroundStyle(style.text)
                     .frame(width: 18)
                 code(text, segments)
             }
             .font(metrics.font)
-            .background(lineColor(kind))
+            .background(style.line)
         case .split(let left, let right):
             HStack(alignment: .top, spacing: 0) {
                 cell(left)
@@ -325,9 +326,10 @@ private struct DiffRowView: View {
     private func cell(_ cell: DiffCell?) -> some View {
         HStack(alignment: .top, spacing: 0) {
             if let cell {
-                number(cell.number, kind: cell.kind)
-                Text(sign(cell.kind))
-                    .foregroundStyle(textColor(cell.kind))
+                let style = DiffLineStyle(cell.kind, palette: palette)
+                number(cell.number, style)
+                Text(style.sign)
+                    .foregroundStyle(style.text)
                     .frame(width: 16)
                 code(cell.text, cell.segments)
             } else {
@@ -335,10 +337,10 @@ private struct DiffRowView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(cell.map { lineColor($0.kind) } ?? Theme.diffHunk)
+        .background(cell.map { DiffLineStyle($0.kind, palette: palette).line } ?? Theme.diffHunk)
     }
 
-    private func number(_ value: UInt32?, kind: DiffLineKind) -> some View {
+    private func number(_ value: UInt32?, _ style: DiffLineStyle) -> some View {
         Text(value.map(String.init) ?? "")
             .foregroundStyle(Theme.secondaryText)
             .monospacedDigit()
@@ -347,7 +349,7 @@ private struct DiffRowView: View {
             .frame(width: metrics.gutter, alignment: .trailing)
             .frame(maxHeight: .infinity, alignment: .top)
             .padding(.vertical, 1)
-            .background(gutterColor(kind))
+            .background(style.gutter)
     }
 
     @ViewBuilder
@@ -367,36 +369,22 @@ private struct DiffRowView: View {
                 .padding(.trailing, 10)
         }
     }
+}
 
-    private func sign(_ kind: DiffLineKind) -> String {
-        switch kind {
-        case .added: "+"
-        case .removed: "−"
-        case .context: " "
-        }
-    }
+private struct DiffLineStyle {
+    let sign: String
+    let text: Color
+    let line: Color
+    let gutter: Color
 
-    private func textColor(_ kind: DiffLineKind) -> Color {
+    init(_ kind: DiffLineKind, palette: PanelPalette.Diff) {
         switch kind {
-        case .added: palette.addedText
-        case .removed: palette.removedText
-        case .context: Theme.secondaryText
-        }
-    }
-
-    private func lineColor(_ kind: DiffLineKind) -> Color {
-        switch kind {
-        case .added: palette.addedLine
-        case .removed: palette.removedLine
-        case .context: .clear
-        }
-    }
-
-    private func gutterColor(_ kind: DiffLineKind) -> Color {
-        switch kind {
-        case .added: palette.addedGutter
-        case .removed: palette.removedGutter
-        case .context: .clear
+        case .added:
+            (sign, text, line, gutter) = ("+", palette.addedText, palette.addedLine, palette.addedGutter)
+        case .removed:
+            (sign, text, line, gutter) = ("−", palette.removedText, palette.removedLine, palette.removedGutter)
+        case .context:
+            (sign, text, line, gutter) = (" ", Theme.secondaryText, Color.clear, Color.clear)
         }
     }
 }

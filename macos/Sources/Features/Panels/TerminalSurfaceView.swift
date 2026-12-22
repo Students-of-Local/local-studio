@@ -181,10 +181,8 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         }
         let first = max(0, Int((dirtyRect.minY / fonts.cellHeight).rounded(.down)))
         let last = min(grid.rows.count - 1, Int((dirtyRect.maxY / fonts.cellHeight).rounded(.up)) - 1)
-        if first <= last {
-            for index in first...last {
-                drawRow(index, grid: grid, in: context)
-            }
+        for index in stride(from: first, through: last, by: 1) {
+            drawRow(index, grid: grid, in: context)
         }
         drawCursor(grid, in: context)
         drawIndicator(grid, in: context)
@@ -268,9 +266,8 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         let cursor = grid.cursor
         guard cursor.visible, marked.length == 0, Int(cursor.row) < grid.rows.count else { return }
         let rect = cursorRect(cursor)
-        let active = focused && (window?.isKeyWindow ?? false)
-        let shape: TerminalCursorShape = active ? cursor.shape : .blockHollow
-        if active && !blinkVisible && blinking { return }
+        let shape: TerminalCursorShape = hasKeyFocus ? cursor.shape : .blockHollow
+        if hasKeyFocus && !blinkVisible && blinking { return }
         context.setFillColor(palette.cursor)
         context.setStrokeColor(palette.cursor)
         let line = fonts.lineWidth
@@ -322,9 +319,12 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         return !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
+    private var hasKeyFocus: Bool {
+        focused && (window?.isKeyWindow ?? false)
+    }
+
     private func updateBlink() {
-        let active = focused && (window?.isKeyWindow ?? false)
-        guard active, blinking else {
+        guard hasKeyFocus, blinking else {
             stopBlink()
             return
         }
@@ -346,18 +346,13 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
     }
 
     @objc private func blinkTick(_ timer: Timer) {
-        toggleBlink()
-    }
-
-    private func toggleBlink() {
         guard let session else { return }
         blinkVisible.toggle()
         setNeedsDisplay(cursorRect(session.grid.cursor))
     }
 
     private func focusChanged() {
-        let active = focused && (window?.isKeyWindow ?? false)
-        session?.focus(active)
+        session?.focus(hasKeyFocus)
         blinkVisible = true
         if let session {
             setNeedsDisplay(cursorRect(session.grid.cursor))
@@ -562,14 +557,16 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         } else {
             marked = NSMutableAttributedString(string: (string as? String) ?? "")
         }
-        if let session {
-            setNeedsDisplay(rowRect(Int(session.grid.cursor.row)))
-        }
+        invalidateCursorRow()
     }
 
     func unmarkText() {
         guard marked.length > 0 else { return }
         marked = NSMutableAttributedString()
+        invalidateCursorRow()
+    }
+
+    private func invalidateCursorRow() {
         if let session {
             setNeedsDisplay(rowRect(Int(session.grid.cursor.row)))
         }

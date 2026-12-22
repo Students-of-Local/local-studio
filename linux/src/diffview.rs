@@ -209,11 +209,7 @@ impl DiffView {
         });
         self.collapse.connect_toggled(unless_syncing(app, |app, button: &gtk::ToggleButton| {
             let diff = &app.panel.diff;
-            let all: HashSet<String> = if button.is_active() {
-                diff.files.borrow().iter().map(|file| file.path.clone()).collect()
-            } else {
-                HashSet::new()
-            };
+            let all = paths_if(button.is_active(), &diff.files.borrow());
             diff.collapsed.replace(all);
             diff.render();
         }));
@@ -269,13 +265,20 @@ impl DiffView {
         }
     }
 
+    fn layout(&self) -> (&gtk::TextView, &'static str) {
+        if self.split.is_active() {
+            (&self.left, "split")
+        } else {
+            (&self.stacked, "stacked")
+        }
+    }
+
     fn reveal(&self, path: &str) {
         let line = self.headers.borrow().iter().find(|(_, known)| known == path).map(|(line, _)| *line);
         let Some(line) = line else { return };
-        let view = if self.split.is_active() { &self.left } else { &self.stacked };
-        if let Some(mut iter) = view.buffer().iter_at_line(line) {
-            view.scroll_to_iter(&mut iter, 0.0, true, 0.0, 0.0);
-        }
+        let (view, _) = self.layout();
+        let Some(mut iter) = view.buffer().iter_at_line(line) else { return };
+        view.scroll_to_iter(&mut iter, 0.0, true, 0.0, 0.0);
     }
 
     fn render_tree(&self, files: &[FileDiff]) {
@@ -430,20 +433,13 @@ impl DiffView {
     }
 
     pub fn loaded(&self, request: &str, files: Vec<FileDiff>) {
-        if self.request.borrow().as_deref() != Some(request) {
-            return;
-        }
-        self.show(files);
+        self.turn_loaded(request, TurnDiffOutcome::Changes { files, skipped: Vec::new() });
     }
 
     pub fn show(&self, files: Vec<FileDiff>) {
         self.summary.set_tooltip_text(None);
         let collapse_default = self.app.upgrade().is_some_and(|app| app.state.borrow().settings.diff_files_collapsed);
-        self.collapsed.replace(if collapse_default && files.len() > 3 {
-            files.iter().map(|file| file.path.clone()).collect()
-        } else {
-            HashSet::new()
-        });
+        self.collapsed.replace(paths_if(collapse_default && files.len() > 3, &files));
         self.syncing.set(true);
         self.collapse.set_active(!self.collapsed.borrow().is_empty());
         self.syncing.set(false);
@@ -460,7 +456,8 @@ impl DiffView {
 
     fn render(&self) {
         let split = self.split.is_active();
-        self.stack.set_visible_child_name(if split { "split" } else { "stacked" });
+        let (main, page) = self.layout();
+        self.stack.set_visible_child_name(page);
         for view in [&self.stacked, &self.left, &self.right] {
             view.buffer().set_text("");
         }
@@ -495,21 +492,17 @@ impl DiffView {
                 file.deletions,
                 file.status
             );
+            let line = main.buffer().line_count() - 1;
+            self.headers.borrow_mut().push((line, file.path.clone()));
+            push(main, &header, Some("file"));
             if split {
-                let line = self.left.buffer().line_count() - 1;
-                self.headers.borrow_mut().push((line, file.path.clone()));
-                push(&self.left, &header, Some("file"));
                 push(&self.right, &header, Some("file"));
-            } else {
-                let line = self.stacked.buffer().line_count() - 1;
-                self.headers.borrow_mut().push((line, file.path.clone()));
-                push(&self.stacked, &header, Some("file"));
             }
             if !open {
                 continue;
             }
             if file.binary {
-                push(if split { &self.left } else { &self.stacked }, "Binary file\n", Some("empty"));
+                push(main, "Binary file\n", Some("empty"));
                 if split {
                     push(&self.right, "\n", None);
                 }
@@ -551,9 +544,8 @@ impl DiffView {
         let refresh = || {
             let weak = Weak::clone(&self.app);
             move |_: crate::highlight::Lines| {
-                if let Some(app) = weak.upgrade() {
-                    app.panel.diff.render();
-                }
+                let Some(app) = weak.upgrade() else { return };
+                app.panel.diff.render();
             }
         };
         let path = Some(file.path.as_str());
@@ -581,14 +573,8 @@ impl DiffView {
                 after.split_at(after.iter().take_while(|line| line.kind == DiffLineKind::Added).count());
             rest = after;
             for row in 0..removed.len().max(added.len()) {
-                match removed.get(row) {
-                    Some(line) => push_code(&self.left, "-", &line.text, sides.old.next(), Some("del")),
-                    None => push(&self.left, "\n", Some("blank")),
-                }
-                match added.get(row) {
-                    Some(line) => push_code(&self.right, "+", &line.text, sides.new.next(), Some("add")),
-                    None => push(&self.right, "\n", Some("blank")),
-                }
+                push_row(&self.left, "-", removed.get(row), &mut sides.old, "del");
+                push_row(&self.right, "+", added.get(row), &mut sides.new, "add");
             }
         }
     }
@@ -628,6 +614,21 @@ fn push_code(view: &gtk::TextView, prefix: &str, text: &str, segments: Option<&[
         None => push(view, text, tag),
     }
     push(view, "\n", tag);
+}
+
+fn push_row(view: &gtk::TextView, prefix: &str, line: Option<&DiffLine>, side: &mut Side, tag: &str) {
+    match line {
+        Some(line) => push_code(view, prefix, &line.text, side.next(), Some(tag)),
+        None => push(view, "\n", Some("blank")),
+    }
+}
+
+fn paths_if(on: bool, files: &[FileDiff]) -> HashSet<String> {
+    if on {
+        files.iter().map(|file| file.path.clone()).collect()
+    } else {
+        HashSet::new()
+    }
 }
 
 fn push_line(view: &gtk::TextView, text: &str, tag: Option<&str>) {

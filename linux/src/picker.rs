@@ -215,9 +215,7 @@ impl Picker {
     }
 
     pub fn set_icon(&self, icon: Option<&str>) {
-        if let Some(name) = icon {
-            self.icon.set_icon_name(Some(name));
-        }
+        self.icon.set_icon_name(icon);
         self.icon.set_visible(icon.is_some());
     }
 
@@ -349,7 +347,7 @@ impl Inner {
         let rows = self.rows.borrow();
         let count = enabled(&rows).count();
         let single = prefix.chars().count() == 1;
-        let start = self.current_index(&rows).map_or(0, |index| if single { index + 1 } else { index }).min(count);
+        let start = self.current_index(&rows).map_or(0, |index| index + usize::from(single)).min(count);
         let found = enabled(&rows)
             .skip(start)
             .chain(enabled(&rows).take(start))
@@ -439,14 +437,12 @@ impl Inner {
         let mut current = None;
         for row in &items {
             if current != Some(row.section) {
-                match (row.section, current) {
-                    (Some(text), _) => self.list.append(&header(text, current.is_none() && self.title.is_none())),
-                    (None, Some(_)) => {
-                        let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
-                        separator.add_css_class("ls-picker-separator");
-                        self.list.append(&separator);
-                    }
-                    (None, None) => {}
+                if let Some(text) = row.section {
+                    self.list.append(&header(text, current.is_none() && self.title.is_none()));
+                } else if current.is_some() {
+                    let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+                    separator.add_css_class("ls-picker-separator");
+                    self.list.append(&separator);
                 }
                 current = Some(row.section);
             }

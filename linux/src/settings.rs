@@ -372,6 +372,12 @@ fn read<R>(app: &Weak<App>, get: impl FnOnce(&Settings) -> R) -> R {
     }
 }
 
+fn set_subtitle(row: &impl IsA<adw::ActionRow>, subtitle: &str) {
+    if !subtitle.is_empty() {
+        row.set_subtitle(subtitle);
+    }
+}
+
 fn switch(
     group: &adw::PreferencesGroup,
     app: &Weak<App>,
@@ -381,9 +387,7 @@ fn switch(
     set: fn(&mut Settings, bool),
 ) {
     let row = adw::SwitchRow::builder().title(title).active(read(app, get)).build();
-    if !subtitle.is_empty() {
-        row.set_subtitle(subtitle);
-    }
+    set_subtitle(&row, subtitle);
     let weak = Weak::clone(app);
     row.connect_active_notify(move |row| {
         let active = row.is_active();
@@ -402,9 +406,7 @@ fn combo(
     set: impl Fn(&mut Settings, usize) + 'static,
 ) {
     let row = adw::ComboRow::builder().title(title).model(&gtk::StringList::new(options)).build();
-    if !subtitle.is_empty() {
-        row.set_subtitle(subtitle);
-    }
+    set_subtitle(&row, subtitle);
     row.set_selected(u32::try_from(read(app, &get)).unwrap_or(0));
     let weak = Weak::clone(app);
     row.connect_selected_notify(move |row| {
@@ -449,9 +451,7 @@ fn spin(
 ) {
     let row = adw::SpinRow::with_range(f64::from(range.0), f64::from(range.1), f64::from(range.2));
     row.set_title(title);
-    if !subtitle.is_empty() {
-        row.set_subtitle(subtitle);
-    }
+    set_subtitle(&row, subtitle);
     row.set_value(f64::from(read(app, get)));
     let weak = Weak::clone(app);
     row.connect_value_notify(move |row| {
@@ -499,10 +499,7 @@ fn model_combo(
     set: fn(&mut Settings, Option<String>, Option<String>),
 ) {
     let keys: Rc<[(String, String)]> = models.iter().map(|model| (model.provider.clone(), model.id.clone())).collect();
-    let names: Vec<String> = models
-        .iter()
-        .map(|model| format!("{} · {}", if model.name.is_empty() { &model.id } else { &model.name }, model.provider))
-        .collect();
+    let names: Vec<String> = models.iter().map(|model| format!("{} · {}", model_name(model), model.provider)).collect();
     let mut refs = Vec::with_capacity(names.len() + 1);
     refs.push("Automatic");
     refs.extend(names.iter().map(String::as_str));
@@ -1310,12 +1307,20 @@ fn local_page(app: &Weak<App>, fleet: &crate::fleet::Fleet) -> adw::PreferencesP
     page
 }
 
+fn model_name(model: &ModelOption) -> &str {
+    if model.name.is_empty() {
+        &model.id
+    } else {
+        &model.name
+    }
+}
+
 fn model_row(app: &Weak<App>, state: &State, model: &ModelOption) -> adw::ActionRow {
     let key = |known: &&local_studio_core::ModelKey| known.provider == model.provider && known.model == model.id;
     let favorite = state.favorites.iter().any(|known| key(&known));
     let hidden = state.hidden.iter().any(|known| key(&known));
     let row = adw::ActionRow::builder()
-        .title(format::escape(if model.name.is_empty() { &model.id } else { &model.name }))
+        .title(format::escape(model_name(model)))
         .subtitle(format::escape(&format!("{} · {} context", model.id, format::tokens(model.context_window))))
         .build();
     let star = gtk::ToggleButton::builder()

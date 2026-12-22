@@ -214,14 +214,12 @@ impl UsageView {
             return;
         }
         let grid = gtk::Grid::builder().column_spacing(28).build();
-        for (column, (title, end)) in
-            (0..).zip([("Model", false), ("Share", false), ("Requests", true), ("Tokens", true), ("Cost", true)])
+        for (column, (title, xalign)) in
+            (0..).zip([("Model", 0.0), ("Share", 0.0), ("Requests", 1.0), ("Tokens", 1.0), ("Cost", 1.0)])
         {
             let header = label(title, &["dim-label", "ls-dash-small"]);
             header.set_margin_bottom(8);
-            if end {
-                header.set_xalign(1.0);
-            }
+            header.set_xalign(xalign);
             grid.attach(&header, column, 0, 1, 1);
         }
         let mut rows: Vec<&UsageByModel> = report.by_model.iter().collect();
@@ -395,27 +393,19 @@ fn limit_row(limit: &UsageLimit, name: &str) -> gtk::Box {
 }
 
 fn limit_detail(limit: &UsageLimit) -> String {
-    let mut window = limit.window.chars();
-    let mut detail: String =
-        window.next().map_or_else(String::new, |first| first.to_uppercase().chain(window).collect());
-    let now = format::now_ms();
-    match (limit.parked, limit.resets_at) {
-        (true, Some(resets)) => {
+    let mut detail = format::capitalize(&limit.window);
+    if limit.parked {
+        detail.push_str(" · parked");
+    }
+    if let Some(resets) = limit.resets_at {
+        let until = Until(format::countdown(resets, format::now_ms()));
+        if limit.parked {
             let clock =
                 gtk::glib::DateTime::from_unix_local(resets / 1000).ok().and_then(|time| time.format("%H:%M").ok());
-            write!(
-                detail,
-                " · parked until {} ({})",
-                clock.as_deref().unwrap_or_default(),
-                Until(format::countdown(resets, now))
-            )
-            .ok();
+            write!(detail, " until {} ({until})", clock.as_deref().unwrap_or_default()).ok();
+        } else {
+            write!(detail, " · resets {until}").ok();
         }
-        (true, None) => detail.push_str(" · parked"),
-        (false, Some(resets)) => {
-            write!(detail, " · resets {}", Until(format::countdown(resets, now))).ok();
-        }
-        (false, None) => {}
     }
     detail
 }
@@ -424,9 +414,10 @@ struct Until(format::Countdown);
 
 impl std::fmt::Display for Until {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            format::Countdown::Soon => write!(formatter, "{}", self.0),
-            left => write!(formatter, "in {left}"),
+        if let format::Countdown::Soon = self.0 {
+            write!(formatter, "{}", self.0)
+        } else {
+            write!(formatter, "in {}", self.0)
         }
     }
 }

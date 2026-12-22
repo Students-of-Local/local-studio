@@ -22,7 +22,6 @@ const HEADINGS: [&str; 4] = ["h1", "h2", "h3", "h4"];
 
 enum Kind {
     Text { prefix: String, skip: i32 },
-    Code,
     Header,
     Cell,
     Rule,
@@ -337,7 +336,7 @@ impl<'a> Builder<'a> {
             let edges = [(index == 0 && language.is_none(), "code-top"), (index + 1 == count, "code-bottom")];
             let tags: Vec<&'static str> =
                 std::iter::once("code").chain(edges.into_iter().filter_map(|(on, tag)| on.then_some(tag))).collect();
-            self.begin(Kind::Code, &tags);
+            self.begin(Kind::Text { prefix: String::new(), skip: 0 }, &tags);
             self.insert(line, &[]);
         }
         let start = self.starts.get(first).map_or(0, |line| line.offset);
@@ -492,10 +491,6 @@ fn copy_text(buffer: &gtk::TextBuffer, doc: &Doc) -> Option<String> {
         };
         match &info.kind {
             Kind::Spacer | Kind::Header | Kind::Rule => {}
-            Kind::Code => {
-                separate(&mut result, &mut previous, info.group);
-                result.push_str(&slice(line_start));
-            }
             Kind::Cell => {
                 separate(&mut result, &mut previous, info.group);
                 let text = slice(line_start);

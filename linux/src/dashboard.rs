@@ -669,11 +669,11 @@ impl LocalPage {
             }
         } else if replacing {
             let mut body = String::from("Switching stops ");
-            for (index, model) in serving(controller).flat_map(|endpoint| &endpoint.models).enumerate() {
-                if index > 0 {
-                    body.push_str(", ");
-                }
+            let mut separator = "";
+            for model in serving(controller).flat_map(|endpoint| &endpoint.models) {
+                body.push_str(separator);
                 body.push_str(model);
+                separator = ", ";
             }
             body.push_str(" first; its requests in flight end.");
             Some(Cow::Owned(body))

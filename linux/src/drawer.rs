@@ -219,16 +219,15 @@ impl Drawer {
         let panes = self.panes.borrow();
         for pane in panes.iter() {
             let widget = pane.root.upcast_ref::<gtk::Widget>();
-            if let Some(parent) = widget.parent() {
-                if let Some(paned) = parent.downcast_ref::<gtk::Paned>() {
-                    if paned.start_child().as_ref() == Some(widget) {
-                        paned.set_start_child(None::<&gtk::Widget>);
-                    } else {
-                        paned.set_end_child(None::<&gtk::Widget>);
-                    }
-                } else if let Some(bin) = parent.downcast_ref::<adw::Bin>() {
-                    bin.set_child(None::<&gtk::Widget>);
+            let parent = widget.parent();
+            if let Some(paned) = parent.as_ref().and_then(|parent| parent.downcast_ref::<gtk::Paned>()) {
+                if paned.start_child().as_ref() == Some(widget) {
+                    paned.set_start_child(None::<&gtk::Widget>);
+                } else {
+                    paned.set_end_child(None::<&gtk::Widget>);
                 }
+            } else if let Some(bin) = parent.as_ref().and_then(|parent| parent.downcast_ref::<adw::Bin>()) {
+                bin.set_child(None::<&gtk::Widget>);
             }
         }
         let orientation = match self.layout.get() {

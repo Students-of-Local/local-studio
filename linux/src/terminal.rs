@@ -103,6 +103,16 @@ fn resolve(color: TerminalColor, palette: &Palette) -> Option<gdk::RGBA> {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a cell size in device pixels is small and positive"
+)]
+fn device_size(cols: u16, rows: u16, (width, height): (f64, f64), scale: i32) -> TerminalSize {
+    let scale = f64::from(scale);
+    TerminalSize { cols, rows, cell_width: (width * scale) as u32, cell_height: (height * scale) as u32 }
+}
+
 fn mods(state: gdk::ModifierType) -> TerminalMods {
     TerminalMods {
         shift: state.contains(gdk::ModifierType::SHIFT_MASK),
@@ -179,14 +189,7 @@ impl TerminalView {
 
     pub fn size(&self) -> TerminalSize {
         let (cols, rows) = self.grid();
-        let (width, height) = self.screen.borrow().cell;
-        let scale = f64::from(self.area.scale_factor());
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a cell size in device pixels is small and positive"
-        )]
-        TerminalSize { cols, rows, cell_width: (width * scale) as u32, cell_height: (height * scale) as u32 }
+        device_size(cols, rows, self.screen.borrow().cell, self.area.scale_factor())
     }
 
     pub fn set_font(&self, font: &pango::FontDescription) {
@@ -272,41 +275,35 @@ impl TerminalView {
         let (focused, blink_on) = (Rc::clone(&self.focused), Rc::clone(&self.blink_on));
         self.area.set_draw_func(move |area, cairo, _, _| {
             let mut screen = screen.borrow_mut();
+            let screen = &mut *screen;
             let (width, height) = screen.cell;
             let background = screen.palette.background;
             cairo.set_source_color(&background);
             cairo.paint().ok();
-            for index in 0..screen.lines.len() {
-                if screen.cache.get(index).is_some_and(Option::is_none) {
-                    let pieces = build(area, &screen, index);
-                    if let Some(slot) = screen.cache.get_mut(index) {
-                        *slot = Some(pieces);
-                    }
-                }
+            let (font, palette) = (&screen.font, &screen.palette);
+            for (index, (line, slot)) in screen.lines.iter().zip(&mut screen.cache).enumerate() {
+                let pieces = &*slot.get_or_insert_with(|| build(area, line.as_ref(), font, width, palette));
                 #[expect(clippy::cast_precision_loss, reason = "a row index is exact in f64")]
                 let y = PAD + index as f64 * height;
-                let selection = screen.lines.get(index).and_then(Option::as_ref).and_then(|line| line.selection);
-                if let Some(Some(pieces)) = screen.cache.get(index) {
-                    for piece in pieces {
-                        if let Some(color) = &piece.background {
-                            cairo.set_source_color(color);
-                            cairo.rectangle(PAD + piece.x, y, piece.width, height);
-                            cairo.fill().ok();
-                        }
-                    }
-                    if let Some(span) = selection {
-                        cairo.set_source_color(&screen.palette.selection);
-                        let start = f64::from(span.start);
-                        let cells = f64::from(span.end.saturating_sub(span.start) + 1);
-                        cairo.rectangle(PAD + start * width, y, cells * width, height);
+                for piece in pieces {
+                    if let Some(color) = &piece.background {
+                        cairo.set_source_color(color);
+                        cairo.rectangle(PAD + piece.x, y, piece.width, height);
                         cairo.fill().ok();
                     }
-                    for piece in pieces {
-                        if let Some(layout) = &piece.layout {
-                            cairo.set_source_color(&piece.foreground);
-                            cairo.move_to(PAD + piece.x, y);
-                            pangocairo::functions::show_layout(cairo, layout);
-                        }
+                }
+                if let Some(span) = line.as_ref().and_then(|line| line.selection) {
+                    cairo.set_source_color(&palette.selection);
+                    let start = f64::from(span.start);
+                    let cells = f64::from(span.end.saturating_sub(span.start) + 1);
+                    cairo.rectangle(PAD + start * width, y, cells * width, height);
+                    cairo.fill().ok();
+                }
+                for piece in pieces {
+                    if let Some(layout) = &piece.layout {
+                        cairo.set_source_color(&piece.foreground);
+                        cairo.move_to(PAD + piece.x, y);
+                        pangocairo::functions::show_layout(cairo, layout);
                     }
                 }
             }
@@ -318,18 +315,15 @@ impl TerminalView {
             let y = PAD + f64::from(cursor.row) * height;
             let cells = if cursor.wide { 2.0 } else { 1.0 };
             cairo.set_source_color(&screen.palette.cursor);
-            let hollow = !focused.get() || cursor.shape == TerminalCursorShape::BlockHollow;
             match cursor.shape {
                 TerminalCursorShape::Bar => cairo.rectangle(x, y, 2.0, height),
                 TerminalCursorShape::Underline => cairo.rectangle(x, y + height - 2.0, width * cells, 2.0),
-                TerminalCursorShape::Block | TerminalCursorShape::BlockHollow if hollow => {
+                TerminalCursorShape::Block if focused.get() => cairo.rectangle(x, y, width * cells, height),
+                TerminalCursorShape::Block | TerminalCursorShape::BlockHollow => {
                     cairo.set_line_width(1.0);
                     cairo.rectangle(x + 0.5, y + 0.5, width * cells - 1.0, height - 1.0);
                     cairo.stroke().ok();
                     return;
-                }
-                TerminalCursorShape::Block | TerminalCursorShape::BlockHollow => {
-                    cairo.rectangle(x, y, width * cells, height);
                 }
             }
             cairo.fill().ok();
@@ -373,18 +367,7 @@ impl TerminalView {
                     return;
                 }
                 screen.grid = (cols, rows);
-                let scale = f64::from(area.scale_factor());
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "a pixel size is small and positive"
-                )]
-                TerminalSize {
-                    cols,
-                    rows,
-                    cell_width: (cell_width * scale) as u32,
-                    cell_height: (cell_height * scale) as u32,
-                }
+                device_size(cols, rows, screen.cell, area.scale_factor())
             };
             sink(Input::Resize(size));
         });
@@ -591,10 +574,14 @@ pub fn text_key(text: &str) -> TerminalKey {
     }
 }
 
-fn build(area: &gtk::DrawingArea, screen: &Screen, index: usize) -> Vec<Piece> {
-    let Some(line) = screen.lines.get(index).and_then(Option::as_ref) else { return Vec::new() };
-    let (width, _) = screen.cell;
-    let palette = &screen.palette;
+fn build(
+    area: &gtk::DrawingArea,
+    line: Option<&TerminalRow>,
+    font: &pango::FontDescription,
+    width: f64,
+    palette: &Palette,
+) -> Vec<Piece> {
+    let Some(line) = line else { return Vec::new() };
     line.runs
         .iter()
         .map(|run| {
@@ -611,7 +598,7 @@ fn build(area: &gtk::DrawingArea, screen: &Screen, index: usize) -> Vec<Piece> {
             }
             let layout = (!style.invisible && !run.text.trim().is_empty()).then(|| {
                 let layout = area.create_pango_layout(Some(&run.text));
-                layout.set_font_description(Some(&screen.font));
+                layout.set_font_description(Some(font));
                 let attributes = pango::AttrList::new();
                 if style.bold {
                     attributes.insert(pango::AttrInt::new_weight(pango::Weight::Bold));

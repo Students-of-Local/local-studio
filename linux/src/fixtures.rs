@@ -388,51 +388,58 @@ fn row(id: &str, project: &str, title: &str, shelf: Shelf, status: ThreadStatus,
 
 fn threads() -> Vec<ThreadRow> {
     let now = format::now_ms();
-    let mut rows = vec![
-        row("t-release", "local-studio", "Ship the 0.4 release notes", Shelf::Pinned, ThreadStatus::Idle, 180),
-        row(FOCUSED, "local-studio", "GTK sidebar inbox with shelves", Shelf::Active, ThreadStatus::Idle, 2),
-        row("t-reconnect", "eukhe", "Daemon reconnect after worker crash", Shelf::Active, ThreadStatus::Working, 6),
-        row("t-done", "dashboards", "Fleet chart uses the shared palette", Shelf::Active, ThreadStatus::Done, 14),
+    vec![
+        ThreadRow {
+            branch: Some("main".to_string()),
+            ..row("t-release", "local-studio", "Ship the 0.4 release notes", Shelf::Pinned, ThreadStatus::Idle, 180)
+        },
+        ThreadRow {
+            branch: Some("linux/gtk".to_string()),
+            additions: 412,
+            deletions: 37,
+            live_agents: 2,
+            pull_request: Some(pull(412, "Linux client on GTK4 and libadwaita", "OPEN")),
+            ..row(FOCUSED, "local-studio", "GTK sidebar inbox with shelves", Shelf::Active, ThreadStatus::Idle, 2)
+        },
+        ThreadRow {
+            branch: Some("fix/reconnect-backoff".to_string()),
+            worktree: Some("/home/gil/.local/share/local-studio/worktrees/eukhe/fix-reconnect".to_string()),
+            additions: 58,
+            deletions: 12,
+            ..row(
+                "t-reconnect",
+                "eukhe",
+                "Daemon reconnect after worker crash",
+                Shelf::Active,
+                ThreadStatus::Working,
+                6,
+            )
+        },
+        ThreadRow {
+            branch: Some("feat/fleet-chart".to_string()),
+            additions: 96,
+            deletions: 41,
+            pull_request: Some(pull(409, "Fleet chart uses the shared palette", "MERGED")),
+            ..row("t-done", "dashboards", "Fleet chart uses the shared palette", Shelf::Active, ThreadStatus::Done, 14)
+        },
         row("t-failed", "eukhe", "Anneal proof for queue ordering", Shelf::Active, ThreadStatus::Failed, 38),
-        row("t-idle", "local-studio", "Composer model picker favorites", Shelf::Active, ThreadStatus::Idle, 95),
-        row("t-snooze-1", "dashboards", "Revisit GPU memory bar colors", Shelf::Snoozed, ThreadStatus::Idle, 600),
-        row("t-snooze-2", "eukhe", "Bump tokio after the 1.48 release", Shelf::Snoozed, ThreadStatus::Idle, 1_440),
+        ThreadRow {
+            status: ThreadStatus::Monitoring,
+            fan_out: Some("compare-1".to_string()),
+            ..row("t-idle", "local-studio", "Composer model picker favorites", Shelf::Active, ThreadStatus::Idle, 95)
+        },
+        ThreadRow {
+            snoozed_until: Some(now + 2 * 60 * MINUTE),
+            ..row("t-snooze-1", "dashboards", "Revisit GPU memory bar colors", Shelf::Snoozed, ThreadStatus::Idle, 600)
+        },
+        ThreadRow {
+            snoozed_until: Some(now + 3 * 24 * 60 * MINUTE),
+            ..row("t-snooze-2", "eukhe", "Bump tokio after the 1.48 release", Shelf::Snoozed, ThreadStatus::Idle, 1_440)
+        },
         row("t-settled-1", "local-studio", "Settings search index", Shelf::Settled, ThreadStatus::Idle, 2_880),
         row("t-settled-2", "dashboards", "Registry filter keeps focus", Shelf::Settled, ThreadStatus::Idle, 4_320),
         row("t-settled-3", "eukhe", "Faux engine fixtures for smoke", Shelf::Settled, ThreadStatus::Idle, 7_200),
-    ];
-    for row in &mut rows {
-        match row.id.as_str() {
-            FOCUSED => {
-                row.branch = Some("linux/gtk".to_string());
-                row.additions = 412;
-                row.deletions = 37;
-                row.live_agents = 2;
-                row.pull_request = Some(pull(412, "Linux client on GTK4 and libadwaita", "OPEN"));
-            }
-            "t-release" => row.branch = Some("main".to_string()),
-            "t-reconnect" => {
-                row.branch = Some("fix/reconnect-backoff".to_string());
-                row.worktree = Some("/home/gil/.local/share/local-studio/worktrees/eukhe/fix-reconnect".to_string());
-                row.additions = 58;
-                row.deletions = 12;
-            }
-            "t-done" => {
-                row.branch = Some("feat/fleet-chart".to_string());
-                row.additions = 96;
-                row.deletions = 41;
-                row.pull_request = Some(pull(409, "Fleet chart uses the shared palette", "MERGED"));
-            }
-            "t-idle" => {
-                row.status = ThreadStatus::Monitoring;
-                row.fan_out = Some("compare-1".to_string());
-            }
-            "t-snooze-1" => row.snoozed_until = Some(now + 2 * 60 * MINUTE),
-            "t-snooze-2" => row.snoozed_until = Some(now + 3 * 24 * 60 * MINUTE),
-            _ => {}
-        }
-    }
-    rows
+    ]
 }
 
 fn archived() -> Vec<ThreadRow> {

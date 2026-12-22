@@ -36,24 +36,7 @@ struct Inner {
     armed: RefCell<Option<(String, u16)>>,
     registry_limit: Cell<usize>,
     scanning: Cell<bool>,
-    shown: RefCell<Shown>,
-}
-
-#[expect(clippy::large_enum_variant, reason = "one value per page, kept in place")]
-enum Shown {
-    Nothing,
-    Missing,
-    Snapshot(LocalSnapshot),
-}
-
-impl Shown {
-    fn is(&self, snapshot: Option<&LocalSnapshot>) -> bool {
-        match (self, snapshot) {
-            (Self::Missing, None) => true,
-            (Self::Snapshot(shown), Some(snapshot)) => shown == snapshot,
-            _ => false,
-        }
-    }
+    shown: RefCell<Option<LocalSnapshot>>,
 }
 
 impl Fleet {
@@ -100,8 +83,8 @@ impl Fleet {
             expanded: RefCell::new(HashSet::new()),
             armed: RefCell::new(None),
             registry_limit: Cell::new(REGISTRY_PAGE),
-            scanning: Cell::new(false),
-            shown: RefCell::new(Shown::Nothing),
+            scanning: Cell::new(true),
+            shown: RefCell::new(None),
         });
         let weak = Rc::downgrade(&inner);
         inner.filter.connect_search_changed(move |_| {
@@ -167,11 +150,11 @@ impl Inner {
 
     fn render(self: &Rc<Self>, state: &State) {
         let snapshot = state.local.as_ref();
-        let unchanged = self.shown.borrow().is(snapshot);
+        let unchanged = self.shown.borrow().as_ref() == snapshot;
         if unchanged && !self.scanning.get() {
             return;
         }
-        self.shown.replace(snapshot.cloned().map_or(Shown::Missing, Shown::Snapshot));
+        self.shown.replace(snapshot.cloned());
         self.scanning.set(false);
         let error = snapshot.and_then(|snapshot| snapshot.error.as_deref());
         self.error.set_visible(error.is_some());
@@ -449,12 +432,9 @@ impl Inner {
         {
             group.add(&adw::ActionRow::builder().title(title).subtitle(format::escape(value)).build());
         }
-        for (title, values) in
-            [("Scrubbed", &share.redactions), ("Issues", &share.issues), ("Blockers", &share.blockers)]
-        {
-            if !values.is_empty() {
-                group.add(&adw::ActionRow::builder().title(title).subtitle(format::escape(&values.join("\n"))).build());
-            }
+        let lists = [("Scrubbed", &share.redactions), ("Issues", &share.issues), ("Blockers", &share.blockers)];
+        for (title, values) in lists.into_iter().filter(|(_, values)| !values.is_empty()) {
+            group.add(&adw::ActionRow::builder().title(title).subtitle(format::escape(&values.join("\n"))).build());
         }
         if let Some(url) = &share.pull_request_url {
             let link = gtk::LinkButton::with_label(url, "Pull request opened");
@@ -486,9 +466,10 @@ impl Inner {
         };
         let models = matching_models(registry, &self.filter.text());
         let mut status = String::new();
-        for (index, entry) in registry.matches.iter().enumerate() {
-            let lead = if index == 0 { "Matched " } else { ", " };
+        let mut lead = "Matched ";
+        for entry in &registry.matches {
             write!(status, "{lead}{}× {}", entry.count, entry.name).ok();
+            lead = ", ";
         }
         if !status.is_empty() {
             status.push_str(" · ");
@@ -550,11 +531,9 @@ impl Inner {
             .title(format::escape(&format!("{} · {}", variant.engine, variant.status)))
             .subtitle(format::escape(&detail))
             .build();
-        if variant.recommended {
-            child.add_suffix(&pill("Recommended"));
-        }
-        if variant.fits {
-            child.add_suffix(&pill("Fits"));
+        let pills = [(variant.recommended, "Recommended"), (variant.fits, "Fits")];
+        for (_, text) in pills.into_iter().filter(|(shown, _)| *shown) {
+            child.add_suffix(&pill(text));
         }
         let inspect = gtk::Button::with_label("Inspect");
         inspect.add_css_class("flat");
@@ -687,15 +666,13 @@ fn record_group(record: &LocalRecord) -> adw::PreferencesGroup {
             .map_or_else(|| format::escape(repo), |revision| format::escape(&format!("{repo} @ {revision}")));
         group.add(&adw::ActionRow::builder().title("Weights").subtitle(weights).build());
     }
-    for (title, json) in [
+    let documents = [
         ("Recipe", &record.recipe_json),
         ("Model instance", &record.model_instance_json),
         ("Model", &record.model_json),
         ("Hardware", &record.hardware_json),
-    ] {
-        if json.trim().is_empty() {
-            continue;
-        }
+    ];
+    for (title, json) in documents.into_iter().filter(|(_, json)| !json.trim().is_empty()) {
         let row = adw::ExpanderRow::builder().title(title).build();
         let label = gtk::Label::new(Some(json));
         label.add_css_class("ls-mono");

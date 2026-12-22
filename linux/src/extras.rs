@@ -5,7 +5,7 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use local_studio_core::{ImageAttachment, Item, ItemKind, PullRequest, SearchHit, SkillEntry, SlashCommand};
+use local_studio_core::{ImageAttachment, Item, PullRequest, SearchHit, SkillEntry, SlashCommand};
 
 use crate::app::{App, Target};
 use crate::format;
@@ -174,16 +174,14 @@ impl Extras {
         let key = project.as_deref().unwrap_or_default();
         match kind {
             Kind::Command => {
-                if self.commands_key.borrow().as_deref() != Some(key) {
-                    self.commands_key.replace(Some(key.to_owned()));
+                if stale(&self.commands_key, key) {
                     let request = app.ask(Target::Commands);
                     app.core.run(|studio| studio.list_commands(request, project));
                 }
                 self.show_commands(query);
             }
             Kind::Skill => {
-                if self.skills_key.borrow().as_deref() != Some(key) {
-                    self.skills_key.replace(Some(key.to_owned()));
+                if stale(&self.skills_key, key) {
                     let request = app.ask(Target::Skills);
                     app.core.run(|studio| studio.list_skills(request, project));
                 }
@@ -194,8 +192,7 @@ impl Extras {
                     self.show(vec![], "Add a project to reference its pull requests.");
                     return;
                 };
-                if self.pulls_key.borrow().as_deref() != Some(root.as_str()) {
-                    self.pulls_key.replace(Some(root.clone()));
+                if stale(&self.pulls_key, &root) {
                     let request = app.ask(Target::HashPulls);
                     app.core.run(|studio| studio.list_pull_requests(request, root));
                 }
@@ -414,7 +411,6 @@ impl Extras {
         };
         self.history_index.set(next);
         buffer.set_text(next.and_then(|index| history.get(index)).copied().unwrap_or_default());
-        self.history_index.set(next);
         glib::Propagation::Stop
     }
 
@@ -557,6 +553,10 @@ impl Extras {
     }
 }
 
+fn stale(seen: &RefCell<Option<String>>, key: &str) -> bool {
+    seen.replace(Some(key.to_owned())).as_deref() != Some(key)
+}
+
 fn remove_at<T>(items: &mut Vec<T>, index: usize) {
     if index < items.len() {
         items.remove(index);
@@ -574,13 +574,7 @@ fn skill_source(source: local_studio_core::SkillSource) -> &'static str {
 }
 
 fn history<'a>(items: &'a [Item], own: &'a [String]) -> Vec<&'a str> {
-    let mut history: Vec<&str> = items
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ItemKind::User { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let mut history: Vec<&str> = items.iter().filter_map(|item| item.kind.user_text()).collect();
     for text in own {
         if !history.contains(&text.as_str()) {
             history.push(text);

@@ -24,18 +24,13 @@ pub enum Pick {
 
 #[derive(Clone, PartialEq)]
 enum Choice {
-    Default,
-    Model(ModelKey),
+    Model(Option<ModelKey>),
     AddProvider,
 }
 
 impl Choice {
     fn is(&self, active: Option<&ModelKey>) -> bool {
-        match (self, active) {
-            (Self::Default, None) => true,
-            (Self::Model(key), Some(active)) => key == active,
-            _ => false,
-        }
+        matches!(self, Self::Model(key) if key.as_ref() == active)
     }
 }
 
@@ -261,14 +256,10 @@ impl Composer {
             else {
                 return;
             };
-            let key = match choice {
-                Choice::AddProvider => {
-                    app.render(Dirty { composer: true, ..Dirty::default() });
-                    app.open_settings(Some("providers"));
-                    return;
-                }
-                Choice::Default => None,
-                Choice::Model(key) => Some(key),
+            let Choice::Model(key) = choice else {
+                app.render(Dirty { composer: true, ..Dirty::default() });
+                app.open_settings(Some("providers"));
+                return;
             };
             let thread = app.state.borrow().selected.clone();
             match thread {
@@ -286,10 +277,7 @@ impl Composer {
         glib::timeout_add_seconds_local(1, move || {
             let Some(app) = weak.upgrade() else { return glib::ControlFlow::Break };
             if let Some(started) = app.composer.run_started.get() {
-                label.set_label(&format!(
-                    "Working for {}",
-                    format::duration(u64::try_from(format::now_ms() - started).unwrap_or(0))
-                ));
+                label.set_label(&working_for(started));
             }
             glib::ControlFlow::Continue
         });
@@ -478,12 +466,7 @@ impl Composer {
             } else if info.retry_attempt > 0 {
                 Some(Cow::Owned(format!("Retrying (attempt {})…", info.retry_attempt)))
             } else {
-                run_started.map(|started| {
-                    Cow::Owned(format!(
-                        "Working for {}",
-                        format::duration(u64::try_from(format::now_ms() - started).unwrap_or(0))
-                    ))
-                })
+                run_started.map(|started| Cow::Owned(working_for(started)))
             }
         });
         self.working.set_visible(status.is_some());
@@ -502,7 +485,7 @@ impl Composer {
             self.queue.append(&queued_row(&self.app, state, &queued.id, &queued.text, queued.sending, queued.steering));
         }
         for text in sending {
-            self.queue.append(&sending_row(text));
+            self.queue.append(&bubble(text, "Sending"));
         }
 
         let connected = matches!(state.connection, Some(Connection::Ready)) || state.connection.is_none();
@@ -519,7 +502,7 @@ impl Composer {
         let mut keys: Vec<Choice> = Vec::new();
         let mut names: Vec<&str> = Vec::new();
         if state.selected.is_none() && !state.models.is_empty() {
-            keys.push(Choice::Default);
+            keys.push(Choice::Model(None));
             names.push("Default model");
         }
         let mut models: Vec<_> = state
@@ -538,7 +521,7 @@ impl Composer {
                 .then_with(|| left.name.cmp(&right.name))
         });
         for model in models {
-            keys.push(Choice::Model(ModelKey { provider: model.provider.clone(), model: model.id.clone() }));
+            keys.push(Choice::Model(Some(ModelKey { provider: model.provider.clone(), model: model.id.clone() })));
             names.push(if model.name.is_empty() { &model.id } else { &model.name });
         }
         if let Some(active) = active.filter(|active| !keys.iter().any(|key| key.is(Some(active)))) {
@@ -546,7 +529,7 @@ impl Composer {
                 .and_then(|info| info.model.as_ref())
                 .and_then(|model| model.name.as_deref())
                 .unwrap_or(&active.model);
-            keys.push(Choice::Model(active.clone()));
+            keys.push(Choice::Model(Some(active.clone())));
             names.push(name);
         }
         keys.push(Choice::AddProvider);
@@ -612,7 +595,11 @@ fn level_title(level: &str) -> Cow<'static, str> {
     }
 }
 
-fn sending_row(text: &str) -> gtk::Widget {
+fn working_for(started: i64) -> String {
+    format!("Working for {}", format::duration(u64::try_from(format::now_ms() - started).unwrap_or(0)))
+}
+
+fn bubble(text: &str, status: &str) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     row.add_css_class("ls-bubble");
     row.add_css_class("queued");
@@ -624,33 +611,21 @@ fn sending_row(text: &str) -> gtk::Widget {
     label.set_max_width_chars(60);
     label.set_xalign(0.0);
     row.append(&label);
-    let status = gtk::Label::new(Some("Sending"));
-    status.add_css_class("ls-meta");
-    row.append(&status);
-    row.upcast()
+    let meta = gtk::Label::new(Some(status));
+    meta.add_css_class("ls-meta");
+    row.append(&meta);
+    row
 }
 
 fn queued_row(app: &Weak<App>, state: &State, id: &str, text: &str, sending: bool, steering: bool) -> gtk::Widget {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    row.add_css_class("ls-bubble");
-    row.add_css_class("queued");
-    row.set_halign(gtk::Align::End);
-    let icon = icons::styled(icons::TIME, "dim-label");
-    row.append(&icon);
-    let label = gtk::Label::new(Some(text));
-    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    label.set_max_width_chars(60);
-    label.set_xalign(0.0);
-    row.append(&label);
-    let status = gtk::Label::new(Some(if sending {
+    let status = if sending {
         "Sending"
     } else if steering {
         "Steering"
     } else {
         "Queued"
-    }));
-    status.add_css_class("ls-meta");
-    row.append(&status);
+    };
+    let row = bubble(text, status);
     let thread = state.selected.clone().unwrap_or_default();
     for (icon, tooltip, now) in
         [(icons::UP, "Send Now", true), (icons::CLOSE, "Cancel and Return to the Composer", false)]

@@ -155,7 +155,7 @@ private struct UserBubble: View {
                     .background(Theme.hover, in: Capsule())
                     .overlay(Capsule().strokeBorder(Theme.hairline))
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(images == 1 ? "1 image attached" : "\(images) images attached")
+                    .accessibilityLabel("\(images.counted("image")) attached")
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -438,7 +438,7 @@ private struct ToolGroupView: View {
                             .icon(.inline)
                             .frame(width: 20)
                             .accessibilityHidden(true)
-                        Text(hidden == 1 ? "1 earlier tool call" : "\(hidden) earlier tool calls")
+                        Text(hidden.counted("earlier tool call"))
                         Spacer(minLength: 0)
                     }
                     .font(.system(size: 12.5))
@@ -767,7 +767,7 @@ private struct TurnFoldRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(tools == 1 ? "1 tool call" : "\(tools) tool calls")
+        .help(tools.counted("tool call"))
         .onHover { hovering = $0 }
     }
 }
@@ -806,7 +806,7 @@ private struct ChangedFilesCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed")
+                Text("\(files.count.counted("file")) changed")
                     .font(.system(size: 12.5, weight: .medium))
                 DiffStat(additions: files.reduce(0) { $0 + $1.additions }, deletions: files.reduce(0) { $0 + $1.deletions })
                 Spacer(minLength: 0)

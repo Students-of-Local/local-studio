@@ -124,10 +124,6 @@ enum PageFormat {
         }
     }
 
-    static func plural(_ count: some BinaryInteger, _ noun: String) -> String {
-        count == 1 ? "1 \(noun)" : "\(count) \(noun)s"
-    }
-
     static func count(_ value: UInt64) -> String {
         value.formatted(.number)
     }

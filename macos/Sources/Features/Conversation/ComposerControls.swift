@@ -311,7 +311,7 @@ struct ModelPickerPanel: View {
             if hiddenCount > 0 || showsHidden {
                 Rectangle().fill(Theme.hairline).frame(height: 1)
                 Toggle(isOn: $showsHidden) {
-                    Text(hiddenCount == 1 ? "Show 1 hidden model" : "Show \(hiddenCount) hidden models")
+                    Text("Show \(hiddenCount.counted("hidden model"))")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.secondaryText)
                 }

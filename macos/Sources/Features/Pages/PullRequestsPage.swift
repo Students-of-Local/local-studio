@@ -333,7 +333,7 @@ private struct PullSummary: View {
                         GridRow {
                             Text("Changes").foregroundStyle(Theme.secondaryText)
                             HStack(spacing: 6) {
-                                Text(PageFormat.plural(detail.files.count, "file"))
+                                Text(detail.files.count.counted("file"))
                                 PanelDiffStat(
                                     additions: detail.files.reduce(0) { $0 + $1.additions },
                                     deletions: detail.files.reduce(0) { $0 + $1.deletions },
@@ -347,7 +347,7 @@ private struct PullSummary: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if !detail.comments.isEmpty {
-                    Text(PageFormat.plural(detail.comments.count, "comment"))
+                    Text(detail.comments.count.counted("comment"))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Theme.secondaryText)
                     ForEach(Array(detail.comments.enumerated()), id: \.offset) { _, comment in

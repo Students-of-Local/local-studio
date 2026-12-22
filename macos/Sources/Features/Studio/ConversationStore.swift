@@ -632,7 +632,7 @@ final class ConversationStore {
         let body = text.trimmingCharacters(in: .newlines)
         guard !body.isEmpty else { return }
         let lines = body.split(separator: "\n", omittingEmptySubsequences: false).count
-        let title = lines == 1 ? "\(source) · 1 line" : "\(source) · \(lines) lines"
+        let title = "\(source) · \(lines.counted("line"))"
         let kind: ComposerContext.Kind = source.lowercased().contains("terminal") ? .terminal : .text
         composer(project: draftProject).contexts.append(ComposerContext(kind: kind, title: title, source: source, text: body))
         focusRequest += 1

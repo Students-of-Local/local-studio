@@ -118,7 +118,7 @@ struct StashMenu: View, Equatable {
     var body: some View {
         if !prompts.isEmpty {
             let conversation = store.conversation
-            let label = prompts.count == 1 ? "1 stashed prompt" : "\(prompts.count) stashed prompts"
+            let label = prompts.count.counted("stashed prompt")
             PickerChipButton(
                 title: "\(prompts.count)",
                 symbol: "archivebox",

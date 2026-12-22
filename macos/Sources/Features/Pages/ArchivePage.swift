@@ -59,7 +59,7 @@ struct ArchivePage: View {
     }
 
     private var countLabel: String {
-        PageFormat.plural(pages.archived.count, "thread")
+        pages.archived.count.counted("thread")
     }
 
     private var groups: [(id: String, name: String, threads: [ThreadRow])] {

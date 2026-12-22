@@ -188,7 +188,7 @@ struct DiffTotals: View {
 
     var body: some View {
         PanelDiffStat(additions: model.additions, deletions: model.deletions, colors: colors)
-        Text("\(model.files.count) \(model.files.count == 1 ? "file" : "files")")
+        Text(model.files.count.counted("file"))
             .font(.system(size: 11.5))
             .foregroundStyle(Theme.secondaryText)
     }

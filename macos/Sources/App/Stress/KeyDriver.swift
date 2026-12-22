@@ -106,13 +106,22 @@ enum KeyDriver {
     private(set) static var native = 0
     private(set) static var emulated = 0
 
-    private static func deliver(_ event: NSEvent, in window: NSWindow) {
-        if window.isKeyWindow, NSApp.isActive {
+    @discardableResult
+    private static func tally(_ window: NSWindow) -> Bool {
+        let live = window.isKeyWindow && NSApp.isActive
+        if live {
             native += 1
+        } else {
+            emulated += 1
+        }
+        return live
+    }
+
+    private static func deliver(_ event: NSEvent, in window: NSWindow) {
+        if tally(window) {
             NSApp.sendEvent(event)
             return
         }
-        emulated += 1
         switch event.type {
         case .flagsChanged:
             flagsMonitor?(event)
@@ -186,11 +195,7 @@ enum KeyDriver {
             )
         }
         guard events.count == 2 else { return }
-        if window.isKeyWindow, NSApp.isActive {
-            native += 1
-        } else {
-            emulated += 1
-        }
+        tally(window)
         events.forEach { NSApp.postEvent($0, atStart: false) }
     }
 

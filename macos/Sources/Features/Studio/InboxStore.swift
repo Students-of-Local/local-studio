@@ -416,11 +416,7 @@ final class InboxStore {
     }
 
     func toggleShelf(_ shelf: InboxShelf) {
-        if collapsed.contains(shelf) {
-            collapsed.remove(shelf)
-        } else {
-            collapsed.insert(shelf)
-        }
+        collapsed.formSymmetricDifference([shelf])
     }
 
     func showMoreSettled() {
@@ -456,11 +452,7 @@ final class InboxStore {
         if selection.isEmpty, let focused, focused != id, index[focused] != nil {
             selection.insert(focused)
         }
-        if selection.contains(id) {
-            selection.remove(id)
-        } else {
-            selection.insert(id)
-        }
+        selection.formSymmetricDifference([id])
         selectionAnchor = id
     }
 

@@ -59,13 +59,13 @@ final class PagesStore {
     private(set) var local: LocalSnapshot?
     private(set) var localError: String?
     private(set) var localActionError: String?
-    private(set) var localPending: [String: LocalPendingKey] = [:]
+    private var localPending: [String: LocalPendingKey] = [:]
     private(set) var localDashboard: LocalDashboard?
     private(set) var providers: [ProviderStatus] = []
     private(set) var engines: [LocalEngine] = []
     private(set) var providerErrors: [String] = []
     private(set) var providersLoaded = false
-    private(set) var providerPending: Set<String> = []
+    private var providerPending: Set<String> = []
     private(set) var providerActionError: String?
     private(set) var settings: Settings?
     private(set) var keybindings: [Keybinding] = []
@@ -77,8 +77,8 @@ final class PagesStore {
     private(set) var pullDetailRequest: String?
     private(set) var pullDetailError: String?
     private(set) var distills: [DistillState] = []
-    private(set) var optimizerBundled = false
-    private(set) var optimizerRuns: [OptimizerRun] = []
+    private var optimizerBundled = false
+    private var optimizerRuns: [OptimizerRun] = []
 
     @ObservationIgnored var openThread: (String) -> Void = { _ in }
     @ObservationIgnored var onOptimizeFailure: (String) -> Void = { _ in }

@@ -51,12 +51,16 @@ struct KeybindingsSettings: View {
     }
 
     static func area(of binding: Keybinding) -> String {
-        binding.title.components(separatedBy: ": ").first ?? binding.title
+        titleParts(binding.title).area
     }
 
     static func action(of binding: Keybinding) -> String {
-        let parts = binding.title.components(separatedBy: ": ")
-        return parts.count > 1 ? parts.dropFirst().joined(separator: ": ") : binding.title
+        titleParts(binding.title).action
+    }
+
+    private static func titleParts(_ title: String) -> (area: String, action: String) {
+        guard let colon = title.range(of: ": ") else { return (title, title) }
+        return (String(title[..<colon.lowerBound]), String(title[colon.upperBound...]))
     }
 }
 

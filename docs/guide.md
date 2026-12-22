@@ -280,8 +280,9 @@ by `eukhe.nu` against `eukhe.sha256` into `<target>/eukhe/<tag>/` (it heals noth
 the error names). `EUKHE_BIN` bundles an unverified binary, for development only. Write the
 hashes only with `nu -c 'use eukhe.nu; eukhe pin .'`, in the commit that moves the pin.
 `nu release.nu` builds the asset `assets.json` names into dist/ (`--untagged` for a look). A
-green gate run on main whose version has no tag calls `.github/workflows/release.yml`, which
-tags `v<version>` on that commit and drafts the release for a person; bump the version to release.
+release is cut by hand: an administrator runs `gh workflow run release.yml --ref main`, and
+`.github/workflows/release.yml` tags `v<version>` on main's tip once the gate's push run there
+passed, builds only the platforms whose gate job passed and drafts the release for a person.
 
 ## 9. Pitfalls
 

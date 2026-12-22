@@ -50,13 +50,3 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.tool_cache }}/local-studio-gate/target
         run: nu gate.nu full --runner
 
-  release:
-    needs: [linux-x64, macos-arm64]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    permissions:
-      contents: write
-      actions: read
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/release.yml
-    secrets: inherit

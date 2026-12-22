@@ -12,7 +12,8 @@ const ACTIONS = [
     "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c"
     "actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f"
 ]
-const RELEASE_CALL = "./.github/workflows/release.yml"
+const RELEASE_GUARD = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
+const RELEASE_GO = "needs.admit.outputs.go == 'true'"
 const FLOW_EVENTS = [push workflow_dispatch workflow_call]
 const ACTIONS_APP = 15368
 const MACOS_VARIABLE = "MACOS_RUNNER"
@@ -255,13 +256,6 @@ def gate-flow []: nothing -> record {
         jobs: {
             linux-x64: ({ "if": $own } | merge (do $job [self-hosted Linux X64]) | merge { steps: [$checkout { run: "nu gate.nu settings --check" } $gate] })
             macos-arm64: ({ needs: linux-x64, "if": $"\(($own)\) && vars.($MACOS_VARIABLE) == 'true'" } | merge (do $job [self-hosted macOS ARM64]) | merge { steps: [$checkout $gate] })
-            release: {
-                needs: [linux-x64 macos-arm64]
-                "if": "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-                permissions: { contents: write, actions: read, id-token: write, attestations: write }
-                uses: $RELEASE_CALL
-                secrets: inherit
-            }
         }
     }
 }
@@ -277,7 +271,7 @@ def events-of [flow: record]: nothing -> list<string> {
 def check-workflows [ctx: record]: nothing -> record {
     let gate = ($ctx.tree | path join ".github" "workflows" "gate.yml")
     let wanted = (gate-flow)
-    let checks = ($wanted.jobs | items { |id, job| if $job.uses? == null { $id } } | compact)
+    let checks = ($wanted.jobs | columns)
     let held = if ($gate | path exists) { open --raw $gate | from yaml } else { {} }
     let differs = if $held == $wanted { [] } else {
         let parts = ($wanted | columns | append ($held | columns) | uniq | where { |key| ($held | get --optional $key) != ($wanted | get --optional $key) })
@@ -287,16 +281,19 @@ def check-workflows [ctx: record]: nothing -> record {
         let name = ($file | path basename)
         let flow = (open --raw $file | from yaml)
         let events = (events-of $flow)
-        let unlisted = ($flow.jobs | values | each { |job| $job.steps? | default [] | each { |step| $step.uses? } | append $job.uses? } | flatten | compact | where $it not-in ($ACTIONS | append $RELEASE_CALL))
-        let writers = if $name in ["gate.yml" "release.yml"] { [] } else { $flow.jobs | items { |id, job| if ($job.permissions? | to json --raw) =~ 'write' { $id } } | compact }
-        let decoys = if $name in ["gate.yml" "release.yml"] { [] } else { $flow.jobs | items { |id, job| let shown = ($job.name? | default $id | into string); if $shown =~ '\$\{\{' or ($shown | str trim | str lowercase) in $checks { $shown } } | compact }
+        let unlisted = ($flow.jobs | values | each { |job| $job.steps? | default [] | each { |step| $step.uses? } | append $job.uses? } | flatten | compact | where $it not-in $ACTIONS)
+        let writers = if $name == "release.yml" { [] } else { $flow.jobs | items { |id, job| if ($job.permissions? | to json --raw) =~ 'write' { $id } } | compact }
+        let unadmitted = if $name != "release.yml" { [] } else { $flow.jobs | items { |id, job| if $id != "admit" and ("admit" not-in ([$job.needs?] | flatten | compact) or not ($job.if? | default "" | str contains $RELEASE_GO)) { $id } } | compact }
+        let decoys = if $name == "gate.yml" { [] } else { $flow.jobs | items { |id, job| let shown = ($job.name? | default $id | into string); if $shown =~ '\$\{\{' or ($shown | str trim | str lowercase) in $checks { $shown } } | compact }
         [
             (if $name != "gate.yml" and ($events | any { |event| $event not-in $FLOW_EVENTS }) { $"runs on ($events | str join ', '): only gate.yml runs on a pull request, and only for a branch of this repository; every other workflow runs on ($FLOW_EVENTS | str join ', ')" })
-            (if $name == "release.yml" and $events != [workflow_call] { $"runs on ($events | str join ', '): release.yml runs only when gate.yml calls it \(workflow_call), after both gate jobs passed on main" })
+            (if $name == "release.yml" and $events != [workflow_dispatch] { $"runs on ($events | str join ', '): release.yml runs only when an administrator starts it by hand \(workflow_dispatch)" })
+            (if $name == "release.yml" and ($flow.jobs.admit?.if? | default "") != $RELEASE_GUARD { $"has no job admit guarded by `($RELEASE_GUARD)`: a release is cut only by hand on main" })
+            (if ($unadmitted | is-not-empty) { $"runs ($unadmitted | str join ', ') without needing admit and `($RELEASE_GO)`: nothing is built or published before admit checked the commit, the gate run and who started it" })
             (if ($decoys | is-not-empty) { $"has a job reported as ($decoys | str join ', '): only gate.yml's jobs carry the names of the required checks \(($checks | str join ', ')), and no other job's name holds an expression, which could render one" })
             (if ($flow.permissions? | to json --raw) != "{}" { "has no top-level `permissions: {}`" })
-            (if ($unlisted | is-not-empty) { $"uses ($unlisted | str join ', '): use only the actions in gate.nu's ACTIONS, each pinned by its full commit SHA, which `nu gate.nu settings` allows and nothing else, or ($RELEASE_CALL)" })
-            (if ($writers | is-not-empty) { $"grants write to ($writers | str join ', '): only the release, called by gate.yml on main, writes; a token that writes can push the v* tags the release ruleset lets GitHub Actions create" })
+            (if ($unlisted | is-not-empty) { $"uses ($unlisted | str join ', '): use only the actions in gate.nu's ACTIONS, each pinned by its full commit SHA, which `nu gate.nu settings` allows and nothing else, " })
+            (if ($writers | is-not-empty) { $"grants write to ($writers | str join ', '): only release.yml writes; a token that writes can create the v* tags nothing but the release may create" })
             (if (open --raw $file) =~ '(?i)accept.skip' { "accepts a skip by name: a workflow runs `nu gate.nu full --runner`, which skips only what the other OS builds" })
         ] | compact | each { |problem| $"  ($name) ($problem)" }
     } | flatten)
@@ -1226,8 +1223,10 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         (flow-plant workflow-unlisted-action "uses actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830" $CHECKOUT "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830")
         (flow-plant workflow-decoy-check "has a job reported as linux-x64" "  planted:\n" "  linux-x64:\n")
         (flow-plant workflow-decoy-name 'has a job reported as \$\{\{ format' "    runs-on: ubuntu-24.04\n" "    name: ${{ format('linux-{0}', 'x64') }}\n    runs-on: ubuntu-24.04\n")
-        { name: release-on-push, mode: fast, expect: [workflows], says: 'release\.yml runs on workflow_call, push', plant: [(edit ".github/workflows/release.yml" "on:\n  workflow_call:\n" "on:\n  workflow_call:\n  push:\n")] }
-        { name: release-skips-the-mac, mode: fast, expect: [workflows], says: 'gate\.yml is not the workflow', plant: [(edit $flow "    needs: [linux-x64, macos-arm64]\n" "    needs: [linux-x64]\n")] }
+        { name: release-on-push, mode: fast, expect: [workflows], says: 'release\.yml runs on workflow_dispatch, push', plant: [(edit ".github/workflows/release.yml" "on:\n  workflow_dispatch: {}\n" "on:\n  workflow_dispatch: {}\n  push:\n")] }
+        { name: release-off-main, mode: fast, expect: [workflows], says: 'release\.yml has no job admit guarded by', plant: [(edit ".github/workflows/release.yml" $"    if: ($RELEASE_GUARD)\n" "")] }
+        { name: release-builds-unadmitted, mode: fast, expect: [workflows], says: 'release\.yml runs linux-x64 without needing admit', plant: [(edit ".github/workflows/release.yml" "    if: needs.admit.outputs.go == 'true' && contains(fromJSON(needs.admit.outputs.systems), 'linux-x64')\n" "")] }
+        { name: release-in-gate, mode: fast, expect: [workflows], says: 'gate\.yml is not the workflow', plant: [(edit $flow "" "  release:\n    needs: [linux-x64]\n    uses: ./.github/workflows/release.yml\n")] }
         (flow-plant workflow-default-token "has no top-level" "permissions: {}\n" "")
         (flow-plant workflow-action-by-tag "uses actions/checkout@v4" $CHECKOUT "actions/checkout@v4")
         (flow-plant workflow-accepts-skip "accepts a skip" "full --runner" "full --accept-skip smokes")

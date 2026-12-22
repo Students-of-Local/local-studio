@@ -126,8 +126,70 @@ export type LocalRecipe = typeof LocalRecipe.Type;
 export const LocalRecipes = Schema.Struct({ recipes: Schema.Array(LocalRecipe) });
 export type LocalRecipes = typeof LocalRecipes.Type;
 
+const always = () => true;
+const zero = (v: string) => v.trim() !== "" && Number(v) === 0;
+const graphsOff = (v: string) => /cudagraph_mode"?\s*[:=]\s*"?none/i.test(v);
+const none = (v: string) => /^"?none"?$/i.test(v);
+const OFF_LEVELS = "0|1|2|none|no_compilation|dynamo_as_is|dynamo_once|stock_torch_compile|dynamo_trace_once";
+const levelOff = (v: string) => new RegExp(`^"?(${OFF_LEVELS})"?$`, "i").test(v.trim());
+const configOff = (v: string) =>
+  graphsOff(v) || new RegExp(`(?<!\\w)"?(level|mode)"?\\s*[:=]\\s*"?(${OFF_LEVELS})\\b`, "i").test(v);
+
+export const FORBIDDEN_ENGINE_ARGS: ReadonlyArray<{ flag: string; when: (value: string) => boolean }> = [
+  { flag: "--enforce-eager", when: always },
+  { flag: "-O0", when: always },
+  { flag: "-O", when: (v) => zero(v) || configOff(v) },
+  { flag: "--optimization-level", when: zero },
+  { flag: "--compilation-config", when: configOff },
+  { flag: "-cc", when: configOff },
+  { flag: "-O.cudagraph_mode", when: none },
+  { flag: "-cc.cudagraph_mode", when: none },
+  { flag: "--compilation-config.cudagraph_mode", when: none },
+  { flag: "-O.level", when: levelOff },
+  { flag: "-cc.level", when: levelOff },
+  { flag: "--compilation-config.level", when: levelOff },
+  { flag: "-O.mode", when: levelOff },
+  { flag: "-cc.mode", when: levelOff },
+  { flag: "--compilation-config.mode", when: levelOff },
+  { flag: "--override-generation-config", when: (v) => /max_(new_)?tokens/i.test(v) },
+  { flag: "--generation-config", when: (v) => !/^(auto|vllm)$/i.test(v.trim()) },
+  { flag: "--disable-cuda-graph", when: always },
+  { flag: "--cuda-graph-max-bs", when: zero },
+  { flag: "--max-tokens", when: always },
+  { flag: "--max-new-tokens", when: always },
+  { flag: "--default-max-tokens", when: always },
+  { flag: "--max-completion-tokens", when: always },
+  { flag: "--n-predict", when: always },
+  { flag: "--predict", when: always },
+  { flag: "-n", when: always },
+];
+
+const names = (name: string, flag: string) =>
+  name === flag || (name.startsWith("--") && name.length > 2 && !flag.includes(".") && flag.startsWith(name));
+
+export const forbiddenEngineArg = (args: ReadonlyArray<string>): string | undefined => {
+  for (const [i, arg] of args.entries()) {
+    const eq = arg.indexOf("=");
+    const name = eq < 0 ? arg : arg.slice(0, eq);
+    const next = args[i + 1] ?? "";
+    for (const { flag, when } of FORBIDDEN_ENGINE_ARGS) {
+      if (!names(name, flag)) continue;
+      if (eq >= 0 && when(arg.slice(eq + 1))) return arg;
+      if (eq < 0 && when(next)) return when === always ? arg : `${arg} ${next}`;
+    }
+  }
+  return undefined;
+};
+
+export const FORBIDDEN_ENGINE_ENV: ReadonlyArray<string> = ["GGML_CUDA_DISABLE_GRAPHS"];
+
+export const forbiddenEngineEnv = (names: ReadonlyArray<string>): string | undefined => names.find((n) => FORBIDDEN_ENGINE_ENV.includes(n));
+
+export const EngineArgs = Schema.Array(Schema.String);
+
 export const LocalRunRequest = Schema.Struct({
   gpus: Schema.optionalKey(Schema.Array(Schema.Number)),
+  args: Schema.optionalKey(EngineArgs),
   dryRun: Schema.optionalKey(Schema.Boolean),
   replace: Schema.optionalKey(Schema.Boolean),
 });

@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { LOCAL_STUDIO_CONTROLLER_HEADER, type LocalGpu, LocalDeployRequest, LocalDownloadRequest, type LocalSharePreview, LocalShareRequest, LocalNameRequest, type LocalNode, LocalPeerRequest, type LocalRecipes, LocalRunRequest, type LocalSnapshot } from "./contracts.ts";
+import { LOCAL_STUDIO_CONTROLLER_HEADER, type LocalGpu, LocalDeployRequest, LocalDownloadRequest, type LocalSharePreview, LocalShareRequest, LocalNameRequest, type LocalNode, LocalPeerRequest, type LocalRecipes, LocalRunRequest, type LocalSnapshot, forbiddenEngineArg } from "./contracts.ts";
 import { decodeJson, errorResponse, exec, fail, type HttpError, httpError, json, loadConfig, now, port, saveConfig, VERSION } from "./core.ts";
 import { listeners, makeScanner } from "./discovery.ts";
 import { autoModel, HOP_HEADER, listModels, passthrough, routes } from "./gateway.ts";
@@ -118,6 +118,8 @@ const unload = (p: number) =>
 
 const load = (recipeId: string, req: LocalRunRequest) =>
   Effect.gen(function* () {
+    const forbidden = forbiddenEngineArg(req.args ?? []);
+    if (forbidden) return yield* fail(400, "FORBIDDEN_ARG", `${forbidden} is never passed to an engine`);
     if (req.replace && !req.dryRun) {
       for (const ep of scanner.current().filter((e) => e.live)) yield* unload(ep.port);
       const entry = catalog.recipes.get(recipeId);

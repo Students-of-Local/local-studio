@@ -19,6 +19,7 @@ const MACOS_VARIABLE = "MACOS_RUNNER"
 const RUNNER_TOOLS = [nu bun nix cargo gh git]
 const RUNNER_UNIT = "actions-runner"
 const RUNNER_AGENT = "com.github.actions-runner.local-studio"
+const RUNNER_GH_TOKENS = [GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN]
 const SKIPPABLE = [linux-clippy linux-build macos smokes anneal]
 const BUILDS = [clippy linux-clippy linux-build macos smokes]
 const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
@@ -49,6 +50,7 @@ def catalog []: nothing -> table {
         [comments sound [fast push full] ""]
         [workflows sound [fast push full] '^\.github/|^gate\.nu$']
         [guide sound [fast push full] ""]
+        [cites sound [fast push full] ""]
         [fmt sound [fast push full] '\.rs$|(^|/)(rustfmt|Cargo)\.toml$|^rust-toolchain\.toml$']
         [clippy sound [fast push full] '^(core|kit|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^clippy\.toml$']
         [anneal sound [fast push full] '^decide/']
@@ -384,6 +386,60 @@ def check-guide [ctx: record]: nothing -> record {
     { status: fail, note: $"($GUIDE) cites what the tree does not have; fix the guide with the change that moved it:\n($wrong | str join "\n")" }
 }
 
+def spec-rows [file: string, text: string]: nothing -> list<record> {
+    mut header = []
+    mut rows = []
+    for line in ($text | lines) {
+        if not ($line starts-with "|") {
+            $header = []
+            continue
+        }
+        let cells = ($line | str trim | split row "|" | skip 1 | drop 1 | str trim)
+        if ($cells.0? == "Id") {
+            $header = $cells
+        } else if ($header | is-not-empty) and ($cells.0? | default "") =~ '^[A-Z]+\d+$' {
+            let column = ($header | enumerate | where { |entry| $entry.item starts-with "Check" } | get index.0)
+            let check = ($cells | get --optional $column | default "")
+            let planned = ($header | get $column) =~ 'PLANNED' or ($check starts-with "PLANNED")
+            $rows = ($rows | append { file: $file, id: $cells.0, check: $check, planned: $planned, shape: (if ($cells | length) != ($header | length) { $"has ($cells | length) cells where its header has ($header | length)" }) })
+        }
+    }
+    $rows
+}
+
+def check-cites [ctx: record]: nothing -> record {
+    let exists = { |path| $ctx.tree | path join $path | path exists }
+    let resolve = { |path| [$path $"core/examples/($path)"] | where { |candidate| do $exists $candidate } | get 0? }
+    let modes = (open --raw ($ctx.tree | path join "gate.nu") | decode utf-8 | parse --regex 'def "main (?<mode>[\w-]+)[ "]' | get mode | uniq)
+    let rows = (glob ($ctx.tree | path join "spec" "*.md") | sort | each { |file| spec-rows ($file | path relative-to $ctx.tree) (open --raw $file | decode utf-8) } | flatten | where planned == false)
+    let wrong = ($rows | each { |row|
+        let cites = ($row.check | parse --regex '`(?<path>[\w.-]+(?:/[\w.-]+)*/?)(?::(?<name>[\w-]+(?:::[\w-]+)*))?`' | where { |cite|
+            let parts = ($cite.path | split row "/")
+            ".." not-in $parts and (if ($cite.name | is-empty) { ($parts | length) > 1 and (do $resolve $parts.0) != null } else { $cite.path =~ '[/.]' })
+        })
+        let paths = ($cites | each { |cite|
+            let found = (do $resolve $cite.path)
+            if $found == null {
+                $"`($cite.path)` does not exist"
+            } else if ($cite.name | is-not-empty) {
+                let text = (open --raw ($ctx.tree | path join $found) | decode utf-8)
+                let gone = ($cite.name | split row "::" | where { |word| not ($text =~ ('(?<![\w-])' + $word + '(?![\w-])')) })
+                if ($gone | is-not-empty) { $"`($found)` has no `($gone | str join '::')`" }
+            }
+        })
+        let smokes = ($row.check | parse --regex '`(?<name>\w+_smoke)`|--example (?<example>\w+)' | each { |cite| [$cite.name $cite.example] | compact --empty | first })
+        let examples = ($smokes | where { |name| not (do $exists $"core/examples/($name).rs") } | each { |name| $"`($name)`: core/examples/($name).rs does not exist" })
+        let gate = ($row.check | parse --regex '\bnu gate\.nu (?<mode>[a-z][\w-]*)' | get mode)
+        let unmoded = ($gate | where $it not-in $modes | each { |mode| $"`nu gate.nu ($mode)` is no mode of gate.nu" })
+        let none = if ($cites | is-empty) and ($smokes | is-empty) and ($gate | is-empty) { "cites no check: name a path, a `path:name`, a smoke or a gate mode, or mark the row PLANNED" }
+        $paths | append $examples | append $unmoded | append $none | append $row.shape | compact | each { |problem| $"  ($row.file) ($row.id): ($problem)" }
+    } | flatten)
+    if ($wrong | is-empty) {
+        return { status: pass, note: $"($rows | length) rows not PLANNED cite only what the tree has" }
+    }
+    { status: fail, note: $"a spec row's Check cites what the tree does not have; change the row with the change that moved its check:\n($wrong | str join "\n")" }
+}
+
 def check-fmt [ctx: record]: nothing -> record {
     verdict [
         { dir: $ctx.tree, run: ["cargo" "fmt" "--all" "--check"] }
@@ -573,6 +629,7 @@ def check [name: string, ctx: record]: nothing -> record {
         "comments" => (check-comments $ctx)
         "workflows" => (check-workflows $ctx)
         "guide" => (check-guide $ctx)
+        "cites" => (check-cites $ctx)
         "fmt" => (check-fmt $ctx)
         "clippy" => (check-clippy $ctx)
         "controller-typecheck" => (check-controller $ctx "typecheck")
@@ -886,6 +943,14 @@ def runner-dir []: nothing -> path {
     $nu.home-dir | path join "actions-runner"
 }
 
+def runner-gh []: nothing -> path {
+    runner-dir | path join "gh"
+}
+
+def runner-login [repo: string]: nothing -> string {
+    $"the runner's gh reads its login from (runner-gh) alone \(GH_CONFIG_DIR in start.sh), never the user's own. Make a fine-grained token for ($repo) with Administration and Variables read-only, save it to a file only you can read, run\n    GH_CONFIG_DIR='(runner-gh)' gh auth login --hostname github.com --insecure-storage --with-token < <that file>\n  \(--insecure-storage keeps it in that folder, not in the keyring the user's own login shares), delete the file, and run `nu gate.nu runner check`"
+}
+
 def runner-service [repo: string, start: path] {
     if $nu.os-info.name == "linux" {
         let unit = ($nu.home-dir | path join ".config" "systemd" "user" $"($RUNNER_UNIT).service")
@@ -955,6 +1020,8 @@ def "main runner install" [--name: string, --agent: path] {
     let named = ($name | default $"(sys host | get hostname)-($kind.archive)")
     do { cd $dir; ^./config.sh --unattended --url $"https://github.com/($repo)" --token $token --name $named --work _work }
     let paths = ($RUNNER_TOOLS | each { |tool| which $tool | get 0.path | path dirname } | append ["/usr/local/bin" "/usr/bin" "/bin" "/usr/sbin" "/sbin"] | uniq)
+    mkdir (runner-gh)
+    ^chmod 700 (runner-gh)
     let start = ($dir | path join "start.sh")
     [
         "#!/bin/sh"
@@ -962,12 +1029,15 @@ def "main runner install" [--name: string, --agent: path] {
         $"export PATH='($paths | str join ':')'"
         $"export LOCAL_STUDIO_SMOKE_AGENT='($agent)'"
         $"export RUNNER_TOOL_CACHE='($nu.home-dir | path join '.cache' 'rt')'"
+        $"export GH_CONFIG_DIR='(runner-gh)'"
+        $"unset ($RUNNER_GH_TOKENS | str join ' ')"
         "for name in $(env | grep -o '^EUKHE_[A-Z_]*'); do unset \"$name\"; done"
         $"cd '($dir)' && exec ./run.sh"
         ""
     ] | str join "\n" | save -f $start
     ^chmod +x $start
     runner-service $repo $start
+    print $"LOGIN ($dir) is registered with your own login, which administers the repository and must not stay where the runner's jobs can reach it; ($start) points gh elsewhere:\n  (runner-login $repo)"
     sleep 10sec
     main runner check
 }
@@ -975,13 +1045,18 @@ def "main runner install" [--name: string, --agent: path] {
 def "main runner check" [] {
     let kind = (runner-kind)
     let dir = (runner-dir)
+    $env.GH_CONFIG_DIR = (runner-gh)
+    hide-env --ignore-errors ...$RUNNER_GH_TOKENS
     let registered = ($dir | path join ".runner")
     if not ($registered | path exists) {
         error make { msg: $"($dir) holds no registered runner: `nu gate.nu runner install`" }
     }
     let runner = (open --raw $registered | decode utf-8 | str replace --regex '^\x{feff}' "" | from json)
     let repo = ($runner.gitHubUrl | str replace --regex '^https://github\.com/' "")
-    let listed = (gh-api $"repos/($repo)/actions/runners?per_page=100" | get runners | where name == $runner.agentName)
+    let runners = (try { gh-api $"repos/($repo)/actions/runners?per_page=100" | get runners } catch { |failure| $failure.msg })
+    let settings = (try { gh-api $"repos/($repo)/actions/permissions" | ignore; null } catch { |failure| $failure.msg })
+    let unread = ([$runners $settings] | where { |answer| ($answer | describe) == "string" } | get 0?)
+    let listed = if $unread == null { $runners | where name == $runner.agentName } else { [] }
     let labels = ($listed | get labels.0? | default [] | get name? | default [] | sort)
     let listener = (ps --long | where { |run| ($run.command? | default "") starts-with ($dir | path join "bin" "Runner.Listener") })
     let environment = ($listener | get environment.0? | default [] | parse --regex '^(?<key>[^=]+)=(?<value>.*)$' | transpose --header-row --as-record)
@@ -995,25 +1070,26 @@ def "main runner check" [] {
     } else {
         if (do { ^launchctl print $"gui/(^id -u | str trim)/($RUNNER_AGENT)" } | complete | get exit_code) != 0 { $"the launchd agent ($RUNNER_AGENT) is not loaded" }
     }
-    let settings = (try { gh-api $"repos/($repo)/actions/permissions" | ignore; null } catch { |failure| $"gh on this machine cannot read the repository settings, and the gate's first step reads them: ($failure.msg)" })
     let problems = [
-        (if ($listed | is-empty) { $"($runner.agentName) is not a runner of the repository ($repo)" })
+        (if $unread != null { $"gh with the runner's login cannot read the repository's runners and settings, which the gate's first step reads: ($unread)\n  (runner-login $repo)" })
+        (if $unread == null and ($listed | is-empty) { $"($runner.agentName) is not a runner of the repository ($repo)" })
         (if ($listed | is-not-empty) and $listed.0.status != "online" { $"($runner.agentName) is ($listed.0.status)" })
-        (if $labels != ($kind.labels | sort) { $"($runner.agentName) has labels ($labels | str join ', '), and the gate's jobs ask for ($kind.labels | str join ', ')" })
+        (if $unread == null and $labels != ($kind.labels | sort) { $"($runner.agentName) has labels ($labels | str join ', '), and the gate's jobs ask for ($kind.labels | str join ', ')" })
         (if ($listener | is-empty) { $"no ($dir | path join 'bin' 'Runner.Listener') is running" })
         $service
         (if ($listener | is-not-empty) and ($unfound | is-not-empty) { $"the runner's PATH finds no ($unfound | str join ', ')" })
         (if ($listener | is-not-empty) and not ($agent | path join "auth.json" | path exists) { $"the runner's LOCAL_STUDIO_SMOKE_AGENT \(($agent | default --empty 'unset')) holds no auth.json, so the smokes would skip" })
         (if ($listener | is-not-empty) and ($environment.RUNNER_TOOL_CACHE? | is-empty) { "the runner has no RUNNER_TOOL_CACHE for the gate dir" })
         (if ($environment | columns | any { |key| $key starts-with "EUKHE_" }) { "the runner's environment holds EUKHE_ variables" })
-        $settings
-        (login-administers $repo)
+        (if ($listener | is-not-empty) and ($environment.GH_CONFIG_DIR? | default "") != (runner-gh) { $"the runner's GH_CONFIG_DIR is ($environment.GH_CONFIG_DIR? | default 'unset'), not (runner-gh), so its jobs' gh reads another login; start.sh exports it" })
+        (if ($environment | columns | any { |key| $key in $RUNNER_GH_TOKENS }) { $"the runner's environment holds a gh token \(($environment | columns | where $it in $RUNNER_GH_TOKENS | str join ', ')), which gh prefers to the runner's login" })
+        (if $unread == null { login-administers $repo })
     ] | compact
     if ($problems | is-not-empty) {
         print $"RUNNER ($runner.agentName) of ($repo):\n($problems | each { |problem| $'  ($problem)' } | str join "\n")"
         exit 1
     }
-    print $"RUNNER ($runner.agentName) of ($repo): online with labels ($labels | str join ', '), started at boot, PATH finds ($RUNNER_TOOLS | str join ' '), LOCAL_STUDIO_SMOKE_AGENT ($agent), RUNNER_TOOL_CACHE ($environment.RUNNER_TOOL_CACHE), gh reads the repository settings and does not administer the repository"
+    print $"RUNNER ($runner.agentName) of ($repo): online with labels ($labels | str join ', '), started at boot, PATH finds ($RUNNER_TOOLS | str join ' '), LOCAL_STUDIO_SMOKE_AGENT ($agent), RUNNER_TOOL_CACHE ($environment.RUNNER_TOOL_CACHE), GH_CONFIG_DIR (runner-gh), whose login reads the repository settings and does not administer the repository"
 }
 
 def "main install" [] {
@@ -1160,7 +1236,9 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: hashes-dropped, mode: fast, expect: [pin], says: 'eukhe\.sha256 is gone', needs: [hashes], plant: [(gone "eukhe.sha256") (edit "eukhe.nu" "export def pins [" "def pins [")] }
         { name: guide-cites-gone, mode: fast, expect: [guide], says: '`core/examples/gone_smoke\.rs` does not exist', plant: [(edit $GUIDE "" "\nRun `core/examples/gone_smoke.rs`.\n")] }
         { name: guide-too-wide, mode: fast, expect: [guide], says: 'is wider than 100 columns', plant: [(edit $GUIDE "" "\n| Smoke | Proves |\n| --- | --- |\n| `core/examples/smoke.rs` | A real tool call, its file, summary and reply (CNV1); reopened equals live (CNV2) |\n")] }
-        { name: guide-cites-renamed, mode: fast, expect: [guide], says: '`linux/src/app\.rs` has no `apply_one`', plant: [(edit "linux/src/app.rs" "apply_one" "apply_each")] }
+        { name: spec-cites-renamed, mode: fast, expect: [cites], says: '`linux/src/smoke\.rs` has no `verify_turn`', plant: [(edit "linux/src/smoke.rs" "verify_turn" "verify_done")] }
+        { name: spec-row-uncited, mode: fast, expect: [cites], says: 'ORD3: cites no check', plant: [(edit "spec/README.md" "\n| ORD2 |" "\n| ORD3 | The sidebar shows quickly. | L1 | By hand. |\n| ORD2 |")] }
+        { name: guide-cites-renamed, mode: fast, expect: [guide cites], says: '`linux/src/app\.rs` has no `apply_one`', plant: [(edit "linux/src/app.rs" "apply_one" "apply_each")] }
         { name: comment-shaped-text, mode: fast, expect: [], plant: $texts }
         { name: never-started-unreported, mode: fast, expect: [anneal], says: 'proposition allW holdsB reach = true is false', needs: [anneal], plant: [
             (edit $lib "            Phase::Idle => is_nothing(report),\n            Phase::Sent => is_never_started(report),\n" "            Phase::Idle | Phase::Sent => is_nothing(report),\n")

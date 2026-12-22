@@ -85,11 +85,14 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         resizeGrid()
     }
 
+    private func matchWindowScale() {
+        guard let scale = window?.backingScaleFactor, scale != fonts.scale else { return }
+        rebuildFonts()
+    }
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        if let scale = window?.backingScaleFactor, scale != fonts.scale {
-            rebuildFonts()
-        }
+        matchWindowScale()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -108,9 +111,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         }
         NotificationCenter.default.addObserver(self, selector: #selector(windowKeyChanged(_:)), name: NSWindow.didBecomeKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(windowKeyChanged(_:)), name: NSWindow.didResignKeyNotification, object: window)
-        if window.backingScaleFactor != fonts.scale {
-            rebuildFonts()
-        }
+        matchWindowScale()
         focusChanged()
     }
 

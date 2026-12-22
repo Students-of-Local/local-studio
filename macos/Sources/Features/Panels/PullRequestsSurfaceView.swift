@@ -197,12 +197,7 @@ struct PullRequestDetailView: View {
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(Theme.secondaryText)
                                 Spacer()
-                                PanelIconButton(model.code.layout == .split ? "Stacked Layout" : "Split Layout", symbol: model.code.layout == .split ? "rectangle" : "rectangle.split.2x1") {
-                                    model.code.layout = model.code.layout == .split ? .stacked : .split
-                                }
-                                PanelIconButton(model.code.allCollapsed ? "Expand All Files" : "Collapse All Files", symbol: model.code.allCollapsed ? "chevron.down" : "chevron.up") {
-                                    model.code.setAllCollapsed(!model.code.allCollapsed)
-                                }
+                                DiffLayoutButtons(model: model.code)
                             }
                             DiffList(model: model.code, palette: PanelPalette.diff(settings?.diffColors), fontSize: CGFloat(settings?.codeFontSize ?? 12), panels: nil)
                         }

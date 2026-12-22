@@ -77,12 +77,7 @@ struct DiffSurfaceView: View {
                     .foregroundStyle(Theme.secondaryText)
                     .help("Not compared: \(model.skipped.joined(separator: ", "))")
             }
-            PanelIconButton(model.layout == .split ? "Stacked Layout" : "Split Layout", symbol: model.layout == .split ? "rectangle" : "rectangle.split.2x1") {
-                model.layout = model.layout == .split ? .stacked : .split
-            }
-            PanelIconButton(model.allCollapsed ? "Expand All Files" : "Collapse All Files", symbol: model.allCollapsed ? "chevron.down" : "chevron.up", enabled: !model.files.isEmpty) {
-                model.setAllCollapsed(!model.allCollapsed)
-            }
+            DiffLayoutButtons(model: model)
             PanelIconButton("Refresh", symbol: "arrow.clockwise") { model.load() }
             PanelMenuButton(title: "Diff Options", symbol: "ellipsis") {
                 Toggle("Hide Whitespace Changes", isOn: Binding(
@@ -117,6 +112,19 @@ struct DiffSurfaceView: View {
             }
         } else {
             DiffList(model: model, palette: PanelPalette.diff(settings?.diffColors), fontSize: CGFloat(settings?.codeFontSize ?? 12), panels: panels)
+        }
+    }
+}
+
+struct DiffLayoutButtons: View {
+    let model: DiffModel
+
+    var body: some View {
+        PanelIconButton(model.layout == .split ? "Stacked Layout" : "Split Layout", symbol: model.layout == .split ? "rectangle" : "rectangle.split.2x1") {
+            model.layout = model.layout == .split ? .stacked : .split
+        }
+        PanelIconButton(model.allCollapsed ? "Expand All Files" : "Collapse All Files", symbol: model.allCollapsed ? "chevron.down" : "chevron.up", enabled: !model.files.isEmpty) {
+            model.setAllCollapsed(!model.allCollapsed)
         }
     }
 }

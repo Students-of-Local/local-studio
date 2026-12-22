@@ -245,7 +245,6 @@ final class ThemeStore {
             }
         }
         rebuild()
-        applyAppearance(next.scheme)
     }
 
     func setEditorOpen(_ open: Bool) {

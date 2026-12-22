@@ -178,7 +178,7 @@ impl DistillRun {
             teacher: self.teacher.clone(),
             task: self.task.clone(),
             skill: self.skill.clone(),
-            skill_path: self.skill_dir().to_string_lossy().into_owned(),
+            skill_path: self.skill_dir().join("SKILL.md").to_string_lossy().into_owned(),
             teacher_thread: self.teacher_thread.clone(),
             student_threads: self.student_threads.clone(),
             phase,
@@ -258,7 +258,9 @@ pub(crate) fn teacher_brief(task: &str, student: &ModelKey) -> String {
          {{\"tasks\": [{{\"prompt\": ..., \"condition\": ..., \"evidence\": [shell commands]}}]}} with 1 to \
          {MAX_TASKS} short tries of the task. Each prompt is sent to the smaller model with the skill loaded, \
          in an empty folder of its own; a judge reads the evidence commands' output there and decides whether \
-         the condition holds. Do not run the tries yourself.",
+         the condition holds. Do not run the tries or their evidence commands yourself, and write nothing \
+         outside the current folder: no temporary folders, no `mktemp`, no other path. The harness runs the \
+         tries after you finish; your work is done once both files are written.",
         student.provider, student.model
     )
 }
@@ -266,7 +268,7 @@ pub(crate) fn teacher_brief(task: &str, student: &ModelKey) -> String {
 pub(crate) fn retry_brief(evidence: &str) -> String {
     format!(
         "The smaller model, with the skill loaded, failed a try. The judge's evidence:\n\n{evidence}\n\n\
-         Improve `{SKILL_DIR}/SKILL.md` (and `{PLAN}` if a try was unfair), inside the current folder only."
+         Improve `{SKILL_DIR}/SKILL.md` (and `{PLAN}` if a try was unfair), inside the current folder only; write nothing anywhere else, not even a temporary folder."
     )
 }
 

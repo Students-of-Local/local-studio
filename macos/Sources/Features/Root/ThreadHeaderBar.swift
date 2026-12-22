@@ -136,7 +136,7 @@ struct ThreadHeaderBar: View {
     }
 
     private var projectName: String {
-        store.inbox.project(projectID)?.name ?? "No project"
+        store.inbox.projectName(projectID)
     }
 
     private var titleText: String {

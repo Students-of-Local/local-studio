@@ -78,7 +78,7 @@ struct ProjectMenu: View {
 
     var body: some View {
         let inbox = store.inbox
-        let title = inbox.project(inbox.currentProject)?.name ?? "No project"
+        let title = inbox.projectName(inbox.currentProject)
         PickerChipButton(
             title: title,
             symbol: "folder",

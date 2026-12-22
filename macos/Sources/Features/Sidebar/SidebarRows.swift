@@ -500,7 +500,7 @@ struct DraftRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("New thread")
                     .font(.system(size: 13, weight: .medium))
-                Text(store.inbox.currentProject.map { store.inbox.projectName($0) } ?? "No project")
+                Text(store.inbox.projectName(store.inbox.currentProject))
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondaryText)
             }

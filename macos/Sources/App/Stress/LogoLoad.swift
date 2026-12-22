@@ -70,8 +70,8 @@ final class LogoLoad {
         try await StressSeed.requireHaiku(store)
         for index in 1...Self.threads {
             store.newThread(in: project)
-            conversation.newThread.model = ModelKey(provider: "anthropic", model: "claude-haiku-5-5")
-            conversation.newThread.thinkingLevel = "low"
+            conversation.newThread.model = SmokeModel.key
+            conversation.newThread.thinkingLevel = SmokeModel.thinking
             let text = "Run exactly this one shell command and nothing else, then reply with the single word done: sleep 75 (\(index))"
             try await StressSeed.submitNewThread(text, project: project, to: store)
         }

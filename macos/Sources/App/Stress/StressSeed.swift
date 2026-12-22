@@ -81,8 +81,8 @@ struct StressSeed {
     static func requireHaiku(_ store: StudioStore) async throws {
         store.conversation.loadModels()
         try await until("models", 20) { store.conversation.modelsLoaded }
-        guard store.conversation.models.contains(where: { $0.provider == "anthropic" && $0.id == "claude-haiku-5-5" && $0.configured }) else {
-            throw StressFailure("anthropic/claude-haiku-5-5 is not configured")
+        guard SmokeModel.configured(store.conversation) else {
+            throw StressFailure("\(SmokeModel.key.provider)/\(SmokeModel.key.model) is not configured")
         }
     }
 
@@ -101,8 +101,8 @@ struct StressSeed {
             projects[name] = try await Self.addProject(name, at: path, to: store)
         }
         try await Self.requireHaiku(store)
-        store.conversation.newThread.model = ModelKey(provider: "anthropic", model: "claude-haiku-5-5")
-        store.conversation.newThread.thinkingLevel = "low"
+        store.conversation.newThread.model = SmokeModel.key
+        store.conversation.newThread.thinkingLevel = SmokeModel.thinking
         var sent = 0
         for (index, plan) in Self.plans.enumerated() {
             guard let project = projects[plan.project] else { throw StressFailure("project \(plan.project) missing") }

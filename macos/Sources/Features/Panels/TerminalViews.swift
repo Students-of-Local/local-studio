@@ -359,23 +359,18 @@ final class TerminalPaneCoordinator: NSObject {
 
     func contextMenu(for view: TerminalSurfaceView) -> NSMenu {
         let menu = NSMenu()
-        let copy = NSMenuItem(title: "Copy", action: #selector(TerminalSurfaceView.copy(_:)), keyEquivalent: "")
-        copy.target = view
-        menu.addItem(copy)
-        let paste = NSMenuItem(title: "Paste", action: #selector(TerminalSurfaceView.paste(_:)), keyEquivalent: "")
-        paste.target = view
-        menu.addItem(paste)
-        let all = NSMenuItem(title: "Select All", action: #selector(TerminalSurfaceView.selectAll(_:)), keyEquivalent: "")
-        all.target = view
-        menu.addItem(all)
+        func add(_ title: String, _ action: Selector, to target: AnyObject) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = target
+            menu.addItem(item)
+        }
+        add("Copy", #selector(TerminalSurfaceView.copy(_:)), to: view)
+        add("Paste", #selector(TerminalSurfaceView.paste(_:)), to: view)
+        add("Select All", #selector(TerminalSurfaceView.selectAll(_:)), to: view)
         menu.addItem(.separator())
-        let recent = NSMenuItem(title: "Copy Recent Output", action: #selector(TerminalSurfaceView.copyRecentOutput(_:)), keyEquivalent: "")
-        recent.target = view
-        menu.addItem(recent)
+        add("Copy Recent Output", #selector(TerminalSurfaceView.copyRecentOutput(_:)), to: view)
         menu.addItem(.separator())
-        let chat = NSMenuItem(title: "Add to Chat", action: #selector(addToChat), keyEquivalent: "")
-        chat.target = self
-        menu.addItem(chat)
+        add("Add to Chat", #selector(addToChat), to: self)
         return menu
     }
 

@@ -22,7 +22,8 @@ struct SnoozePreset: Identifiable {
               let tomorrow = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrowDay) else { return presets }
         presets.append(SnoozePreset(id: "tomorrow", label: "Tomorrow", when: time(tomorrow), until: tomorrow))
         let weekday = calendar.component(.weekday, from: now)
-        let daysUntilMonday = (2 - weekday + 7) % 7 == 0 ? 7 : (2 - weekday + 7) % 7
+        let mondayOffset = (2 - weekday + 7) % 7
+        let daysUntilMonday = mondayOffset == 0 ? 7 : mondayOffset
         if let mondayDay = calendar.date(byAdding: .day, value: daysUntilMonday, to: now),
            let monday = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: mondayDay), monday != tomorrow {
             let day = monday.formatted(.dateTime.weekday(.abbreviated))

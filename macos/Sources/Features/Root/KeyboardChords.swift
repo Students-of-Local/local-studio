@@ -15,7 +15,7 @@ extension StudioStore {
         guard let spec = ShortcutFormat.record(event) else { return false }
         let flags = event.modifierFlags.intersection([.command, .control])
         let function = ShortcutFormat.parse(spec).key.range(of: "^f[0-9]+$", options: .regularExpression) != nil
-        if responder?.capturesKeys == true || responder is TerminalSurfaceView, flags.isEmpty, !function {
+        if responder?.handlesOwnKeys == true, flags.isEmpty, !function {
             return false
         }
         guard let command = chordCommand(spec, responder: responder) ?? ShortcutFormat.recordShifted(event).flatMap({ chordCommand($0, responder: responder) }) else {
@@ -50,12 +50,16 @@ extension StudioStore {
         guard let clause = ChordClause(rawValue: name) else { return true }
         switch clause {
         case .terminalFocus: return responder is TerminalSurfaceView
-        case .previewFocus: return shell.route == .thread && shell.region == .rightPanel && responder?.capturesKeys != true
+        case .previewFocus: return regionFocused(.rightPanel, responder: responder)
         case .modelPickerOpen: return conversation.modelPickerPresented
         case .usagePageOpen: return shell.route == .usage
-        case .timelineFocus: return shell.route == .thread && shell.region == .timeline && responder?.capturesKeys != true
+        case .timelineFocus: return regionFocused(.timeline, responder: responder)
         case .editableFocus: return responder?.capturesKeys == true
         }
+    }
+
+    private func regionFocused(_ region: FocusRegion, responder: NSResponder?) -> Bool {
+        shell.route == .thread && shell.region == region && responder?.capturesKeys != true
     }
 
     private static func specificity(_ when: String?) -> Int {

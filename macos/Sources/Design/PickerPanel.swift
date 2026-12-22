@@ -134,15 +134,14 @@ struct PickerPanel: View {
                     header(title, first: true)
                 }
                 ForEach(groups) { group in
-                    if group.id > 0, group.title == nil {
+                    if let section = group.title {
+                        header(section, first: group.id == 0 && title == nil)
+                    } else if group.id > 0 {
                         Rectangle()
                             .fill(Theme.hairline)
                             .frame(height: 1)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 5)
-                    }
-                    if let section = group.title {
-                        header(section, first: group.id == 0 && title == nil)
                     }
                     ForEach(group.rows) { row in
                         PickerRowView(row: row, highlighted: highlighted == row.id) {

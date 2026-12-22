@@ -12,28 +12,16 @@ enum GitPrimaryAction: Equatable {
     case viewPullRequest(String)
     case upToDate
 
-    var title: String {
+    var label: (title: String, symbol: String) {
         switch self {
-        case .commit: "Commit"
-        case .pull: "Pull"
-        case .sync: "Sync"
-        case .publish: "Publish"
-        case .push: "Push"
-        case .createPullRequest: "Create PR"
-        case .viewPullRequest: "View PR"
-        case .upToDate: "Up to date"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .commit: "checkmark"
-        case .pull: "arrow.down"
-        case .sync: "arrow.triangle.2.circlepath"
-        case .publish: "arrow.up"
-        case .push: "arrow.up"
-        case .createPullRequest, .viewPullRequest: "arrow.triangle.pull"
-        case .upToDate: "checkmark"
+        case .commit: ("Commit", "checkmark")
+        case .pull: ("Pull", "arrow.down")
+        case .sync: ("Sync", "arrow.triangle.2.circlepath")
+        case .publish: ("Publish", "arrow.up")
+        case .push: ("Push", "arrow.up")
+        case .createPullRequest: ("Create PR", "arrow.triangle.pull")
+        case .viewPullRequest: ("View PR", "arrow.triangle.pull")
+        case .upToDate: ("Up to date", "checkmark")
         }
     }
 
@@ -109,10 +97,10 @@ struct GitActionsButton: View {
                 Button("Refresh Status") { store.core.run { $0.gitStatus(project: project) } }
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: action.symbol)
+                    Image(systemName: action.label.symbol)
                         .icon(.inline)
                         .accessibilityHidden(true)
-                    Text(action.title)
+                    Text(action.label.title)
                 }
             } primaryAction: {
                 perform(action)
@@ -121,7 +109,7 @@ struct GitActionsButton: View {
             .buttonStyle(.borderless)
             .fixedSize()
             .help(GitPrimaryAction.hint(status))
-            .accessibilityLabel("Git: \(action.title)")
+            .accessibilityLabel("Git: \(action.label.title)")
             .accessibilityHint(GitPrimaryAction.hint(status))
         }
     }

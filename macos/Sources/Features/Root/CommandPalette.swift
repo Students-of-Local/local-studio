@@ -64,9 +64,10 @@ struct CommandPalette: View {
 
     var body: some View {
         let items = items
+        let heading = heading
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                if let pageTitle {
+                if let pageTitle = heading.title {
                     Button {
                         go(.root)
                     } label: {
@@ -84,7 +85,7 @@ struct CommandPalette: View {
                         .icon(.control, .secondary)
                         .accessibilityHidden(true)
                 }
-                PaletteField(placeholder: placeholder, text: query) { text in
+                PaletteField(placeholder: heading.placeholder, text: query) { text in
                     query = text
                     selection.reset()
                 } command: { command in
@@ -137,30 +138,20 @@ struct CommandPalette: View {
         return true
     }
 
-    private var pageTitle: String? {
+    private var heading: (title: String?, placeholder: String) {
         switch page {
-        case .root: nil
-        case .newThread: "New thread in"
-        case .goToFile: "Go to file"
-        case .searchProject: "Search project"
-        case .appearance: "Appearance"
-        }
-    }
-
-    private var placeholder: String {
-        switch page {
-        case .root: "Search commands, threads and projects"
-        case .newThread: "Search projects…"
-        case .goToFile: "Search files by name…"
-        case .searchProject: "Search text in \(store.inbox.project(store.focusedProject)?.name ?? "the project")…"
-        case .appearance: "Choose appearance"
+        case .root: (nil, "Search commands, threads and projects")
+        case .newThread: ("New thread in", "Search projects…")
+        case .search(.files): ("Go to file", "Search files by name…")
+        case .search(.text): ("Search project", "Search text in \(store.inbox.project(store.focusedProject)?.name ?? "the project")…")
+        case .appearance: ("Appearance", "Choose appearance")
         }
     }
 
     private var emptyText: String {
         if let failure { return failure }
         switch page {
-        case .goToFile, .searchProject:
+        case .search:
             if searchRoot == nil { return "Open a thread in a project to search its files." }
             if query.trimmingCharacters(in: .whitespaces).isEmpty { return "Type to search." }
             return request != nil && results == nil ? "Searching…" : "No matches."
@@ -174,7 +165,7 @@ struct CommandPalette: View {
         case .root: rootItems
         case .newThread: projectItems
         case .appearance: appearanceItems
-        case .goToFile, .searchProject: fileItems
+        case .search(let kind): fileItems(kind)
         }
     }
 
@@ -197,7 +188,7 @@ struct CommandPalette: View {
     }
 
     private var commandItems: [PaletteItem] {
-        let vim = store.pages.settings?.vimMode == true
+        let vim = store.vimKeys
         let toggle = PaletteItem(id: "vim", group: "Commands", title: vim ? "Turn Off Vim Keys" : "Turn On Vim Keys", icon: .symbol("keyboard")) {
             store.shell.palette = nil
             store.setVimMode(!vim)
@@ -309,12 +300,11 @@ struct CommandPalette: View {
         }
     }
 
-    private var fileItems: [PaletteItem] {
+    private func fileItems(_ kind: PalettePage.Search) -> [PaletteItem] {
         guard let root = searchRoot, let results else { return [] }
-        let files = page == .goToFile
         return results.enumerated().map { offset, hit in
             let id = "\(offset)-\(hit.relative)-\(hit.line ?? 0)"
-            guard files else {
+            guard kind == .files else {
                 return PaletteItem(id: id, group: hit.relative, title: "\(hit.line.map { "\($0)" } ?? "")  \(hit.preview)", icon: .symbol("text.alignleft")) {
                     openHit(hit, in: root)
                 }
@@ -359,7 +349,7 @@ struct CommandPalette: View {
     }
 
     private func search() async {
-        guard page == .goToFile || page == .searchProject, let root = searchRoot else { return }
+        guard case .search(let kind) = page, let root = searchRoot else { return }
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else {
             request = nil
@@ -373,12 +363,10 @@ struct CommandPalette: View {
             if case .failed(let message) = outcome { failure = message }
         }
         request = id
-        let files = page == .goToFile
         store.core.run { studio in
-            if files {
-                studio.searchFiles(request: id, project: root, query: needle, limit: 50)
-            } else {
-                studio.searchText(request: id, project: root, query: needle, limit: 100)
+            switch kind {
+            case .files: studio.searchFiles(request: id, project: root, query: needle, limit: 50)
+            case .text: studio.searchText(request: id, project: root, query: needle, limit: 100)
             }
         }
     }

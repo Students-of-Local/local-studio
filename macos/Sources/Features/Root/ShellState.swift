@@ -1,12 +1,19 @@
 import Foundation
 import Observation
 
-enum PalettePage: Equatable {
+enum PalettePage: Hashable {
+    enum Search: Hashable {
+        case files
+        case text
+    }
+
     case root
     case newThread
-    case goToFile
-    case searchProject
+    case search(Search)
     case appearance
+
+    static let goToFile = PalettePage.search(.files)
+    static let searchProject = PalettePage.search(.text)
 }
 
 enum ShellConfirmation: Equatable {

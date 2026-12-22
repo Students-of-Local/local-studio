@@ -43,15 +43,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
-        if let flag = arguments.firstIndex(of: "+snapshot") {
-            let directory = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + "local-studio-snapshots"
+        let renders: [(flag: String, folder: String, run: @MainActor (URL, String?) -> Int32)] = [
+            ("+snapshot", "local-studio-snapshots", Snapshots.run(into:matching:)),
+            ("+motion", "local-studio-motion", MotionCheck.run(into:matching:)),
+        ]
+        for render in renders {
+            guard let flag = arguments.firstIndex(of: render.flag) else { continue }
+            let directory = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + render.folder
             let filter = Self.argument(arguments, after: flag, 2)
-            exit(Snapshots.run(into: URL(fileURLWithPath: directory, isDirectory: true), matching: filter))
-        }
-        if let flag = arguments.firstIndex(of: "+motion") {
-            let directory = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + "local-studio-motion"
-            let filter = Self.argument(arguments, after: flag, 2)
-            exit(MotionCheck.run(into: URL(fileURLWithPath: directory, isDirectory: true), matching: filter))
+            exit(render.run(URL(fileURLWithPath: directory, isDirectory: true), filter))
         }
         SyntaxHighlighter.shared.warm()
         let logoFlag = arguments.contains("+logo-load")

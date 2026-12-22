@@ -221,7 +221,6 @@ fn identity_page(app: &Rc<App>, info: &Project, dialog: &adw::PreferencesDialog)
 
 type Apply = Rc<dyn Fn(&mut ProjectSettings, u32)>;
 
-#[expect(clippy::too_many_lines, reason = "one defaults group built in place")]
 fn defaults_group(app: &Rc<App>, open: &Rc<Open>, settings: &ProjectSettings) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Defaults for this project")
@@ -305,35 +304,31 @@ fn defaults_group(app: &Rc<App>, open: &Rc<Open>, settings: &ProjectSettings) ->
         workspace_label(NewThreadWorkspace::Local),
         workspace_label(NewThreadWorkspace::Worktree),
     ];
-    let workspace_index = match settings.new_thread_workspace {
-        None => 0,
-        Some(NewThreadWorkspace::Local) => 1,
-        Some(NewThreadWorkspace::Worktree) => 2,
-    };
+    let workspace_index = choice_index(&WORKSPACES, settings.new_thread_workspace);
     let apply_workspace: Apply = Rc::new(|settings, index| {
-        settings.new_thread_workspace = match index {
-            1 => Some(NewThreadWorkspace::Local),
-            2 => Some(NewThreadWorkspace::Worktree),
-            _ => None,
-        };
+        settings.new_thread_workspace = choice_at(&WORKSPACES, index);
     });
     combo(app, open, &group, "New threads start in", &workspace_names, workspace_index, &apply_workspace);
     let inherit_origin = format!("Inherit ({})", if global_origin { "Yes" } else { "No" });
     let origin_names = [inherit_origin.as_str(), "Yes", "No"];
-    let origin_index = match settings.new_worktrees_start_from_origin {
-        None => 0,
-        Some(true) => 1,
-        Some(false) => 2,
-    };
+    let origin_index = choice_index(&ORIGINS, settings.new_worktrees_start_from_origin);
     let apply_origin: Apply = Rc::new(|settings, index| {
-        settings.new_worktrees_start_from_origin = match index {
-            1 => Some(true),
-            2 => Some(false),
-            _ => None,
-        };
+        settings.new_worktrees_start_from_origin = choice_at(&ORIGINS, index);
     });
     combo(app, open, &group, "New worktrees start from origin", &origin_names, origin_index, &apply_origin);
     group
+}
+
+const WORKSPACES: [Option<NewThreadWorkspace>; 3] =
+    [None, Some(NewThreadWorkspace::Local), Some(NewThreadWorkspace::Worktree)];
+const ORIGINS: [Option<bool>; 3] = [None, Some(true), Some(false)];
+
+fn choice_index<T: Copy + PartialEq>(choices: &[Option<T>], value: Option<T>) -> usize {
+    choices.iter().position(|choice| *choice == value).unwrap_or(0)
+}
+
+fn choice_at<T: Copy>(choices: &[Option<T>], index: u32) -> Option<T> {
+    usize::try_from(index).ok().and_then(|index| choices.get(index)).copied().flatten()
 }
 
 fn combo(

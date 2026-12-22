@@ -7,6 +7,10 @@ enum ComposerKey {
     case down
     case tab
     case escape
+
+    init(enterWith flags: NSEvent.ModifierFlags) {
+        self = .enter(shift: flags.contains(.shift), command: flags.contains(.command), option: flags.contains(.option))
+    }
 }
 
 struct ComposerTextView: NSViewRepresentable {
@@ -172,8 +176,7 @@ struct ComposerTextView: NSViewRepresentable {
             switch selector {
             case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
                 let flags = (textView as? ComposerNSTextView)?.keyFlags ?? NSApp.currentEvent?.modifierFlags ?? []
-                let key = ComposerKey.enter(shift: flags.contains(.shift), command: flags.contains(.command), option: flags.contains(.option))
-                if !parent.onKey(key, caret) {
+                if !parent.onKey(ComposerKey(enterWith: flags), caret) {
                     textView.insertNewlineIgnoringFieldEditor(nil)
                 }
                 return true
@@ -237,9 +240,7 @@ final class ComposerNSTextView: NSTextView {
         }
         let returnKeys: Set<UInt16> = [36, 76]
         if returnKeys.contains(event.keyCode), event.modifierFlags.contains(.command), !hasMarkedText() {
-            let flags = event.modifierFlags
-            let key = ComposerKey.enter(shift: flags.contains(.shift), command: true, option: flags.contains(.option))
-            if onKey?(key, selectedRange().location) == true {
+            if onKey?(ComposerKey(enterWith: event.modifierFlags), selectedRange().location) == true {
                 return
             }
         }

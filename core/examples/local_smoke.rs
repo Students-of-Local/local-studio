@@ -143,9 +143,7 @@ impl Stub {
 
     fn stop(&mut self) {
         self.alive.store(false, Ordering::SeqCst);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        let _ = self.worker.take().map(thread::JoinHandle::join);
     }
 }
 
@@ -351,8 +349,7 @@ fn main() -> anyhow::Result<()> {
     local.stop();
     remote.stop();
     let stopped = stop_daemon(&socket);
-    outcome?;
-    stopped?;
+    outcome.and(stopped)?;
     println!("PASS local smoke ({})", root.display());
     Ok(())
 }

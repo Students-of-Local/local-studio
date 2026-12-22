@@ -243,18 +243,28 @@ fn agree(
     }
 }
 
-fn start_long_turn(studio: &Studio, signal: &Signal, watch: &mut Watch, draft: &str) -> anyhow::Result<String> {
+fn start(
+    studio: &Studio,
+    signal: &Signal,
+    watch: &mut Watch,
+    draft: &str,
+    prompt: &str,
+    step: &str,
+    missing: &'static str,
+) -> anyhow::Result<String> {
     let before = watch.started.len();
     studio.start_thread(
         draft.to_string(),
         Some(watch.projects.first().cloned().context("project id")?),
-        PromptDraft { text: PROMPT.to_string(), images: Vec::new(), files: Vec::new() },
+        PromptDraft { text: prompt.to_string(), images: Vec::new(), files: Vec::new() },
         real_model::thread_settings(WorktreeChoice::Local),
     );
-    pump(studio, signal, watch, &format!("{draft}: thread started"), STEP_TIMEOUT, |watch| {
-        watch.started.len() > before
-    })?;
-    let thread = watch.started.pop().context("thread id")?;
+    pump(studio, signal, watch, step, STEP_TIMEOUT, |watch| watch.started.len() > before)?;
+    watch.started.pop().context(missing)
+}
+
+fn start_long_turn(studio: &Studio, signal: &Signal, watch: &mut Watch, draft: &str) -> anyhow::Result<String> {
+    let thread = start(studio, signal, watch, draft, PROMPT, &format!("{draft}: thread started"), "thread id")?;
     watch.focused = Some(thread.clone());
     watch.tool_running = false;
     watch.busy = None;
@@ -306,14 +316,15 @@ fn drive(config: StudioConfig, work: &Path, socket: &Path) -> anyhow::Result<()>
         studio.add_project(work.to_string_lossy().into_owned());
         pump(&studio, &signal, &mut watch, "project added", STEP_TIMEOUT, |watch| watch.projects.len() == 1)?;
 
-        studio.start_thread(
-            "draft-usage".to_string(),
-            Some(watch.projects.first().cloned().context("project id")?),
-            PromptDraft { text: "Reply with only the word ok.".to_string(), images: Vec::new(), files: Vec::new() },
-            real_model::thread_settings(WorktreeChoice::Local),
-        );
-        pump(&studio, &signal, &mut watch, "kept thread: started", STEP_TIMEOUT, |watch| !watch.started.is_empty())?;
-        let kept = watch.started.pop().context("kept thread id")?;
+        let kept = start(
+            &studio,
+            &signal,
+            &mut watch,
+            "draft-usage",
+            "Reply with only the word ok.",
+            "kept thread: started",
+            "kept thread id",
+        )?;
         pump(
             &studio,
             &signal,
@@ -365,8 +376,7 @@ fn main() -> anyhow::Result<()> {
     };
     let outcome = drive(config, &work, &socket);
     let stopped = stop_daemon(&socket);
-    outcome?;
-    stopped?;
+    outcome.and(stopped)?;
     println!("PASS stuck smoke");
     Ok(())
 }

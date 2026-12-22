@@ -127,12 +127,18 @@ struct Session {
 }
 
 impl Session {
-    fn open(config: StudioConfig, names: Vec<(String, &'static str)>) -> anyhow::Result<Self> {
+    fn run<T>(
+        config: StudioConfig,
+        names: Vec<(String, &'static str)>,
+        steps: impl FnOnce(&mut Self) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
         let signal = Arc::new(Signal::default());
         let studio = Studio::new(config, Arc::clone(&signal) as Arc<dyn Waker>)?;
         let mut session = Self { studio, signal, watch: Watch { names, ..Watch::default() } };
         session.pump("daemon connected", |watch| matches!(watch.connection, Some(Connection::Ready)))?;
-        Ok(session)
+        let outcome = steps(&mut session);
+        session.close();
+        outcome
     }
 
     fn pump(&mut self, step: &str, done: impl Fn(&Watch) -> bool) -> anyhow::Result<()> {
@@ -184,8 +190,7 @@ fn settled(watch: &Watch, name: &str) -> bool {
 }
 
 fn first_run(config: StudioConfig, work: &Path) -> anyhow::Result<Vec<(String, &'static str)>> {
-    let mut session = Session::open(config, Vec::new())?;
-    let outcome = (|| {
+    Session::run(config, Vec::new(), |session| {
         session.studio.add_project(work.to_string_lossy().into_owned());
         session.pump("project added", |watch| watch.projects.len() == 1)?;
         let project = session.watch.projects.pop().context("project id")?;
@@ -206,14 +211,11 @@ fn first_run(config: StudioConfig, work: &Path) -> anyhow::Result<Vec<(String, &
         session.pump("slow thread answered after its tool step", |watch| settled(watch, "slow"))?;
         session.hold("both answered", &["quick", "slow"])?;
         Ok(std::mem::take(&mut session.watch.names))
-    })();
-    session.close();
-    outcome
+    })
 }
 
 fn second_run(config: StudioConfig, names: Vec<(String, &'static str)>) -> anyhow::Result<Vec<(String, &'static str)>> {
-    let mut session = Session::open(config, names)?;
-    let outcome = (|| {
+    Session::run(config, names, |session| {
         session.pump("both threads listed after a restart", |watch| watch.order().len() == 2)?;
         session.hold("restart with both threads unloaded", &["quick", "slow"])?;
         let [(slow, _), (quick, _)] = session.watch.names.as_slice() else {
@@ -241,22 +243,17 @@ fn second_run(config: StudioConfig, names: Vec<(String, &'static str)>) -> anyho
         })?;
         session.hold("after the new user message", &["slow", "quick"])?;
         Ok(std::mem::take(&mut session.watch.names))
-    })();
-    session.close();
-    outcome
+    })
 }
 
 fn third_run(config: StudioConfig, names: Vec<(String, &'static str)>) -> anyhow::Result<()> {
-    let mut session = Session::open(config, names)?;
-    let outcome = (|| {
+    Session::run(config, names, |session| {
         session.pump("both threads listed after a second restart", |watch| watch.order().len() == 2)?;
         session.hold("restart keeps the last user message order", &["slow", "quick"])?;
         session.studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
         session.pump("usage report loaded", |watch| watch.usage.is_some())?;
         real_model::check_usage(session.watch.usage.as_ref().context("usage")?)
-    })();
-    session.close();
-    outcome
+    })
 }
 
 fn main() -> anyhow::Result<()> {

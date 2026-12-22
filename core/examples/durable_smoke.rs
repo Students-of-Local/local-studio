@@ -194,9 +194,7 @@ fn quit_mid_turn(harness: &mut Harness, work: &Path) -> anyhow::Result<String> {
 fn daemon_alive(socket: &Path) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
-        let (_client, _events) =
-            DaemonClient::connect(socket).await.context("the Eukhe daemon stopped when the app quit")?;
-        anyhow::Ok(())
+        DaemonClient::connect(socket).await.map(drop).context("the Eukhe daemon stopped when the app quit")
     })
 }
 
@@ -258,8 +256,7 @@ fn main() -> anyhow::Result<()> {
     };
     let outcome = drive(config, &socket, &work);
     let stopped = stop_daemon(&socket);
-    outcome?;
-    stopped?;
+    outcome.and(stopped)?;
     println!("PASS durable smoke");
     Ok(())
 }

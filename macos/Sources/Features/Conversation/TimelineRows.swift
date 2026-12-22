@@ -698,23 +698,22 @@ private struct ToolOutput: View {
         var result = AttributedString()
         for (index, line) in body.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             var part: AttributedString
-            let header = InlineDiff.header(line)
-            if !header, let sign = line.first, segments.indices.contains(index), let code = segments[index] {
+            let sign = InlineDiff.header(line) ? nil : line.first
+            let tint: (text: Color, surface: Color)? = switch sign {
+            case "+"?: (Theme.diffAdded, Theme.diffAddedSurface)
+            case "-"?: (Theme.diffRemoved, Theme.diffRemovedSurface)
+            default: nil
+            }
+            if let sign, segments.indices.contains(index), let code = segments[index] {
                 part = AttributedString(String(sign))
-                part[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = sign == "+" ? Theme.diffAdded : sign == "-" ? Theme.diffRemoved : Theme.secondaryText
+                part[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = tint?.text ?? Theme.secondaryText
                 SyntaxStyle.append(code, to: &part)
             } else {
                 part = AttributedString(line)
-                if line.hasPrefix("+"), !header {
-                    part[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = Theme.diffAdded
-                } else if line.hasPrefix("-"), !header {
-                    part[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = Theme.diffRemoved
-                } else if line.hasPrefix("@@") {
-                    part[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = Theme.secondaryText
-                }
+                part[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = tint?.text ?? (line.hasPrefix("@@") ? Theme.secondaryText : nil)
             }
-            if !header, line.hasPrefix("+") || line.hasPrefix("-") {
-                part[AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = line.hasPrefix("+") ? Theme.diffAddedSurface : Theme.diffRemovedSurface
+            if let tint {
+                part[AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = tint.surface
             }
             result += part
             result += AttributedString("\n")

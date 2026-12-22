@@ -93,6 +93,7 @@ enum ThemeImport {
             ?? ThemeColorParser.parse(ThemeLibrary.bundle?.standard[appearance.rawValue]?["accent"] ?? "") ?? RGBA(red: 0.2, green: 0.42, blue: 0.94)
         let action = solid(canvas, "button.background") ?? accent
         let terminal = solid(canvas, "terminal.background", "panel.background") ?? canvas
+        let code = solid(canvas, "textCodeBlock.background") ?? canvas.mixed(with: text, amount: 0.035)
         var colors = ThemeLibrary.bundle?.standard[appearance.rawValue] ?? [:]
         let roles: [String: RGBA] = [
             "canvas": canvas, "chrome": canvas, "toolbar": canvas, "toolbarForeground": text,
@@ -112,7 +113,7 @@ enum ThemeImport {
             "accentSurface": solid(canvas, "list.activeSelectionBackground", "list.hoverBackground") ?? canvas.mixed(with: text, amount: 0.07),
             "messageSurface": canvas.mixed(with: text, amount: 0.07), "messageForeground": text,
             "messageAction": action, "messageActionForeground": readable(action, .white, "button.foreground"),
-            "codeBackground": solid(canvas, "textCodeBlock.background") ?? canvas.mixed(with: text, amount: 0.035), "codeForeground": text,
+            "codeBackground": code, "codeForeground": text,
             "sidebar": sidebar, "sidebarForeground": sidebarText, "sidebarMutedForeground": sidebarText.mixed(with: sidebar, amount: 0.4),
             "sidebarBorder": solid(sidebar, "sideBar.border") ?? sidebar.mixed(with: sidebarText, amount: 0.08),
             "sidebarRowHover": solid(sidebar, "list.hoverBackground") ?? sidebar.mixed(with: sidebarText, amount: 0.05),
@@ -130,7 +131,6 @@ enum ThemeImport {
                 colors[token.rawValue] = color.hex
             }
         }
-        let code = roles["codeBackground"] ?? canvas
         for (role, color) in syntaxRoles(object["tokenColors"] as? [Any] ?? [], over: code, text: text, standard: colors) {
             colors[role] = color.hex
         }

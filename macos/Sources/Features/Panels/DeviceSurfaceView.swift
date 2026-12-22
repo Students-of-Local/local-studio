@@ -55,7 +55,7 @@ struct DeviceSurfaceView: View {
         case .idle, .loading where model.devices.isEmpty:
             PanelMessage.loading("Looking for devices…")
         case .failed(let message) where model.devices.isEmpty:
-            PanelMessage(symbol: "exclamationmark.triangle.fill", title: "Couldn’t list devices.", detail: message, actionTitle: "Try Again") { model.load() }
+            PanelMessage.failure("Couldn’t list devices.", detail: message) { model.load() }
         default:
             if model.devices.isEmpty {
                 PanelMessage(

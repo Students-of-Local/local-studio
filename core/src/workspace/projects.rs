@@ -28,21 +28,12 @@ pub(crate) struct ProjectFile {
 }
 
 pub(crate) fn effective(mut settings: Settings, overrides: &ProjectSettings) -> Settings {
-    if overrides.default_provider.is_some() {
-        settings.default_provider.clone_from(&overrides.default_provider);
-    }
-    if overrides.default_model.is_some() {
-        settings.default_model.clone_from(&overrides.default_model);
-    }
-    if overrides.default_thinking_level.is_some() {
-        settings.default_thinking_level.clone_from(&overrides.default_thinking_level);
-    }
-    if let Some(workspace) = overrides.new_thread_workspace {
-        settings.new_thread_workspace = workspace;
-    }
-    if let Some(origin) = overrides.new_worktrees_start_from_origin {
-        settings.new_worktrees_start_from_origin = origin;
-    }
+    settings.default_provider = overrides.default_provider.clone().or(settings.default_provider);
+    settings.default_model = overrides.default_model.clone().or(settings.default_model);
+    settings.default_thinking_level = overrides.default_thinking_level.clone().or(settings.default_thinking_level);
+    settings.new_thread_workspace = overrides.new_thread_workspace.unwrap_or(settings.new_thread_workspace);
+    settings.new_worktrees_start_from_origin =
+        overrides.new_worktrees_start_from_origin.unwrap_or(settings.new_worktrees_start_from_origin);
     settings
 }
 
@@ -87,20 +78,22 @@ pub(crate) fn sanitize_scripts(scripts: Vec<ProjectScript>) -> Vec<ProjectScript
     kept
 }
 
+fn string_char(character: char, rest: &mut impl Iterator<Item = char>, out: &mut String) -> bool {
+    out.push(character);
+    if character == '\\' {
+        out.extend(rest.next());
+        return true;
+    }
+    character != '"'
+}
+
 fn strip_jsonc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut in_string = false;
     while let Some(character) = chars.next() {
         if in_string {
-            out.push(character);
-            if character == '\\' {
-                if let Some(next) = chars.next() {
-                    out.push(next);
-                }
-            } else if character == '"' {
-                in_string = false;
-            }
+            in_string = string_char(character, &mut chars, &mut out);
             continue;
         }
         match character {
@@ -108,14 +101,7 @@ fn strip_jsonc(text: &str) -> String {
                 in_string = true;
                 out.push(character);
             }
-            '/' if chars.peek() == Some(&'/') => {
-                for next in chars.by_ref() {
-                    if next == '\n' {
-                        out.push('\n');
-                        break;
-                    }
-                }
-            }
+            '/' if chars.peek() == Some(&'/') => out.extend(chars.find(|next| *next == '\n')),
             '/' if chars.peek() == Some(&'*') => {
                 chars.next();
                 let mut previous = ' ';
@@ -138,14 +124,7 @@ fn remove_trailing_commas(text: &str) -> String {
     let mut characters = text.chars();
     while let Some(character) = characters.next() {
         if in_string {
-            out.push(character);
-            if character == '\\' {
-                if let Some(next) = characters.next() {
-                    out.push(next);
-                }
-            } else if character == '"' {
-                in_string = false;
-            }
+            in_string = string_char(character, &mut characters, &mut out);
         } else if character == '"' {
             in_string = true;
             out.push(character);

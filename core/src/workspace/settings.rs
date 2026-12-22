@@ -117,25 +117,28 @@ fn push_title_case(out: &mut String, segment: &str) {
     }
 }
 
+const COMMAND_TITLES: &[(&str, &str)] = &[
+    ("thread.copyReference", "Pull Request: Copy Link or Thread ID"),
+    ("usage.cost", "Usage: Cost"),
+    ("usage.tokens", "Usage: Tokens"),
+    ("usage.limits", "Usage: Limits"),
+    ("usage.period.day", "Usage: Period: Past 24h"),
+    ("usage.period.week", "Usage: Period: 7 days"),
+    ("usage.period.month", "Usage: Period: 30 days"),
+    ("usage.period.quarter", "Usage: Period: 90 days"),
+    ("snapshot.capture", "SnapShot: Capture"),
+    ("chat.newTab", "Chat: New in Current Project"),
+    ("focus.cycle", "Focus: Next Region"),
+    ("focus.cycleBack", "Focus: Previous Region"),
+    ("focus.next", "Focus: Next Region (Arrow)"),
+    ("focus.previous", "Focus: Previous Region (Arrow)"),
+    ("thread.recentNext", "Thread: Next Recent"),
+    ("thread.recentPrevious", "Thread: Previous Recent"),
+];
+
 pub(crate) fn command_title(command: &str) -> String {
-    match command {
-        "thread.copyReference" => return "Pull Request: Copy Link or Thread ID".to_string(),
-        "usage.cost" => return "Usage: Cost".to_string(),
-        "usage.tokens" => return "Usage: Tokens".to_string(),
-        "usage.limits" => return "Usage: Limits".to_string(),
-        "usage.period.day" => return "Usage: Period: Past 24h".to_string(),
-        "usage.period.week" => return "Usage: Period: 7 days".to_string(),
-        "usage.period.month" => return "Usage: Period: 30 days".to_string(),
-        "usage.period.quarter" => return "Usage: Period: 90 days".to_string(),
-        "snapshot.capture" => return "SnapShot: Capture".to_string(),
-        "chat.newTab" => return "Chat: New in Current Project".to_string(),
-        "focus.cycle" => return "Focus: Next Region".to_string(),
-        "focus.cycleBack" => return "Focus: Previous Region".to_string(),
-        "focus.next" => return "Focus: Next Region (Arrow)".to_string(),
-        "focus.previous" => return "Focus: Previous Region (Arrow)".to_string(),
-        "thread.recentNext" => return "Thread: Next Recent".to_string(),
-        "thread.recentPrevious" => return "Thread: Previous Recent".to_string(),
-        _ => {}
+    if let Some((_, title)) = COMMAND_TITLES.iter().find(|(known, _)| *known == command) {
+        return (*title).to_string();
     }
     let mut title = String::with_capacity(command.len() * 2);
     for (index, segment) in command.split('.').enumerate() {
@@ -169,6 +172,23 @@ fn lowered(shortcut: &str) -> String {
     shortcut.trim().to_lowercase()
 }
 
+const MODIFIERS: [(&str, &[&str]); 4] = [
+    ("cmd", &["cmd", "command", "meta", "mod", "⌘"]),
+    ("ctrl", &["ctrl", "control", "⌃"]),
+    ("option", &["option", "opt", "alt", "⌥"]),
+    ("shift", &["shift", "⇧"]),
+];
+
+const KEY_ALIASES: [(&str, &str); 7] = [
+    ("enter", "return"),
+    ("esc", "escape"),
+    ("arrowup", "up"),
+    ("arrowdown", "down"),
+    ("arrowleft", "left"),
+    ("arrowright", "right"),
+    ("backspace", "delete"),
+];
+
 pub(crate) fn normalize_shortcut(shortcut: &str) -> Result<String, String> {
     let lowered = lowered(shortcut);
     if lowered.is_empty() {
@@ -182,13 +202,7 @@ pub(crate) fn normalize_shortcut(shortcut: &str) -> Result<String, String> {
     let mut modifiers = [false; 4];
     let mut key: Option<&str> = plus_key.then_some("+");
     for token in body.split('+').filter(|token| !token.is_empty()) {
-        let index = match token {
-            "cmd" | "command" | "meta" | "mod" | "⌘" => Some(0),
-            "ctrl" | "control" | "⌃" => Some(1),
-            "option" | "opt" | "alt" | "⌥" => Some(2),
-            "shift" | "⇧" => Some(3),
-            _ => None,
-        };
+        let index = MODIFIERS.iter().position(|(_, names)| names.contains(&token));
         if let Some(modifier) = index.and_then(|index| modifiers.get_mut(index)) {
             *modifier = true;
             continue;
@@ -196,20 +210,11 @@ pub(crate) fn normalize_shortcut(shortcut: &str) -> Result<String, String> {
         if key.is_some() {
             return Err(format!("`{shortcut}` has more than one key."));
         }
-        key = Some(match token {
-            "enter" => "return",
-            "esc" => "escape",
-            "arrowup" => "up",
-            "arrowdown" => "down",
-            "arrowleft" => "left",
-            "arrowright" => "right",
-            "backspace" => "delete",
-            other => other,
-        });
+        key = Some(KEY_ALIASES.iter().find(|(alias, _)| *alias == token).map_or(token, |(_, name)| *name));
     }
     let key = key.ok_or_else(|| format!("`{shortcut}` has no key."))?;
     let mut normalized = String::with_capacity(lowered.len());
-    for (name, _) in ["cmd", "ctrl", "option", "shift"].iter().zip(modifiers).filter(|(_, on)| *on) {
+    for ((name, _), _) in MODIFIERS.iter().zip(modifiers).filter(|(_, on)| *on) {
         normalized.push_str(name);
         normalized.push('+');
     }

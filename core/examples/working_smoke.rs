@@ -126,15 +126,13 @@ fn on_info(watch: &mut Watch, thread: &str, info: &ThreadInfo) {
     }
     if info.busy {
         watch.busy_infos += 1;
-        if let Some(problem) = watch.pending_idle.take() {
-            watch.idle_while_working.push(problem);
-        }
-        match info.run_started_at {
-            Some(start) if watch.starts.last() != Some(&start) => watch.starts.push(start),
-            Some(_) => {}
-            None => {
-                watch.idle_while_working.push(Vanish::NoStartTime);
-            }
+        watch.idle_while_working.extend(watch.pending_idle.take());
+        let Some(start) = info.run_started_at else {
+            watch.idle_while_working.push(Vanish::NoStartTime);
+            return;
+        };
+        if watch.starts.last() != Some(&start) {
+            watch.starts.push(start);
         }
     } else if watch.busy_infos > 0 {
         watch.pending_idle = Some(Vanish::IdleBetween { busy_updates: watch.busy_infos, start: info.run_started_at });

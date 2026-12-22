@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -45,7 +46,7 @@ struct View {
     contents: Vec<(String, String, FileContent)>,
     hits: Vec<(String, Vec<SearchHit>)>,
     terminals: Vec<(String, String)>,
-    screens: Vec<(String, Screen)>,
+    screens: HashMap<String, Screen>,
     texts: Vec<(String, String)>,
     exited: Vec<(String, Option<i32>)>,
     usage: Vec<(String, UsageReport)>,
@@ -87,7 +88,7 @@ impl View {
     }
 
     fn screen(&self, terminal: &str) -> Option<&Screen> {
-        self.screens.iter().find(|(id, _)| id == terminal).map(|(_, screen)| screen)
+        self.screens.get(terminal)
     }
 
     fn terminal_shows(&self, terminal: &str, text: &str) -> bool {
@@ -99,15 +100,7 @@ impl View {
     }
 
     fn frame(&mut self, terminal: String, frame: &TerminalFrame) {
-        let screen = if let Some(index) = self.screens.iter().position(|(id, _)| *id == terminal) {
-            self.screens.get_mut(index)
-        } else {
-            self.screens.push((terminal, Screen::default()));
-            self.screens.last_mut()
-        };
-        if let Some((_, screen)) = screen {
-            screen.apply(frame);
-        }
+        self.screens.entry(terminal).or_default().apply(frame);
     }
 
     fn status(&self, project: &str) -> Option<&GitStatus> {
@@ -160,10 +153,7 @@ fn write_row(line: &mut String, row: &TerminalRow) {
     line.clear();
     let mut column = 0;
     for run in &row.runs {
-        while column < run.column {
-            line.push(' ');
-            column += 1;
-        }
+        line.extend((column..run.column).map(|_| ' '));
         line.push_str(&run.text);
         column = run.column + run.cells;
     }

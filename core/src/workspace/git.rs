@@ -181,6 +181,21 @@ pub(crate) fn slug(branch: &str) -> String {
     if slug.is_empty() { "worktree" } else { slug }.to_string()
 }
 
+async fn worktree_path(project: &Path, root: &Path, stem: &str) -> Result<PathBuf, String> {
+    let toplevel = git(project, &["rev-parse", "--show-toplevel"], QUICK).await?;
+    let toplevel = PathBuf::from(toplevel.trim());
+    let name = toplevel.file_name().map_or_else(|| "project".to_string(), |name| slug(&name.to_string_lossy()));
+    let parent = root.join(name);
+    std::fs::create_dir_all(&parent).map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+    let mut path = parent.join(stem);
+    let mut suffix = 2;
+    while path.exists() {
+        path = parent.join(format!("{stem}-{suffix}"));
+        suffix += 1;
+    }
+    Ok(path)
+}
+
 pub(crate) async fn create_worktree(
     project: &Path,
     root: &Path,
@@ -194,17 +209,7 @@ pub(crate) async fn create_worktree(
     git(project, &["check-ref-format", "--branch", branch], QUICK)
         .await
         .map_err(|_error| format!("`{branch}` is not a valid branch name."))?;
-    let toplevel = git(project, &["rev-parse", "--show-toplevel"], QUICK).await?;
-    let toplevel = PathBuf::from(toplevel.trim());
-    let name = toplevel.file_name().map_or_else(|| "project".to_string(), |name| slug(&name.to_string_lossy()));
-    let parent = root.join(name);
-    std::fs::create_dir_all(&parent).map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-    let mut path = parent.join(slug(branch));
-    let mut suffix = 2;
-    while path.exists() {
-        path = parent.join(format!("{}-{suffix}", slug(branch)));
-        suffix += 1;
-    }
+    let path = worktree_path(project, root, &slug(branch)).await?;
     let path_text = path.to_string_lossy().into_owned();
     let reference = format!("refs/heads/{branch}");
     let exists = git(project, &["show-ref", "--verify", "--quiet", &reference], QUICK).await.is_ok();
@@ -256,11 +261,7 @@ pub(crate) async fn diff_against(
     if let Some(paths) = paths {
         args.extend(paths.iter().map(String::as_str));
     }
-    let output = git_output(project, &args, SLOW).await?;
-    if !output.success() {
-        return Err(output.failure());
-    }
-    let mut files = diff::parse(&output.stdout);
+    let mut files = diff::parse(&git(project, &args, SLOW).await?);
     let mut untracked_args = vec!["ls-files", "--others", "--exclude-standard", "-z", "--"];
     if let Some(paths) = paths {
         untracked_args.extend(paths.iter().map(String::as_str));
@@ -299,19 +300,17 @@ async fn untracked_diff(project: &Path, relative: &str) -> FileDiff {
         "/dev/null",
         relative,
     ];
-    match git_output(project, &args, QUICK).await {
-        Ok(output) => diff::parse(&output.stdout)
-            .into_iter()
-            .next()
-            .map(|mut file| {
-                file.path = relative.to_string();
-                file.old_path = None;
-                file.status = "added".to_string();
-                file
-            })
-            .unwrap_or(placeholder),
-        Err(_) => placeholder,
-    }
+    git_output(project, &args, QUICK)
+        .await
+        .ok()
+        .and_then(|output| diff::parse(&output.stdout).into_iter().next())
+        .map(|mut file| {
+            file.path = relative.to_string();
+            file.old_path = None;
+            file.status = "added".to_string();
+            file
+        })
+        .unwrap_or(placeholder)
 }
 
 pub(crate) async fn merge_base(project: &Path, base: Option<&str>) -> Result<String, String> {
@@ -339,15 +338,10 @@ pub(crate) async fn generated_message(project: &Path, style: WritingStyle) -> Re
     while let Some(status) = fields.next() {
         let kind = status.chars().next().unwrap_or('M');
         statuses.insert(kind);
-        let path = if kind == 'R' || kind == 'C' {
+        if matches!(kind, 'R' | 'C') {
             fields.next();
-            fields.next()
-        } else {
-            fields.next()
-        };
-        if let Some(path) = path {
-            paths.push(path);
         }
+        paths.extend(fields.next());
     }
     let (verb, kind) = match (statuses.len(), statuses.iter().next()) {
         (1, Some('A')) => ("Add", "feat"),
@@ -592,14 +586,14 @@ pub(crate) async fn fetch(project: &Path, auto_pull: bool) -> bool {
     if remotes.trim().is_empty() || git(project, &["fetch", "--quiet", "--prune"], NETWORK).await.is_err() {
         return false;
     }
-    if auto_pull {
-        if let Ok(status) = status(project).await {
-            if status.upstream.is_some() && status.behind > 0 && status.ahead == 0 && !status.dirty {
-                let _ = git(project, &["merge", "--ff-only", "--quiet", "@{upstream}"], SLOW).await;
-            }
-        }
+    if auto_pull && status(project).await.as_ref().is_ok_and(fast_forwardable) {
+        let _ = git(project, &["merge", "--ff-only", "--quiet", "@{upstream}"], SLOW).await;
     }
     true
+}
+
+fn fast_forwardable(status: &GitStatus) -> bool {
+    status.upstream.is_some() && status.behind > 0 && status.ahead == 0 && !status.dirty
 }
 
 pub(crate) async fn pull(project: &Path) -> Result<String, String> {
@@ -699,15 +693,10 @@ pub(crate) async fn merge_pull_request(project: &Path, number: u64, method: Merg
             .await?;
             let allowed: MergeMethods =
                 serde_json::from_str(&out).map_err(|error| format!("unexpected gh output: {error}"))?;
-            if allowed.merge_commit == Some(true) {
-                "--merge"
-            } else if allowed.squash == Some(true) {
-                "--squash"
-            } else if allowed.rebase == Some(true) {
-                "--rebase"
-            } else {
-                return Err("The repository allows no merge method.".to_string());
-            }
+            [(allowed.merge_commit, "--merge"), (allowed.squash, "--squash"), (allowed.rebase, "--rebase")]
+                .into_iter()
+                .find_map(|(on, flag)| (on == Some(true)).then_some(flag))
+                .ok_or("The repository allows no merge method.")?
         }
     };
     let number = number.to_string();
@@ -737,17 +726,7 @@ pub(crate) async fn checkout_pull_request(project: &Path, root: &Path, number: u
     let view = run_ok("gh", ["pr", "view", number_text.as_str(), "--json", "headRefName"], project, SLOW).await?;
     let head: HeadRef<'_> = serde_json::from_str(&view).map_err(|error| format!("unexpected gh output: {error}"))?;
     let branch = head.head_ref_name.as_deref().unwrap_or_default();
-    let toplevel = PathBuf::from(git(project, &["rev-parse", "--show-toplevel"], QUICK).await?.trim());
-    let name = toplevel.file_name().map_or_else(|| "project".to_string(), |name| slug(&name.to_string_lossy()));
-    let parent = root.join(name);
-    std::fs::create_dir_all(&parent).map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-    let stem = format!("pr-{number}-{}", slug(branch));
-    let mut path = parent.join(&stem);
-    let mut suffix = 2;
-    while path.exists() {
-        path = parent.join(format!("{stem}-{suffix}"));
-        suffix += 1;
-    }
+    let path = worktree_path(project, root, &format!("pr-{number}-{}", slug(branch))).await?;
     let path_text = path.to_string_lossy().into_owned();
     git(project, &["worktree", "add", "--detach", "--", &path_text], SLOW).await?;
     if let Err(error) = run_ok("gh", ["pr", "checkout", number_text.as_str()], &path, NETWORK).await {

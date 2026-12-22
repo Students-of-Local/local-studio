@@ -90,6 +90,7 @@ fn parse_simulators(json: &str) -> Vec<Device> {
 }
 
 fn parse_adb(output: &str) -> Vec<Device> {
+    const STATES: [(&str, &str); 3] = [("device", "Booted"), ("offline", "Offline"), ("unauthorized", "Unauthorized")];
     output
         .lines()
         .skip_while(|line| !line.starts_with("List of devices"))
@@ -99,12 +100,7 @@ fn parse_adb(output: &str) -> Vec<Device> {
             let id = fields.next()?.to_string();
             let raw_state = fields.next()?;
             let name = fields.find_map(|field| field.strip_prefix("model:")).map(|model| model.replace('_', " "));
-            let state = match raw_state {
-                "device" => "Booted".to_string(),
-                "offline" => "Offline".to_string(),
-                "unauthorized" => "Unauthorized".to_string(),
-                other => other.to_string(),
-            };
+            let state = STATES.iter().find(|(raw, _)| *raw == raw_state).map_or(raw_state, |(_, state)| *state);
             let platform = if id.starts_with("emulator-") {
                 DevicePlatform::AndroidEmulator
             } else {
@@ -114,7 +110,7 @@ fn parse_adb(output: &str) -> Vec<Device> {
                 name: name.unwrap_or_else(|| id.clone()),
                 id,
                 platform,
-                state,
+                state: state.to_string(),
                 runtime: Some("Android".to_string()),
             })
         })

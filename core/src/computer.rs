@@ -12,14 +12,12 @@ pub(crate) enum Tool {
     Act,
 }
 
+const TOOLS: [(&str, Tool); 3] =
+    [("computer_windows", Tool::Windows), (OBSERVE, Tool::Observe), ("computer_act", Tool::Act)];
+
 impl Tool {
     pub(crate) fn parse(name: &str) -> Option<Self> {
-        match name {
-            "computer_windows" => Some(Self::Windows),
-            OBSERVE => Some(Self::Observe),
-            "computer_act" => Some(Self::Act),
-            _ => None,
-        }
+        TOOLS.into_iter().find(|(tool, _)| *tool == name).map(|(_, tool)| tool)
     }
 
     pub(crate) fn drives(self) -> bool {

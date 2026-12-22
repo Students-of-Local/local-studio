@@ -212,24 +212,27 @@ impl Files {
     }
 }
 
+const KNOWN_NAMES: [(&str, &str); 11] = [
+    ("openai-codex", "OpenAI Codex"),
+    ("azure-openai-responses", "Azure OpenAI"),
+    ("google-gemini-cli", "Gemini CLI"),
+    ("google-antigravity", "Antigravity"),
+    ("google-vertex", "Vertex AI"),
+    ("github-copilot", "GitHub Copilot"),
+    ("amazon-bedrock", "Amazon Bedrock"),
+    ("ollama", "Ollama"),
+    ("lmstudio", "LM Studio"),
+    ("local", "Local"),
+    ("local-studio", "Local"),
+];
+
 fn display_name(id: &str) -> String {
-    if let Some(built_in) = BUILT_INS.iter().find(|built_in| built_in.id == id) {
-        return built_in.name.to_string();
-    }
-    let known = match id {
-        "openai-codex" => Some("OpenAI Codex"),
-        "azure-openai-responses" => Some("Azure OpenAI"),
-        "google-gemini-cli" => Some("Gemini CLI"),
-        "google-antigravity" => Some("Antigravity"),
-        "google-vertex" => Some("Vertex AI"),
-        "github-copilot" => Some("GitHub Copilot"),
-        "amazon-bedrock" => Some("Amazon Bedrock"),
-        "ollama" => Some("Ollama"),
-        "lmstudio" => Some("LM Studio"),
-        "local" | "local-studio" => Some("Local"),
-        _ => None,
-    };
-    if let Some(name) = known {
+    let known = BUILT_INS
+        .iter()
+        .map(|built_in| (built_in.id, built_in.name))
+        .chain(KNOWN_NAMES)
+        .find(|(known, _)| *known == id);
+    if let Some((_, name)) = known {
         return name.to_string();
     }
     let mut name = String::with_capacity(id.len());
@@ -1016,10 +1019,8 @@ impl Workspace {
                         .map(ProviderView::of)
                         .filter(|entry| entry.is_custom(&id))
                         .ok_or_else(|| format!("{id} is not a custom endpoint in models.json."))?;
-                    let models = match provider.models.filter(|models| !models.is_empty()) {
-                        Some(models) => models,
-                        None => existing.models(),
-                    };
+                    let models =
+                        provider.models.filter(|models| !models.is_empty()).unwrap_or_else(|| existing.models());
                     let mut entry = take_entry(providers, &id);
                     fill_entry(&mut entry, &name, &base_url, provider.api, &models);
                     if provider.key == ProviderKey::Clear {
@@ -1028,10 +1029,8 @@ impl Workspace {
                     put_entry(providers, id.clone(), entry);
                     Ok(())
                 })?;
-                match &provider.key {
-                    ProviderKey::Keep => {}
-                    ProviderKey::Set { .. } => store_key(&agent, &id, chosen_key(&provider.key))?,
-                    ProviderKey::Clear => store_key(&agent, &id, None)?,
+                if provider.key != ProviderKey::Keep {
+                    store_key(&agent, &id, chosen_key(&provider.key))?;
                 }
                 Ok(format!("Saved {name}."))
             })

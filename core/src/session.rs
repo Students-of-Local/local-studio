@@ -275,15 +275,10 @@ impl LiveState {
         if let Some(levels) = state.available_thinking_levels.get() {
             self.thinking_levels = texts(levels);
         }
-        if let Some(value) = state.is_streaming.value() {
-            self.busy = value;
-        }
-        if let Some(value) = state.is_compacting.value() {
-            self.compacting = value;
-        }
-        if let Some(value) = state.retry_attempt.value() {
-            self.retry_attempt = u32::try_from(value).unwrap_or(u32::MAX);
-        }
+        self.busy = state.is_streaming.value().unwrap_or(self.busy);
+        self.compacting = state.is_compacting.value().unwrap_or(self.compacting);
+        self.retry_attempt =
+            state.retry_attempt.value().map_or(self.retry_attempt, |value| u32::try_from(value).unwrap_or(u32::MAX));
         if let Some(actions) = state.session_actions.get() {
             self.queue = Queue::from_snapshot(actions);
         }

@@ -946,26 +946,25 @@ fn find_bun() -> Option<PathBuf> {
 }
 
 fn controller_script(configured: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("LOCAL_STUDIO_CONTROLLER_MAIN").filter(|path| !path.is_empty()) {
-        return Some(PathBuf::from(path));
-    }
-    if let Some(path) = configured.filter(|path| path.is_file()) {
-        return Some(path.to_path_buf());
-    }
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../controller/src/main.ts");
-    source.canonicalize().ok().filter(|path| path.is_file())
+    std::env::var_os("LOCAL_STUDIO_CONTROLLER_MAIN")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| configured.filter(|path| path.is_file()).map(Path::to_path_buf))
+        .or_else(|| {
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../controller/src/main.ts");
+            source.canonicalize().ok().filter(|path| path.is_file())
+        })
 }
 
 fn is_loopback(url: &Url) -> bool {
-    match url.host_str() {
-        Some("localhost") => true,
-        Some(host) => host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback()),
-        None => false,
-    }
+    url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
+    })
 }
 
 fn parsed<T: DeserializeOwned + Default>(body: &[u8]) -> T {
@@ -1049,10 +1048,7 @@ impl Local {
 
     async fn healthy(&self, base: &Url) -> bool {
         let Ok(url) = base.join("/api/health") else { return false };
-        match self.client.get(url).timeout(HEALTH_TIMEOUT).send().await {
-            Ok(response) => response.status().is_success(),
-            Err(_) => false,
-        }
+        self.client.get(url).timeout(HEALTH_TIMEOUT).send().await.is_ok_and(|response| response.status().is_success())
     }
 
     fn spawned_alive(&self) -> bool {
@@ -1317,35 +1313,21 @@ impl Local {
         })
     }
 
-    async fn load_registry(&self, root: &Endpoint, controller: &str, all: bool) -> LocalRegistry {
-        let endpoint = match self.target(root, controller).await {
-            Ok(endpoint) => endpoint,
-            Err(error) => return registry_error(controller, all, error),
-        };
+    async fn fetch_registry(&self, root: &Endpoint, controller: &str, all: bool) -> Result<Registry, String> {
+        let endpoint = self.target(root, controller).await?;
         let path = if all { "/api/registry?all=1" } else { "/api/registry" };
-        match self.request(&endpoint, Method::GET, path, None, READ_TIMEOUT).await {
-            Ok(value) => registry(controller, all, value),
-            Err(error) => registry_error(controller, all, error),
-        }
+        self.request(&endpoint, Method::GET, path, None, READ_TIMEOUT).await
+    }
+
+    async fn load_registry(&self, root: &Endpoint, controller: &str, all: bool) -> LocalRegistry {
+        self.fetch_registry(root, controller, all)
+            .await
+            .map_or_else(|error| registry_error(controller, all, error), |value| registry(controller, all, value))
     }
 
     pub(crate) async fn act(&self, settings: &Settings, action: LocalAction) -> Result<LocalSnapshot, String> {
         let root = self.ensure(settings).await?;
-        match action {
-            LocalAction::Registry { .. }
-            | LocalAction::Inspect { .. }
-            | LocalAction::Download { .. }
-            | LocalAction::PreviewShare { .. }
-            | LocalAction::Share { .. } => self.registry_action(&root, action).await?,
-            LocalAction::ScanTailnet
-            | LocalAction::Deploy { .. }
-            | LocalAction::Connect { .. }
-            | LocalAction::Disconnect { .. }
-            | LocalAction::Rename { .. }
-            | LocalAction::RunRecipe { .. }
-            | LocalAction::StopRun { .. }
-            | LocalAction::StopPort { .. } => self.fleet_action(&root, action).await?,
-        }
+        self.run_action(&root, action).await?;
         self.assemble(&root).await
     }
 
@@ -1353,7 +1335,7 @@ impl Local {
         self.request::<IgnoredAny>(endpoint, Method::POST, path, Some(body), ACTION_TIMEOUT).await.map(drop)
     }
 
-    async fn fleet_action(&self, root: &Endpoint, action: LocalAction) -> Result<(), String> {
+    async fn run_action(&self, root: &Endpoint, action: LocalAction) -> Result<(), String> {
         match action {
             LocalAction::ScanTailnet => {
                 let value = self.request(root, Method::GET, "/api/tailnet", None, ACTION_TIMEOUT).await?;
@@ -1389,17 +1371,6 @@ impl Local {
                 let path = format!("/api/ports/{port}/stop");
                 self.post(&endpoint, &path, &Body::Empty {}).await?;
             }
-            LocalAction::Registry { .. }
-            | LocalAction::Inspect { .. }
-            | LocalAction::Download { .. }
-            | LocalAction::PreviewShare { .. }
-            | LocalAction::Share { .. } => {}
-        }
-        Ok(())
-    }
-
-    async fn registry_action(&self, root: &Endpoint, action: LocalAction) -> Result<(), String> {
-        match action {
             LocalAction::Registry { controller, all } => {
                 let loaded = self.load_registry(root, &controller, all).await;
                 self.cached.lock().await.registry = Some(loaded);
@@ -1452,14 +1423,6 @@ impl Local {
                     cached.share = Some(created);
                 }
             }
-            LocalAction::ScanTailnet
-            | LocalAction::Deploy { .. }
-            | LocalAction::Connect { .. }
-            | LocalAction::Disconnect { .. }
-            | LocalAction::Rename { .. }
-            | LocalAction::RunRecipe { .. }
-            | LocalAction::StopRun { .. }
-            | LocalAction::StopPort { .. } => {}
         }
         Ok(())
     }

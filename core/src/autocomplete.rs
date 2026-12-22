@@ -234,16 +234,20 @@ fn scan(text: &str) -> Scan {
 fn context(tokens: &[Token]) -> Vec<&str> {
     let mut context = Vec::with_capacity(3);
     for token in tokens {
-        match token {
-            Token::Start => {
-                context.clear();
-                context.push(START);
-            }
-            Token::Gap => context.clear(),
-            Token::Word(word) => shift(&mut context, word),
-        }
+        advance(&mut context, token);
     }
     context
+}
+
+fn advance<'a>(context: &mut Vec<&'a str>, token: &'a Token) {
+    match token {
+        Token::Start => {
+            context.clear();
+            context.push(START);
+        }
+        Token::Gap => context.clear(),
+        Token::Word(word) => shift(context, word),
+    }
 }
 
 fn shift<'a>(context: &mut Vec<&'a str>, word: &'a str) {
@@ -254,16 +258,7 @@ fn shift<'a>(context: &mut Vec<&'a str>, word: &'a str) {
 }
 
 fn triple_key(context: &[&str]) -> Option<String> {
-    match context {
-        [first, second] => {
-            let mut key = String::with_capacity(first.len() + 1 + second.len());
-            key.push_str(first);
-            key.push(' ');
-            key.push_str(second);
-            Some(key)
-        }
-        _ => None,
-    }
+    (context.len() == 2).then(|| context.join(" "))
 }
 
 fn typed_like(prompt: &str) -> bool {
@@ -317,29 +312,29 @@ impl Counts {
 
     fn complete(&self, context: &[&str], key: &str) -> Option<&str> {
         let triple = triple_key(context);
-        let mut best: Option<(&str, u64)> = None;
-        let mut total = 0u64;
         let from = (Bound::Included(key), Bound::Unbounded);
-        for (word, &seen) in self.words.range::<str, _>(from).take_while(|(word, _)| word.starts_with(key)) {
-            let weight = self.weight(context, triple.as_deref(), word, true);
-            total += weight;
-            if word.len() > key.len() && seen >= SEEN && best.is_none_or(|(_, top)| weight > top) {
-                best = Some((word, weight));
-            }
-        }
-        let (word, weight) = best?;
-        (weight > total / 2).then_some(word)
+        let candidates = self.words.range::<str, _>(from).take_while(|(word, _)| word.starts_with(key));
+        Self::majority(candidates.map(|(word, &seen)| {
+            let eligible = word.len() > key.len() && seen >= SEEN;
+            (word.as_str(), self.weight(context, triple.as_deref(), word, true), eligible)
+        }))
     }
 
     fn follow(&self, context: &[&str]) -> Option<&str> {
         let last = context.last()?;
         let triple = triple_key(context);
+        let pairs = self.pairs.get(*last)?;
+        Self::majority(pairs.iter().map(|(word, &pair)| {
+            (word.as_str(), self.weight(context, triple.as_deref(), word, false), pair >= FOLLOWED)
+        }))
+    }
+
+    fn majority<'a>(candidates: impl Iterator<Item = (&'a str, u64, bool)>) -> Option<&'a str> {
         let mut best: Option<(&str, u64)> = None;
         let mut total = 0u64;
-        for (word, &pair) in self.pairs.get(*last)? {
-            let weight = self.weight(context, triple.as_deref(), word, false);
+        for (word, weight, eligible) in candidates {
             total += weight;
-            if pair >= FOLLOWED && best.is_none_or(|(_, top)| weight > top) {
+            if eligible && best.is_none_or(|(_, top)| weight > top) {
                 best = Some((word, weight));
             }
         }
@@ -356,23 +351,16 @@ impl Engine {
         let scan = scan(prompt);
         let mut context: Vec<&str> = Vec::with_capacity(3);
         for token in &scan.tokens {
-            match token {
-                Token::Start => {
-                    context.clear();
-                    context.push(START);
+            if let Token::Word(word) = token {
+                bump(&mut self.counts.words, word);
+                if let Some(last) = context.last() {
+                    bump(self.counts.pairs.entry((*last).to_owned()).or_default(), word);
                 }
-                Token::Gap => context.clear(),
-                Token::Word(word) => {
-                    bump(&mut self.counts.words, word);
-                    if let Some(last) = context.last() {
-                        bump(self.counts.pairs.entry((*last).to_owned()).or_default(), word);
-                    }
-                    if let Some(key) = triple_key(&context) {
-                        bump(self.counts.triples.entry(key).or_default(), word);
-                    }
-                    shift(&mut context, word);
+                if let Some(key) = triple_key(&context) {
+                    bump(self.counts.triples.entry(key).or_default(), word);
                 }
             }
+            advance(&mut context, token);
         }
         self.bound();
         self.dirty = true;

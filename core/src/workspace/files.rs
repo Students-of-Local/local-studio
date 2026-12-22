@@ -25,19 +25,15 @@ pub(crate) fn root(project: &str) -> Result<PathBuf, String> {
 }
 
 fn escapes_lexically(relative: &Path) -> bool {
-    let mut depth: usize = 0;
-    for component in relative.components() {
-        match component {
-            Component::RootDir | Component::Prefix(_) => return true,
-            Component::CurDir => {}
-            Component::ParentDir => match depth.checked_sub(1) {
-                Some(parent) => depth = parent,
-                None => return true,
-            },
-            Component::Normal(_) => depth += 1,
-        }
-    }
-    false
+    relative
+        .components()
+        .try_fold(0_usize, |depth, component| match component {
+            Component::RootDir | Component::Prefix(_) => None,
+            Component::CurDir => Some(depth),
+            Component::ParentDir => depth.checked_sub(1),
+            Component::Normal(_) => Some(depth + 1),
+        })
+        .is_none()
 }
 
 pub(crate) fn resolve(root: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -104,89 +100,91 @@ pub(crate) fn list_directory(project: &str, relative: &str) -> Result<Vec<FileEn
     Ok(entries)
 }
 
+const IMAGE_TYPES: &[(&[&str], &str)] = &[
+    (&["png"], "image/png"),
+    (&["jpg", "jpeg"], "image/jpeg"),
+    (&["gif"], "image/gif"),
+    (&["webp"], "image/webp"),
+    (&["bmp"], "image/bmp"),
+    (&["ico"], "image/x-icon"),
+    (&["tif", "tiff"], "image/tiff"),
+    (&["heic"], "image/heic"),
+    (&["svg"], "image/svg+xml"),
+];
+
+const FILE_LANGUAGES: &[(&[&str], &str)] = &[
+    (&["dockerfile"], "dockerfile"),
+    (&["makefile", "gnumakefile"], "makefile"),
+    (&["cargo.lock", "cargo.toml"], "toml"),
+    (&["justfile"], "just"),
+];
+
+const EXTENSION_LANGUAGES: &[(&[&str], &str)] = &[
+    (&["rs"], "rust"),
+    (&["swift"], "swift"),
+    (&["ts", "mts", "cts"], "typescript"),
+    (&["tsx"], "tsx"),
+    (&["js", "mjs", "cjs"], "javascript"),
+    (&["jsx"], "jsx"),
+    (&["json", "jsonc", "jsonl"], "json"),
+    (&["md", "markdown", "mdx"], "markdown"),
+    (&["py", "pyi"], "python"),
+    (&["rb"], "ruby"),
+    (&["go"], "go"),
+    (&["java"], "java"),
+    (&["kt", "kts"], "kotlin"),
+    (&["c", "h"], "c"),
+    (&["cc", "cpp", "cxx", "hpp", "hh", "hxx"], "cpp"),
+    (&["m"], "objective-c"),
+    (&["mm"], "objective-cpp"),
+    (&["cs"], "csharp"),
+    (&["php"], "php"),
+    (&["sh", "bash", "zsh"], "shell"),
+    (&["fish"], "fish"),
+    (&["nu"], "nu"),
+    (&["ps1"], "powershell"),
+    (&["toml"], "toml"),
+    (&["yaml", "yml"], "yaml"),
+    (&["xml", "plist"], "xml"),
+    (&["html", "htm"], "html"),
+    (&["css"], "css"),
+    (&["scss"], "scss"),
+    (&["less"], "less"),
+    (&["sql"], "sql"),
+    (&["lua"], "lua"),
+    (&["nix"], "nix"),
+    (&["zig"], "zig"),
+    (&["ex", "exs"], "elixir"),
+    (&["erl"], "erlang"),
+    (&["hs"], "haskell"),
+    (&["ml", "mli"], "ocaml"),
+    (&["scala"], "scala"),
+    (&["dart"], "dart"),
+    (&["vue"], "vue"),
+    (&["svelte"], "svelte"),
+    (&["graphql", "gql"], "graphql"),
+    (&["proto"], "protobuf"),
+    (&["tf"], "hcl"),
+    (&["ini", "cfg", "conf"], "ini"),
+    (&["diff", "patch"], "diff"),
+    (&["txt", "log"], "text"),
+];
+
+fn lookup(table: &[(&[&str], &'static str)], key: &str) -> Option<&'static str> {
+    table.iter().find(|(keys, _)| keys.contains(&key)).map(|&(_, value)| value)
+}
+
 #[expect(clippy::disallowed_methods, reason = "a file extension is a lookup key that ignores case")]
 fn image_mime(path: &Path) -> Option<&'static str> {
-    let extension = path.extension()?.to_string_lossy().to_lowercase();
-    Some(match extension.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "bmp" => "image/bmp",
-        "ico" => "image/x-icon",
-        "tif" | "tiff" => "image/tiff",
-        "heic" => "image/heic",
-        "svg" => "image/svg+xml",
-        _ => return None,
-    })
+    lookup(IMAGE_TYPES, &path.extension()?.to_string_lossy().to_lowercase())
 }
 
 #[expect(clippy::disallowed_methods, reason = "a file name is a lookup key that ignores case")]
 pub(crate) fn language(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
-    let special = match name.as_str() {
-        "dockerfile" => Some("dockerfile"),
-        "makefile" | "gnumakefile" => Some("makefile"),
-        "cargo.lock" | "cargo.toml" => Some("toml"),
-        "justfile" => Some("just"),
-        _ => None,
-    };
-    if let Some(language) = special {
-        return Some(language.to_string());
-    }
-    let extension = path.extension()?.to_string_lossy().to_lowercase();
-    let language = match extension.as_str() {
-        "rs" => "rust",
-        "swift" => "swift",
-        "ts" | "mts" | "cts" => "typescript",
-        "tsx" => "tsx",
-        "js" | "mjs" | "cjs" => "javascript",
-        "jsx" => "jsx",
-        "json" | "jsonc" | "jsonl" => "json",
-        "md" | "markdown" | "mdx" => "markdown",
-        "py" | "pyi" => "python",
-        "rb" => "ruby",
-        "go" => "go",
-        "java" => "java",
-        "kt" | "kts" => "kotlin",
-        "c" | "h" => "c",
-        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
-        "m" => "objective-c",
-        "mm" => "objective-cpp",
-        "cs" => "csharp",
-        "php" => "php",
-        "sh" | "bash" | "zsh" => "shell",
-        "fish" => "fish",
-        "nu" => "nu",
-        "ps1" => "powershell",
-        "toml" => "toml",
-        "yaml" | "yml" => "yaml",
-        "xml" | "plist" => "xml",
-        "html" | "htm" => "html",
-        "css" => "css",
-        "scss" => "scss",
-        "less" => "less",
-        "sql" => "sql",
-        "lua" => "lua",
-        "nix" => "nix",
-        "zig" => "zig",
-        "ex" | "exs" => "elixir",
-        "erl" => "erlang",
-        "hs" => "haskell",
-        "ml" | "mli" => "ocaml",
-        "scala" => "scala",
-        "dart" => "dart",
-        "vue" => "vue",
-        "svelte" => "svelte",
-        "graphql" | "gql" => "graphql",
-        "proto" => "protobuf",
-        "tf" => "hcl",
-        "ini" | "cfg" | "conf" => "ini",
-        "diff" | "patch" => "diff",
-        "txt" | "log" => "text",
-        _ => return None,
-    };
-    Some(language.to_string())
+    lookup(FILE_LANGUAGES, &name)
+        .or_else(|| lookup(EXTENSION_LANGUAGES, &path.extension()?.to_string_lossy().to_lowercase()))
+        .map(str::to_string)
 }
 
 pub(crate) fn read_file(project: &str, relative: &str) -> Result<(String, FileContent), String> {
@@ -205,22 +203,17 @@ pub(crate) fn read_file(project: &str, relative: &str) -> Result<(String, FileCo
     if let Some(mime) = image_mime(&path) {
         return Ok((shown, FileContent::Image { mime_type: mime.to_string(), data }));
     }
-    if data.iter().take(8192).any(|byte| *byte == 0) {
-        return Ok((shown, FileContent::Binary { size }));
-    }
-    match String::from_utf8(data) {
-        Ok(text) => Ok((shown, FileContent::Text { text, language: language(&path) })),
-        Err(_) => Ok((shown, FileContent::Binary { size })),
-    }
+    let content = String::from_utf8(data)
+        .ok()
+        .filter(|text| !text.bytes().take(8192).any(|byte| byte == 0))
+        .map_or(FileContent::Binary { size }, |text| FileContent::Text { text, language: language(&path) });
+    Ok((shown, content))
 }
 
 fn is_boundary(previous: Option<char>, current: char) -> bool {
-    match previous {
-        None => true,
-        Some(previous) => {
-            matches!(previous, '/' | '_' | '-' | '.' | ' ') || (previous.is_lowercase() && current.is_uppercase())
-        }
-    }
+    previous.is_none_or(|previous| {
+        matches!(previous, '/' | '_' | '-' | '.' | ' ') || (previous.is_lowercase() && current.is_uppercase())
+    })
 }
 
 #[expect(clippy::disallowed_methods, reason = "a case-insensitive search key")]

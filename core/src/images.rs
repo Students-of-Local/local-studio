@@ -17,13 +17,12 @@ pub(crate) fn thumbnail(mime_type: &str, encoded: &str) -> Option<ImageThumbnail
         return Some(ImageThumbnail { mime_type: mime_type.to_string(), data: bytes, width, height });
     }
     let small = image.thumbnail(THUMBNAIL_EDGE, THUMBNAIL_EDGE);
-    let (out_format, out_mime) = if format == Some(ImageFormat::Jpeg) {
-        (ImageFormat::Jpeg, "image/jpeg")
+    let (small, out_format, out_mime) = if format == Some(ImageFormat::Jpeg) {
+        (image::DynamicImage::ImageRgb8(small.to_rgb8()), ImageFormat::Jpeg, "image/jpeg")
     } else {
-        (ImageFormat::Png, "image/png")
+        (small, ImageFormat::Png, "image/png")
     };
     let mut data = Vec::new();
-    let small = if out_format == ImageFormat::Jpeg { image::DynamicImage::ImageRgb8(small.to_rgb8()) } else { small };
     small.write_to(&mut Cursor::new(&mut data), out_format).ok()?;
     Some(ImageThumbnail { mime_type: out_mime.to_string(), data, width: small.width(), height: small.height() })
 }
@@ -55,10 +54,7 @@ pub(crate) fn encode_base64(data: &[u8]) -> String {
         let triple = (byte(0) << 16) | (byte(1) << 8) | byte(2);
         for position in 0..4 {
             let index = usize::try_from((triple >> (18 - 6 * position)) & 0x3f).unwrap_or(0);
-            match BASE64.get(index) {
-                Some(&symbol) if position <= chunk.len() => out.push(char::from(symbol)),
-                Some(_) | None => out.push('='),
-            }
+            out.push(BASE64.get(index).filter(|_| position <= chunk.len()).map_or('=', |symbol| char::from(*symbol)));
         }
     }
     out

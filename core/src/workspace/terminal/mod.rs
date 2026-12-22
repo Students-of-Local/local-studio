@@ -94,13 +94,10 @@ impl Terminals {
         drop(pair.slave);
         let mut killer = child.clone_killer();
         let pipes = pair.master.try_clone_reader().and_then(|reader| Ok((reader, pair.master.take_writer()?)));
-        let (mut reader, mut writer) = match pipes {
-            Ok(pipes) => pipes,
-            Err(error) => {
-                let _ = killer.kill();
-                return Err(error.to_string());
-            }
-        };
+        let (mut reader, mut writer) = pipes.map_err(|error| {
+            let _ = killer.kill();
+            error.to_string()
+        })?;
         let id = {
             let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
             *next += 1;
@@ -205,18 +202,15 @@ impl Session {
         let mut pending = true;
         let mut last: Option<Instant> = None;
         loop {
-            let received = if pending {
-                let wait = last.map_or(Duration::ZERO, |last| (last + FRAME).saturating_duration_since(Instant::now()));
-                match inbox.recv_timeout(wait) {
-                    Ok(message) => Some(message),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
+            let wait = if pending {
+                last.map_or(Duration::ZERO, |last| (last + FRAME).saturating_duration_since(Instant::now()))
             } else {
-                match inbox.recv() {
-                    Ok(message) => Some(message),
-                    Err(_) => break,
-                }
+                Duration::MAX
+            };
+            let received = match inbox.recv_timeout(wait) {
+                Ok(message) => Some(message),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
             };
             let mut exited = None;
             if let Some(message) = received {

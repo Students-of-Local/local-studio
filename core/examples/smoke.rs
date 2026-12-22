@@ -212,22 +212,15 @@ impl Harness {
     }
 
     fn transcript(&mut self, thread: String, op: TranscriptOp) -> anyhow::Result<()> {
-        if let TranscriptOp::Reset { .. } = op {
-            *self.view.resets.entry(thread.clone()).or_default() += 1;
-        }
-        let items = self.view.transcripts.entry(thread).or_default();
-        let partial = match &op {
-            TranscriptOp::Insert { item, .. } | TranscriptOp::Update { item, .. } => {
-                matches!(&item.kind, ItemKind::Assistant { streaming: true, blocks, .. } if blocks.iter().any(|block| matches!(block, Block::Text { .. })))
-            }
-            TranscriptOp::Reset { .. } => false,
-        };
-        if partial {
-            self.view.partial_text = true;
-        }
+        let view = &mut self.view;
         match op {
-            TranscriptOp::Reset { items: fresh } => *items = fresh,
+            TranscriptOp::Reset { items } => {
+                *view.resets.entry(thread.clone()).or_default() += 1;
+                view.transcripts.insert(thread, items);
+            }
             TranscriptOp::Insert { index, item } => {
+                view.partial_text |= streams_text(&item);
+                let items = view.transcripts.entry(thread).or_default();
                 let index = usize::try_from(index)?;
                 if index > items.len() {
                     bail!("insert at {index} past {} items", items.len());
@@ -235,6 +228,8 @@ impl Harness {
                 items.insert(index, item);
             }
             TranscriptOp::Update { index, item } => {
+                view.partial_text |= streams_text(&item);
+                let items = view.transcripts.entry(thread).or_default();
                 let index = usize::try_from(index)?;
                 let Some(slot) = items.get_mut(index) else {
                     bail!("update at {index} past {} items", items.len());
@@ -247,6 +242,10 @@ impl Harness {
         }
         Ok(())
     }
+}
+
+fn streams_text(item: &Item) -> bool {
+    matches!(&item.kind, ItemKind::Assistant { streaming: true, blocks, .. } if blocks.iter().any(|block| matches!(block, Block::Text { .. })))
 }
 
 fn shape(items: &[Item]) -> Vec<(u64, Option<i64>, ItemKind)> {
@@ -401,14 +400,8 @@ fn expect_kinds(label: &str, segments: &[CodeSegment], expected: &[(&str, Syntax
 }
 
 fn covers(segments: &[CodeSegment], text: &str) -> bool {
-    let mut rest = text;
-    segments.iter().all(|segment| match rest.strip_prefix(segment.text.as_str()) {
-        Some(after) => {
-            rest = after;
-            true
-        }
-        None => false,
-    }) && rest.is_empty()
+    let rest = segments.iter().try_fold(text, |rest, segment| rest.strip_prefix(segment.text.as_str()));
+    rest.is_some_and(str::is_empty)
 }
 
 fn check_highlight() -> anyhow::Result<()> {
@@ -831,19 +824,9 @@ fn curate(harness: &mut Harness, ids: &mut Ids) -> anyhow::Result<()> {
     harness.pump_until("archive lists the thread", |view| {
         view.archived.as_ref().is_some_and(|rows| rows.iter().any(|row| row.id == second && row.archived))
     })?;
-    let entry = harness
-        .view
-        .items(first)
-        .iter()
-        .find_map(|item| match &item.kind {
-            ItemKind::User { entry, .. } => entry.clone(),
-            ItemKind::Assistant { .. }
-            | ItemKind::Tool { .. }
-            | ItemKind::TurnSummary { .. }
-            | ItemKind::Notice { .. }
-            | ItemKind::Compaction { .. }
-            | ItemKind::RunReport { .. } => None,
-        })
+    let entry = users(harness.view.items(first))
+        .find_map(|user| user.entry)
+        .map(str::to_owned)
         .context("the user message has no entry id")?;
     studio.edit_from_here(first.to_owned(), entry);
     let original = first_prompt();
@@ -877,8 +860,26 @@ fn round_four(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     round_four_sessions(harness, ids)
 }
 
+struct User<'a> {
+    text: &'a str,
+    entry: Option<&'a str>,
+    thumbnails: &'a [local_studio_core::ImageThumbnail],
+}
+
+fn users(items: &[Item]) -> impl DoubleEndedIterator<Item = User<'_>> {
+    items.iter().filter_map(|item| match &item.kind {
+        ItemKind::User { text, entry, thumbnails, .. } => Some(User { text, entry: entry.as_deref(), thumbnails }),
+        ItemKind::Assistant { .. }
+        | ItemKind::Tool { .. }
+        | ItemKind::TurnSummary { .. }
+        | ItemKind::Notice { .. }
+        | ItemKind::Compaction { .. }
+        | ItemKind::RunReport { .. } => None,
+    })
+}
+
 fn user_texts<'a>(view: &'a View, thread: &str) -> impl Iterator<Item = &'a str> {
-    view.items(thread).iter().filter_map(|item| item.kind.user_text())
+    users(view.items(thread)).map(|user| user.text)
 }
 
 fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
@@ -957,21 +958,11 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
     let seen = reply_to(harness.view.items(first), IMAGE);
     ensure!(contains_ignoring_case(&seen, "blue"), "the model did not see the blue image: {seen:?}");
     println!("ok   the model saw the attached image ({})", seen.trim());
-    let entry = harness
-        .view
-        .items(first)
-        .iter()
+    let entry = users(harness.view.items(first))
         .rev()
-        .find_map(|item| match &item.kind {
-            ItemKind::User { thumbnails, entry, .. } if !thumbnails.is_empty() => entry.clone(),
-            ItemKind::User { .. }
-            | ItemKind::Assistant { .. }
-            | ItemKind::Tool { .. }
-            | ItemKind::TurnSummary { .. }
-            | ItemKind::Notice { .. }
-            | ItemKind::Compaction { .. }
-            | ItemKind::RunReport { .. } => None,
-        })
+        .filter(|user| !user.thumbnails.is_empty())
+        .find_map(|user| user.entry)
+        .map(str::to_owned)
         .context("the image message has no entry")?;
     studio.load_message_image("image-1".to_owned(), first.to_owned(), entry, 0);
     harness.pump_until("full image loaded on demand", |view| view.image.as_ref() == Some(&png))?;

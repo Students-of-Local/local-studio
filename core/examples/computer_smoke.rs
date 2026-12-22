@@ -240,15 +240,9 @@ impl Watch {
     }
 
     fn observed(&self, window: &str) -> Option<Seen<'_>> {
-        let mut rows = self
-            .observes()
-            .filter(|seen| seen.summary.strip_prefix(APP).and_then(|rest| rest.strip_prefix(": ")) == Some(window));
-        let first = rows.next()?;
-        Some(if first.state == ToolState::Succeeded {
-            first
-        } else {
-            rows.find(|seen| seen.state == ToolState::Succeeded).unwrap_or(first)
-        })
+        self.observes()
+            .filter(|seen| seen.summary.strip_prefix(APP).and_then(|rest| rest.strip_prefix(": ")) == Some(window))
+            .min_by_key(|seen| seen.state != ToolState::Succeeded)
     }
 
     fn image(&self, call: &str) -> Option<&ToolImage> {
@@ -1127,8 +1121,7 @@ fn stopped(config: StudioConfig, socket: &Path, gtk: &Path) -> anyhow::Result<()
         };
         ensure!(
             shots.len() >= 2 && oldest != newest,
-            "the observe turn shows {} distinct screenshot(s), so newest and oldest cannot be told apart",
-            if shots.len() >= 2 && oldest != newest { 2 } else { 1 }
+            "the observe turn shows 1 distinct screenshot(s), so newest and oldest cannot be told apart"
         );
         let newest = newest.clone();
         let oldest = oldest.clone();

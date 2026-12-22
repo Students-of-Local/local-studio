@@ -186,9 +186,8 @@ impl Resources {
     pub(crate) fn expand(&self, text: &str) -> String {
         if let Some((name, args)) = parse_slash_command(text) {
             let mut out = String::new();
-            match AppCommand::parse(&name) {
-                Some(AppCommand::Guide) if write_guide(&mut out) => return with_args(out, &args),
-                Some(AppCommand::Guide | AppCommand::Model) | None => {}
+            if matches!(AppCommand::parse(&name), Some(AppCommand::Guide)) && write_guide(&mut out) {
+                return with_args(out, &args);
             }
             if let Some(skill_name) = name.strip_prefix("skill:") {
                 if self
@@ -201,12 +200,15 @@ impl Resources {
                 }
                 return text.to_owned();
             }
-            if let Some(template) = self.templates.iter().find(|template| template.name == name) {
-                if let Ok(content) = std::fs::read_to_string(&template.file_path) {
-                    return substitute_args(&strip_frontmatter(&content), &words(&args));
-                }
-            }
-            return text.to_owned();
+            return self
+                .templates
+                .iter()
+                .find(|template| template.name == name)
+                .and_then(|template| std::fs::read_to_string(&template.file_path).ok())
+                .map_or_else(
+                    || text.to_owned(),
+                    |content| substitute_args(&strip_frontmatter(&content), &words(&args)),
+                );
         }
         let mut out = String::new();
         let mut used: Vec<&str> = Vec::new();
@@ -339,11 +341,8 @@ fn substitute_args(content: &str, args: &[String]) -> String {
         } else if let Some((range, after)) = range {
             let mut parts = range.splitn(2, ':');
             let start = parts.next().and_then(|start| start.parse::<usize>().ok()).unwrap_or(1);
-            let picked = args.iter().skip(start.saturating_sub(1));
-            match parts.next().and_then(|length| length.parse::<usize>().ok()) {
-                Some(length) => push_joined(&mut out, picked.take(length)),
-                None => push_joined(&mut out, picked),
-            }
+            let length = parts.next().and_then(|length| length.parse::<usize>().ok()).unwrap_or(usize::MAX);
+            push_joined(&mut out, args.iter().skip(start.saturating_sub(1)).take(length));
             after
         } else if digits > 0 {
             let (number, after) = after_dollar.split_at(digits);

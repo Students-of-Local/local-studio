@@ -1670,17 +1670,23 @@ impl Actor {
                     Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
                 }
             }
-            Command::SetBrowserUse { request, on } => match self.set_browser_use(on).await {
-                Ok(()) => self.mailbox.push(Update::RequestDone {
-                    request,
-                    message: if on {
-                        "Browser use is on for threads opened from now on.".to_string()
-                    } else {
-                        "Browser use is off for threads opened from now on.".to_string()
-                    },
-                }),
-                Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
-            },
+            Command::SetBrowserUse { request, on } => {
+                let result = self.set_browser_use(on).await;
+                if let Some(state) = self.browser_use {
+                    self.mailbox.push(Update::BrowserUse { state });
+                }
+                match result {
+                    Ok(()) => self.mailbox.push(Update::RequestDone {
+                        request,
+                        message: if on {
+                            "Browser use is on for threads opened from now on.".to_string()
+                        } else {
+                            "Browser use is off for threads opened from now on.".to_string()
+                        },
+                    }),
+                    Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
+                }
+            }
             Command::RestartThread { thread } => {
                 if let Err(error) = self.restart_thread(&thread).await {
                     self.mailbox.notice(NoticeLevel::Error, format!("Could not restart the thread: {error}"));

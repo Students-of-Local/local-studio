@@ -46,19 +46,11 @@ struct KeybindingsSettings: View {
     private var areas: [(name: String, bindings: [Keybinding])] {
         pages.keybindings
             .filter { Self.matches($0, query) }
-            .groupedInOrder(by: Self.area(of:))
+            .groupedInOrder { Self.titleParts($0.title).area }
             .map { (name: $0.key, bindings: $0.items) }
     }
 
-    static func area(of binding: Keybinding) -> String {
-        titleParts(binding.title).area
-    }
-
-    static func action(of binding: Keybinding) -> String {
-        titleParts(binding.title).action
-    }
-
-    private static func titleParts(_ title: String) -> (area: String, action: String) {
+    static func titleParts(_ title: String) -> (area: String, action: String) {
         guard let colon = title.range(of: ": ") else { return (title, title) }
         return (String(title[..<colon.lowerBound]), String(title[colon.upperBound...]))
     }
@@ -72,7 +64,7 @@ private struct KeybindingRow: View {
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(KeybindingsSettings.action(of: binding))
+                Text(KeybindingsSettings.titleParts(binding.title).action)
                 if let when = binding.when {
                     Text(WhenClause.describe(when))
                         .font(.system(size: 11.5))
@@ -190,8 +182,8 @@ enum ShortcutFormat {
         122: "f1", 120: "f2", 99: "f3", 118: "f4", 96: "f5", 97: "f6", 98: "f7", 100: "f8", 101: "f9", 109: "f10", 103: "f11", 111: "f12",
     ]
 
-    private static let modifiers: [(name: String, flag: NSEvent.ModifierFlags, event: EventModifiers)] = [
-        ("cmd", .command, .command), ("ctrl", .control, .control), ("option", .option, .option), ("shift", .shift, .shift),
+    private static let modifiers: [(name: String, flag: NSEvent.ModifierFlags)] = [
+        ("cmd", .command), ("ctrl", .control), ("option", .option), ("shift", .shift),
     ]
 
     private static let modifierGlyphs: [(name: String, glyph: String)] = [
@@ -242,19 +234,6 @@ enum ShortcutFormat {
               let shifted = event.charactersIgnoringModifiers, shifted.count == 1, let character = shifted.first,
               !character.isLetter, !character.isWhitespace, shifted != event.characters(byApplyingModifiers: []) else { return nil }
         return (modifierNames(flags.subtracting(.shift)) + [shifted]).joined(separator: "+")
-    }
-
-    static func keyboardShortcut(_ shortcut: String?) -> KeyboardShortcut? {
-        guard let shortcut, !shortcut.isEmpty else { return nil }
-        let (held, key) = parse(shortcut)
-        let flags = EventModifiers(modifiers.filter { held.contains($0.name) }.map(\.event))
-        let equivalents: [String: KeyEquivalent] = [
-            "return": .return, "up": .upArrow, "down": .downArrow, "left": .leftArrow, "right": .rightArrow,
-            "escape": .escape, "tab": .tab, "space": .space, "delete": .delete,
-        ]
-        if let named = equivalents[key] { return KeyboardShortcut(named, modifiers: flags) }
-        guard key.count == 1, let character = key.first else { return nil }
-        return KeyboardShortcut(KeyEquivalent(character), modifiers: flags)
     }
 }
 

@@ -191,8 +191,8 @@ struct ConnectionsSettings: View {
                 SettingRow(.daemonStatus) {
                     LabeledContent(SettingKey.daemonStatus.title) {
                         HStack(spacing: 6) {
-                            Circle().fill(statusColor).frame(width: 7, height: 7)
-                            Text(statusText)
+                            Circle().fill(status.color).frame(width: 7, height: 7)
+                            Text(status.text)
                                 .foregroundStyle(Theme.secondaryText)
                         }
                     }
@@ -233,19 +233,11 @@ struct ConnectionsSettings: View {
         }
     }
 
-    private var statusText: String {
+    private var status: (text: String, color: Color) {
         switch store.connection {
-        case .connecting: "Connecting…"
-        case .ready: "Connected"
-        case .lost(let reason): "Disconnected: \(reason)"
-        }
-    }
-
-    private var statusColor: Color {
-        switch store.connection {
-        case .connecting: Theme.warning
-        case .ready: Theme.success
-        case .lost: Theme.danger
+        case .connecting: ("Connecting…", Theme.warning)
+        case .ready: ("Connected", Theme.success)
+        case .lost(let reason): ("Disconnected: \(reason)", Theme.danger)
         }
     }
 }

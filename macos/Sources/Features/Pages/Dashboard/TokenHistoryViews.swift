@@ -51,8 +51,10 @@ struct TokenSummary: View {
     }
 
     private var busiest: String? {
-        guard let tokens, let day = tokens.busiestDay, let date = LocalFormat.date(day) else { return tokens == nil ? nil : "—" }
-        return "\(LocalFormat.compact(tokens.busiestTokens)), \(LocalFormat.day(date, year: false))"
+        tokens.map { tokens in
+            guard let day = tokens.busiestDay, let date = LocalFormat.date(day) else { return "—" }
+            return "\(LocalFormat.compact(tokens.busiestTokens)), \(LocalFormat.day(date, year: false))"
+        }
     }
 
     private func row(_ label: String, _ value: String?) -> some View {
@@ -127,7 +129,7 @@ struct DailyHeatmap: View {
     }
 
     private func caption(_ layout: HeatmapLayout) -> String {
-        guard let values, let index = hovered ?? (values.isEmpty ? nil : values.count - 1),
+        guard let values, let index = hovered ?? values.indices.last,
               let date = layout.date(of: index) else { return " " }
         return "\(LocalFormat.day(date, year: true)): \(format(values[index]))"
     }

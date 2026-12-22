@@ -153,7 +153,7 @@ final class ThemeTokens: @unchecked Sendable {
     @ObservationIgnored private let cache = Mutex<[ThemeToken: Color]>([:])
 
     private init() {
-        cache.withLock { $0 = Self.colors([.dark: LegacyPalette.dark, .light: LegacyPalette.light]) }
+        cache.withLock { $0 = Self.colors(dark: LegacyPalette.dark, light: LegacyPalette.light) }
     }
 
     func color(_ token: ThemeToken) -> Color {
@@ -161,19 +161,19 @@ final class ThemeTokens: @unchecked Sendable {
         return cache.withLock { $0[token] } ?? .clear
     }
 
-    @MainActor func publish(_ palettes: [ThemeAppearance: ThemePalette]) {
-        let colors = Self.colors(palettes)
+    @MainActor func publish(dark: ThemePalette, light: ThemePalette) {
+        let colors = Self.colors(dark: dark, light: light)
         cache.withLock { $0 = colors }
         revision += 1
     }
 
-    private static func colors(_ palettes: [ThemeAppearance: ThemePalette]) -> [ThemeToken: Color] {
+    private static func colors(dark: ThemePalette, light: ThemePalette) -> [ThemeToken: Color] {
         var colors: [ThemeToken: Color] = [:]
         for token in ThemeToken.allCases {
-            let dark = palettes[.dark]?[token].nsColor ?? .clear
-            let light = palettes[.light]?[token].nsColor ?? .clear
+            let darkColor = dark[token].nsColor
+            let lightColor = light[token].nsColor
             colors[token] = Color(nsColor: NSColor(name: nil) { appearance in
-                appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+                appearance.isDark ? darkColor : lightColor
             })
         }
         return colors
@@ -186,7 +186,7 @@ final class ThemeStore {
     static let shared = ThemeStore()
 
     private(set) var custom: [ThemeDefinition] = []
-    private(set) var activeId = ThemeLibrary.defaultId
+    private(set) var active = ThemeLibrary.standard
     private(set) var contrast: UInt32 = 100
     private(set) var glass: UInt32 = 80
     private(set) var interfaceFont: Font?
@@ -207,8 +207,8 @@ final class ThemeStore {
         builtIns + custom
     }
 
-    var active: ThemeDefinition {
-        themes.first { $0.id == activeId } ?? ThemeLibrary.standard
+    var activeId: String {
+        active.id
     }
 
     func isCustom(_ id: String) -> Bool {
@@ -228,7 +228,7 @@ final class ThemeStore {
         if previous?.custom != next.custom {
             custom = ThemeLibrary.decodeCustom(next.custom)
         }
-        activeId = themes.contains { $0.id == next.themeId } ? next.themeId : ThemeLibrary.defaultId
+        active = themes.first { $0.id == next.themeId } ?? ThemeLibrary.standard
         contrast = next.contrast
         glass = next.glass
         let size = CGFloat(next.interfaceFontSize)
@@ -245,7 +245,6 @@ final class ThemeStore {
             }
         }
         rebuild()
-        applyAppearance(next.scheme)
     }
 
     func setEditorOpen(_ open: Bool) {
@@ -273,37 +272,36 @@ final class ThemeStore {
 
     private func rebuild() {
         let theme = preview ?? active
-        var next: [ThemeAppearance: ThemePalette] = [:]
-        for appearance in ThemeAppearance.allCases {
-            var palette = theme.id == ThemeLibrary.defaultId && preview == nil
-                ? LegacyPalette.palette(appearance)
-                : Self.resolve(theme, appearance)
-            palette = Self.adjust(palette, contrast: Double(contrast), appearance: appearance)
-            palette.colors[.overlay]?.alpha = 0.7 + 0.3 * Double(min(glass, 100)) / 100
-            next[appearance] = palette
-        }
-        palettes = next
-        ThemeTokens.shared.publish(next)
+        let dark = shownPalette(theme, .dark)
+        let light = shownPalette(theme, .light)
+        palettes = [.dark: dark, .light: light]
+        ThemeTokens.shared.publish(dark: dark, light: light)
         if let scheme = snapshot?.scheme { applyAppearance(scheme) }
     }
 
+    private func shownPalette(_ theme: ThemeDefinition, _ appearance: ThemeAppearance) -> ThemePalette {
+        var palette = theme.id == ThemeLibrary.defaultId
+            ? LegacyPalette.palette(appearance)
+            : Self.resolve(theme, appearance)
+        palette = Self.adjust(palette, contrast: Double(contrast), appearance: appearance)
+        palette.colors[.overlay]?.alpha = 0.7 + 0.3 * Double(min(glass, 100)) / 100
+        return palette
+    }
+
     static func resolve(_ theme: ThemeDefinition, _ appearance: ThemeAppearance) -> ThemePalette {
-        let legacy = LegacyPalette.palette(appearance)
         let source = theme.colors(for: appearance) ?? theme.colors(for: theme.appearance) ?? [:]
         let standard = ThemeLibrary.bundle?.standard[appearance.rawValue] ?? [:]
         func role(_ name: String) -> RGBA? {
             (source[name] ?? standard[name]).flatMap(ThemeColorParser.parse)
         }
-        var colors = legacy.colors
+        var palette = LegacyPalette.palette(appearance)
         for token in ThemeToken.allCases {
-            if let name = token.role, let value = role(name) { colors[token] = value }
+            if let name = token.role, let value = role(name) { palette.colors[token] = value }
         }
-        if source["syntaxDefault"] == nil, let code = colors[.codeText] { colors[.syntaxDefault] = code }
-        let text = colors[.text] ?? legacy[.text]
-        let canvas = colors[.canvas] ?? legacy[.canvas]
-        colors[.selectionStroke] = (colors[.input] ?? legacy[.input]).mixed(with: text, amount: 0.06)
-        colors[.tertiaryText] = (colors[.tertiaryText] ?? legacy[.tertiaryText]).mixed(with: canvas, amount: 0.3)
-        return ThemePalette(colors: colors)
+        if source["syntaxDefault"] == nil { palette.colors[.syntaxDefault] = palette[.codeText] }
+        palette.colors[.selectionStroke] = palette[.input].mixed(with: palette[.text], amount: 0.06)
+        palette.colors[.tertiaryText] = palette[.tertiaryText].mixed(with: palette[.canvas], amount: 0.3)
+        return palette
     }
 
     static func adjust(_ palette: ThemePalette, contrast: Double, appearance: ThemeAppearance) -> ThemePalette {
@@ -316,7 +314,7 @@ final class ThemeStore {
         let text = palette[.text]
         var colors = palette.colors
         for token in ThemeToken.allCases {
-            guard var value = colors[token] else { continue }
+            var value = palette[token]
             switch token.contrastRole {
             case .text:
                 let alpha = value.alpha

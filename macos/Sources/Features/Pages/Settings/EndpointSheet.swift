@@ -58,7 +58,7 @@ struct EndpointSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(editing == nil ? "Add Endpoint" : "Edit \(editing?.name ?? "Endpoint")")
+            Text(editing.map { "Edit \($0.name)" } ?? "Add Endpoint")
                 .font(.headline)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20)
@@ -177,8 +177,8 @@ struct EndpointSheet: View {
         if discovery != nil {
             return "Only enabled models appear in the model picker."
         }
-        if editing != nil {
-            return "Test the connection to change which models are enabled; otherwise the current \(editing?.modelsText ?? "models") stay."
+        if let editing {
+            return "Test the connection to change which models are enabled; otherwise the current \(editing.modelsText) stay."
         }
         return "Test the connection to list the endpoint's models."
     }

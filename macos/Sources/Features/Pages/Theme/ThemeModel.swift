@@ -45,23 +45,13 @@ struct ThemeDefinition: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-struct ThemeFile: Codable {
-    var version: Int?
-    var id: String?
-    var name: String?
-    var label: String?
-    var appearance: ThemeAppearance?
-    var colors: [String: String]
-    var variants: [String: [String: String]]?
-
-    init(version: Int?, id: String?, name: String?, appearance: ThemeAppearance?, colors: [String: String], variants: [String: [String: String]]?) {
-        self.version = version
-        self.id = id
-        self.name = name
-        self.appearance = appearance
-        self.colors = colors
-        self.variants = variants
-    }
+struct ThemeFile: Encodable {
+    let version: Int
+    let id: String
+    let name: String
+    let appearance: ThemeAppearance
+    let colors: [String: String]
+    let variants: [String: [String: String]]?
 }
 
 struct RGBA: Equatable, Sendable {
@@ -224,14 +214,11 @@ enum ThemeLibrary {
     static let defaultId = "local-studio"
 
     struct Bundle: Decodable {
-        let roles: [String]
         let standard: [String: [String: String]]
         let themes: [ThemeDefinition]
     }
 
     static let bundle: Bundle? = try? JSONDecoder().decode(Bundle.self, from: Data(BuiltInThemeData.json.utf8))
-
-    static var roles: [String] { bundle?.roles ?? [] }
 
     static var standard: ThemeDefinition {
         ThemeDefinition(
@@ -246,8 +233,7 @@ enum ThemeLibrary {
     }
 
     static func decodeCustom(_ json: String) -> [ThemeDefinition] {
-        guard !json.isEmpty, let data = json.data(using: .utf8) else { return [] }
-        return (try? JSONDecoder().decode([ThemeDefinition].self, from: data)) ?? []
+        (try? JSONDecoder().decode([ThemeDefinition].self, from: Data(json.utf8))) ?? []
     }
 
     static func encodeCustom(_ themes: [ThemeDefinition]) -> String {

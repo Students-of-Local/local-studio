@@ -54,8 +54,7 @@ struct PullRequestsPage: View {
     }
 
     private var pulls: [PullRequest]? {
-        guard let request = pages.pullsRequest else { return nil }
-        return store.workspace.pullRequests[request]
+        pages.pullsRequest.flatMap { store.workspace.pullRequests[$0] }
     }
 
     private var visible: [PullRequest] {
@@ -70,9 +69,9 @@ struct PullRequestsPage: View {
         visible.first { $0.number == selected } ?? visible.first
     }
 
-    private var detail: PullRequestDetail? {
-        guard let current, pages.pullDetailNumber == current.number, let request = pages.pullDetailRequest else { return nil }
-        return store.workspace.pullRequestDetails[request]
+    private func loaded(_ pull: PullRequest) -> (detail: PullRequestDetail?, error: String?) {
+        guard pages.pullDetailNumber == pull.number else { return (nil, nil) }
+        return (pages.pullDetailRequest.flatMap { store.workspace.pullRequestDetails[$0] }, pages.pullDetailError)
     }
 
     @ViewBuilder private var content: some View {
@@ -110,9 +109,9 @@ struct PullRequestsPage: View {
                 .background(Theme.sidebar)
                 Rectangle().fill(Theme.hairline).frame(width: 1)
                 if let current {
+                    let shown = loaded(current)
                     PullDetailView(
-                        store: store, project: project ?? "", pull: current, detail: detail,
-                        error: pages.pullDetailNumber == current.number ? pages.pullDetailError : nil, tab: tab
+                        store: store, project: project ?? "", pull: current, detail: shown.detail, error: shown.error, tab: tab
                     )
                     .id(current.number)
                 } else {

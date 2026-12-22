@@ -62,8 +62,11 @@ enum ThemeImport {
 
     private static func vsCode(_ object: [String: Any], taken: Set<String>) throws -> ThemeDefinition {
         let raw = object["colors"] as? [String: Any] ?? [:]
+        func parsed(_ key: String) -> RGBA? {
+            (raw[key] as? String).flatMap(ThemeColorParser.parse)
+        }
         func pick(_ keys: [String]) -> RGBA? {
-            keys.lazy.compactMap { (raw[$0] as? String).flatMap(ThemeColorParser.parse) }.first
+            keys.lazy.compactMap(parsed).first
         }
         guard let canvasColor = pick(["editor.background", "editorPane.background"]) else { throw ThemeImportError.noCanvas }
         let canvas = canvasColor.flattened(over: .black)
@@ -75,14 +78,8 @@ enum ThemeImport {
         }
         let ink = appearance.ink
         func readable(_ surface: RGBA, _ fallback: RGBA, _ keys: String...) -> RGBA {
-            for key in keys {
-                if let text = raw[key] as? String, let color = ThemeColorParser.parse(text) {
-                    let solid = color.flattened(over: surface)
-                    if solid.contrast(with: surface) >= 4.5 { return solid }
-                }
-            }
-            if fallback.contrast(with: surface) >= 4.5 { return fallback }
-            return surface.appearance.ink
+            let candidates = keys.compactMap(parsed).map { $0.flattened(over: surface) } + [fallback]
+            return candidates.first { $0.contrast(with: surface) >= 4.5 } ?? surface.appearance.ink
         }
         func solid(_ base: RGBA, _ keys: String...) -> RGBA? {
             pick(keys)?.flattened(over: base)
@@ -96,6 +93,7 @@ enum ThemeImport {
             ?? ThemeColorParser.parse(ThemeLibrary.bundle?.standard[appearance.rawValue]?["accent"] ?? "") ?? RGBA(red: 0.2, green: 0.42, blue: 0.94)
         let action = solid(canvas, "button.background") ?? accent
         let terminal = solid(canvas, "terminal.background", "panel.background") ?? canvas
+        let code = solid(canvas, "textCodeBlock.background") ?? canvas.mixed(with: text, amount: 0.035)
         var colors = ThemeLibrary.bundle?.standard[appearance.rawValue] ?? [:]
         let roles: [String: RGBA] = [
             "canvas": canvas, "chrome": canvas, "toolbar": canvas, "toolbarForeground": text,
@@ -115,7 +113,7 @@ enum ThemeImport {
             "accentSurface": solid(canvas, "list.activeSelectionBackground", "list.hoverBackground") ?? canvas.mixed(with: text, amount: 0.07),
             "messageSurface": canvas.mixed(with: text, amount: 0.07), "messageForeground": text,
             "messageAction": action, "messageActionForeground": readable(action, .white, "button.foreground"),
-            "codeBackground": solid(canvas, "textCodeBlock.background") ?? canvas.mixed(with: text, amount: 0.035), "codeForeground": text,
+            "codeBackground": code, "codeForeground": text,
             "sidebar": sidebar, "sidebarForeground": sidebarText, "sidebarMutedForeground": sidebarText.mixed(with: sidebar, amount: 0.4),
             "sidebarBorder": solid(sidebar, "sideBar.border") ?? sidebar.mixed(with: sidebarText, amount: 0.08),
             "sidebarRowHover": solid(sidebar, "list.hoverBackground") ?? sidebar.mixed(with: sidebarText, amount: 0.05),
@@ -133,7 +131,6 @@ enum ThemeImport {
                 colors[token.rawValue] = color.hex
             }
         }
-        let code = roles["codeBackground"] ?? canvas
         for (role, color) in syntaxRoles(object["tokenColors"] as? [Any] ?? [], over: code, text: text, standard: colors) {
             colors[role] = color.hex
         }

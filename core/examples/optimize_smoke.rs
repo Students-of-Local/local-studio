@@ -166,11 +166,22 @@ fn apply(watch: &mut Watch, update: Update) {
         Update::Transcript { thread, op: TranscriptOp::Reset { items } } => {
             watch.transcripts.insert(thread, items);
         }
+        Update::Transcript { thread, op: TranscriptOp::Insert { index, item } } => {
+            let items = watch.transcripts.entry(thread).or_default();
+            let at = usize::try_from(index).map_or(items.len(), |index| index.min(items.len()));
+            items.insert(at, item);
+        }
+        Update::Transcript { thread, op: TranscriptOp::Update { index, item } } => {
+            let items = watch.transcripts.entry(thread).or_default();
+            match usize::try_from(index).ok().and_then(|index| items.get_mut(index)) {
+                Some(slot) => *slot = item,
+                None => items.push(item),
+            }
+        }
         Update::Skills { request, skills } => {
             watch.skills.insert(request, skills);
         }
-        Update::Transcript { .. }
-        | Update::Thread { .. }
+        Update::Thread { .. }
         | Update::ArchivedThreads { .. }
         | Update::ThreadSearch { .. }
         | Update::Queue { .. }
@@ -331,7 +342,7 @@ fn started(session: &mut Session, controller: String, port: u16, data: &Path, sk
     println!("ok   config.json names the endpoint and its model");
     session.studio.select_thread(Some(thread.clone()));
     session.pump("optimize thread opened", STEP, |watch| Ok(watch.transcripts.contains_key(&thread)))?;
-    let items = session.watch.transcripts.remove(&thread).context("transcript")?;
+    let items = session.watch.transcripts.get(&thread).context("transcript")?;
     let first = items.iter().find_map(|item| match &item.kind {
         ItemKind::User { text, .. } => Some(text.as_str()),
         _ => None,
@@ -360,7 +371,11 @@ fn stopped(session: &mut Session, thread: &str, stub: &Stub) -> anyhow::Result<(
     session.pump("optimize thread working", STEP, |watch| {
         Ok(watch.row(thread).is_some_and(|row| row.status == ThreadStatus::Working))
     })?;
-    thread::sleep(Duration::from_secs(5));
+    session.pump("the optimize thread's first reply arrives", STEP, |watch| {
+        Ok(watch.transcripts.get(thread).is_some_and(|items| {
+            items.iter().any(|item| matches!(item.kind, ItemKind::Assistant { streaming: false, error: None, .. }))
+        }))
+    })?;
     session.studio.abort(thread.to_owned());
     session.pump("Stop takes the optimize thread off", STOP, |watch| {
         Ok(watch.row(thread).is_some_and(|row| row.status != ThreadStatus::Working))

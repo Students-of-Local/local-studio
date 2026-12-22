@@ -37,7 +37,7 @@ enum PanelPalette {
 
     private static func dynamic(dark: NSColor, light: NSColor) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            appearance.isDark ? dark : light
         })
     }
 }

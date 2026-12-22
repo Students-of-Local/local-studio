@@ -90,8 +90,9 @@ struct StressSeed {
         var projects: [String: String] = [:]
         for name in ["alpha", "beta", "gamma"] {
             let path = Self.projectPath(name)
-            if !FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent("README.md")) {
-                try? "# \(name)\n\nScratch project for the Local Studio stress harness.\n".write(toFile: (path as NSString).appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+            let readme = (path as NSString).appendingPathComponent("README.md")
+            if !FileManager.default.fileExists(atPath: readme) {
+                try? "# \(name)\n\nScratch project for the Local Studio stress harness.\n".write(toFile: readme, atomically: true, encoding: .utf8)
             }
             if name == "alpha" {
                 Self.git(["init", "-q"], in: path)

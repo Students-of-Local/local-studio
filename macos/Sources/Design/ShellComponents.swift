@@ -3,27 +3,15 @@ import LocalStudioKit
 import SwiftUI
 
 struct ProjectTile: View {
-    let name: String
-    var icon: String?
+    let project: Project?
     var size: CGFloat = Theme.Metrics.tile
-    var neutral = false
 
     var body: some View {
         Group {
-            if let icon, !icon.isEmpty {
-                if NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil {
-                    Image(systemName: icon)
-                        .font(.system(size: size * 0.6, weight: .semibold))
-                        .symbolRenderingMode(.monochrome)
-                        .foregroundStyle(.white)
-                } else {
-                    Text(icon)
-                        .font(.system(size: size * 0.7))
-                }
+            if let project {
+                face(project)
             } else {
-                Text(initials)
-                    .font(.system(size: size * 0.47, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
+                symbol("minus")
             }
         }
         .frame(width: size, height: size)
@@ -31,23 +19,40 @@ struct ProjectTile: View {
         .accessibilityHidden(true)
     }
 
-    private var initials: String {
+    @ViewBuilder
+    private func face(_ project: Project) -> some View {
+        if let icon = project.icon, !icon.isEmpty {
+            if NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil {
+                symbol(icon)
+            } else {
+                Text(icon)
+                    .font(.system(size: size * 0.7))
+            }
+        } else {
+            Text(Self.initials(project.name))
+                .font(.system(size: size * 0.47, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+        }
+    }
+
+    private func symbol(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: size * 0.6, weight: .semibold))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(.white)
+    }
+
+    private static func initials(_ name: String) -> String {
         let words = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
         let letters = words.count > 1 ? words.prefix(2).compactMap(\.first) : Array(name.prefix(2))
         return String(letters).uppercased()
     }
 
     private var color: Color {
-        if neutral { return Theme.tertiaryText }
+        guard let project else { return Theme.tertiaryText }
         let palette: [Color] = [.indigo, .purple, .pink, .orange, .teal, .blue, .green, .brown]
-        let hash = name.unicodeScalars.reduce(UInt32(5381)) { ($0 &* 33) &+ $1.value }
+        let hash = project.name.unicodeScalars.reduce(UInt32(5381)) { ($0 &* 33) &+ $1.value }
         return palette[Int(hash % UInt32(palette.count))]
-    }
-}
-
-extension ProjectTile {
-    init(project: Project?, size: CGFloat = Theme.Metrics.tile) {
-        self.init(name: project?.name ?? "No project", icon: project == nil ? "minus" : project?.icon, size: size, neutral: project == nil)
     }
 }
 

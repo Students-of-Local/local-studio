@@ -10,16 +10,20 @@ final class PullRequestActionState {
         case merge(MergeMethod)
     }
 
+    enum Notice {
+        case done(String)
+        case failed(String)
+    }
+
     private(set) var busy: Busy?
     private(set) var worktree: String?
-    private(set) var message: String?
-    private(set) var failed = false
+    private(set) var notice: Notice?
     @ObservationIgnored private(set) var request: String?
 
     func checkOut(_ store: StudioStore, project: String, number: UInt64) {
         run(store, .checkout) { [weak self] path in
             self?.worktree = path
-            self?.message = "Checked out #\(number) in \((path as NSString).abbreviatingWithTildeInPath)"
+            self?.notice = .done("Checked out #\(number) in \((path as NSString).abbreviatingWithTildeInPath)")
         } call: { studio, request in
             studio.checkoutPullRequest(request: request, project: project, number: number)
         }
@@ -27,7 +31,7 @@ final class PullRequestActionState {
 
     func merge(_ store: StudioStore, project: String, number: UInt64, method: MergeMethod, finished: @escaping () -> Void) {
         run(store, .merge(method)) { [weak self] text in
-            self?.message = text.isEmpty ? "Merged #\(number)." : text
+            self?.notice = .done(text.isEmpty ? "Merged #\(number)." : text)
             finished()
         } call: { studio, request in
             studio.mergePullRequest(request: request, project: project, number: number, method: method)
@@ -37,17 +41,15 @@ final class PullRequestActionState {
     private func run(_ store: StudioStore, _ busy: Busy, done: @escaping (String) -> Void, call: (Studio, String) -> Void) {
         guard self.busy == nil else { return }
         self.busy = busy
-        message = nil
+        notice = nil
         let request = store.requests.issue { [weak self] outcome in
             guard let self else { return }
             self.busy = nil
             switch outcome {
             case .done(let text):
-                failed = false
                 done(text)
             case .failed(let error):
-                failed = true
-                message = error
+                notice = .failed(error)
             }
         }
         self.request = request
@@ -55,7 +57,7 @@ final class PullRequestActionState {
     }
 
     func dismiss() {
-        message = nil
+        notice = nil
         worktree = nil
     }
 }
@@ -94,19 +96,20 @@ struct PullRequestActionBar: View {
                 }
             }
             .controlSize(.small)
-            if let message = state.message {
+            if let notice = state.notice {
+                let style = Self.style(notice)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: state.failed ? "exclamationmark.triangle.fill" : "checkmark")
+                    Image(systemName: style.symbol)
                         .icon(.inline)
-                        .foregroundStyle(state.failed ? Theme.diffRemoved : Theme.diffAdded)
+                        .foregroundStyle(style.tint)
                         .accessibilityHidden(true)
-                    Text(message)
+                    Text(style.text)
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.secondaryText)
                         .lineLimit(3)
                         .textSelection(.enabled)
                     Spacer(minLength: 4)
-                    if let worktree = state.worktree, !state.failed {
+                    if let worktree = state.worktree, case .done = notice {
                         Button("New Thread Here") { startThread(in: worktree) }
                         Button("Show in Finder") {
                             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: worktree)])
@@ -139,6 +142,13 @@ struct PullRequestActionBar: View {
     private var mergeLabel: String {
         if case .merge = state.busy { return "Merging…" }
         return defaultMethod == .repositoryDefault ? "Merge" : Self.title(defaultMethod)
+    }
+
+    private static func style(_ notice: PullRequestActionState.Notice) -> (text: String, symbol: String, tint: Color) {
+        switch notice {
+        case .done(let text): (text, "checkmark", Theme.diffAdded)
+        case .failed(let text): (text, "exclamationmark.triangle.fill", Theme.diffRemoved)
+        }
     }
 
     private func startThread(in worktree: String) {

@@ -220,8 +220,7 @@ final class InboxStore {
             local.append(moved)
         }
         let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        let pinned = local.filter { rank[$0.id] != nil }.sorted { (rank[$0.id] ?? 0) < (rank[$1.id] ?? 0) }
-        apply(pinned + local.filter { rank[$0.id] == nil })
+        apply(local.sorted { (rank[$0.id] ?? .max) < (rank[$1.id] ?? .max) })
         core.run { studio in
             if !wasPinned { studio.setPinned(thread: id, pinned: true) }
             studio.reorderPinned(threads: order)

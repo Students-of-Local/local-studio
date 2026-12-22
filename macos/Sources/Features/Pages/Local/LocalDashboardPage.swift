@@ -127,6 +127,7 @@ extension LocalController {
     var servingModels: String { serving.flatMap(\.models).joined(separator: ", ") }
     var warns: Bool { status == .engineUnreachable || endpoints.contains(where: \.stale) }
     var controllerAnswers: Bool { hasController && reachable }
+    var tone: Color { warns ? Theme.warning : Theme.secondaryText }
 }
 
 extension LocalMachineStatus {
@@ -335,8 +336,7 @@ private struct LocalMachineDashboard: View {
     }
 
     private var detailTone: Color {
-        if controller.jobs.first?.failed == true { return Theme.danger }
-        return controller.warns ? Theme.warning : Theme.secondaryText
+        controller.jobs.first?.failed == true ? Theme.danger : controller.tone
     }
 
     private var headerDetail: String {

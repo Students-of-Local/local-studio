@@ -16,7 +16,7 @@ struct LocalEngineMachine: View {
                     .textSelection(.enabled)
                 Text(controller.detail)
                     .font(.system(size: 13))
-                    .foregroundStyle(tone)
+                    .foregroundStyle(controller.tone)
                     .lineLimit(2)
                     .textSelection(.enabled)
                 LocalElsewhereLink(elsewhere: controller.elsewhere, select: select)
@@ -49,10 +49,6 @@ struct LocalEngineMachine: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var tone: Color {
-        controller.warns ? Theme.warning : Theme.secondaryText
     }
 }
 

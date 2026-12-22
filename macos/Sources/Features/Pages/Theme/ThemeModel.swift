@@ -233,8 +233,7 @@ enum ThemeLibrary {
     }
 
     static func decodeCustom(_ json: String) -> [ThemeDefinition] {
-        guard !json.isEmpty, let data = json.data(using: .utf8) else { return [] }
-        return (try? JSONDecoder().decode([ThemeDefinition].self, from: data)) ?? []
+        (try? JSONDecoder().decode([ThemeDefinition].self, from: Data(json.utf8))) ?? []
     }
 
     static func encodeCustom(_ themes: [ThemeDefinition]) -> String {

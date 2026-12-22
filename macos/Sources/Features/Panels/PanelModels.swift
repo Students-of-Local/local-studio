@@ -315,33 +315,27 @@ final class DiffModel {
 
     func load() {
         guard let workspace else { return }
-        let coreScope: DiffScope
+        let project = project
+        let call: (Studio, String) -> Void
         switch scope {
         case .workingTree:
-            coreScope = .workingTree
+            call = { studio, id in studio.loadDiff(request: id, project: project, scope: .workingTree) }
         case .branch:
-            coreScope = .branch(base: base)
+            let base = base
+            call = { studio, id in studio.loadDiff(request: id, project: project, scope: .branch(base: base)) }
         case .latestTurn:
             guard let thread else { return settleEmpty() }
-            coreScope = .latestTurn(thread: thread)
+            call = { studio, id in studio.loadDiff(request: id, project: project, scope: .latestTurn(thread: thread)) }
         case .turn(let turn):
             guard let thread else { return settleEmpty() }
-            coreScope = .turn(thread: thread, turn: turn)
+            call = { studio, id in studio.loadDiff(request: id, project: project, scope: .turn(thread: thread, turn: turn)) }
         case .sincePrompt:
             guard let thread else { return settleEmpty() }
-            phase = .loading
-            pendingScope = scopeKey
-            request = workspace.issue(.diff(self)) { studio, id in
-                studio.turnDiff(request: id, thread: thread)
-            }
-            return
+            call = { studio, id in studio.turnDiff(request: id, thread: thread) }
         }
         phase = .loading
-        let project = project
         pendingScope = scopeKey
-        request = workspace.issue(.diff(self)) { studio, id in
-            studio.loadDiff(request: id, project: project, scope: coreScope)
-        }
+        request = workspace.issue(.diff(self), call)
     }
 
     func loadBranches() {

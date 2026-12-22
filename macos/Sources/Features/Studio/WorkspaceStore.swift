@@ -313,10 +313,7 @@ final class PanelState {
 
     var liveAgentCount: Int {
         guard let thread else { return 0 }
-        if let row = inbox?.threads.first(where: { $0.id == thread }) {
-            return Int(row.liveAgents)
-        }
-        return agents.filter(\.running).count
+        return inbox?.threads.first { $0.id == thread }.map { Int($0.liveAgents) } ?? agents.filter(\.running).count
     }
 
     private(set) var cancelling: Set<String> = []
@@ -349,8 +346,7 @@ final class PanelState {
 
     func isGit(_ project: String?) -> Bool {
         guard let project else { return false }
-        if let status = workspace?.gitStatus[project] { return status.isRepo }
-        return inbox?.project(project)?.isGit ?? false
+        return workspace?.gitStatus[project]?.isRepo ?? inbox?.project(project)?.isGit ?? false
     }
 
     var activeContent: PanelSurface? {
@@ -562,13 +558,13 @@ final class PanelState {
 
     func openFile(project: String, relative: String, line: UInt32?) {
         userRevision += 1
-        if let existing = surfaces.first(where: {
-            if case .file(let model) = $0.content { model.project == project && model.relative == relative } else { false }
-        }) {
-            if case .file(let model) = existing.content {
-                model.reveal(line)
-            }
-            show(existing.id)
+        let open = surfaces.lazy.compactMap { surface -> (id: String, model: FilePreviewModel)? in
+            guard case .file(let model) = surface.content, model.project == project, model.relative == relative else { return nil }
+            return (surface.id, model)
+        }.first
+        if let open {
+            open.model.reveal(line)
+            show(open.id)
             return
         }
         guard let workspace else { return }

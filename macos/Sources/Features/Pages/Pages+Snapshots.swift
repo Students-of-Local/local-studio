@@ -429,7 +429,7 @@ extension SnapshotCatalog {
         }
     }
 
-    @MainActor private static func captureLiveUsage(_ store: StudioStore, period: UsagePeriod) {
+    @MainActor private static func whileLive(_ store: StudioStore, _ capture: () -> Void) {
         guard store.core.studio == nil else { return }
         do {
             try store.start()
@@ -437,10 +437,16 @@ extension SnapshotCatalog {
             print("live snapshot: \(error.localizedDescription)")
             return
         }
-        pump(30) { store.connection != .connecting }
-        store.pages.loadUsage(period)
-        pump(60) { store.pages.usage != nil || store.pages.usageError != nil }
+        capture()
         store.stop()
+    }
+
+    @MainActor private static func captureLiveUsage(_ store: StudioStore, period: UsagePeriod) {
+        whileLive(store) {
+            pump(30) { store.connection != .connecting }
+            store.pages.loadUsage(period)
+            pump(60) { store.pages.usage != nil || store.pages.usageError != nil }
+        }
     }
 
     @MainActor private static func pump(_ timeout: TimeInterval, until done: () -> Bool) {
@@ -451,25 +457,18 @@ extension SnapshotCatalog {
     }
 
     @MainActor private static func captureLiveLocal(_ store: StudioStore) {
-        guard store.core.studio == nil else { return }
-        do {
-            try store.start()
-        } catch {
-            print("live snapshot: \(error.localizedDescription)")
-            return
+        whileLive(store) {
+            store.pages.refreshLocal()
+            pump(90) { store.pages.local != nil || store.pages.localError != nil }
+            let controllers = store.pages.local?.controllers ?? []
+            guard let machine = controllers.first(where: { $0.hasController && $0.status == .serving }) ?? controllers.first(where: \.controllerAnswers) else {
+                return
+            }
+            store.pages.watchLocalDashboard(machine.target)
+            pump(90) {
+                guard let dashboard = store.pages.localDashboard else { return false }
+                return dashboard.error != nil || (dashboard.decodeTps != nil && (dashboard.tokens.daily.last ?? 0) > 0)
+            }
         }
-        store.pages.refreshLocal()
-        pump(90) { store.pages.local != nil || store.pages.localError != nil }
-        let controllers = store.pages.local?.controllers ?? []
-        guard let machine = controllers.first(where: { $0.hasController && $0.status == .serving }) ?? controllers.first(where: \.controllerAnswers) else {
-            store.stop()
-            return
-        }
-        store.pages.watchLocalDashboard(machine.target)
-        pump(90) {
-            guard let dashboard = store.pages.localDashboard else { return false }
-            return dashboard.error != nil || (dashboard.decodeTps != nil && (dashboard.tokens.daily.last ?? 0) > 0)
-        }
-        store.stop()
     }
 }

@@ -72,18 +72,15 @@ enum MotionCheck {
         let steps = intermediates(played)
         let changed = difference(played.end, played.start) > 0
         let gap = Int(gap(played) * 1000)
-        if scene.animates {
-            report("plays", steps >= 3 && changed, "\(steps) in-between frames of \(played.frames.count), median capture gap \(gap) ms")
-        } else {
-            report("is instant", steps == 0 && changed, "\(steps) in-between frames of \(played.frames.count), median capture gap \(gap) ms")
-        }
+        let (playName, stepsPass) = scene.animates ? ("plays", steps >= 3) : ("is instant", steps == 0)
+        report(playName, stepsPass && changed, "\(steps) in-between frames of \(played.frames.count), median capture gap \(gap) ms")
         let settledAfter = scene.settledAfter
         let late = zip(played.times, played.frames).filter { $0.0 >= settledAfter }.map(\.1)
         let moving = late.filter { difference($0, played.end) > 0 }.count
         report("settles", !late.isEmpty && moving == 0, moving == 0 ? "\(late.count) frames after \(Int(settledAfter * 1000)) ms all match the end state" : "\(moving) of \(late.count) frames after \(Int(settledAfter * 1000)) ms still differ from the end state")
-        let rest = scene.restsAtStart ? played.start : played.end
+        let (rest, restName) = scene.restsAtStart ? (played.start, "start") : (played.end, "end")
         let looped = difference(played.later, rest)
-        report("no loop", looped == 0, looped == 0 ? "a second later it rests at the \(scene.restsAtStart ? "start" : "end") state" : "a second later \(looped) pixels differ from the \(scene.restsAtStart ? "start" : "end") state")
+        report("no loop", looped == 0, looped == 0 ? "a second later it rests at the \(restName) state" : "a second later \(looped) pixels differ from the \(restName) state")
         write(played, scene: scene, suffix: "play", into: directory)
         if case let (kind, action)? = scene.interrupt {
             let cut = record(scene, interrupting: action)

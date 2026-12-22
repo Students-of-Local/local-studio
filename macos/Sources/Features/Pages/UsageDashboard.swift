@@ -123,7 +123,7 @@ struct UsageDashboard: View {
     }
 
     private var series: [Double] {
-        report.series.map { metric == .cost ? $0.costUsd : Double($0.tokens) }
+        report.series.map { metric.amount(cost: $0.costUsd, tokens: $0.tokens) }
     }
 
     private var chartTitle: String {
@@ -156,14 +156,12 @@ struct UsageDashboard: View {
     private var topModel: DashboardFigure {
         let top = metric == .cost ? report.byModel.max { $0.costUsd < $1.costUsd } : report.byModel.first
         guard let top else { return DashboardFigure(label: "Top model", value: nil, unit: "") }
-        let share = metric == .cost
-            ? (report.costUsd > 0 ? top.costUsd / report.costUsd : 0)
-            : (report.totalTokens > 0 ? Double(top.tokens) / Double(report.totalTokens) : 0)
+        let share = metric.share(cost: top.costUsd, tokens: top.tokens, of: report)
         return DashboardFigure(
             label: "Top model",
             value: top.model,
             unit: "",
-            hint: "\(top.provider) · \(LocalFormat.percent(share * 100)) of \(metric == .cost ? "cost" : "tokens")"
+            hint: "\(top.provider) · \(LocalFormat.percent(share * 100)) of \(metric.title.lowercased())"
         )
     }
 
@@ -238,7 +236,7 @@ private struct UsageModelTable: View {
                                     .foregroundStyle(Theme.secondaryText)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            ShareBar(fraction: share(row))
+                            ShareBar(fraction: metric.share(cost: row.costUsd, tokens: row.tokens, of: report))
                             Text(PageFormat.count(row.requests))
                             Text(LocalFormat.compact(row.tokens))
                             Text(PageFormat.cost(row.costUsd))
@@ -255,12 +253,19 @@ private struct UsageModelTable: View {
     private var rows: [UsageByModel] {
         metric == .cost ? report.byModel.sorted { $0.costUsd > $1.costUsd } : report.byModel
     }
+}
 
-    private func share(_ row: UsageByModel) -> Double {
-        switch metric {
-        case .cost: report.costUsd > 0 ? row.costUsd / report.costUsd : 0
-        case .tokens: report.totalTokens > 0 ? Double(row.tokens) / Double(report.totalTokens) : 0
+private extension UsageMetric {
+    func amount(cost: Double, tokens: UInt64) -> Double {
+        switch self {
+        case .cost: cost
+        case .tokens: Double(tokens)
         }
+    }
+
+    func share(cost: Double, tokens: UInt64, of report: UsageReport) -> Double {
+        let total = amount(cost: report.costUsd, tokens: report.totalTokens)
+        return total > 0 ? amount(cost: cost, tokens: tokens) / total : 0
     }
 }
 

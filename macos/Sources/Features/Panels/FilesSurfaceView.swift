@@ -235,7 +235,7 @@ private struct TextPreview: View {
                         .font(.system(size: fontSize, design: .monospaced))
                         .padding(.vertical, 1)
                         .frame(minWidth: wrap ? nil : viewport, maxWidth: wrap ? .infinity : nil, alignment: .leading)
-                        .background(model.line.map { Int($0) == index + 1 } == true ? Theme.selection : .clear)
+                        .background(model.line.map { Int($0) } == index + 1 ? Theme.selection : .clear)
                     }
                 }
                 .padding(.vertical, 8)

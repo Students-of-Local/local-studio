@@ -399,11 +399,12 @@ private struct PullTimeline: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(detail.timeline.enumerated()), id: \.offset) { index, event in
+                    let look = Self.style(event)
                     HStack(alignment: .top, spacing: 10) {
                         VStack(spacing: 0) {
-                            Image(systemName: symbol(event.kind))
+                            Image(systemName: look.symbol)
                                 .icon(.inline)
-                                .foregroundStyle(tint(event.kind))
+                                .foregroundStyle(look.tint)
                                 .frame(width: 24, height: 24)
                                 .background(Theme.input, in: Circle())
                             if index + 1 < detail.timeline.count {
@@ -412,7 +413,7 @@ private struct PullTimeline: View {
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(headline(event))
+                                Text(look.headline)
                                     .font(.system(size: 12.5, weight: .medium))
                                 if let created = event.createdAt {
                                     Text(PageFormat.ago(created))
@@ -442,37 +443,16 @@ private struct PullTimeline: View {
         }
     }
 
-    private func headline(_ event: PrEvent) -> String {
+    private static func style(_ event: PrEvent) -> (headline: String, symbol: String, tint: Color) {
         let actor = event.actor ?? "Someone"
         switch event.kind {
-        case "opened": return "\(actor) opened the pull request"
-        case "commit": return "\(actor) committed"
-        case "comment": return "\(actor) commented"
-        case "review": return "\(actor) reviewed"
-        case "merged": return "\(actor) merged"
-        case "closed": return "Closed"
-        default: return "\(actor) \(event.kind)"
-        }
-    }
-
-    private func symbol(_ kind: String) -> String {
-        switch kind {
-        case "opened": "arrow.triangle.pull"
-        case "commit": "circle"
-        case "comment": "bubble.left"
-        case "review": "eye"
-        case "merged": "arrow.triangle.merge"
-        case "closed": "xmark"
-        default: "circle"
-        }
-    }
-
-    private func tint(_ kind: String) -> Color {
-        switch kind {
-        case "merged": Theme.primary
-        case "closed": Theme.diffRemoved
-        case "opened": Theme.diffAdded
-        default: Theme.text
+        case "opened": return ("\(actor) opened the pull request", "arrow.triangle.pull", Theme.diffAdded)
+        case "commit": return ("\(actor) committed", "circle", Theme.text)
+        case "comment": return ("\(actor) commented", "bubble.left", Theme.text)
+        case "review": return ("\(actor) reviewed", "eye", Theme.text)
+        case "merged": return ("\(actor) merged", "arrow.triangle.merge", Theme.primary)
+        case "closed": return ("Closed", "xmark", Theme.diffRemoved)
+        default: return ("\(actor) \(event.kind)", "circle", Theme.text)
         }
     }
 }

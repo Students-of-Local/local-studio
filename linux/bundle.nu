@@ -1,6 +1,7 @@
 #!/usr/bin/env nu
 
 use ../eukhe.nu
+use ../skill-pins.nu
 
 def main [--profile (-p): string = "debug"] {
     let linux = $env.FILE_PWD
@@ -34,5 +35,6 @@ def main [--profile (-p): string = "debug"] {
             if ($path | path exists) { cp $path $target }
         }
     }
+    skill-pins copy $repo ($target_root | path join "skills") ($bundle | path join "share" "local-studio" "skills" "inference-optimisation")
     print $bundle
 }

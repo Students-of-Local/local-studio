@@ -27,6 +27,7 @@ const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
 const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke search_smoke]
 const COMPUTER = "computer_smoke"
 const HASHES = "eukhe.sha256"
+const SKILL_PINS = "skills.sha256"
 const ANNEAL_LOCK = "decide/anneal.lock"
 const ANNEAL_REQUEST = "decide/anneal.json"
 const SPEC = "decide/proof/Spec.lean"
@@ -135,6 +136,35 @@ def rehashed [ctx: record]: nothing -> list<string> {
     } | compact
 }
 
+def reskilled [ctx: record]: nothing -> list<string> {
+    let commit = { |rev| held $ctx.repo $rev $SKILL_PINS | lines | first | default "" }
+    commits $ctx [$SKILL_PINS] | each { |step|
+        let before = (held $ctx.repo $step.old $SKILL_PINS)
+        if ($before | is-not-empty) and $before != (held $ctx.repo $step.new $SKILL_PINS) and (do $commit $step.old) == (do $commit $step.new) {
+            $"  ($step.name) changes ($SKILL_PINS) and leaves the commit at (do $commit $step.new | split row ' ' | first)"
+        }
+    } | compact
+}
+
+def check-skill-pins [ctx: record]: nothing -> record {
+    let listed = ($ctx.tree | path join $SKILL_PINS | path exists)
+    let pinned = (git $ctx.repo ["log" "-1" "--format=%H" $ctx.history "--" $SKILL_PINS])
+    if ($pinned | is-not-empty) and not $listed {
+        return { status: fail, note: $"($SKILL_PINS) is gone, and its history holds it \(($pinned | str substring 0..<10)): the app bundles the optimizer skill only as it lists it" }
+    }
+    if $listed {
+        let read = (sh $ctx.tree {} ["nu" "--no-config-file" "-c" "use skill-pins.nu; skill-pins pins . | ignore"])
+        if not $read.ok {
+            return { status: fail, note: $"($SKILL_PINS) must be read by skill-pins.nu:\n($read.text)" }
+        }
+    }
+    let moved = (reskilled $ctx)
+    if ($moved | is-not-empty) {
+        return { status: fail, note: $"the files of a pinned commit never change, so ($SKILL_PINS) changes only in the commit that moves its first line:\n($moved | str join "\n")" }
+    }
+    { status: pass, note: "" }
+}
+
 def pin-of [lock: string, key: string]: nothing -> string {
     $lock | lines | parse "{key} {value}" | where key == $key | get value.0? | default ""
 }
@@ -223,6 +253,10 @@ def check-pin [ctx: record]: nothing -> record {
     let moved = (rehashed $ctx)
     if ($moved | is-not-empty) {
         return { status: fail, note: $"the hashes of a published Eukhe release never change, so ($HASHES) changes only in the commit that moves the pin in Cargo.toml:\n($moved | str join "\n")" }
+    }
+    let skills = (check-skill-pins $ctx)
+    if $skills.status != pass {
+        return $skills
     }
     check-spec $ctx
 }
@@ -1154,7 +1188,7 @@ def flow-plant [name: string, says: string, find: string, put: string]: nothing 
     { name: $name, mode: fast, expect: [workflows], says: $"planted\\.yml ($says)", plant: [(edit ".github/workflows/planted.yml" "" (second-flow | str replace $find $put))] }
 }
 
-def plants [tag: string, revision: string, unpinned: path, hashes: string, version: string, decide: record]: nothing -> list<record> {
+def plants [tag: string, revision: string, unpinned: path, hashes: string, skills: string, version: string, decide: record]: nothing -> list<record> {
     let mac = if $nu.os-info.name == "macos" { [macos] } else { [] }
     let flow = ".github/workflows/gate.yml"
     let bumped = [
@@ -1163,6 +1197,8 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         (edit "linux/Cargo.lock" $"tag=($tag)#" $"tag=($tag)9#")
     ]
     let flipped = ($hashes | lines | each { |line| edit "eukhe.sha256" $line $"(if ($line | str substring 0..<1) == '0' { '1' } else { '0' })($line | str substring 1..)" })
+    let skill_line = ($skills | lines | get 1? | default "")
+    let skill_flipped = [(edit $SKILL_PINS $skill_line $"(if ($skill_line | str substring 0..<1) == '0' { '1' } else { '0' })($skill_line | str substring 1..)")]
     let unwrap = "\n#[must_use]\npub fn gate_plant(value: Option<u8>) -> u8 {\n    value.unwrap()\n}\n"
     let cloned = "\n#[must_use]\npub fn gate_plant(value: &str) -> String {\n    let text = value.to_owned();\n    text.clone()\n}\n"
     let shared = "\npub struct GatePlant {\n    pub text: std::sync::Arc<String>,\n}\n"
@@ -1216,6 +1252,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, versi
         { name: hashes-garbled, mode: fast, expect: [pin], plant: [(edit "eukhe.sha256" "" "planted\n")] }
         { name: hashes-left-at-old-tag, mode: fast, expect: [pin], needs: [hashes], plant: $bumped }
         { name: hash-digit-flipped, mode: fast, expect: [pin], says: 'changes eukhe\.sha256 and leaves the pin at', needs: [hashes], plant: $flipped }
+        { name: skill-hash-changed, mode: fast, expect: [pin], says: 'changes skills\.sha256 and leaves the commit at', needs: [skills], plant: $skill_flipped }
         { name: wrong-hash-read, mode: push, expect: [pin ...$mac smokes], says: 'not the one committed in eukhe\.sha256', needs: [hashes login], plant: $flipped }
         { name: wrong-hash-unread, law: ran, mode: push, expect: [pin ...$mac "smokes:skipped"], says: '--accept-skip smokes is refused', needs: [hashes], plant: $flipped }
         (flow-plant workflow-runs-fork-code "runs on pull_request_target, push" "on:\n  push:\n" "on:\n  pull_request_target:\n  push:\n")
@@ -1385,7 +1422,8 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
     let version = (git $repo ["show" $"($base):Cargo.toml"] | from toml | get workspace.package.version)
     let decide = { spec: (held $repo $base $SPEC), lib: (held $repo $base "decide/src/lib.rs"), lock: (held $repo $base $ANNEAL_LOCK), request: (held $repo $base $ANNEAL_REQUEST), manifest: (held $repo $base "decide/Cargo.toml") }
     let desktop = (held $repo $base $"core/examples/($COMPUTER).rs" | is-not-empty)
-    let all = (plants $tag $revision $unpinned $hashes $version $decide)
+    let skills = (held $repo $base $SKILL_PINS)
+    let all = (plants $tag $revision $unpinned $hashes $skills $version $decide)
     let unknown = ($only | where $it not-in $all.name)
     if ($unknown | is-not-empty) {
         error make { msg: $"no selftest plant named ($unknown | str join ', '); there are: ($all.name | str join ', ')" }
@@ -1410,6 +1448,7 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
             match $need {
                 "login" => (if ($agent | is-empty) { "runs only with LOCAL_STUDIO_SMOKE_AGENT set" })
                 "hashes" => (if ($hashes | is-empty) { "runs only on a tree that commits eukhe.sha256" })
+                "skills" => (if ($skills | is-empty) { "runs only on a tree that commits skills.sha256" })
                 "computer" => (if not $desktop { $"runs only on a tree that has ($COMPUTER)" })
                 "anneal" => (if (which cargo-anneal | is-empty) or $nu.os-info.name != "linux" { "runs only on x86-64 Linux with cargo-anneal installed" })
                 $os => (if $os != $nu.os-info.name { $"runs only on ($os)" })

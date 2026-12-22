@@ -36,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     override init() {
         UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
-        store = StudioStore(launch: Self.bundledDaemon(), controllerMain: Self.bundledController())
+        store = StudioStore(launch: Self.bundledDaemon(), controllerMain: Self.bundledController(), optimizerSkill: Self.bundledOptimizerSkill())
         commandRefresh = CommandRefresh(store: store)
         super.init()
     }
@@ -232,6 +232,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let resources = Bundle.main.resourceURL else { return nil }
         let main = resources.appendingPathComponent("controller/src/main.ts")
         return FileManager.default.fileExists(atPath: main.path) ? main.path : nil
+    }
+
+    private static func bundledOptimizerSkill() -> String? {
+        guard let resources = Bundle.main.resourceURL else { return nil }
+        let skill = resources.appendingPathComponent("skills/inference-optimisation")
+        let manifest = skill.appendingPathComponent("SKILL.md")
+        return FileManager.default.fileExists(atPath: manifest.path) ? skill.path : nil
     }
 
     private static func bundledDaemon() -> DaemonLaunch? {

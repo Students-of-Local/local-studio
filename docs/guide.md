@@ -125,7 +125,8 @@ bundled controller. `Studio` calls include `start_thread`, `start_threads` (fan-
   model writes a skill and tries; a student session runs each try with the skill loaded and an
   Eukhe `Judge` check; `Capability::judged` folds `get_acceptance` into the label; files under
   `<data dir>/distill/<id>/`) and `core/src/optimize.rs` (the `inference-optimisation` skill
-  folder `StudioConfig.optimizer_skill` names, unhashed until OPT1 lands; measure only, on a
+  folder `StudioConfig.optimizer_skill` names; the apps pass the copy `skill-pins.nu:copy`
+  checked against `skills.sha256` when bundling (OPT1); measure only, on a
   Loaded engine of this machine; `core/src/optimize.rs:optimizer_availability` gives Ready,
   NotBundled, RemoteEngine or NotLoaded). The glue is `core/src/studio/skill_runs.rs`. Only
   macOS draws them (`macos/Sources/Features/Pages/Settings/DistillSettings.swift`,

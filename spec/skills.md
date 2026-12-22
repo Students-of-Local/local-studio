@@ -29,6 +29,7 @@ daemon's verdict into a label and stores it.
 | SKD3 | Distill writes only inside `<data dir>/distill/<id>/` and never changes the agent folder's `skills/`; Cancel takes every thread it started off within 20 s. | L5 | `distill_smoke.rs:first_run` (`agent/skills` unchanged byte for byte, the skill inside `<data dir>/distill/<id>/`, no run report in any teacher or student transcript: `distill_smoke.rs:no_report`) and `distill_smoke.rs:cancel`. | A build that installs the skill into `agent/skills`, or whose Cancel leaves a try running. |
 | OPT2 | Optimize on a Loaded endpoint of this machine starts a thread on the chosen driver model whose session has the pinned skill loaded and whose first prompt names that endpoint's address and model as the controller reports them. | L1 | `optimize_smoke.rs:started`: the thread is on the driver model, the one `config.json` and the first user message name the stub's address and model, and the live session lists a skill under the pinned skill dir. | A build that points the skill at another endpoint or starts it without the skill. |
 | OPT3 | Optimize starts and stops no engine, and Stop takes its thread off within 20 s. | L5 | `optimize_smoke.rs:stopped` (Stop within 20 s, the stub engine still answers) and `optimize_smoke.rs:run` (the controller's job ids, from `/api/snapshot`, equal before and after). | A build whose brief lets the skill launch or stop a server. |
+| OPT1 | The app bundles and runs only the `inference-optimisation` skill whose every file, name and mode matches `skills.sha256` for the pinned commit of `sybil-solutions/inference-optimisation-skill`. | L4 | `skill-pins.nu:verify`, called through `skill-pins.nu:copy` by `macos/build.nu` (the gate's `macos` check) and `linux/bundle.nu` (no gate check runs it); the gate's `pin` check reads `skills.sha256` and rejects a commit that changes it and leaves its commit line (selftest plant `skill-hash-changed`). The core offers Optimize only with the copy the app found in its bundle (`linux/src/core.rs:optimizer_skill`, `macos/Sources/App/AppDelegate.swift:bundledOptimizerSkill`). | A build that bundles a skill tree differing in one byte, name or mode, or a commit that edits a hash in `skills.sha256` without moving the pin. |
 
 `distill_smoke` and `optimize_smoke` must pass before these rows land; if one fails, its rows go back to PLANNED.
 
@@ -41,7 +42,6 @@ Each smoke covers a new boundary, and no gate check runs either (neither is in `
 
 | Id | A user can check that | Law | Check (PLANNED) | A wrong build that must fail it | Waits for |
 | --- | --- | --- | --- | --- | --- |
-| OPT1 | The app bundles and runs only the `inference-optimisation` skill whose every file, name and mode matches `skills.sha256` for the pinned commit of `sybil-solutions/inference-optimisation-skill`. | L4 | `skill-pins.nu:verify`, called by `linux/bundle.nu` and `macos/build.nu`; the gate's pin check reads `skills.sha256`; selftest plant `skill-hash-changed`. | A build that bundles a skill tree differing in one byte. | `skills.sha256`, `skill-pins.nu` and the gate rule (outside `core/`). |
 | OPT5 | Tune mode: an Apply button relaunches the engine through the controller with the proposed args. | L5 | A recipe launch check that runs without a GPU. | A build whose Apply relaunches with args other than the proposed ones, or with a forbidden arg. | That check. |
 
 ## Guard (outside the laws)
@@ -56,6 +56,6 @@ No check enforces these; none has a row.
 - Optimize… shown disabled with its reason, which the core decides (`core/src/optimize.rs:optimizer_availability`: `NotBundled`, `RemoteEngine`, `NotLoaded`); no check asserts that a GUI draws it.
 - Forget (`Studio::forget_distill`) removing a distill and its label.
 - The Optimization result (`Update::Optimization`: `Measured` with the best configuration it found, `NoResult` when the run wrote none, or `Failed`) as a GUI shows it.
-- L4: until OPT1 lands, `StudioConfig.optimizer_skill` takes any skill folder with no hash check.
+- L4: `StudioConfig.optimizer_skill` itself takes any skill folder with no hash check; only the apps' bundle step verifies (OPT1), and `optimize_smoke` hands the core an unverified folder.
 - Linux routes `Update::Distills`, `Update::Optimizer` and `Update::Optimization` to nothing (`linux/src/app.rs:apply_one`): it has no Distill or Optimize button yet.
-- Neither app passes an `optimizer_skill` yet (`linux/src/core.rs`, `StudioStore.swift`), so Optimize… shows `NotBundled` in both until OPT1 lands; only `optimize_smoke` hands the core a skill folder.
+- A Linux build run from `target/` (not through `linux/bundle.nu`) and a macOS build without `macos/build.nu` carry no skill, so Optimize… shows `NotBundled` there; Linux has no Optimize… button at all.

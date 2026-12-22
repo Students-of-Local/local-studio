@@ -2,6 +2,7 @@
 
 use zig.nu toolchain
 use ../eukhe.nu
+use ../skill-pins.nu
 
 def developer-dir []: nothing -> string {
     if ($env.DEVELOPER_DIR? | is-not-empty) {
@@ -130,6 +131,7 @@ def main [
         cp $plist ($contents | path join "Info.plist")
         compile-icon $package ($contents | path join "Resources")
         bundle-controller $repo ($contents | path join "Resources" "controller")
+        skill-pins copy $repo ((target-root $repo) | path join "skills") ($contents | path join "Resources" "skills" "inference-optimisation")
         for resource in (glob ($package | path join "Resources" "*")) {
             cp $resource ($contents | path join "Resources")
         }

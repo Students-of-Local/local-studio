@@ -24,11 +24,13 @@ final class StudioStore {
     @ObservationIgnored private(set) var appliedUpdates = 0
     @ObservationIgnored private let launch: DaemonLaunch?
     @ObservationIgnored private let controllerMain: String?
+    @ObservationIgnored private let optimizerSkill: String?
     @ObservationIgnored private var pump: UpdatePump?
 
-    init(launch: DaemonLaunch?, controllerMain: String? = nil) {
+    init(launch: DaemonLaunch?, controllerMain: String? = nil, optimizerSkill: String? = nil) {
         self.launch = launch
         self.controllerMain = controllerMain
+        self.optimizerSkill = optimizerSkill
         inbox = InboxStore(core: core, requests: requests)
         conversation = ConversationStore(core: core, requests: requests)
         workspace = WorkspaceStore(core: core, requests: requests)
@@ -48,7 +50,7 @@ final class StudioStore {
     }
 
     func start() throws {
-        let config = StudioConfig(socketPath: nil, sessionDir: nil, dataDir: nil, launch: launch, controllerMain: controllerMain, optimizerSkill: nil, browserExecutable: nil)
+        let config = StudioConfig(socketPath: nil, sessionDir: nil, dataDir: nil, launch: launch, controllerMain: controllerMain, optimizerSkill: optimizerSkill, browserExecutable: nil)
         let pump = UpdatePump { [weak self] studio, updates in
             guard let self, self.core.studio === studio else { return }
             self.receive(updates)

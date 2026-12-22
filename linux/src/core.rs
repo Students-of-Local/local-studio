@@ -28,7 +28,7 @@ impl Core {
             data_dir: None,
             launch: eukhe_program().map(|program| DaemonLaunch { program }),
             controller_main: controller_main(),
-            optimizer_skill: None,
+            optimizer_skill: optimizer_skill(),
             browser_executable: std::env::var("LOCAL_STUDIO_BROWSER").ok(),
         };
         let studio = Studio::new(config, Arc::new(ChannelWaker(sender)))?;
@@ -77,6 +77,12 @@ fn eukhe_program() -> Option<String> {
     let paths = std::env::var_os("PATH");
     let on_path = paths.iter().flat_map(std::env::split_paths).map(|dir| dir.join("eukhe"));
     sibling.into_iter().chain(on_path).find(|path| is_executable(path)).map(|path| path.to_string_lossy().into_owned())
+}
+
+fn optimizer_skill() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let skill = exe.parent()?.join("share/local-studio/skills/inference-optimisation");
+    skill.join("SKILL.md").is_file().then(|| skill.to_string_lossy().into_owned())
 }
 
 fn controller_main() -> Option<String> {

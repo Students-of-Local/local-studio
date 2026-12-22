@@ -38,13 +38,17 @@ enum GitPrimaryAction: Equatable {
     }
 
     static func resolve(_ status: GitStatus) -> GitPrimaryAction {
-        if status.dirty || status.changedFiles > 0 { return .commit }
+        if canCommit(status) { return .commit }
         if canPull(status) { return status.ahead > 0 ? .sync : .pull }
         if !status.hasRemote { return .publish }
         if canPush(status) { return .push }
         if let pull = status.pullRequest { return .viewPullRequest(pull.url) }
         if canCreatePullRequest(status) { return .createPullRequest }
         return .upToDate
+    }
+
+    static func canCommit(_ status: GitStatus) -> Bool {
+        status.dirty || status.changedFiles > 0
     }
 
     static func canPull(_ status: GitStatus) -> Bool {
@@ -83,7 +87,7 @@ struct GitActionsButton: View {
             let action = GitPrimaryAction.resolve(status)
             Menu {
                 Button("Commit…") { store.shell.gitSheet = .commit(project: project) }
-                    .disabled(!(status.dirty || status.changedFiles > 0))
+                    .disabled(!GitPrimaryAction.canCommit(status))
                 Button(status.upstream == nil ? "Publish Branch" : "Push") { GitRunner.push(store, project) }
                     .disabled(!GitPrimaryAction.canPush(status))
                 Button("Pull") { GitRunner.pull(store, project, thenPush: false) }

@@ -260,7 +260,7 @@ extension SnapshotCatalog {
                 updates: themed("iris", custom: imported),
                 view: { store in AnyView(ThemePickerView(pages: store.pages)) }
             ),
-        ] + codeEntries("gildrb", theme: "gildrb") + codeEntries("vscode", theme: importedId, custom: imported, only: true)
+        ] + codeEntries("gildrb", theme: "gildrb") + [codeEntry("vscode", theme: importedId, custom: imported)]
             + codeEntries("default", theme: ThemeLibrary.defaultId) + [
             SnapshotEntry(
                 name: "pages-theme-default-reset",
@@ -271,8 +271,8 @@ extension SnapshotCatalog {
         ]
     }
 
-    @MainActor private static func codeEntries(_ name: String, theme: String, custom: [ThemeDefinition] = [], only: Bool = false) -> [SnapshotEntry] {
-        let code = SnapshotEntry(
+    @MainActor private static func codeEntry(_ name: String, theme: String, custom: [ThemeDefinition] = []) -> SnapshotEntry {
+        SnapshotEntry(
             name: "pages-theme-\(name)-code",
             size: CGSize(width: 640, height: 900),
             updates: themed(theme, custom: custom),
@@ -285,9 +285,11 @@ extension SnapshotCatalog {
                 }.padding(16).themeRoot())
             }
         )
-        guard !only else { return [code] }
-        return [
-            code,
+    }
+
+    @MainActor private static func codeEntries(_ name: String, theme: String) -> [SnapshotEntry] {
+        [
+            codeEntry(name, theme: theme),
             SnapshotEntry(
                 name: "pages-theme-\(name)-diff",
                 size: CGSize(width: 761, height: 760),

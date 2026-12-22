@@ -173,7 +173,7 @@ final class ThemeTokens: @unchecked Sendable {
             let dark = palettes[.dark]?[token].nsColor ?? .clear
             let light = palettes[.light]?[token].nsColor ?? .clear
             colors[token] = Color(nsColor: NSColor(name: nil) { appearance in
-                appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+                appearance.isDark ? dark : light
             })
         }
         return colors

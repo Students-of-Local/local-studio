@@ -237,8 +237,8 @@ struct StudioCommands: Commands {
     private func threadMenu(_ state: MenuState) -> some View {
         let row = state.row
         let id = row?.id
-        button(row?.pinned == true ? "Unpin" : "Pin", "thread.pin")
-        button(row?.shelf == .settled ? "Un-settle" : "Settle", "thread.settle")
+        button(row?.pinVerb ?? "Pin", "thread.pin")
+        button(row?.settleVerb ?? "Settle", "thread.settle")
         if row?.shelf == .snoozed {
             rowButton("Wake", row) { store.inbox.snooze([$0.id], until: nil) }
         } else {
@@ -257,7 +257,7 @@ struct StudioCommands: Commands {
         rowButton("Rename…", row) { _ in store.shell.headerRenaming = true }
         rowButton("Regenerate Title", row) { store.inbox.regenerateTitles([$0.id]) }
         rowButton("Restart Agent Session", row) { store.inbox.restart($0.id) }
-        rowButton(row?.unread == true ? "Mark as Read" : "Mark as Unread", row) { store.inbox.markUnread([$0.id], !$0.unread) }
+        rowButton(row?.readToggleTitle ?? "Mark as Unread", row) { store.inbox.markUnread([$0.id], !$0.unread) }
         rowButton("Archive", row) { store.archive([$0.id]) }
             .disabled(row?.status == .working)
         rowButton("Delete…", row) { store.requestDelete([$0.id]) }

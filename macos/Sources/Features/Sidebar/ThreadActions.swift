@@ -61,8 +61,8 @@ enum ThreadActions {
             nodes.append(.action("New Thread on \(branch)", symbol: "arrow.triangle.branch") { store.newThread(onBranchOf: row) })
             nodes.append(.divider("branch"))
         }
-        nodes.append(.action(row.pinned ? "Unpin Thread" : "Pin Thread", symbol: "pin") { store.togglePin([id]) })
-        nodes.append(.action(settled ? "Un-settle Thread" : "Settle Thread", symbol: settled ? "arrow.uturn.backward" : "checkmark") { store.toggleSettle([id]) })
+        nodes.append(.action("\(row.pinVerb) Thread", symbol: "pin") { store.togglePin([id]) })
+        nodes.append(.action("\(row.settleVerb) Thread", symbol: settled ? "arrow.uturn.backward" : "checkmark") { store.toggleSettle([id]) })
         if snoozed {
             nodes.append(.action("Wake Thread", symbol: "alarm") { store.inbox.snooze([id], until: nil) })
         } else {
@@ -74,7 +74,7 @@ enum ThreadActions {
         }
         nodes.append(.action("Regenerate Title", symbol: "sparkles") { store.inbox.regenerateTitles([id]) })
         nodes.append(.action("Restart Agent Session", symbol: "arrow.clockwise") { store.inbox.restart(id) })
-        nodes.append(.action(row.unread ? "Mark as Read" : "Mark as Unread", symbol: "circle.fill") { store.inbox.markUnread([id], !row.unread) })
+        nodes.append(.action(row.readToggleTitle, symbol: "circle.fill") { store.inbox.markUnread([id], !row.unread) })
         if let project = row.project {
             if store.inbox.projectFilter == project {
                 nodes.append(.action("Show All Projects", symbol: "line.3.horizontal.decrease") { store.inbox.projectFilter = nil })

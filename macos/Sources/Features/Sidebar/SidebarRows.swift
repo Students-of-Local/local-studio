@@ -203,8 +203,8 @@ struct InboxRowView: View, Equatable {
         .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(highlighted ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { store.open(row.id) }
-        .accessibilityAction(named: row.pinned ? "Unpin" : "Pin") { store.togglePin([row.id]) }
-        .accessibilityAction(named: row.shelf == .settled ? "Un-settle" : "Settle") { store.toggleSettle([row.id]) }
+        .accessibilityAction(named: row.pinVerb) { store.togglePin([row.id]) }
+        .accessibilityAction(named: row.settleVerb) { store.toggleSettle([row.id]) }
         .accessibilityAction(named: "Open Pull Request") { if let pull = row.pullRequest { store.openPullRequest(pull, for: row) } }
         .help(tooltip)
     }

@@ -210,9 +210,7 @@ enum MotionCheck {
         let scale: CGFloat = 2
         let width = Int(crop.width * scale)
         let height = Int(crop.height * scale)
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        guard let context = canvas(width: width, height: height) else { return nil }
         context.scaleBy(x: scale, y: scale)
         if layer.isGeometryFlipped || view.isFlipped {
             context.translateBy(x: 0, y: crop.height)
@@ -245,14 +243,18 @@ enum MotionCheck {
         let width = image.width
         let height = image.height
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            guard let context = canvas(width: width, height: height, data: buffer.baseAddress) else { return false }
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
         return drawn ? bytes : nil
+    }
+
+    private static func canvas(width: Int, height: Int, data: UnsafeMutableRawPointer? = nil) -> CGContext? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        return CGContext(data: data, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     }
 
     private static func write(_ run: Run, scene: Scene, suffix: String, into directory: URL) {
@@ -268,9 +270,7 @@ enum MotionCheck {
         let rows = (images.count + columns - 1) / columns
         let width = columns * (first.width + gap)
         let height = rows * (first.height + gap)
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        guard let context = canvas(width: width, height: height) else { return }
         context.setFillColor(NSColor.systemPink.cgColor)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         for (index, image) in images.enumerated() {

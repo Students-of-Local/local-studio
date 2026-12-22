@@ -187,11 +187,7 @@ impl SettingsDialog {
                 .subtitle(format::escape(&subtitle))
                 .subtitle_selectable(true)
                 .build();
-            let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            dot.add_css_class("ls-dot");
-            dot.add_css_class("serving");
-            dot.set_valign(gtk::Align::Center);
-            row.add_prefix(&dot);
+            row.add_prefix(&crate::providers::dot(true));
             group.add(&row);
         }
         let mut usable =
@@ -209,11 +205,7 @@ impl SettingsDialog {
         }
         for provider in usable {
             let hidden = state.hidden.iter().filter(|key| key.provider == provider.id).count();
-            let count = if provider.model_count == 1 {
-                Cow::Borrowed("1 model")
-            } else {
-                Cow::Owned(format!("{} models", provider.model_count))
-            };
+            let count = crate::providers::models_text(provider.model_count);
             let subtitle = if hidden > 0 { Cow::Owned(format!("{count} · {hidden} hidden")) } else { count };
             let row = adw::ExpanderRow::builder().title(format::escape(&provider.name)).subtitle(&*subtitle).build();
             let mut models = state.models.iter().filter(|model| model.provider == provider.id).peekable();
@@ -267,19 +259,16 @@ impl SettingsDialog {
                 }
             });
             row.add_suffix(&record);
-            let button = icons::flat(
-                if customized { icons::RESET } else { icons::CLOSE },
-                &if customized {
-                    format!("Reset {} to Default", binding.title)
-                } else {
-                    format!("Remove Shortcut for {}", binding.title)
-                },
-            );
+            let (icon, tooltip, next) = if customized {
+                (icons::RESET, format!("Reset {} to Default", binding.title), binding.default_shortcut.clone())
+            } else {
+                (icons::CLOSE, format!("Remove Shortcut for {}", binding.title), None)
+            };
+            let button = icons::flat(icon, &tooltip);
             button.set_valign(gtk::Align::Center);
             button.set_sensitive(customized || binding.shortcut.is_some());
             let weak = Weak::clone(app);
             let command = binding.command.clone();
-            let next = if customized { binding.default_shortcut.clone() } else { None };
             button.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
                     let (command, next) = (command.clone(), next.clone());
@@ -524,15 +513,16 @@ fn model_combo(
         title,
         subtitle,
         &refs,
-        move |settings| match get(settings) {
-            (Some(provider), Some(model)) => {
-                lookup.iter().position(|key| key.0 == provider && key.1 == model).map_or(0, |index| index + 1)
-            }
-            _ => 0,
+        move |settings| {
+            let (provider, model) = get(settings);
+            lookup
+                .iter()
+                .position(|key| provider == Some(key.0.as_str()) && model == Some(key.1.as_str()))
+                .map_or(0, |index| index + 1)
         },
-        move |settings, index| match index.checked_sub(1).and_then(|index| keys.get(index)) {
-            Some((provider, model)) => set(settings, Some(provider.clone()), Some(model.clone())),
-            None => set(settings, None, None),
+        move |settings, index| {
+            let (provider, model) = index.checked_sub(1).and_then(|index| keys.get(index)).cloned().unzip();
+            set(settings, provider, model);
         },
     );
 }

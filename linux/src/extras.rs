@@ -287,11 +287,8 @@ impl Extras {
     }
 
     pub fn mentions_loaded(&self, request: &str, hits: &[SearchHit]) {
-        if *self.pending.borrow() != request {
-            return;
-        }
         let open = self.trigger.borrow().as_ref().is_some_and(|trigger| trigger.kind == Kind::Mention);
-        if !open {
+        if !open || *self.pending.borrow() != request {
             return;
         }
         let items = hits
@@ -499,7 +496,7 @@ impl Extras {
             picture.set_size_request(56, 56);
             picture.add_css_class("ls-thumb");
             chip.set_child(Some(&picture));
-            chip.add_overlay(&self.remove_button(Chip::Image, index));
+            chip.add_overlay(&self.remove_button(|extras| &extras.images, index));
             self.chip_row.append(&chip);
         }
         for (index, file) in self.files.borrow().iter().enumerate() {
@@ -511,7 +508,7 @@ impl Extras {
             label.set_ellipsize(gtk::pango::EllipsizeMode::Start);
             label.set_max_width_chars(36);
             chip.append(&label);
-            chip.append(&self.remove_button(Chip::File, index));
+            chip.append(&self.remove_button(|extras| &extras.files, index));
             self.chip_row.append(&chip);
         }
         for (index, (label, text)) in self.contexts.borrow().iter().enumerate() {
@@ -521,13 +518,13 @@ impl Extras {
             chip.set_tooltip_text(Some(text));
             chip.append(&icons::image(icons::TERMINAL));
             chip.append(&gtk::Label::new(Some(&format!("{label} · {} lines", text.lines().count()))));
-            chip.append(&self.remove_button(Chip::Context, index));
+            chip.append(&self.remove_button(|extras| &extras.contexts, index));
             self.chip_row.append(&chip);
         }
         self.chips.set_visible(self.has_attachments());
     }
 
-    fn remove_button(&self, kind: Chip, index: usize) -> gtk::Button {
+    fn remove_button<T: 'static>(&self, list: fn(&Self) -> &RefCell<Vec<T>>, index: usize) -> gtk::Button {
         let button = icons::flat(icons::CLOSE, "Remove");
         button.add_css_class("circular");
         button.add_css_class("ls-chip-remove");
@@ -537,11 +534,7 @@ impl Extras {
         button.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let extras = &app.composer.extras;
-            match kind {
-                Chip::Image => remove_at(&mut extras.images.borrow_mut(), index),
-                Chip::File => remove_at(&mut extras.files.borrow_mut(), index),
-                Chip::Context => remove_at(&mut extras.contexts.borrow_mut(), index),
-            }
+            remove_at(&mut list(extras).borrow_mut(), index);
             extras.render_chips();
         });
         button
@@ -564,13 +557,6 @@ impl Extras {
         self.trigger.replace(Some(Trigger { kind: Kind::Command, start: 0, query: query.to_string() }));
         self.show_commands(query);
     }
-}
-
-#[derive(Clone, Copy)]
-enum Chip {
-    Image,
-    File,
-    Context,
 }
 
 fn remove_at<T>(items: &mut Vec<T>, index: usize) {

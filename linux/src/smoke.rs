@@ -185,29 +185,20 @@ fn has_reply(item: &local_studio_core::Item) -> bool {
 }
 
 fn kernel_reply(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
-    let outcome = {
+    let (passed, detail) = {
         let Some(items) = turn_done(app) else { return };
         let python = items.iter().any(
             |item| matches!(&item.kind, ItemKind::Tool { name, state: ToolState::Succeeded, .. } if name == "python"),
         );
         if items.iter().any(|item| format!("{:?}", item.kind).contains("kernel is not installed")) {
-            Err("the transcript reports the Python kernel as not installed")
+            (false, Cow::Borrowed("the transcript reports the Python kernel as not installed"))
         } else if python {
-            Ok(items.len())
+            (true, Cow::Owned(format!("kernel: a real python call succeeded ({} transcript items)", items.len())))
         } else {
-            Err("the turn finished without a succeeded python call")
+            (false, Cow::Borrowed("the turn finished without a succeeded python call"))
         }
     };
-    match outcome {
-        Ok(count) => finish(
-            app,
-            phase,
-            failed,
-            true,
-            &format!("kernel: a real python call succeeded ({count} transcript items)"),
-        ),
-        Err(problem) => finish(app, phase, failed, false, problem),
-    }
+    finish(app, phase, failed, passed, &detail);
 }
 
 fn drive(

@@ -23,13 +23,10 @@ pub fn capitalize(text: &str) -> String {
 }
 
 pub fn relative(at: i64, now: i64) -> String {
-    let seconds = (now - at).max(0) / 1000;
-    match seconds {
-        0..60 => "now".to_string(),
-        60..3_600 => format!("{}m", seconds / 60),
-        3_600..86_400 => format!("{}h", seconds / 3_600),
-        86_400..604_800 => format!("{}d", seconds / 86_400),
-        _ => format!("{}w", seconds / 604_800),
+    match countdown(now, at) {
+        Countdown::Soon => "now".to_string(),
+        Countdown::Days(days) if days >= 7 => format!("{}w", days / 7),
+        other @ (Countdown::Minutes(_) | Countdown::Hours(_) | Countdown::Days(_)) => other.to_string(),
     }
 }
 

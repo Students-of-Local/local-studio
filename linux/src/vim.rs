@@ -187,23 +187,18 @@ impl Text {
             .unwrap_or(line.contents_end)
     }
 
+    fn forward_while(&self, from: usize, keep: impl Fn(Kind) -> bool) -> usize {
+        (from..self.length()).find(|location| !keep(self.kind(*location))).unwrap_or(from.max(self.length()))
+    }
+
     fn word_forward(&self, location: usize) -> usize {
-        let mut position = location;
-        let start = self.kind(position);
-        while position < self.length() && self.kind(position) == start {
-            position = self.next(position);
-        }
-        while position < self.length() && self.kind(position) == Kind::Space {
-            position = self.next(position);
-        }
-        position
+        let start = self.kind(location);
+        let position = self.forward_while(location, |kind| kind == start);
+        self.forward_while(position, |kind| kind == Kind::Space)
     }
 
     fn word_end(&self, location: usize) -> usize {
-        let mut position = self.next(location);
-        while position < self.length() && self.kind(position) == Kind::Space {
-            position = self.next(position);
-        }
+        let position = self.forward_while(self.next(location), |kind| kind == Kind::Space);
         if position >= self.length() {
             return self.previous(self.length());
         }
@@ -211,24 +206,14 @@ impl Text {
     }
 
     fn word_tail(&self, location: usize) -> usize {
-        let mut position = location;
-        let start = self.kind(position);
-        while self.next(position) < self.length() && self.kind(self.next(position)) == start {
-            position = self.next(position);
-        }
-        position
+        let start = self.kind(location);
+        self.previous(self.forward_while(self.next(location), |kind| kind == start)).max(location)
     }
 
     fn word_backward(&self, location: usize) -> usize {
-        let mut position = self.previous(location);
-        while position > 0 && self.kind(position) == Kind::Space {
-            position = self.previous(position);
-        }
+        let position = backward_while(self.previous(location), |at| self.kind(at) == Kind::Space);
         let start = self.kind(position);
-        while position > 0 && self.kind(self.previous(position)) == start {
-            position = self.previous(position);
-        }
-        position
+        backward_while(position, |at| self.kind(self.previous(at)) == start)
     }
 
     fn slice(&self, start: usize, end: usize) -> String {
@@ -470,10 +455,9 @@ impl Machine {
         match operator {
             Operator::Yank => place(view, text.rest(start)),
             Operator::Delete => {
-                if end <= start || !replace(view, start, end, "") {
-                    return;
+                if end > start {
+                    replace_and_place(view, start, end, "", |_| start);
                 }
-                place(view, content(view).rest(start));
             }
             Operator::Change => {
                 if end > start {
@@ -487,11 +471,7 @@ impl Machine {
     fn linewise(&mut self, view: &gtk::TextView, operator: Operator, count: usize) {
         let text = content(view);
         let first = text.line(text.rest(selection(view).0));
-        let mut last = first;
-        for _ in 1..count.max(1) {
-            let Some(below) = text.below(last) else { break };
-            last = below;
-        }
+        let last = text.vertical(first, count.max(1) - 1, true).unwrap_or(first);
         self.lines(view, operator, first, last);
     }
 
@@ -518,11 +498,7 @@ impl Machine {
                 } else {
                     (0, text.length())
                 };
-                if !replace(view, start, end, "") {
-                    return;
-                }
-                let updated = content(view);
-                place(view, updated.rest(updated.first_non_blank(updated.line(start))));
+                replace_and_place(view, start, end, "", |updated| updated.first_non_blank(updated.line(start)));
             }
         }
     }
@@ -538,9 +514,7 @@ impl Machine {
         let length = body.chars().count();
         if !self.register.linewise {
             let location = if after && caret < line.contents_end { text.next(caret) } else { caret };
-            if replace(view, location, location, &body) {
-                place(view, content(view).rest(location + length.saturating_sub(1)));
-            }
+            replace_and_place(view, location, location, &body, |_| location + length.saturating_sub(1));
             return;
         }
         let (location, inserted, start) = if after && line.has_break() {
@@ -554,11 +528,7 @@ impl Machine {
         } else {
             (line.start, body, line.start)
         };
-        if !replace(view, location, location, &inserted) {
-            return;
-        }
-        let updated = content(view);
-        place(view, updated.rest(updated.first_non_blank(updated.line(start))));
+        replace_and_place(view, location, location, &inserted, |updated| updated.first_non_blank(updated.line(start)));
     }
 
     fn history(&mut self, view: &gtk::TextView, redo: bool, times: usize) {
@@ -754,4 +724,15 @@ fn replace(view: &gtk::TextView, start: usize, end: usize, text: &str) -> bool {
     }
     buffer.end_user_action();
     true
+}
+
+fn replace_and_place(view: &gtk::TextView, start: usize, end: usize, text: &str, land: impl FnOnce(&Text) -> usize) {
+    if replace(view, start, end, text) {
+        let updated = content(view);
+        place(view, updated.rest(land(&updated)));
+    }
+}
+
+fn backward_while(from: usize, keep: impl Fn(usize) -> bool) -> usize {
+    (1..=from).rev().find(|location| !keep(*location)).unwrap_or(0)
 }

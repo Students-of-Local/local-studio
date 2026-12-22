@@ -270,17 +270,14 @@ pub fn day(days: i64, year: bool) -> String {
     let (number, month, date) = civil(days);
     let locale = dates();
     let name = month_name(month);
-    match (&*locale.language, &*locale.region, year) {
-        ("en", "US" | "CA" | "PH" | "", true) => format!("{name} {date}, {number}"),
-        ("en", "US" | "CA" | "PH" | "", false) => format!("{name} {date}"),
-        ("ja" | "zh", _, true) => format!("{number}年{month}月{date}日"),
-        ("ja" | "zh", _, false) => format!("{month}月{date}日"),
-        ("ko", _, true) => format!("{number}년 {month}월 {date}일"),
-        ("ko", _, false) => format!("{month}월 {date}일"),
-        (language, _, true) if DOTTED_DAY.contains(&language) => format!("{date}. {name} {number}"),
-        (language, _, false) if DOTTED_DAY.contains(&language) => format!("{date}. {name}"),
-        (_, _, true) => format!("{date} {name} {number}"),
-        (_, _, false) => format!("{date} {name}"),
+    let shown = year.then_some(number);
+    let part = |before: &str, after: &str| shown.map_or_else(String::new, |number| format!("{before}{number}{after}"));
+    match (&*locale.language, &*locale.region) {
+        ("en", "US" | "CA" | "PH" | "") => format!("{name} {date}{}", part(", ", "")),
+        ("ja" | "zh", _) => format!("{}{month}月{date}日", part("", "年")),
+        ("ko", _) => format!("{}{month}월 {date}일", part("", "년 ")),
+        (language, _) if DOTTED_DAY.contains(&language) => format!("{date}. {name}{}", part(" ", "")),
+        _ => format!("{date} {name}{}", part(" ", "")),
     }
 }
 

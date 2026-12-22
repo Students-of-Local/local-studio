@@ -164,23 +164,22 @@ impl Sidebar {
         bulk_label.set_xalign(0.0);
         bulk_label.add_css_class("ls-meta");
         bulk.append(&bulk_label);
-        let mut bulk_unpin = None;
-        for (icon, tooltip, action, unpin) in [
-            (icons::UNREAD, "Mark Unread", "bulk-unread", false),
-            (icons::PIN, "Unpin", "bulk-unpin", true),
-            (icons::DONE, "Settle", "bulk-settle", false),
-            (icons::ARCHIVE, "Archive", "bulk-archive", false),
-            (icons::DELETE, "Delete", "bulk-delete", false),
-            (icons::CLOSE, "Clear Selection (Esc)", "bulk-clear", false),
-        ] {
+        let bulk_button = |icon: &str, tooltip: &str, action: &str| {
             let button = icons::flat(icon, tooltip);
             button.set_action_name(Some(&format!("win.{action}")));
-            if unpin {
-                bulk_unpin = Some(button.clone());
-            }
-            bulk.append(&button);
+            button
+        };
+        bulk.append(&bulk_button(icons::UNREAD, "Mark Unread", "bulk-unread"));
+        let bulk_unpin = bulk_button(icons::PIN, "Unpin", "bulk-unpin");
+        bulk.append(&bulk_unpin);
+        for (icon, tooltip, action) in [
+            (icons::DONE, "Settle", "bulk-settle"),
+            (icons::ARCHIVE, "Archive", "bulk-archive"),
+            (icons::DELETE, "Delete", "bulk-delete"),
+            (icons::CLOSE, "Clear Selection (Esc)", "bulk-clear"),
+        ] {
+            bulk.append(&bulk_button(icon, tooltip, action));
         }
-        let bulk_unpin = bulk_unpin.unwrap_or_default();
 
         let footer_box = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         footer_box.add_css_class("ls-footer");
@@ -773,15 +772,9 @@ fn activate(app: &Rc<App>, entry: &Entry, modifiers: gdk::ModifierType) {
                     let mut marked = app.sidebar.marked.borrow_mut();
                     if marked.is_empty() {
                         let state = app.state.borrow();
-                        if let Some(selected) = state.selected.as_deref().filter(|selected| *selected != id) {
-                            marked.push(selected.to_owned());
-                        }
+                        marked.extend(state.selected.as_deref().filter(|selected| *selected != id).map(str::to_owned));
                     }
-                    if let Some(index) = marked.iter().position(|known| *known == id) {
-                        marked.remove(index);
-                    } else {
-                        marked.push(id.clone());
-                    }
+                    toggle_member(&mut marked, &id);
                 }
                 app.sidebar.anchor.replace(Some(id));
                 app.render(Dirty { sidebar: true, ..Dirty::default() });
@@ -812,14 +805,7 @@ fn activate(app: &Rc<App>, entry: &Entry, modifiers: gdk::ModifierType) {
         }
         Entry::Hit { hit, .. } => app.select_thread(Some(hit.thread.clone())),
         Entry::Shelf { shelf, .. } => {
-            {
-                let mut collapsed = app.sidebar.collapsed.borrow_mut();
-                if let Some(index) = collapsed.iter().position(|known| known == shelf) {
-                    collapsed.swap_remove(index);
-                } else {
-                    collapsed.push(*shelf);
-                }
-            }
+            toggle_member(&mut app.sidebar.collapsed.borrow_mut(), shelf);
             app.render(Dirty { sidebar: true, ..Dirty::default() });
         }
         Entry::More { .. } => {
@@ -827,6 +813,14 @@ fn activate(app: &Rc<App>, entry: &Entry, modifiers: gdk::ModifierType) {
             app.render(Dirty { sidebar: true, ..Dirty::default() });
         }
         Entry::Empty(_) => {}
+    }
+}
+
+fn toggle_member<T: PartialEq + Clone>(list: &mut Vec<T>, value: &T) {
+    if let Some(index) = list.iter().position(|known| known == value) {
+        list.remove(index);
+    } else {
+        list.push(value.clone());
     }
 }
 

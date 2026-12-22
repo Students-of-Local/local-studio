@@ -388,12 +388,7 @@ impl DiffView {
             }
             (Scope::LatestTurn, Some(thread)) => DiffScope::LatestTurn { thread },
             (Scope::SincePrompt, Some(thread)) => {
-                let request = app.core.request();
-                self.request.replace(Some(request.clone()));
-                if app.core.is_live() {
-                    self.summary.set_label("Loading…");
-                    app.core.run(|studio| studio.turn_diff(request, thread));
-                }
+                self.load(app, |studio, request| studio.turn_diff(request, thread));
                 return;
             }
             (Scope::LatestTurn | Scope::SincePrompt, None) => {
@@ -402,13 +397,16 @@ impl DiffView {
             }
             (Scope::WorkingTree, _) => DiffScope::WorkingTree,
         };
+        self.load(app, |studio, request| studio.load_diff(request, dir, scope));
+    }
+
+    fn load(&self, app: &App, run: impl FnOnce(&local_studio_core::Studio, String)) {
         let request = app.core.request();
         self.request.replace(Some(request.clone()));
-        if !app.core.is_live() {
-            return;
+        if app.core.is_live() {
+            self.summary.set_label("Loading…");
+            app.core.run(|studio| run(studio, request));
         }
-        self.summary.set_label("Loading…");
-        app.core.run(|studio| studio.load_diff(request, dir, scope));
     }
 
     pub fn select_turn(&self) {

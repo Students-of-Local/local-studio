@@ -121,10 +121,7 @@ impl Timeline {
         pill.connect_clicked(move |pill| {
             resume.set(true);
             pill.set_visible(false);
-            let count = jump.model().map_or(0, |model| model.n_items());
-            if count > 0 {
-                jump.scroll_to(count - 1, gtk::ListScrollFlags::NONE, None);
-            }
+            Self::scroll_list_end(&jump);
         });
         let minimap = minimap(&list, &scroller);
         let root = gtk::Overlay::new();
@@ -213,12 +210,14 @@ impl Timeline {
 
     fn scroll_to_end(&self) {
         let list = self.list.clone();
-        glib::idle_add_local_once(move || {
-            let count = list.model().map_or(0, |model| model.n_items());
-            if count > 0 {
-                list.scroll_to(count - 1, gtk::ListScrollFlags::NONE, None);
-            }
-        });
+        glib::idle_add_local_once(move || Self::scroll_list_end(&list));
+    }
+
+    fn scroll_list_end(list: &gtk::ListView) {
+        let count = list.model().map_or(0, |model| model.n_items());
+        if count > 0 {
+            list.scroll_to(count - 1, gtk::ListScrollFlags::NONE, None);
+        }
     }
 
     pub fn visible_text(&self) -> String {
@@ -226,18 +225,12 @@ impl Timeline {
         let shown: Vec<&Item> = items.iter().rev().filter(|item| transcript_text(item).is_some()).take(6).collect();
         let mut out = String::new();
         for item in shown.iter().rev() {
-            let Some((speaker, mut lines)) = transcript_text(item) else { continue };
+            let Some((speaker, lines)) = transcript_text(item) else { continue };
             if !out.is_empty() {
                 out.push_str("\n\n");
             }
             out.push_str(speaker);
-            if let Some(first) = lines.next() {
-                out.push_str(first);
-            }
-            for line in lines {
-                out.push('\n');
-                out.push_str(line);
-            }
+            push_joined(&mut out, lines, "\n");
         }
         out
     }
@@ -354,11 +347,9 @@ impl Timeline {
     pub fn apply(&self, op: TranscriptOp) {
         match op {
             TranscriptOp::Reset { items } => {
-                let objects: Vec<glib::BoxedAnyObject> =
-                    items.iter().map(|item| glib::BoxedAnyObject::new(item.clone())).collect();
                 *self.items.borrow_mut() = items;
                 self.refold(true);
-                self.store.splice(0, self.store.n_items(), &objects);
+                self.recolor();
                 self.follow.set(true);
                 self.scroll_to_end();
             }
@@ -704,11 +695,9 @@ fn user_widget(
         let entry = entry.to_string();
         edit.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
-            let thread = app.state.borrow().selected.clone();
-            if let Some(thread) = thread {
-                let entry = entry.clone();
-                app.core.run(|studio| studio.edit_from_here(thread, entry));
-            }
+            let Some(thread) = app.state.borrow().selected.clone() else { return };
+            let entry = entry.clone();
+            app.core.run(|studio| studio.edit_from_here(thread, entry));
         });
         actions.append(&edit);
     }
@@ -997,18 +986,21 @@ fn install_keys(app: &Weak<App>, list: &gtk::ListView) {
     list.add_controller(focus);
 }
 
+fn push_joined<'a>(out: &mut String, parts: impl Iterator<Item = &'a str>, separator: &str) {
+    for (index, part) in parts.enumerate() {
+        if index > 0 {
+            out.push_str(separator);
+        }
+        out.push_str(part);
+    }
+}
+
 fn copy_text(kind: &ItemKind) -> String {
     match kind {
         ItemKind::User { text, .. } | ItemKind::Notice { text, .. } | ItemKind::RunReport { text, .. } => text.clone(),
         ItemKind::Assistant { blocks, error, .. } => {
             let mut text = String::new();
-            let parts = blocks.iter().filter_map(Block::text);
-            for (index, part) in parts.enumerate() {
-                if index > 0 {
-                    text.push_str("\n\n");
-                }
-                text.push_str(part);
-            }
+            push_joined(&mut text, blocks.iter().filter_map(Block::text), "\n\n");
             if let Some(error) = error {
                 text.push_str("\n\n");
                 text.push_str(error);

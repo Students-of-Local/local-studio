@@ -141,7 +141,7 @@ fn install_panel_escape(app: &Rc<App>) {
         if editing {
             return glib::Propagation::Proceed;
         }
-        focus(&app, if has_thread(&app) { Region::Timeline } else { Region::Composer });
+        focus(&app, Region::Timeline);
         glib::Propagation::Stop
     });
     app.panel.root.add_controller(keys);
@@ -409,7 +409,7 @@ pub fn sidebar_key(app: &Rc<App>, nav: Nav) -> glib::Propagation {
         Nav::Enter => open_sidebar_cursor(app, false),
         Nav::Space => open_sidebar_cursor(app, true),
         Nav::Delete => archive_sidebar_cursor(app),
-        Nav::Escape => focus(app, if has_thread(app) { Region::Timeline } else { Region::Composer }),
+        Nav::Escape => focus(app, Region::Timeline),
         Nav::Text(input) => {
             if vim_on(app) {
                 vim_list_key(

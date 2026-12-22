@@ -68,7 +68,7 @@ fn credential_text(provider: &ProviderStatus) -> Cow<'static, str> {
     }
 }
 
-fn models_text(count: u32) -> Cow<'static, str> {
+pub fn models_text(count: u32) -> Cow<'static, str> {
     if count == 1 {
         Cow::Borrowed("1 model")
     } else {
@@ -76,7 +76,7 @@ fn models_text(count: u32) -> Cow<'static, str> {
     }
 }
 
-fn dot(on: bool) -> gtk::Box {
+pub fn dot(on: bool) -> gtk::Box {
     let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     dot.add_css_class("ls-dot");
     if on {
@@ -115,22 +115,20 @@ pub fn done(app: &Rc<App>, request: &str, message: &str) {
 
 pub fn failed(app: &Rc<App>, request: &str, message: &str) {
     settle(app, request);
-    let open = DIALOG.with(|dialog| dialog.borrow().clone());
+    let open = DIALOG.with(|dialog| dialog.borrow().clone()).filter(|dialog| {
+        dialog.saving.borrow().as_deref() == Some(request) || dialog.discover.borrow().as_deref() == Some(request)
+    });
     if let Some(dialog) = open {
-        let ours =
-            dialog.saving.borrow().as_deref() == Some(request) || dialog.discover.borrow().as_deref() == Some(request);
-        if ours {
-            dialog.saving.replace(None);
-            if dialog.discover.borrow().as_deref() == Some(request) {
-                dialog.discover.replace(None);
-                dialog.discovered.replace(None);
-                dialog.tested.replace(None);
-            }
-            dialog.error.set_label(message);
-            dialog.error.set_visible(true);
-            dialog.sync();
-            return;
+        dialog.saving.replace(None);
+        if dialog.discover.borrow().as_deref() == Some(request) {
+            dialog.discover.replace(None);
+            dialog.discovered.replace(None);
+            dialog.tested.replace(None);
         }
+        dialog.error.set_label(message);
+        dialog.error.set_visible(true);
+        dialog.sync();
+        return;
     }
     app.state.borrow_mut().provider_error = Some(message.to_string());
     app.render(Dirty { settings: true, ..Dirty::default() });

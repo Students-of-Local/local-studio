@@ -198,9 +198,6 @@ impl App {
             column.set_position(520);
             column.connect_position_notify(|paned| {
                 let height = paned.height();
-                if height <= 0 {
-                    return;
-                }
                 let minimum = height / 4;
                 let maximum = height - 180;
                 if maximum > minimum {
@@ -739,19 +736,16 @@ impl App {
     }
 
     pub fn navigate(self: &Rc<Self>, delta: isize) {
-        let target = {
+        let thread = {
             let mut history = self.history.borrow_mut();
-            let Some(next) = history.1.checked_add_signed(delta).filter(|next| *next < history.0.len()) else {
-                return;
-            };
+            let Some(next) = history.1.checked_add_signed(delta) else { return };
+            let Some(thread) = history.0.get(next).cloned() else { return };
             history.1 = next;
-            history.0.get(next).cloned()
+            thread
         };
-        if let Some(thread) = target {
-            self.navigating.set(true);
-            self.select_thread(Some(thread));
-            self.navigating.set(false);
-        }
+        self.navigating.set(true);
+        self.select_thread(Some(thread));
+        self.navigating.set(false);
     }
 
     pub fn select_thread(self: &Rc<Self>, thread: Option<String>) {
@@ -1058,13 +1052,16 @@ impl App {
         if in_app {
             self.toast(&format!("{title}: {body}"));
         }
+        let (priority, sound) = match kind {
+            NotificationKind::TurnDone => (gio::NotificationPriority::Normal, crate::sound::Sound::Completion),
+            NotificationKind::Failed | NotificationKind::ComputerInUse => {
+                (gio::NotificationPriority::High, crate::sound::Sound::Input)
+            }
+        };
         if matches!(mode, NotificationMode::Notifications | NotificationMode::NotificationsAndSound) {
             let notification = gio::Notification::new(title);
             notification.set_body(Some(body));
-            notification.set_priority(match kind {
-                NotificationKind::Failed | NotificationKind::ComputerInUse => gio::NotificationPriority::High,
-                NotificationKind::TurnDone => gio::NotificationPriority::Normal,
-            });
+            notification.set_priority(priority);
             notification.set_default_action_and_target_value("app.open-thread", Some(&thread.to_variant()));
             let id = match kind {
                 NotificationKind::ComputerInUse => {
@@ -1076,10 +1073,7 @@ impl App {
             self.application.send_notification(Some(&id), &notification);
         }
         if matches!(mode, NotificationMode::Sound | NotificationMode::NotificationsAndSound) {
-            crate::sound::play(match kind {
-                NotificationKind::TurnDone => crate::sound::Sound::Completion,
-                NotificationKind::Failed | NotificationKind::ComputerInUse => crate::sound::Sound::Input,
-            });
+            crate::sound::play(sound);
         }
     }
 

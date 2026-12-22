@@ -289,15 +289,14 @@ final class ComposerNSTextView: NSTextView {
             onFiles?(urls)
             return true
         }
-        if let png = pasteboard.data(forType: .png) {
-            onImage?(png, "image/png")
-            return true
-        }
-        if let tiff = pasteboard.data(forType: .tiff), let image = NSBitmapImageRep(data: tiff),
-           let png = image.representation(using: .png, properties: [:]) {
+        if let png = pasteboard.data(forType: .png) ?? Self.png(fromTIFF: pasteboard.data(forType: .tiff)) {
             onImage?(png, "image/png")
             return true
         }
         return false
+    }
+
+    private static func png(fromTIFF tiff: Data?) -> Data? {
+        tiff.flatMap { NSBitmapImageRep(data: $0) }?.representation(using: .png, properties: [:])
     }
 }

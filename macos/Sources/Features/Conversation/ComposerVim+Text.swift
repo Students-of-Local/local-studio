@@ -59,7 +59,7 @@ enum VimMotion {
     var linewise: Bool {
         switch self {
         case .down, .up, .nextLine, .documentStart, .documentEnd: true
-        default: false
+        case .left, .right, .wordForward, .wordBackward, .wordEnd, .lineStart, .firstNonBlank, .lineEnd: false
         }
     }
 }
@@ -160,6 +160,10 @@ struct VimText {
             position = previous(position)
         }
         return max(position, min(limit, location))
+    }
+
+    func repeating(_ count: Int, from location: Int, step: (Int) -> Int) -> Int {
+        (0 ..< count).reduce(location) { position, _ in step(position) }
     }
 
     func wordForward(from location: Int) -> Int {

@@ -727,10 +727,10 @@ struct ThreadContextStrip: View {
                         .padding(.horizontal, 8)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Workspace: one new worktree per model")
-                } else if let branch = options.existingBranch, options.existingWorktree != nil {
+                } else if let branch = options.existingBranch, let existing = options.existingWorktree {
                     IconLabel("Worktree · \(branch)", symbol: "lock")
                         .padding(.horizontal, 8)
-                        .help(options.existingWorktree ?? "")
+                        .help(existing)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Existing worktree: \(branch)")
                     Button("Change") { options.chooseWorkspace(worktree: false) }

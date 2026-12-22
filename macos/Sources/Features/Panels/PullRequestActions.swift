@@ -17,45 +17,41 @@ final class PullRequestActionState {
     @ObservationIgnored private(set) var request: String?
 
     func checkOut(_ store: StudioStore, project: String, number: UInt64) {
-        guard busy == nil else { return }
-        busy = .checkout
-        message = nil
-        let request = store.requests.issue { [weak self] outcome in
-            guard let self else { return }
-            busy = nil
-            switch outcome {
-            case .done(let path):
-                worktree = path
-                failed = false
-                message = "Checked out #\(number) in \((path as NSString).abbreviatingWithTildeInPath)"
-            case .failed(let error):
-                failed = true
-                message = error
-            }
+        run(store, .checkout) { [weak self] path in
+            self?.worktree = path
+            self?.message = "Checked out #\(number) in \((path as NSString).abbreviatingWithTildeInPath)"
+        } call: { studio, request in
+            studio.checkoutPullRequest(request: request, project: project, number: number)
         }
-        self.request = request
-        store.core.run { $0.checkoutPullRequest(request: request, project: project, number: number) }
     }
 
     func merge(_ store: StudioStore, project: String, number: UInt64, method: MergeMethod, finished: @escaping () -> Void) {
-        guard busy == nil else { return }
-        busy = .merge(method)
+        run(store, .merge(method)) { [weak self] text in
+            self?.message = text.isEmpty ? "Merged #\(number)." : text
+            finished()
+        } call: { studio, request in
+            studio.mergePullRequest(request: request, project: project, number: number, method: method)
+        }
+    }
+
+    private func run(_ store: StudioStore, _ busy: Busy, done: @escaping (String) -> Void, call: (Studio, String) -> Void) {
+        guard self.busy == nil else { return }
+        self.busy = busy
         message = nil
         let request = store.requests.issue { [weak self] outcome in
             guard let self else { return }
-            busy = nil
+            self.busy = nil
             switch outcome {
             case .done(let text):
                 failed = false
-                message = text.isEmpty ? "Merged #\(number)." : text
-                finished()
+                done(text)
             case .failed(let error):
                 failed = true
                 message = error
             }
         }
         self.request = request
-        store.core.run { $0.mergePullRequest(request: request, project: project, number: number, method: method) }
+        store.core.run { call($0, request) }
     }
 
     func dismiss() {

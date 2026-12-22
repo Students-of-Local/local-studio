@@ -200,10 +200,10 @@ struct SidebarSearchField: View {
                 .font(.system(size: 13))
                 .focused(focused)
                 .accessibilityLabel("Search threads")
-                .onKeyPress(.downArrow) { onKey(.down) ? .handled : .ignored }
-                .onKeyPress(.upArrow) { onKey(.up) ? .handled : .ignored }
-                .onKeyPress(.return) { onKey(.enter) ? .handled : .ignored }
-                .onKeyPress(.escape) { onKey(.escape) ? .handled : .ignored }
+                .onKeyPress(.downArrow) { handle(.down) }
+                .onKeyPress(.upArrow) { handle(.up) }
+                .onKeyPress(.return) { handle(.enter) }
+                .onKeyPress(.escape) { handle(.escape) }
                 .onChange(of: text) { _ = onKey(.changed) }
             if !text.isEmpty {
                 CloseIconButton(title: "Clear Search") { text = "" }
@@ -212,6 +212,10 @@ struct SidebarSearchField: View {
         .padding(.horizontal, 9)
         .frame(height: 28)
         .background(Theme.hover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func handle(_ key: SearchKey) -> KeyPress.Result {
+        onKey(key) ? .handled : .ignored
     }
 }
 

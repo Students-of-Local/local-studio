@@ -98,6 +98,10 @@ final class ConversationStore {
         pendings.first { $0.draft == draft }
     }
 
+    private func pendingIndex(_ draft: String) -> Int? {
+        pendings.firstIndex { $0.draft == draft }
+    }
+
     func resolve(_ id: String) -> String {
         guard pendingStart(id) == nil else { return id }
         return aliases.first { $0.value == id }?.key ?? id
@@ -124,14 +128,14 @@ final class ConversationStore {
     }
 
     func startFailed(draft: String, message: String) {
-        guard let index = pendings.firstIndex(where: { $0.draft == draft }), pendings[index].thread == nil else { return }
+        guard let index = pendingIndex(draft), pendings[index].thread == nil else { return }
         pendings[index].phase = .failed(message)
         pendings[index].info.busy = false
         publishPending(pendings[index])
     }
 
     func retryPending(_ draft: String) {
-        guard let index = pendings.firstIndex(where: { $0.draft == draft }), case .failed = pendings[index].phase else { return }
+        guard let index = pendingIndex(draft), case .failed = pendings[index].phase else { return }
         pendings[index].phase = .launching
         pendings[index].info.busy = true
         pendings[index].info.runStartedAt = Date.now.epochMillis
@@ -377,7 +381,7 @@ final class ConversationStore {
             core.run { $0.setServiceTier(thread: thread, tier: tier) }
         }
         requests.settle(draft)
-        guard let index = pendings.firstIndex(where: { $0.draft == draft }) else { return false }
+        guard let index = pendingIndex(draft) else { return false }
         pendings[index].phase = .started(thread: thread)
         let start = pendings[index]
         pendings[index].queued = []
@@ -810,7 +814,7 @@ final class ConversationStore {
         followsEnd = true
         endRequest += 1
         guard let thread else {
-            if let focusedPending, let index = pendings.firstIndex(where: { $0.draft == focusedPending }) {
+            if let focusedPending, let index = pendingIndex(focusedPending) {
                 pendings[index].queued.append(QueuedMessage(id: UUID().uuidString, text: text, steering: false, sending: true))
                 queued = pendings[index].queued
                 return

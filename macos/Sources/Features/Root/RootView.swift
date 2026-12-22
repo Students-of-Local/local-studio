@@ -97,7 +97,7 @@ struct RootView: View {
                     .frame(maxWidth: .infinity)
                 }
                 if panels.rightPanelOpen {
-                    RightPanelSeam(store: store, leadingInset: panels.rightPanelMaximized && !shell.sidebarVisible ? collapsed : 0)
+                    RightPanelSeam(store: store)
                         .focusRegionFrame(.rightPanel, in: shell)
                 }
             }

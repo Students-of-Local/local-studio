@@ -265,36 +265,37 @@ struct ConnectionsSettings: View {
 }
 
 private struct WorktreeCleanupRow: View {
+    private enum Cleanup: Equatable {
+        case idle
+        case running
+        case finished(RequestOutcome)
+    }
+
     let pages: PagesStore
-    @State private var running = false
-    @State private var result: RequestOutcome?
+    @State private var cleanup = Cleanup.idle
 
     var body: some View {
         LabeledContent {
-            Button(running ? "Cleaning Up…" : "Clean Up Now") {
-                running = true
-                result = nil
-                pages.cleanupWorktrees { outcome in
-                    running = false
-                    result = outcome
-                }
+            Button(cleanup == .running ? "Cleaning Up…" : "Clean Up Now") {
+                cleanup = .running
+                pages.cleanupWorktrees { cleanup = .finished($0) }
             }
-            .disabled(running)
+            .disabled(cleanup == .running)
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Clean up worktrees now")
-                switch result {
-                case .done(let message):
+                switch cleanup {
+                case .finished(.done(let message)):
                     Text(message.isEmpty ? "Nothing to clean up." : message)
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                         .textSelection(.enabled)
-                case .failed(let message):
+                case .finished(.failed(let message)):
                     Text(message)
                         .font(.caption)
                         .foregroundStyle(Theme.diffRemoved)
                         .textSelection(.enabled)
-                case nil:
+                case .idle, .running:
                     Text("Applies the rules above to every Local Studio worktree.")
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)

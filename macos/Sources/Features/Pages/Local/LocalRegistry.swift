@@ -275,7 +275,8 @@ struct SharePanel: View {
                             .foregroundStyle(Theme.secondaryText)
                             .lineLimit(6)
                     }
-                    ForEach(share.blockers + share.issues, id: \.self) { issue in
+                    let problems = share.blockers + share.issues
+                    ForEach(problems, id: \.self) { issue in
                         IconLabel(issue, symbol: "exclamationmark.triangle.fill")
                             .font(.system(size: 12))
                             .foregroundStyle(.red)
@@ -302,7 +303,7 @@ struct SharePanel: View {
                             }
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!share.blockers.isEmpty || !share.issues.isEmpty || creating)
+                        .disabled(!problems.isEmpty || creating)
                         Button("Decline", action: close)
                             .disabled(creating)
                     }

@@ -464,12 +464,10 @@ final class PanelState {
 
     func focusPreviewAddress() {
         guard let browser = activeBrowser else { return }
-        if browser !== visibleMiniPlayer {
-            browser.focusAddress()
-        } else {
+        if browser === visibleMiniPlayer {
             dock(browser)
-            browser.focusAddress()
         }
+        browser.focusAddress()
     }
 
     func zoomPreview(by step: CGFloat) {
@@ -488,19 +486,14 @@ final class PanelState {
     func toggleDiff() {
         userRevision += 1
         if rightPanelOpen, activeContent?.kind == .diff {
-            rightPanelOpen = false
-            rightPanelMaximized = false
+            closePanel()
         } else {
             openSurface(.diff)
         }
     }
 
     func openDiff(path: String) {
-        userRevision += 1
-        if !(rightPanelOpen && activeContent?.kind == .diff) {
-            openSurface(.diff)
-        }
-        guard case .diff(let model) = activeContent?.content else { return }
+        guard let model = openedDiff() else { return }
         if model.thread != nil, model.scope != .latestTurn {
             model.scope = .latestTurn
         }
@@ -508,15 +501,24 @@ final class PanelState {
     }
 
     func openTurnDiff() {
+        guard let model = openedDiff(), model.thread != nil else { return }
+        Self.load(model, scope: .sincePrompt)
+    }
+
+    private func openedDiff() -> DiffModel? {
         userRevision += 1
         if !(rightPanelOpen && activeContent?.kind == .diff) {
             openSurface(.diff)
         }
-        guard case .diff(let model) = activeContent?.content, model.thread != nil else { return }
-        if model.scope == .sincePrompt {
+        guard case .diff(let model) = activeContent?.content else { return nil }
+        return model
+    }
+
+    private static func load(_ model: DiffModel, scope: DiffScopeChoice) {
+        if model.scope == scope {
             model.load()
         } else {
-            model.scope = .sincePrompt
+            model.scope = scope
         }
     }
 
@@ -684,11 +686,7 @@ final class PanelState {
               Self.turnWarrantsDiff(conversation.items) else { return }
         reveal(.diff)
         if case .diff(let model) = activeContent?.content, model.thread != nil {
-            if model.scope == .latestTurn {
-                model.load()
-            } else {
-                model.scope = .latestTurn
-            }
+            Self.load(model, scope: .latestTurn)
         }
     }
 

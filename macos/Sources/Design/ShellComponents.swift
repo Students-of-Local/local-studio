@@ -411,3 +411,23 @@ enum Desktop {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 }
+
+struct IconMenuButton<Content: View>: View {
+    let symbol: String
+    let side: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        Menu {
+            content
+        } label: {
+            Image(systemName: symbol)
+                .icon(.control, .primary)
+                .frame(width: side, height: side)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+    }
+}

@@ -93,19 +93,11 @@ private struct ArchiveRow: View {
             Spacer(minLength: 8)
             Button("Unarchive", action: unarchive)
                 .controlSize(.small)
-            Menu {
+            IconMenuButton(symbol: "ellipsis", side: 28) {
                 Button("Unarchive", action: unarchive)
                 Divider()
                 Button("Delete…", role: .destructive, action: delete)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .icon(.control, .primary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
             .help("More actions")
             .accessibilityLabel("More actions for \(thread.title)")

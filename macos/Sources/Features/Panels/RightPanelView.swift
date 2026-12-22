@@ -473,17 +473,9 @@ struct PanelMenuButton<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        Menu {
+        IconMenuButton(symbol: symbol, side: 26) {
             content
-        } label: {
-            Image(systemName: symbol)
-                .icon(.control, .primary)
-                .frame(width: 26, height: 26)
-                .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .frame(width: 26, height: 26)
         .help(title)
         .accessibilityLabel(title)

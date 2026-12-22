@@ -762,7 +762,8 @@ final class ConversationStore {
     func currentModel(settings: Settings?) -> ModelOption? {
         if thread != nil {
             guard let model = info?.model else { return nil }
-            return models.first { $0.provider == model.provider && $0.id == model.id }
+            let key = ModelKey(provider: model.provider, model: model.id)
+            return models.first { $0.modelKey == key }
                 ?? ModelOption(
                     provider: model.provider, id: model.id, name: model.name ?? model.id, reasoning: model.reasoning,
                     thinkingLevels: info?.thinkingLevels ?? [], contextWindow: info?.context?.window ?? 0, configured: true,

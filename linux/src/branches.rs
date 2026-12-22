@@ -193,10 +193,7 @@ impl BranchBar {
             Pick::Create(name) => WorktreeChoice::NewWorktree { branch: name.clone(), base },
             Pick::Fresh => {
                 let stamp = glib::DateTime::now_local().ok().and_then(|now| now.format("%Y%m%d-%H%M%S").ok());
-                let branch = match stamp {
-                    Some(stamp) => format!("local-studio/{stamp}"),
-                    None => format!("local-studio/{draft}"),
-                };
+                let branch = format!("local-studio/{}", stamp.as_deref().unwrap_or(draft));
                 WorktreeChoice::NewWorktree { branch, base }
             }
         }

@@ -208,10 +208,7 @@ fn current(app: &Rc<App>, action: &str) {
 fn step(app: &Rc<App>, delta: isize) {
     let order = app.sidebar.visible_threads();
     let index = app.state.borrow().selected.as_deref().and_then(|selected| order.iter().position(|id| id == selected));
-    let next = match index {
-        Some(index) => index.checked_add_signed(delta),
-        None => Some(0),
-    };
+    let next = index.map_or(Some(0), |index| index.checked_add_signed(delta));
     if let Some(thread) = next.and_then(|next| order.into_iter().nth(next)) {
         app.select_thread(Some(thread));
     }
@@ -308,6 +305,21 @@ pub fn record_shortcut(app: &Rc<App>, command: String, title: &str) {
     dialog.present(Some(&app.window));
 }
 
+const KEY_NAMES: [(&str, &str); 12] = [
+    ("Return", "return"),
+    ("KP_Enter", "return"),
+    ("ISO_Left_Tab", "tab"),
+    ("space", "space"),
+    ("bracketleft", "["),
+    ("bracketright", "]"),
+    ("equal", "="),
+    ("minus", "-"),
+    ("comma", ","),
+    ("period", "."),
+    ("slash", "/"),
+    ("plus", "+"),
+];
+
 #[expect(clippy::disallowed_methods, reason = "a key name is written lower-case into the keybinding")]
 fn binding_for(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<String> {
     let name = key.to_lower().name()?;
@@ -319,20 +331,10 @@ fn binding_for(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<String> {
     {
         return None;
     }
-    let key = match name.as_str() {
-        "Return" | "KP_Enter" => Cow::Borrowed("return"),
-        "ISO_Left_Tab" => Cow::Borrowed("tab"),
-        "space" => Cow::Borrowed("space"),
-        "bracketleft" => Cow::Borrowed("["),
-        "bracketright" => Cow::Borrowed("]"),
-        "equal" => Cow::Borrowed("="),
-        "minus" => Cow::Borrowed("-"),
-        "comma" => Cow::Borrowed(","),
-        "period" => Cow::Borrowed("."),
-        "slash" => Cow::Borrowed("/"),
-        "plus" => Cow::Borrowed("+"),
-        other => Cow::Owned(other.to_lowercase()),
-    };
+    let key = KEY_NAMES
+        .iter()
+        .find(|(gdk, _)| *gdk == name.as_str())
+        .map_or_else(|| Cow::Owned(name.to_lowercase()), |(_, key)| Cow::Borrowed(*key));
     let mut binding = String::new();
     for (mask, part) in [
         (gdk::ModifierType::CONTROL_MASK, "cmd"),

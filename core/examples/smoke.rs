@@ -254,22 +254,7 @@ fn shape(items: &[Item]) -> Vec<(u64, Option<i64>, ItemKind)> {
 }
 
 fn answer_text(items: &[Item]) -> String {
-    let texts = items
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ItemKind::Assistant { blocks, .. } => Some(blocks),
-            ItemKind::User { .. }
-            | ItemKind::Tool { .. }
-            | ItemKind::TurnSummary { .. }
-            | ItemKind::Notice { .. }
-            | ItemKind::Compaction { .. }
-            | ItemKind::RunReport { .. } => None,
-        })
-        .flatten()
-        .filter_map(|block| match block {
-            Block::Text { text } => Some(text.as_str()),
-            Block::Thinking { .. } => None,
-        });
+    let texts = items.iter().flat_map(|item| item.kind.answer_texts());
     let mut answer = String::new();
     for (index, text) in texts.enumerate() {
         if index > 0 {
@@ -893,15 +878,7 @@ fn round_four(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
 }
 
 fn user_texts<'a>(view: &'a View, thread: &str) -> impl Iterator<Item = &'a str> {
-    view.items(thread).iter().filter_map(|item| match &item.kind {
-        ItemKind::User { text, .. } => Some(text.as_str()),
-        ItemKind::Assistant { .. }
-        | ItemKind::Tool { .. }
-        | ItemKind::TurnSummary { .. }
-        | ItemKind::Notice { .. }
-        | ItemKind::Compaction { .. }
-        | ItemKind::RunReport { .. } => None,
-    })
+    view.items(thread).iter().filter_map(|item| item.kind.user_text())
 }
 
 fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {

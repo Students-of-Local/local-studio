@@ -385,6 +385,44 @@ pub enum ItemKind {
     },
 }
 
+impl Block {
+    #[must_use]
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text { text } => Some(text),
+            Self::Thinking { .. } => None,
+        }
+    }
+}
+
+impl ItemKind {
+    #[must_use]
+    pub fn user_text(&self) -> Option<&str> {
+        match self {
+            Self::User { text, .. } => Some(text),
+            Self::Assistant { .. }
+            | Self::Tool { .. }
+            | Self::TurnSummary { .. }
+            | Self::Notice { .. }
+            | Self::Compaction { .. }
+            | Self::RunReport { .. } => None,
+        }
+    }
+
+    pub fn answer_texts(&self) -> impl DoubleEndedIterator<Item = &str> {
+        let blocks: &[Block] = match self {
+            Self::Assistant { blocks, .. } => blocks,
+            Self::User { .. }
+            | Self::Tool { .. }
+            | Self::TurnSummary { .. }
+            | Self::Notice { .. }
+            | Self::Compaction { .. }
+            | Self::RunReport { .. } => &[],
+        };
+        blocks.iter().filter_map(Block::text)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Item {

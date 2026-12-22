@@ -112,13 +112,10 @@ fn parse() -> Result<Command, ArgError> {
         Some("guide") => return Ok(Command::Guide),
         None => Mode::App,
         Some("--smoke") => Mode::Smoke,
-        Some("--smoke-kernel") => match args.next() {
-            None => Mode::SmokeKernel(true),
-            Some(expectation) => match expectation.as_str() {
-                "install" => Mode::SmokeKernel(true),
-                "installed" => Mode::SmokeKernel(false),
-                _ => return Err(ArgError::Kernel(expectation)),
-            },
+        Some("--smoke-kernel") => match args.next().as_deref() {
+            None | Some("install") => Mode::SmokeKernel(true),
+            Some("installed") => Mode::SmokeKernel(false),
+            Some(other) => return Err(ArgError::Kernel(other.to_owned())),
         },
         Some("--smoke-providers") => Mode::SmokeProviders,
         Some("--snapshot") => {
@@ -147,23 +144,15 @@ fn main() -> glib::ExitCode {
         }
     };
     if matches!(mode, Mode::SmokeProviders) {
-        let agent = std::env::var_os("EUKHE_CODING_AGENT_DIR").filter(|dir| !dir.is_empty());
-        let checked = match agent {
-            None => Err(None),
-            Some(agent) => local_studio_core::check_scratch_agent(Path::new(&agent)).map_err(Some),
-        };
-        match checked {
-            Ok(()) => {}
-            Err(Some(refusal)) => {
-                println!("FAIL linux providers smoke: {refusal}");
-                return glib::ExitCode::FAILURE;
-            }
-            Err(None) => {
-                println!(
-                    "FAIL linux providers smoke: EUKHE_CODING_AGENT_DIR must name a scratch agent dir holding its own auth.json ({{}})"
-                );
-                return glib::ExitCode::FAILURE;
-            }
+        let checked = std::env::var_os("EUKHE_CODING_AGENT_DIR")
+            .filter(|dir| !dir.is_empty())
+            .ok_or_else(|| {
+                "EUKHE_CODING_AGENT_DIR must name a scratch agent dir holding its own auth.json ({})".to_owned()
+            })
+            .and_then(|agent| local_studio_core::check_scratch_agent(Path::new(&agent)));
+        if let Err(refusal) = checked {
+            println!("FAIL linux providers smoke: {refusal}");
+            return glib::ExitCode::FAILURE;
         }
     }
     let flags = match mode {
@@ -187,28 +176,14 @@ fn main() -> glib::ExitCode {
         let app = App::build(application);
         activation.replace(Some(Rc::clone(&app)));
         match mode {
-            Mode::App => {
-                app.interactive.set(true);
-                app.start_core();
-                app.window.present();
-            }
-            Mode::Smoke => {
-                smoke::start(&app, Rc::clone(&status));
-                app.start_core();
-                app.window.present();
-            }
-            Mode::SmokeKernel(expect_install) => {
-                smoke::start_kernel(&app, Rc::clone(&status), expect_install);
-                app.start_core();
-                app.window.present();
-            }
-            Mode::SmokeProviders => {
-                smoke::start_providers(&app, Rc::clone(&status));
-                app.start_core();
-                app.window.present();
-            }
-            Mode::Snapshot(dir, filter) => snapshot::start(&app, dir, filter, Rc::clone(&status)),
+            Mode::Snapshot(dir, filter) => return snapshot::start(&app, dir, filter, Rc::clone(&status)),
+            Mode::App => app.interactive.set(true),
+            Mode::Smoke => smoke::start(&app, Rc::clone(&status)),
+            Mode::SmokeKernel(expect_install) => smoke::start_kernel(&app, Rc::clone(&status), expect_install),
+            Mode::SmokeProviders => smoke::start_providers(&app, Rc::clone(&status)),
         }
+        app.start_core();
+        app.window.present();
     });
     let shutdown = Rc::clone(&holder);
     application.connect_shutdown(move |_| {

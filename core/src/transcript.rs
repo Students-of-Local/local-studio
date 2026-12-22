@@ -8,7 +8,7 @@ use eukhe_types::ai::{
 };
 use eukhe_types::daemon::{SessionEvent, StreamUpdate};
 use eukhe_types::effects::{run_report_text, treated_not_run, RanEffect, RunReport, UnknownEffect};
-use eukhe_types::session::AgentMessage;
+use eukhe_types::session::{AgentMessage, CustomMessage};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::computer::{self, Tool};
@@ -165,12 +165,7 @@ impl Transcript {
                     self.tool_result(result);
                 }
                 AgentMessage::Custom(custom) => {
-                    if custom.display {
-                        let (text, _) = user_parts(&custom.content);
-                        if !text.trim().is_empty() {
-                            self.push(ItemKind::Notice { level: custom_level(custom), text }, None);
-                        }
-                    }
+                    self.custom_notice(custom);
                 }
                 AgentMessage::CompactionSummary(summary) => {
                     self.push(
@@ -310,54 +305,20 @@ impl Transcript {
     }
 
     pub(crate) fn first_user_text(&self) -> Option<&str> {
-        self.items.iter().find_map(|item| match &item.kind {
-            ItemKind::User { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
-            ItemKind::User { .. }
-            | ItemKind::Assistant { .. }
-            | ItemKind::Tool { .. }
-            | ItemKind::TurnSummary { .. }
-            | ItemKind::Notice { .. }
-            | ItemKind::Compaction { .. }
-            | ItemKind::RunReport { .. } => None,
-        })
+        self.items.iter().find_map(|item| item.kind.user_text().filter(|text| !text.trim().is_empty()))
     }
 
     pub(crate) fn search_text(&self) -> String {
         let mut text = SearchText::after("");
-        for item in &self.items {
-            match &item.kind {
-                ItemKind::User { text: part, .. } => text.push(part),
-                ItemKind::Assistant { blocks, .. } => {
-                    for block in blocks {
-                        match block {
-                            Block::Text { text: part } => text.push(part),
-                            Block::Thinking { .. } => {}
-                        }
-                    }
-                }
-                ItemKind::Tool { .. }
-                | ItemKind::TurnSummary { .. }
-                | ItemKind::Notice { .. }
-                | ItemKind::Compaction { .. }
-                | ItemKind::RunReport { .. } => {}
-            }
+        for part in self.items.iter().flat_map(|item| item.kind.user_text().into_iter().chain(item.kind.answer_texts()))
+        {
+            text.push(part);
         }
         text.text
     }
 
     pub(crate) fn last_answer(&self) -> Option<&str> {
-        self.items.iter().rev().find_map(|item| match &item.kind {
-            ItemKind::Assistant { blocks, .. } => blocks.iter().rev().find_map(|block| match block {
-                Block::Text { text } => Some(text.as_str()),
-                Block::Thinking { .. } => None,
-            }),
-            ItemKind::User { .. }
-            | ItemKind::Tool { .. }
-            | ItemKind::TurnSummary { .. }
-            | ItemKind::Notice { .. }
-            | ItemKind::Compaction { .. }
-            | ItemKind::RunReport { .. } => None,
-        })
+        self.items.iter().rev().find_map(|item| item.kind.answer_texts().next_back())
     }
 
     pub(crate) fn set_entries(&mut self, entries: Vec<(String, String)>) -> Vec<TranscriptOp> {
@@ -505,32 +466,25 @@ impl Transcript {
                 }
                 self.assistant(assistant, true)
             }
-            AgentMessage::Custom(custom) if custom.display => {
-                let (text, _) = user_parts(&custom.content);
-                if text.trim().is_empty() {
-                    Vec::new()
-                } else {
-                    vec![self.push(ItemKind::Notice { level: custom_level(custom), text }, None)]
-                }
-            }
-            AgentMessage::Custom(_)
-            | AgentMessage::ToolResult(_)
+            AgentMessage::Custom(custom) => self.custom_notice(custom).into_iter().collect(),
+            AgentMessage::ToolResult(_)
             | AgentMessage::BashExecution(_)
             | AgentMessage::BranchSummary(_)
             | AgentMessage::CompactionSummary(_) => Vec::new(),
         }
     }
 
+    fn custom_notice(&mut self, custom: &CustomMessage) -> Option<TranscriptOp> {
+        custom
+            .display
+            .then(|| user_parts(&custom.content).0)
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| self.push(ItemKind::Notice { level: custom_level(custom), text }, None))
+    }
+
     fn message_update(&mut self, message: &AgentMessage) -> Vec<TranscriptOp> {
-        match message {
-            AgentMessage::Assistant(assistant) => self.assistant(assistant, true),
-            AgentMessage::User(_)
-            | AgentMessage::ToolResult(_)
-            | AgentMessage::BashExecution(_)
-            | AgentMessage::Custom(_)
-            | AgentMessage::BranchSummary(_)
-            | AgentMessage::CompactionSummary(_) => Vec::new(),
-        }
+        let AgentMessage::Assistant(assistant) = message else { return Vec::new() };
+        self.assistant(assistant, true)
     }
 
     fn message_end(&mut self, message: &AgentMessage) -> Vec<TranscriptOp> {
@@ -1095,7 +1049,7 @@ fn truncate(text: &str, limit: usize) -> String {
     cut
 }
 
-fn custom_level(custom: &eukhe_types::session::CustomMessage) -> NoticeLevel {
+fn custom_level(custom: &CustomMessage) -> NoticeLevel {
     if custom.custom_type == "kernel_unavailable" {
         NoticeLevel::Warning
     } else {

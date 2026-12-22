@@ -9,10 +9,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
 use local_studio_core::{
-    Block, Connection, CustomProvider, DaemonLaunch, Delivery, Item, ItemKind, LocalEngine, ModelOption, ModelRef,
-    PromptDraft, ProviderApi, ProviderCredential, ProviderKey, ProviderKind, ProviderModel, ProviderStatus, Studio,
-    StudioConfig, ThreadRow, ThreadSettings, ThreadStatus, TranscriptOp, Update, UsagePeriod, UsageReport, Waker,
-    WorktreeChoice,
+    Connection, CustomProvider, DaemonLaunch, Delivery, Item, LocalEngine, ModelOption, ModelRef, PromptDraft,
+    ProviderApi, ProviderCredential, ProviderKey, ProviderKind, ProviderModel, ProviderStatus, Studio, StudioConfig,
+    ThreadRow, ThreadSettings, ThreadStatus, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
 };
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::Deserialize;
@@ -121,25 +120,7 @@ impl View {
     }
 
     fn answer(&self, thread: &str) -> String {
-        let texts = self
-            .transcripts
-            .get(thread)
-            .into_iter()
-            .flatten()
-            .filter_map(|item| match &item.kind {
-                ItemKind::Assistant { blocks, .. } => Some(blocks),
-                ItemKind::User { .. }
-                | ItemKind::Tool { .. }
-                | ItemKind::TurnSummary { .. }
-                | ItemKind::Notice { .. }
-                | ItemKind::Compaction { .. }
-                | ItemKind::RunReport { .. } => None,
-            })
-            .flatten()
-            .filter_map(|block| match block {
-                Block::Text { text } => Some(text.as_str()),
-                Block::Thinking { .. } => None,
-            });
+        let texts = self.transcripts.get(thread).into_iter().flatten().flat_map(|item| item.kind.answer_texts());
         let mut answer = String::new();
         for (index, text) in texts.enumerate() {
             if index > 0 {

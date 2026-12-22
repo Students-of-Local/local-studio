@@ -3,7 +3,7 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, pango};
-use local_studio_core::{TerminalFrame, TerminalSize};
+use local_studio_core::{Studio, TerminalFrame, TerminalSize};
 
 use crate::app::{App, Target};
 use crate::icons;
@@ -406,37 +406,19 @@ impl Drawer {
 
 fn handle(app: &Rc<App>, id: &Rc<RefCell<Option<String>>>, size: &Rc<Cell<Option<TerminalSize>>>, input: Input) {
     match input {
-        Input::Key(key) => {
-            if let Some(terminal) = id.borrow().as_deref() {
-                app.core.run(|studio| studio.terminal_key(terminal, key));
-            }
-        }
-        Input::Mouse(mouse) => {
-            if let Some(terminal) = id.borrow().as_deref() {
-                app.core.run(|studio| studio.terminal_mouse(terminal, mouse));
-            }
-        }
-        Input::Scroll(scroll) => {
-            if let Some(terminal) = id.borrow().as_deref() {
-                app.core.run(|studio| studio.terminal_scroll(terminal, scroll));
-            }
-        }
+        Input::Key(key) => send(app, id, |studio, terminal| studio.terminal_key(terminal, key)),
+        Input::Mouse(mouse) => send(app, id, |studio, terminal| studio.terminal_mouse(terminal, mouse)),
+        Input::Scroll(scroll) => send(app, id, |studio, terminal| studio.terminal_scroll(terminal, scroll)),
         Input::Focus(focused) => {
-            if focused {
-                if let Some((index, _)) = app.drawer.pane_for(id) {
-                    app.drawer.focused.set(index);
-                }
+            if let Some((index, _)) = focused.then(|| app.drawer.pane_for(id)).flatten() {
+                app.drawer.focused.set(index);
             }
             app.terminal_focus(focused);
-            if let Some(terminal) = id.borrow().as_deref() {
-                app.core.run(|studio| studio.terminal_focus(terminal, focused));
-            }
+            send(app, id, |studio, terminal| studio.terminal_focus(terminal, focused));
         }
         Input::Resize(next) => {
             size.set(Some(next));
-            if let Some(terminal) = id.borrow().as_deref() {
-                app.core.run(|studio| studio.resize_terminal(terminal, next));
-            }
+            send(app, id, |studio, terminal| studio.resize_terminal(terminal, next));
         }
         Input::Menu(x, y) => {
             let Some((_, pane)) = app.drawer.pane_for(id) else { return };
@@ -456,6 +438,12 @@ fn handle(app: &Rc<App>, id: &Rc<RefCell<Option<String>>>, size: &Rc<Cell<Option
             gdk::Key::w => app.drawer.close_focused(app),
             _ => command(app, id, Command::AddToChat),
         },
+    }
+}
+
+fn send(app: &App, id: &RefCell<Option<String>>, call: impl FnOnce(&Studio, &str)) {
+    if let Some(terminal) = id.borrow().as_deref() {
+        app.core.run(|studio| call(studio, terminal));
     }
 }
 

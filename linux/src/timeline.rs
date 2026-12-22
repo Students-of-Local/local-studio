@@ -1010,10 +1010,7 @@ fn copy_text(kind: &ItemKind) -> String {
         ItemKind::User { text, .. } | ItemKind::Notice { text, .. } | ItemKind::RunReport { text, .. } => text.clone(),
         ItemKind::Assistant { blocks, error, .. } => {
             let mut text = String::new();
-            let parts = blocks.iter().filter_map(|block| match block {
-                Block::Text { text } => Some(text.as_str()),
-                Block::Thinking { .. } => None,
-            });
+            let parts = blocks.iter().filter_map(Block::text);
             for (index, part) in parts.enumerate() {
                 if index > 0 {
                     text.push_str("\n\n");
@@ -1037,13 +1034,7 @@ fn transcript_text(item: &Item) -> Option<(&'static str, impl Iterator<Item = &s
         ItemKind::Assistant { blocks, .. } => ("Assistant: ", None, blocks.as_slice()),
         _ => return None,
     };
-    let mut texts = user
-        .into_iter()
-        .chain(blocks.iter().filter_map(|block| match block {
-            Block::Text { text } => Some(text.as_str()),
-            Block::Thinking { .. } => None,
-        }))
-        .peekable();
+    let mut texts = user.into_iter().chain(blocks.iter().filter_map(Block::text)).peekable();
     texts.peek()?;
     Some((speaker, texts))
 }

@@ -185,10 +185,7 @@ impl Harness {
 
     fn answer(&mut self, step: &str, request: &str) -> anyhow::Result<()> {
         self.pump_until(step, |view| view.answered(request))?;
-        if let Some(message) = self.view.failure(request) {
-            bail!("{step} failed: {message}");
-        }
-        Ok(())
+        self.view.failure(request).map_or(Ok(()), |message| Err(anyhow::anyhow!("{step} failed: {message}")))
     }
 
     fn settle(&mut self, period: Duration) -> anyhow::Result<()> {
@@ -258,11 +255,7 @@ impl Harness {
             }
             Update::RequestFailed { request, message } => view.failed.push((request, message)),
             Update::Notice { level, text } => println!("     notice {level:?}: {text}"),
-            Update::Thread { thread, info } => {
-                if let Some(model) = info.model {
-                    view.thread_models.insert(thread, model);
-                }
-            }
+            Update::Thread { thread, info } => view.thread_models.extend(info.model.map(|model| (thread, model))),
             Update::ArchivedThreads { .. }
             | Update::ThreadSearch { .. }
             | Update::Queue { .. }

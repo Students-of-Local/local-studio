@@ -197,10 +197,7 @@ impl Harness {
 
     fn answer(&mut self, step: &str, request: &str) -> anyhow::Result<()> {
         self.pump_until(step, |view| view.answered(request))?;
-        if let Some(message) = self.view.failure(request) {
-            bail!("{step} failed: {message}");
-        }
-        Ok(())
+        self.view.failure(request).map_or(Ok(()), |message| Err(anyhow::anyhow!("{step} failed: {message}")))
     }
 
     fn apply(&mut self, update: Update) {

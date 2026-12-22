@@ -283,12 +283,10 @@ fn finished_tool(items: &[Item]) -> bool {
 }
 
 fn turn_summary_before_answer(items: &[Item]) -> bool {
-    let Some(summary) =
-        items.iter().position(|item| matches!(item.kind, ItemKind::TurnSummary { tool_count, .. } if tool_count >= 1))
-    else {
-        return false;
-    };
-    items.get(summary + 1).is_some_and(has_reply)
+    items
+        .iter()
+        .position(|item| matches!(item.kind, ItemKind::TurnSummary { tool_count: 1.., .. }))
+        .is_some_and(|summary| items.get(summary + 1).is_some_and(has_reply))
 }
 
 fn turn_done(view: &View, thread: &str) -> bool {
@@ -313,9 +311,10 @@ fn check_summary_covers_tools(items: &[Item]) -> anyhow::Result<()> {
                 continue;
             };
             let span = u64::try_from(end - start).unwrap_or(0);
-            if duration_ms < span {
-                bail!("turn {turn} summary lasts {duration_ms} ms, shorter than its {name} tool ({span} ms)");
-            }
+            ensure!(
+                duration_ms >= span,
+                "turn {turn} summary lasts {duration_ms} ms, shorter than its {name} tool ({span} ms)"
+            );
         }
     }
     Ok(())
@@ -567,14 +566,13 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
             row.title,
             harness.view.statuses.get(id)
         );
-        if row.project.as_deref() != Some(project.as_str()) || row.shelf != Shelf::Active {
-            bail!("thread {id} is not an Active row of the project: {row:?}");
-        }
+        ensure!(
+            row.project.as_deref() == Some(project.as_str()) && row.shelf == Shelf::Active,
+            "thread {id} is not an Active row of the project: {row:?}"
+        );
     }
     let first_history = harness.view.statuses.get(&first).map_or(&[][..], Vec::as_slice);
-    if !first_history.contains(&ThreadStatus::Working) {
-        bail!("the first thread never showed Working: {first_history:?}");
-    }
+    ensure!(first_history.contains(&ThreadStatus::Working), "the first thread never showed Working: {first_history:?}");
     println!("ok   inbox rows carry project, shelf and Working -> Done/Idle transitions");
     learned(harness, "after the prompts were sent")?;
     run_report(harness, work, &first)?;
@@ -594,9 +592,10 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
         view.items(&first).iter().any(|item| matches!(&item.kind, ItemKind::User { entry: Some(_), .. }))
     })?;
     let reopened = shape(harness.view.items(&first));
-    if reopened != live {
-        bail!("reopened transcript differs from the live fold:\nlive {live:#?}\nreopened {reopened:#?}");
-    }
+    ensure!(
+        reopened == live,
+        "reopened transcript differs from the live fold:\nlive {live:#?}\nreopened {reopened:#?}"
+    );
     println!("ok   reopened transcript equals the live fold ({} items)", live.len());
     let hidden = catalog(harness)?;
     Ok(Ids { first, second, project, hidden, title: String::new() })
@@ -926,8 +925,10 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
         Delivery::Queue,
     );
     harness.pump_until("user image carried as a downscaled thumbnail and answered", |view| {
-        view.items(first).iter().any(|item| matches!(&item.kind, ItemKind::User { thumbnails, entry: Some(_), .. } if matches!(thumbnails.as_slice(), [thumbnail] if thumbnail.width == 512 && thumbnail.height == 256)))
-            && !reply_to(view.items(first), IMAGE).trim().is_empty()
+        users(view.items(first)).any(|user| {
+            user.entry.is_some()
+                && matches!(user.thumbnails, [local_studio_core::ImageThumbnail { width: 512, height: 256, .. }])
+        }) && !reply_to(view.items(first), IMAGE).trim().is_empty()
             && idle(view, first)
     })?;
     set_autocomplete(harness, true)?;
@@ -987,9 +988,7 @@ fn round_four_settings(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     let reply = reply_to(items, STEER);
     ensure!(contains_ignoring_case(&reply, "steered"), "the model never received the steer: {reply:?}");
     println!("ok   the steer landed after its prompt and reached the model ({})", reply.trim());
-    if harness.view.partial_text {
-        bail!("turn streaming showed partial assistant text");
-    }
+    ensure!(!harness.view.partial_text, "turn streaming showed partial assistant text");
     println!("ok   turn streaming hid partial assistant text");
     Ok(())
 }

@@ -121,9 +121,10 @@ impl fmt::Display for Violation {
 }
 
 fn write_bytes(f: &mut fmt::Formatter<'_>, bytes: Option<usize>) -> fmt::Result {
-    match bytes {
-        Some(bytes) => write!(f, "{bytes} bytes"),
-        None => f.write_str("none"),
+    if let Some(bytes) = bytes {
+        write!(f, "{bytes} bytes")
+    } else {
+        f.write_str("none")
     }
 }
 
@@ -245,8 +246,10 @@ impl Watch {
     }
 
     fn image(&self, call: &str) -> Option<&ToolImage> {
-        let [image] = self.observes().find(|seen| seen.call == call)?.images else { return None };
-        Some(image)
+        self.observes()
+            .find(|seen| seen.call == call)
+            .and_then(|seen| <&[ToolImage; 1]>::try_from(seen.images).ok())
+            .map(|[image]| image)
     }
 
     fn images(&self) -> usize {
@@ -642,8 +645,7 @@ fn flip(session: &mut Session, request: &str, on: bool) -> anyhow::Result<()> {
 
 fn switched(config: StudioConfig, socket: &Path, agent_dir: &Path, work: &Path) -> anyhow::Result<()> {
     write_computer(agent_dir, false, &[APP])?;
-    let mut session = Session::open(config)?;
-    let outcome = (|| {
+    with_session(config, |session| {
         session.studio.add_project(work.to_string_lossy().into_owned());
         session.pump("project added", |watch| watch.projects.len() == 1)?;
         session.pump("the switch shows its state", |watch| watch.switch.is_some())?;
@@ -662,7 +664,7 @@ fn switched(config: StudioConfig, socket: &Path, agent_dir: &Path, work: &Path) 
             "with computer use off, the thread shows {shown:?}"
         );
         let settings = computer_entry(agent_dir)?;
-        flip(&mut session, "switch-on", true)?;
+        flip(session, "switch-on", true)?;
         ensure!(daemon_switch(socket, work)?, "the switch showed on but a session opened now gets no computer tools");
         ensure!(computer_entry(agent_dir)? == settings, "the switch changed computer in settings.json");
         let cfg = std::fs::read_to_string(agent_dir.join("config.cfg")).context("read config.cfg")?;
@@ -691,7 +693,7 @@ fn switched(config: StudioConfig, socket: &Path, agent_dir: &Path, work: &Path) 
             "a thread opened after turning it on made no computer_observe call that shows a screenshot"
         );
         println!("ok   turning it on: the switch and a new session agree, settings.json untouched, the thread opened before stays without the tools, the one opened after has them and observes");
-        flip(&mut session, "switch-off", false)?;
+        flip(session, "switch-off", false)?;
         ensure!(
             !daemon_switch(socket, work)?,
             "the switch showed off but a session opened now gets the computer tools"
@@ -718,12 +720,10 @@ fn switched(config: StudioConfig, socket: &Path, agent_dir: &Path, work: &Path) 
             "ok   turning it off: the switch and a new session agree, and the open thread that still lists the tools ({:?} by the daemon) shows NotOffered, as Eukhe refuses its call",
             tool_offered(socket, &after)?
         );
-        flip(&mut session, "switch-on-again", true)?;
+        flip(session, "switch-on-again", true)?;
         ensure!(daemon_switch(socket, work)?, "turned on again, a session opened now gets no computer tools");
         Ok(())
-    })();
-    session.studio.shutdown();
-    outcome
+    })
 }
 
 fn with_session<T>(config: StudioConfig, body: impl FnOnce(&mut Session) -> anyhow::Result<T>) -> anyhow::Result<T> {
@@ -919,8 +919,7 @@ fn thread_of<'a>(watch: &'a Watch, draft: &str) -> Option<&'a str> {
 }
 
 fn take_thread(watch: &mut Watch, draft: &str) -> Option<String> {
-    let index = watch.started.iter().position(|(known, _)| known == draft)?;
-    Some(watch.started.swap_remove(index).1)
+    watch.started.iter().position(|(known, _)| known == draft).map(|index| watch.started.swap_remove(index).1)
 }
 
 fn observe_prompt(windows: &[&str]) -> Result<String, fmt::Error> {
@@ -1073,18 +1072,9 @@ fn stop_typing(session: &mut Session, socket: &Path, thread: &str) -> anyhow::Re
 fn stopped(config: StudioConfig, socket: &Path, gtk: &Path) -> anyhow::Result<()> {
     let _app = App::start(gtk, &[TYPING_WINDOW])?;
     std::thread::sleep(APP_START);
-    let mut session = Session::open(config)?;
-    let outcome = (|| {
+    with_session(config, |session| {
         session.pump("project listed", |watch| watch.projects.len() == 1)?;
-        let draft = "draft-stopped";
-        session.studio.start_thread(
-            draft.to_owned(),
-            session.watch.projects.first().cloned(),
-            PromptDraft { text: observe_prompt(&[TYPING_TITLE, WINDOWS[0]])?, images: Vec::new(), files: Vec::new() },
-            real_model::thread_settings(WorktreeChoice::Local),
-        );
-        session.pump("thread started", |watch| thread_of(watch, draft).is_some())?;
-        let thread = take_thread(&mut session.watch, draft).context("thread id")?;
+        let thread = session.begin("draft-stopped", observe_prompt(&[TYPING_TITLE, WINDOWS[0]])?, "thread started")?;
         session.show(&thread);
         session.pump("the observe turn ended with a reply", Watch::answered)?;
         let shots: Vec<&ImageThumbnail> = shown_shots(&session.watch).collect();
@@ -1128,19 +1118,17 @@ fn stopped(config: StudioConfig, socket: &Path, gtk: &Path) -> anyhow::Result<()
             "ok   while typing ({typed} characters), the thread shows computer use with its own newest screenshot"
         );
 
-        let other = other_thread(&mut session, &thread, &newest)?;
+        let other = other_thread(session, &thread, &newest)?;
         session.show(&thread);
         session
             .pump("the typing thread is shown again", |watch| watch.synced && running_card(&watch.items).is_some())?;
-        stop_typing(&mut session, socket, &thread)?;
+        stop_typing(session, socket, &thread)?;
         let notes = session.watch.in_use_notes.get(&thread).copied().unwrap_or(0);
         ensure!(notes == 2, "two runs that used the computer raised {notes} computer-in-use notification(s), not 2");
         let notes = session.watch.in_use_notes.get(&other).copied().unwrap_or(0);
         ensure!(notes == 1, "the second thread's run raised {notes} computer-in-use notification(s), not 1");
         Ok(())
-    })();
-    session.studio.shutdown();
-    outcome
+    })
 }
 
 fn main() -> anyhow::Result<()> {

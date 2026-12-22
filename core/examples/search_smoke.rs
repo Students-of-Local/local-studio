@@ -185,9 +185,7 @@ fn apply(view: &mut View, update: Update) {
         }
         Update::Transcript { thread, op: TranscriptOp::Reset { .. } } => view.opened.push(thread),
         Update::ThreadSearch { request, hits } => {
-            if request != view.newest {
-                view.superseded += 1;
-            }
+            view.superseded += usize::from(request != view.newest);
             view.answers.insert(request, hits);
         }
         Update::RequestDone { request, .. } => view.settled.push(request),
@@ -593,9 +591,8 @@ fn plant(sessions: &Path, work: &Path) -> anyhow::Result<Planted> {
                 vocabulary.sentence(&mut dice, &mut text, words)?;
             }
         }
-        if let Some(&(_, planted_title)) = PLANTED_TITLES.iter().find(|(at, _)| *at == number) {
-            planted_title.clone_into(&mut title);
-        }
+        let title =
+            PLANTED_TITLES.iter().find(|(at, _)| *at == number).map_or(title, |&(_, planted)| planted.to_owned());
         for (_, lines) in PLANTED_LINES.iter().filter(|(at, _)| *at == number) {
             text.push_str("\n\n");
             for line in *lines {

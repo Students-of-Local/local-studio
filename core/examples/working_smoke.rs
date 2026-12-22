@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context};
+use anyhow::{bail, ensure, Context};
 use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent};
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
@@ -254,16 +254,13 @@ fn settle(studio: &Studio, signal: &Signal, watch: &mut Watch) {
 }
 
 fn one_finished_notification(watch: &Watch, turn: &str) -> anyhow::Result<()> {
-    if watch.done_notes != 1 || watch.failed_notes != 0 {
-        bail!(
-            "{turn}: {} finished and {} failed notifications for one finished run; exactly one finished is owed",
-            watch.done_notes,
-            watch.failed_notes
-        );
-    }
-    if watch.working() {
-        bail!("{turn}: the thread still shows as working after its run ended in the daemon");
-    }
+    ensure!(
+        watch.done_notes == 1 && watch.failed_notes == 0,
+        "{turn}: {} finished and {} failed notifications for one finished run; exactly one finished is owed",
+        watch.done_notes,
+        watch.failed_notes
+    );
+    ensure!(!watch.working(), "{turn}: the thread still shows as working after its run ended in the daemon");
     println!("ok   {turn}: exactly one finished notification, the row is not working");
     Ok(())
 }
@@ -332,9 +329,10 @@ impl Observer {
                 .active_session(thread)
                 .context("the roster names no active session for the thread")?
                 .to_owned();
-            if !client.upgrade_direct(&active).await? {
-                bail!("the daemon gave no direct link to the thread's session worker");
-            }
+            ensure!(
+                client.upgrade_direct(&active).await?,
+                "the daemon gave no direct link to the thread's session worker"
+            );
             anyhow::Ok((client, events, active, supervisor))
         })?;
         Ok(Self { runtime, client, _events: events, active, supervisor })
@@ -353,19 +351,19 @@ struct Paused(u32);
 impl Paused {
     fn pause(pid: u32) -> anyhow::Result<Self> {
         let status = std::process::Command::new("kill").args(["-STOP", &pid.to_string()]).status()?;
-        if !status.success() {
-            bail!("kill -STOP {pid} failed: {status}");
-        }
+        ensure!(status.success(), "kill -STOP {pid} failed: {status}");
         Ok(Self(pid))
     }
 }
 
 impl Drop for Paused {
     fn drop(&mut self) {
-        match std::process::Command::new("kill").args(["-CONT", &self.0.to_string()]).status() {
-            Ok(status) if status.success() => {}
-            Ok(status) => println!("FAIL kill -CONT {} failed: {status}", self.0),
-            Err(error) => println!("FAIL kill -CONT {} failed: {error}", self.0),
+        let failure = std::process::Command::new("kill")
+            .args(["-CONT", &self.0.to_string()])
+            .status()
+            .map_or_else(|error| Some(error.to_string()), |status| (!status.success()).then(|| status.to_string()));
+        if let Some(failure) = failure {
+            println!("FAIL kill -CONT {} failed: {failure}", self.0);
         }
     }
 }
@@ -385,32 +383,35 @@ fn end_during_resync(studio: &Studio, signal: &Signal, socket: &Path, project: S
     let paused = Paused::pause(observer.supervisor)?;
     let deadline = Instant::now() + STEP_TIMEOUT;
     while observer.streaming()? {
-        if Instant::now() > deadline {
-            bail!("timed out waiting for the session worker to end the run while its supervisor is paused");
-        }
+        ensure!(
+            Instant::now() <= deadline,
+            "timed out waiting for the session worker to end the run while its supervisor is paused"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
     for update in studio.tick() {
         apply(&mut watch, update);
     }
-    if watch.done_notes + watch.failed_notes != 0 || watch.end_seen.is_some() {
-        bail!("the core learned of the run's end while the supervisor (pid {}) was paused", observer.supervisor);
-    }
+    ensure!(
+        watch.done_notes + watch.failed_notes == 0 && watch.end_seen.is_none(),
+        "the core learned of the run's end while the supervisor (pid {}) was paused",
+        observer.supervisor
+    );
     println!("ok   the run ended in its worker while the supervisor (pid {}) was paused", observer.supervisor);
     drop(paused);
     pump(studio, signal, &mut watch, "the core heard of the end", |watch| {
         watch.end_seen.is_some() || watch.done_notes + watch.failed_notes > 0
     })?;
     settle(studio, signal, &mut watch);
-    match watch.end_seen {
-        Some(EndSeen::Snapshot) => {
-            println!("ok   a re-attach snapshot showed the finished turn before any of its events did");
-        }
-        Some(EndSeen::Events) => {
-            bail!("the run's events showed its end before any re-attach snapshot: the step did not land a resync at the run's end");
-        }
-        None => bail!("no transcript update showed the finished turn: the step did not land a resync at the run's end"),
-    }
+    ensure!(
+        watch.end_seen.is_some(),
+        "no transcript update showed the finished turn: the step did not land a resync at the run's end"
+    );
+    ensure!(
+        !matches!(watch.end_seen, Some(EndSeen::Events)),
+        "the run's events showed its end before any re-attach snapshot: the step did not land a resync at the run's end"
+    );
+    println!("ok   a re-attach snapshot showed the finished turn before any of its events did");
     one_finished_notification(&watch, "run ended during a resync")
 }
 
@@ -437,15 +438,11 @@ fn drive(config: StudioConfig, work: &Path, socket: &Path) -> anyhow::Result<()>
         pump(&studio, &signal, &mut watch, "the tool succeeded and the model answered after it", |watch| {
             watch.progress == Progress::Answered
         })?;
-        if watch.busy_infos == 0 {
-            bail!("the focused thread never reported busy while it worked");
-        }
+        ensure!(watch.busy_infos > 0, "the focused thread never reported busy while it worked");
         if let Some(problem) = watch.idle_while_working.first() {
             bail!("the working row would vanish mid-turn: {problem} ({} times)", watch.idle_while_working.len());
         }
-        if watch.starts.len() != 1 {
-            bail!("the elapsed time restarted mid-turn: starts {:?}", watch.starts);
-        }
+        ensure!(watch.starts.len() == 1, "the elapsed time restarted mid-turn: starts {:?}", watch.starts);
         println!("ok   busy for the whole turn ({} updates), one start time", watch.busy_infos);
         settle(&studio, &signal, &mut watch);
         one_finished_notification(&watch, "plain run")?;

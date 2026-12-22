@@ -389,10 +389,8 @@ impl Index {
                 }
             }
             for slot in &touched {
-                if let Some(tally) = self.tallies.get_mut(slot.at()) {
-                    if tally.terms == round + 1 {
-                        tally.total += std::mem::take(&mut tally.best);
-                    }
+                if let Some(tally) = self.tallies.get_mut(slot.at()).filter(|tally| tally.terms == round + 1) {
+                    tally.total += std::mem::take(&mut tally.best);
                 }
             }
         }

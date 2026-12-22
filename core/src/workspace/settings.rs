@@ -222,15 +222,26 @@ pub(crate) fn normalize_shortcut(shortcut: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> (T, Option<String>) {
+pub(crate) fn read_existing(path: &Path) -> Result<Option<Vec<u8>>, String> {
     match std::fs::read(path) {
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(value) => (value, None),
-            Err(error) => (T::default(), Some(format!("{} is invalid and was ignored: {error}", path.display()))),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (T::default(), None),
-        Err(error) => (T::default(), Some(format!("could not read {}: {error}", path.display()))),
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("could not read {}: {error}", path.display())),
     }
+}
+
+pub(crate) fn invalid(path: &Path, error: &serde_json::Error) -> String {
+    format!("{} is invalid and was ignored: {error}", path.display())
+}
+
+pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> (T, Option<String>) {
+    let parsed = read_existing(path).and_then(|bytes| {
+        bytes.map_or_else(
+            || Ok(T::default()),
+            |bytes| serde_json::from_slice(&bytes).map_err(|error| invalid(path, &error)),
+        )
+    });
+    parsed.map_or_else(|problem| (T::default(), Some(problem)), |value| (value, None))
 }
 
 pub(crate) fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {

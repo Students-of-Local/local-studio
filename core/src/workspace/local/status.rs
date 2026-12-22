@@ -13,10 +13,11 @@ fn age(ms: i64) -> String {
 }
 
 fn place(endpoint: &LocalEndpoint) -> String {
-    match &endpoint.provider {
-        Some(provider) if endpoint.controller_id.is_empty() => format!("{provider} at {}", endpoint.address),
-        _ => format!("port {}", endpoint.port),
-    }
+    endpoint
+        .provider
+        .as_ref()
+        .filter(|_| endpoint.controller_id.is_empty())
+        .map_or_else(|| format!("port {}", endpoint.port), |provider| format!("{provider} at {}", endpoint.address))
 }
 
 fn confirmed(endpoint: &LocalEndpoint, now: i64) -> Option<String> {
@@ -55,10 +56,10 @@ fn serving(controller: &mut LocalController, now: i64) {
     if first.stale {
         let since = confirmed(first, now);
         let since = since.as_deref().unwrap_or("not confirmed yet");
-        let _ = match &first.error {
-            Some(error) => write!(detail, " · last {since}; the latest check failed: {error}"),
-            None => write!(detail, " · last {since}"),
-        };
+        let _ = write!(detail, " · last {since}");
+        if let Some(error) = &first.error {
+            let _ = write!(detail, "; the latest check failed: {error}");
+        }
     } else if let Some(latency) = first.latency_ms.filter(|_| first.controller_id.is_empty()) {
         let _ = write!(detail, " · answered /models in {latency} ms");
     }

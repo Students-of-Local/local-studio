@@ -487,9 +487,6 @@ pub(super) fn read_files(agent: Option<&Path>) -> Files {
 }
 
 fn create_private_dir(dir: &Path) -> Result<(), String> {
-    if dir.is_dir() {
-        return Ok(());
-    }
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -497,15 +494,12 @@ fn create_private_dir(dir: &Path) -> Result<(), String> {
         .map_err(|error| format!("Could not create {}: {error}", dir.display()))
 }
 
-fn replace_file(temporary: &Path, target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn replace_file(temporary: &Path, target: &Path, parent: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(temporary)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     fs::rename(temporary, target)?;
-    if let Some(parent) = target.parent() {
-        fs::File::open(parent)?.sync_all()?;
-    }
-    Ok(())
+    fs::File::open(parent)?.sync_all()
 }
 
 fn write_private(path: &Path, object: &Object) -> Result<(), String> {
@@ -516,7 +510,7 @@ fn write_private(path: &Path, object: &Object) -> Result<(), String> {
     let name = target.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos());
     let temporary = parent.join(format!(".{name}.{}.{nanos}.tmp", std::process::id()));
-    replace_file(&temporary, &target, &bytes).map_err(|error| {
+    replace_file(&temporary, &target, parent, &bytes).map_err(|error| {
         let _ = fs::remove_file(&temporary);
         format!("Could not save {}: {error}", target.display())
     })
@@ -525,11 +519,9 @@ fn write_private(path: &Path, object: &Object) -> Result<(), String> {
 struct AuthLock(PathBuf);
 
 impl AuthLock {
-    fn acquire(path: &Path) -> Result<Self, String> {
-        let lock = path.with_file_name("auth.json.lock");
-        if let Some(parent) = path.parent() {
-            create_private_dir(parent)?;
-        }
+    fn acquire(agent: &Path, path: &Path) -> Result<Self, String> {
+        create_private_dir(agent)?;
+        let lock = agent.join("auth.json.lock");
         for _ in 0..LOCK_ATTEMPTS {
             match fs::create_dir(&lock) {
                 Ok(()) => return Ok(Self(lock)),
@@ -577,7 +569,7 @@ fn edit_models<T>(agent: &Path, edit: impl FnOnce(&mut Object) -> Result<T, Stri
 
 fn edit_auth(agent: &Path, edit: impl FnOnce(&mut Object) -> bool) -> Result<(), String> {
     let path = agent.join("auth.json");
-    let _lock = AuthLock::acquire(&path)?;
+    let _lock = AuthLock::acquire(agent, &path)?;
     let mut auth = read_object(&path)?;
     if edit(&mut auth) {
         write_private(&path, &auth)?;

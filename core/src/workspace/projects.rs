@@ -231,13 +231,11 @@ impl Workspace {
 
     pub(crate) fn effective_settings(&self, project: Option<&str>) -> Settings {
         let global = self.current_settings();
-        match project {
-            Some(project) => self.read_project(project, |entry| match entry {
-                Some(entry) => effective(global, &entry.settings),
-                None => global,
-            }),
+        let Some(project) = project else { return global };
+        self.read_project(project, |entry| match entry {
+            Some(entry) => effective(global, &entry.settings),
             None => global,
-        }
+        })
     }
 
     pub(crate) fn set_project_adder(&self, adder: ProjectAdder) {

@@ -55,10 +55,7 @@ fn signal_group(signal: &str, child: &std::process::Child) {
 pub(crate) fn stop_group(child: &mut std::process::Child, grace: Duration) {
     signal_group("-TERM", child);
     let deadline = Instant::now() + grace;
-    while Instant::now() < deadline {
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            break;
-        }
+    while Instant::now() < deadline && !matches!(child.try_wait(), Ok(Some(_))) {
         std::thread::sleep(Duration::from_millis(50));
     }
     signal_group("-KILL", child);
@@ -91,13 +88,14 @@ static SEARCH_PATH: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
         PathBuf::from("/usr/bin"),
         PathBuf::from("/bin"),
     ];
-    if let Some(home) = home {
-        extra.push(home.join(".nix-profile/bin"));
-        extra.push(home.join(".bun/bin"));
-        extra.push(home.join(".local/bin"));
-        extra.push(home.join(".local/share/mise/shims"));
-        extra.push(home.join(".local/share/mise/installs/bun/latest/bin"));
-    }
+    let in_home = [
+        ".nix-profile/bin",
+        ".bun/bin",
+        ".local/bin",
+        ".local/share/mise/shims",
+        ".local/share/mise/installs/bun/latest/bin",
+    ];
+    extra.extend(home.iter().flat_map(|home| in_home.map(|dir| home.join(dir))));
     for path in extra {
         if !paths.contains(&path) {
             paths.push(path);
@@ -140,7 +138,7 @@ where
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("NO_COLOR", "1")
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(stdin.map_or_else(Stdio::null, |_input| Stdio::piped()))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -152,15 +150,15 @@ where
         pipe.write_all(input).await.map_err(|error| format!("could not write to {program}: {error}"))?;
         drop(pipe);
     }
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => Ok(Output {
-            code: output.status.code(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        }),
-        Ok(Err(error)) => Err(format!("{program} failed: {error}")),
-        Err(_) => Err(format!("{program} timed out after {}s", timeout.as_secs())),
-    }
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_elapsed| format!("{program} timed out after {}s", timeout.as_secs()))?
+        .map_err(|error| format!("{program} failed: {error}"))?;
+    Ok(Output {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
 }
 
 pub(crate) async fn run_ok<I, S>(program: &str, args: I, cwd: &Path, timeout: Duration) -> Result<String, String>

@@ -374,7 +374,11 @@ impl Emulator {
     }
 
     pub(super) fn selection_text(&self) -> Result<String, Error> {
-        let options = FormatOptions::new().with_emit_format(Format::Plain).with_unwrap(true).with_trim(true);
+        self.plain_text(FormatOptions::new())
+    }
+
+    fn plain_text(&self, options: FormatOptions<'_, '_>) -> Result<String, Error> {
+        let options = options.with_emit_format(Format::Plain).with_unwrap(true).with_trim(true);
         let text = self.vt.format_selection_alloc(None, options)?;
         Ok(text.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default())
     }

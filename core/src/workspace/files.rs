@@ -17,11 +17,7 @@ const DEFAULT_LIMIT: usize = 50;
 
 pub(crate) fn root(project: &str) -> Result<PathBuf, String> {
     let root = Path::new(project).canonicalize().map_err(|error| format!("Project folder is unavailable: {error}"))?;
-    if root.is_dir() {
-        Ok(root)
-    } else {
-        Err("Project path is not a folder.".to_string())
-    }
+    root.is_dir().then_some(root).ok_or_else(|| "Project path is not a folder.".to_string())
 }
 
 fn escapes_lexically(relative: &Path) -> bool {
@@ -43,11 +39,7 @@ pub(crate) fn resolve(root: &Path, relative: &str) -> Result<PathBuf, String> {
     }
     let joined = root.join(relative);
     let resolved = joined.canonicalize().map_err(|error| format!("{}: {error}", relative.display()))?;
-    if resolved.starts_with(root) {
-        Ok(resolved)
-    } else {
-        Err("Path is outside the project.".to_string())
-    }
+    resolved.starts_with(root).then_some(resolved).ok_or_else(|| "Path is outside the project.".to_string())
 }
 
 fn relative_of(root: &Path, path: &Path) -> String {
@@ -80,21 +72,22 @@ pub(crate) fn list_directory(project: &str, relative: &str) -> Result<Vec<FileEn
     if !dir.is_dir() {
         return Err("Not a folder.".to_string());
     }
-    let mut entries = Vec::new();
-    for entry in walker(&dir).max_depth(Some(1)).build() {
-        let Ok(entry) = entry else { continue };
-        if entry.depth() == 0 {
-            continue;
-        }
-        let directory = entry.file_type().is_some_and(|kind| kind.is_dir());
-        let size = if directory { 0 } else { entry.metadata().map_or(0, |meta| meta.len()) };
-        entries.push(FileEntry {
-            name: entry.file_name().to_string_lossy().into_owned(),
-            relative: relative_of(&root, entry.path()),
-            directory,
-            size,
-        });
-    }
+    let mut entries: Vec<FileEntry> = walker(&dir)
+        .max_depth(Some(1))
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.depth() > 0)
+        .map(|entry| {
+            let directory = entry.file_type().is_some_and(|kind| kind.is_dir());
+            let size = if directory { 0 } else { entry.metadata().map_or(0, |meta| meta.len()) };
+            FileEntry {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                relative: relative_of(&root, entry.path()),
+                directory,
+                size,
+            }
+        })
+        .collect();
     #[expect(clippy::disallowed_methods, reason = "a sort key that ignores case")]
     entries.sort_by_cached_key(|entry| (!entry.directory, entry.name.to_lowercase()));
     Ok(entries)
@@ -255,20 +248,25 @@ fn fuzzy_score(query: &[char], needle: &str, path: &str) -> Option<i64> {
     Some(score * 16 - i64::try_from(path.len()).unwrap_or(i64::MAX))
 }
 
+fn hit_limit(limit: u32) -> usize {
+    if limit == 0 {
+        DEFAULT_LIMIT
+    } else {
+        limit as usize
+    }
+}
+
 pub(crate) fn search_files(project: &str, query: &str, limit: u32) -> Result<Vec<SearchHit>, String> {
     let root = root(project)?;
-    let limit = if limit == 0 { DEFAULT_LIMIT } else { limit as usize };
+    let limit = hit_limit(limit);
     let query: Vec<char> = query.chars().filter(|character| !character.is_whitespace()).collect();
     let needle = lowered(&query.iter().collect::<String>());
     let mut best: BinaryHeap<Reverse<(i64, Reverse<String>, bool)>> = BinaryHeap::new();
     let started = Instant::now();
-    for (visited, entry) in walker(&root).build().enumerate() {
-        if visited >= MAX_WALK_ENTRIES || started.elapsed() > SEARCH_BUDGET {
+    let walk = walker(&root).build().take(MAX_WALK_ENTRIES).filter_map(Result::ok).filter(|entry| entry.depth() > 0);
+    for entry in walk {
+        if started.elapsed() > SEARCH_BUDGET {
             break;
-        }
-        let Ok(entry) = entry else { continue };
-        if entry.depth() == 0 {
-            continue;
         }
         let relative = relative_of(&root, entry.path());
         let directory = entry.file_type().is_some_and(|kind| kind.is_dir());
@@ -303,7 +301,7 @@ fn preview(line: &str) -> String {
 
 pub(crate) fn search_text(project: &str, query: &str, limit: u32) -> Result<Vec<SearchHit>, String> {
     let root = root(project)?;
-    let limit = if limit == 0 { DEFAULT_LIMIT } else { limit as usize };
+    let limit = hit_limit(limit);
     if query.is_empty() {
         return Ok(Vec::new());
     }
@@ -311,16 +309,14 @@ pub(crate) fn search_text(project: &str, query: &str, limit: u32) -> Result<Vec<
     let needle = if case_sensitive { Cow::Borrowed(query) } else { Cow::Owned(lowered(query)) };
     let started = Instant::now();
     let mut hits = Vec::new();
-    for entry in walker(&root).build() {
+    let files = walker(&root)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .filter(|entry| entry.metadata().is_ok_and(|meta| meta.len() <= MAX_FILE_BYTES));
+    for entry in files {
         if hits.len() >= limit || started.elapsed() > SEARCH_BUDGET {
             break;
-        }
-        let Ok(entry) = entry else { continue };
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
-        if entry.metadata().map_or(u64::MAX, |meta| meta.len()) > MAX_FILE_BYTES {
-            continue;
         }
         let Ok(file) = std::fs::File::open(entry.path()) else { continue };
         let mut reader = BufReader::new(file);
@@ -334,19 +330,19 @@ pub(crate) fn search_text(project: &str, query: &str, limit: u32) -> Result<Vec<
         }
         let text = String::from_utf8_lossy(&bytes);
         let relative = relative_of(&root, entry.path());
-        for (index, line) in text.lines().enumerate() {
-            let found =
-                if case_sensitive { line.contains(needle.as_ref()) } else { lowered(line).contains(needle.as_ref()) };
-            if found {
-                hits.push(SearchHit {
-                    relative: relative.clone(),
-                    line: Some(u32::try_from(index + 1).unwrap_or(u32::MAX)),
-                    preview: preview(line),
-                });
-                if hits.len() >= limit {
-                    break;
-                }
+        let found = text.lines().enumerate().filter(|(_, line)| {
+            if case_sensitive {
+                line.contains(needle.as_ref())
+            } else {
+                lowered(line).contains(needle.as_ref())
             }
+        });
+        for (index, line) in found.take(limit - hits.len()) {
+            hits.push(SearchHit {
+                relative: relative.clone(),
+                line: Some(u32::try_from(index + 1).unwrap_or(u32::MAX)),
+                preview: preview(line),
+            });
         }
     }
     Ok(hits)

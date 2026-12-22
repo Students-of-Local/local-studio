@@ -245,11 +245,8 @@ pub(crate) fn saved_rows<'a>(data: impl Deserializer<'a>) -> Vec<SavedRow> {
 }
 
 pub(crate) fn roster_row<'a>(entry: impl Deserializer<'a>) -> Option<RosterRow> {
-    let entry = Entry::deserialize(entry).ok()?;
+    let entry = Entry::deserialize(entry).ok().filter(|entry| !entry.summary.child())?;
     let summary = &entry.summary;
-    if summary.child() {
-        return None;
-    }
     let (provider, model) = provider_and_id(&summary.model);
     Some(RosterRow {
         session_id: summary.session_id.filled()?.to_owned(),
@@ -274,11 +271,8 @@ pub(crate) fn roster_row<'a>(entry: impl Deserializer<'a>) -> Option<RosterRow> 
 }
 
 pub(crate) fn child_row<'a>(agent_id: &str, entry: impl Deserializer<'a>) -> Option<ChildRow> {
-    let entry = Entry::deserialize(entry).ok()?;
+    let entry = Entry::deserialize(entry).ok().filter(|entry| entry.summary.child())?;
     let summary = &entry.summary;
-    if !summary.child() {
-        return None;
-    }
     let tokens = |pick: fn(&Usage) -> Option<u64>| summary.usage.get().and_then(pick).unwrap_or(0);
     Some(ChildRow {
         parent_session_id: summary.parent_session_id.filled().map(str::to_owned),
@@ -368,22 +362,19 @@ pub(crate) fn row(
     head: GitHead,
     now: i64,
 ) -> (ThreadRow, i64) {
-    let (status, status_since) = if facts.working {
-        (ThreadStatus::Working, facts.run_started_at)
-    } else if facts.monitoring {
-        (ThreadStatus::Monitoring, None)
-    } else if facts.failed_at.is_some() {
-        (ThreadStatus::Failed, facts.failed_at)
-    } else if flags.woke_at.is_some() {
-        (ThreadStatus::Woke, flags.woke_at)
-    } else if flags.unread {
-        (ThreadStatus::Done, flags.done_at)
-    } else {
-        (ThreadStatus::Idle, None)
-    };
+    let (status, status_since) = [
+        (facts.working, ThreadStatus::Working, facts.run_started_at),
+        (facts.monitoring, ThreadStatus::Monitoring, None),
+        (facts.failed_at.is_some(), ThreadStatus::Failed, facts.failed_at),
+        (flags.woke_at.is_some(), ThreadStatus::Woke, flags.woke_at),
+        (flags.unread, ThreadStatus::Done, flags.done_at),
+    ]
+    .into_iter()
+    .find_map(|(on, status, since)| on.then_some((status, since)))
+    .unwrap_or((ThreadStatus::Idle, None));
+    let busy = matches!(status, ThreadStatus::Working | ThreadStatus::Monitoring);
     let snoozed = flags.snoozed_until.filter(|until| *until > now);
     let auto_settled_at = (prefs.auto_settle_inactive
-        && !facts.working
         && status == ThreadStatus::Idle
         && !flags.auto_settle_disabled
         && flags.unsettled_at.is_none_or(|at| at < facts.activity_at))
@@ -391,24 +382,23 @@ pub(crate) fn row(
     .filter(|at| *at <= now);
     let merged_at = (prefs.auto_settle_merged
         && !flags.auto_settle_disabled
-        && !matches!(status, ThreadStatus::Working | ThreadStatus::Monitoring)
+        && !busy
         && flags.unsettled_at.is_none()
         && facts.pull_request.as_ref().is_some_and(|pull| pull.state.eq_ignore_ascii_case("merged")))
     .then_some(facts.activity_at);
     let settled_at = flags.settled_at.or(merged_at).or(auto_settled_at);
-    let (shelf, updated_at, key) = if let Some(order) = flags.pin_order {
-        (Shelf::Pinned, facts.activity_at, -order)
-    } else if let Some(until) = snoozed {
-        (Shelf::Snoozed, facts.activity_at, -until)
-    } else if let Some(settled_at) =
-        settled_at.filter(|_| !matches!(status, ThreadStatus::Working | ThreadStatus::Monitoring))
-    {
-        (Shelf::Settled, settled_at, settled_at)
-    } else if prefs.working_section && matches!(status, ThreadStatus::Working | ThreadStatus::Monitoring) {
-        (Shelf::Working, facts.activity_at, facts.run_started_at.unwrap_or(facts.activity_at))
-    } else {
-        (Shelf::Active, facts.activity_at, facts.activity_at)
-    };
+    let (shelf, updated_at, key) = flags
+        .pin_order
+        .map(|order| (Shelf::Pinned, facts.activity_at, -order))
+        .or_else(|| snoozed.map(|until| (Shelf::Snoozed, facts.activity_at, -until)))
+        .or_else(|| settled_at.filter(|_| !busy).map(|at| (Shelf::Settled, at, at)))
+        .unwrap_or_else(|| {
+            if prefs.working_section && busy {
+                (Shelf::Working, facts.activity_at, facts.run_started_at.unwrap_or(facts.activity_at))
+            } else {
+                (Shelf::Active, facts.activity_at, facts.activity_at)
+            }
+        });
     let project = project_for(&facts.cwd, flags.project.as_deref(), projects).map(str::to_owned);
     (
         ThreadRow {
@@ -456,13 +446,17 @@ pub(crate) fn arrange(mut rows: Vec<(ThreadRow, i64)>) -> Vec<ThreadRow> {
     rows.into_iter().map(|(row, _)| row).collect()
 }
 
+fn number(part: Option<&str>) -> Option<i64> {
+    part?.parse().ok()
+}
+
 pub(crate) fn parse_rfc3339(text: &str) -> Option<i64> {
     let text = text.trim();
     let (date, time) = text.split_once(['T', 't', ' '])?;
     let mut date_parts = date.splitn(3, '-');
-    let year: i64 = date_parts.next()?.parse().ok()?;
-    let month: i64 = date_parts.next()?.parse().ok()?;
-    let day: i64 = date_parts.next()?.parse().ok()?;
+    let year = number(date_parts.next())?;
+    let month = number(date_parts.next())?;
+    let day = number(date_parts.next())?;
     let (clock, offset_ms) = if let Some(clock) = time.strip_suffix(['Z', 'z']) {
         (clock, 0)
     } else {
@@ -474,8 +468,8 @@ pub(crate) fn parse_rfc3339(text: &str) -> Option<i64> {
         (clock, sign * minutes * 60_000)
     };
     let mut clock_parts = clock.splitn(3, ':');
-    let hour: i64 = clock_parts.next()?.parse().ok()?;
-    let minute: i64 = clock_parts.next()?.parse().ok()?;
+    let hour = number(clock_parts.next())?;
+    let minute = number(clock_parts.next())?;
     let seconds = clock_parts.next()?;
     let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
     let second: i64 = whole.parse().ok()?;

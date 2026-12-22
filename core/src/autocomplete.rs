@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use crate::model::{NoticeLevel, Suggestion};
 use crate::studio::Mailbox;
 use crate::workspace::model::Settings;
-use crate::workspace::settings::save_json;
+use crate::workspace::settings::{invalid, read_existing, save_json};
 
 const FILE: &str = "autocomplete.json";
 const VERSION: u32 = 1;
@@ -87,19 +87,13 @@ pub(crate) fn spawn(data_dir: &Path, mailbox: Arc<Mailbox>, settings: watch::Rec
 }
 
 fn load(path: &Path) -> Result<Counts, Unreadable> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Counts::default()),
-        Err(error) => return Err(Unreadable::Broken(format!("could not read {}: {error}", path.display()))),
-    };
-    let invalid = |error: serde_json::Error| {
-        Unreadable::Broken(format!("{} is invalid and was ignored: {error}", path.display()))
-    };
-    let Stamp { version } = serde_json::from_slice(&bytes).map_err(invalid)?;
+    let Some(bytes) = read_existing(path).map_err(Unreadable::Broken)? else { return Ok(Counts::default()) };
+    let broken = |error: serde_json::Error| Unreadable::Broken(invalid(path, &error));
+    let Stamp { version } = serde_json::from_slice(&bytes).map_err(broken)?;
     if version > VERSION {
         return Err(Unreadable::Newer(version));
     }
-    serde_json::from_slice(&bytes).map_err(invalid)
+    serde_json::from_slice(&bytes).map_err(broken)
 }
 
 fn run(path: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, receiver: &mpsc::Receiver<Ask>) {
@@ -120,11 +114,11 @@ fn run(path: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, rec
             None
         }
     };
-    let mut engine =
-        counts.map(|counts| Engine { path: path.to_path_buf(), counts, shown: HashMap::new(), dirty: false });
-    if let Some(engine) = engine.as_mut() {
+    let mut engine = counts.map(|counts| {
+        let mut engine = Engine { path: path.to_path_buf(), counts, shown: HashMap::new(), dirty: false };
         engine.bound();
-    }
+        engine
+    });
     while let Ok(first) = receiver.recv() {
         let mut batch = vec![first];
         batch.extend(receiver.try_iter());

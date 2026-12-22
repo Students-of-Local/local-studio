@@ -310,8 +310,7 @@ async fn untracked_diff(project: &Path, relative: &str) -> FileDiff {
 
 async fn origin_ref(project: &Path, name: &str) -> Option<String> {
     let remote = format!("refs/remotes/origin/{name}");
-    git(project, &["show-ref", "--verify", "--quiet", &remote], QUICK).await.ok()?;
-    Some(format!("origin/{name}"))
+    git(project, &["show-ref", "--verify", "--quiet", &remote], QUICK).await.is_ok().then(|| format!("origin/{name}"))
 }
 
 pub(crate) async fn merge_base(project: &Path, base: Option<&str>) -> Result<String, String> {
@@ -530,17 +529,20 @@ fn checks(rollup: &[RollupCheck]) -> &'static str {
     }
 }
 
+async fn gh<T: serde::de::DeserializeOwned>(project: &Path, args: &[&str], timeout: Duration) -> Result<T, String> {
+    let out = run_ok("gh", args, project, timeout).await?;
+    serde_json::from_str(&out).map_err(|error| format!("unexpected gh output: {error}"))
+}
+
 pub(crate) async fn list_pull_requests(project: &Path) -> Result<Vec<PullRequest>, String> {
-    let out =
-        run_ok("gh", ["pr", "list", "--state", "all", "--limit", "50", "--json", PR_FIELDS], project, SLOW).await?;
-    let pulls: Vec<GhPull> = serde_json::from_str(&out).map_err(|error| format!("unexpected gh output: {error}"))?;
+    let pulls: Vec<GhPull> =
+        gh(project, &["pr", "list", "--state", "all", "--limit", "50", "--json", PR_FIELDS], SLOW).await?;
     Ok(pulls.into_iter().map(GhPull::into_pull).collect())
 }
 
 pub(crate) async fn branch_pull_request(project: &Path, branch: &str) -> Option<PullRequest> {
     process::which("gh")?;
-    let out = run_ok("gh", ["pr", "view", branch, "--json", PR_FIELDS], project, QUICK).await.ok()?;
-    serde_json::from_str::<GhPull>(&out).ok().map(GhPull::into_pull)
+    gh::<GhPull>(project, &["pr", "view", branch, "--json", PR_FIELDS], QUICK).await.ok().map(GhPull::into_pull)
 }
 
 pub(crate) async fn create_pull_request(
@@ -560,10 +562,7 @@ pub(crate) async fn create_pull_request(
     }
     let out = run_ok("gh", &args, project, NETWORK).await?;
     let url = out.lines().rev().map(str::trim).find(|line| line.starts_with("http")).unwrap_or(branch.as_str());
-    let view = run_ok("gh", ["pr", "view", url, "--json", PR_FIELDS], project, SLOW).await?;
-    serde_json::from_str::<GhPull>(&view)
-        .map(GhPull::into_pull)
-        .map_err(|error| format!("unexpected gh output: {error}"))
+    gh::<GhPull>(project, &["pr", "view", url, "--json", PR_FIELDS], SLOW).await.map(GhPull::into_pull)
 }
 
 pub(crate) async fn watch_dirs(project: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -661,14 +660,8 @@ pub(crate) async fn remove_worktree(project: &Path, worktree: &Path) -> Result<(
 }
 
 pub(crate) async fn branch_pull_request_list(dir: &Path, branch: &str) -> Result<Option<PullRequest>, String> {
-    let out = run_ok(
-        "gh",
-        ["pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json", PR_FIELDS],
-        dir,
-        SLOW,
-    )
-    .await?;
-    let pulls: Vec<GhPull> = serde_json::from_str(&out).map_err(|error| format!("unexpected gh output: {error}"))?;
+    let pulls: Vec<GhPull> =
+        gh(dir, &["pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json", PR_FIELDS], SLOW).await?;
     Ok(pulls.into_iter().next().map(GhPull::into_pull))
 }
 
@@ -678,15 +671,8 @@ pub(crate) async fn merge_pull_request(project: &Path, number: u64, method: Merg
         MergeMethod::Squash => "--squash",
         MergeMethod::Rebase => "--rebase",
         MergeMethod::RepositoryDefault => {
-            let out = run_ok(
-                "gh",
-                ["repo", "view", "--json", "mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed"],
-                project,
-                SLOW,
-            )
-            .await?;
-            let allowed: MergeMethods =
-                serde_json::from_str(&out).map_err(|error| format!("unexpected gh output: {error}"))?;
+            let fields = "mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed";
+            let allowed: MergeMethods = gh(project, &["repo", "view", "--json", fields], SLOW).await?;
             [(allowed.merge_commit, "--merge"), (allowed.squash, "--squash"), (allowed.rebase, "--rebase")]
                 .into_iter()
                 .find_map(|(on, flag)| (on == Some(true)).then_some(flag))

@@ -131,8 +131,6 @@ impl Transcript {
     pub(crate) fn reset(&mut self, messages: &[AgentMessage], run_open: bool) -> TranscriptOp {
         self.items.clear();
         self.streaming = None;
-        self.run_answered = false;
-        self.run_failure_shown = false;
         self.turn = 0;
         self.open = None;
         let ordered = ordered_for_display(messages);
@@ -142,24 +140,8 @@ impl Transcript {
                     self.user(&user.content, millis(user.timestamp));
                 }
                 AgentMessage::Assistant(assistant) => {
-                    let at = millis(assistant.timestamp);
-                    self.touch(at);
-                    self.touch(answered_at(assistant));
-                    let parts = assistant_parts(assistant);
-                    if !parts.blocks.is_empty() || parts.error.is_some() {
-                        self.push(
-                            ItemKind::Assistant {
-                                blocks: parts.blocks,
-                                streaming: false,
-                                error: parts.error,
-                                changed_files: Vec::new(),
-                            },
-                            Some(at),
-                        );
-                    }
-                    for call in parts.calls {
-                        self.upsert_call(call, at);
-                    }
+                    self.assistant(assistant, false);
+                    self.streaming = None;
                 }
                 AgentMessage::ToolResult(result) => {
                     self.tool_result(result);
@@ -176,6 +158,8 @@ impl Transcript {
                 AgentMessage::BashExecution(_) | AgentMessage::BranchSummary(_) => {}
             }
         }
+        self.run_answered = false;
+        self.run_failure_shown = false;
         if run_open {
             if let Some(AgentMessage::Assistant(last)) = ordered.last().copied() {
                 self.adopt_partial(last);
@@ -362,22 +346,22 @@ impl Transcript {
                 self.tool_started(tool_call_id, tool_name, args)
             }
             SessionEvent::ToolExecutionUpdate { tool_call_id, partial_result, .. } => {
-                self.tool_output(tool_call_id, output_text(&partial_result.content))
+                let output = output_text(&partial_result.content);
+                self.change_live(tool_call_id, |kind| {
+                    if let ItemKind::Tool { output: slot, .. } = kind {
+                        *slot = output;
+                    }
+                })
             }
             SessionEvent::ToolExecutionEnd { tool_call_id, result, is_error, .. } => {
                 let state = if *is_error { ToolState::Failed } else { ToolState::Succeeded };
                 let output = output_text(&result.content);
-                self.live_card(tool_call_id)
-                    .and_then(|index| {
-                        self.modify(index, |kind| {
-                            if let ItemKind::Tool { state: slot, output: text, .. } = kind {
-                                *slot = state;
-                                *text = output;
-                            }
-                        })
-                    })
-                    .into_iter()
-                    .collect()
+                self.change_live(tool_call_id, |kind| {
+                    if let ItemKind::Tool { state: slot, output: text, .. } = kind {
+                        *slot = state;
+                        *text = output;
+                    }
+                })
             }
             SessionEvent::TurnEnd { error, .. } => {
                 let mut ops: Vec<TranscriptOp> = self.close_streaming().into_iter().collect();
@@ -442,17 +426,8 @@ impl Transcript {
         }
     }
 
-    fn tool_output(&mut self, call_id: &str, output: String) -> Vec<TranscriptOp> {
-        self.live_card(call_id)
-            .and_then(|index| {
-                self.modify(index, |kind| {
-                    if let ItemKind::Tool { output: slot, .. } = kind {
-                        *slot = output;
-                    }
-                })
-            })
-            .into_iter()
-            .collect()
+    fn change_live(&mut self, call_id: &str, change: impl FnOnce(&mut ItemKind)) -> Vec<TranscriptOp> {
+        self.live_card(call_id).and_then(|index| self.modify(index, change)).into_iter().collect()
     }
 
     fn message_start(&mut self, message: &AgentMessage, stream: Option<&StreamUpdate>) -> Vec<TranscriptOp> {
@@ -686,10 +661,13 @@ impl Transcript {
             return;
         };
         self.streaming = Some(index);
-        if matches!(last.stop_reason, StopReason::Stop) {
-            if let Some(ItemKind::Assistant { streaming, .. }) = self.items.get_mut(index).map(|item| &mut item.kind) {
-                *streaming = true;
-            }
+        if let Some(ItemKind::Assistant { streaming, .. }) = self
+            .items
+            .get_mut(index)
+            .map(|item| &mut item.kind)
+            .filter(|_| matches!(last.stop_reason, StopReason::Stop))
+        {
+            *streaming = true;
         }
     }
 
@@ -881,10 +859,9 @@ impl Transcript {
         let item = Item { id: self.next_id, turn, created_at, kind };
         let index = index.min(self.items.len());
         self.items.insert(index, item.clone());
-        if let Some(streaming) = self.streaming.as_mut() {
-            if *streaming >= index && index + 1 < self.items.len() {
-                *streaming += 1;
-            }
+        let len = self.items.len();
+        if let Some(streaming) = self.streaming.as_mut().filter(|streaming| **streaming >= index && index + 1 < len) {
+            *streaming += 1;
         }
         TranscriptOp::Insert { index: to_u64(index), item }
     }
@@ -1101,13 +1078,9 @@ fn assistant_parts(assistant: &AssistantMessage) -> AssistantParts<'_> {
 fn user_thumbnails(content: &UserContent) -> Vec<ImageThumbnail> {
     match content {
         UserContent::Text(_) => Vec::new(),
-        UserContent::Blocks(blocks) => blocks
-            .iter()
-            .filter_map(|block| match block {
-                UserContentBlock::Image(image) => images::thumbnail(&image.mime_type, &image.data),
-                UserContentBlock::Text(_) | UserContentBlock::Raw(_) => None,
-            })
-            .collect(),
+        UserContent::Blocks(blocks) => {
+            images_in(blocks).filter_map(|image| images::thumbnail(&image.mime_type, &image.data)).collect()
+        }
     }
 }
 
@@ -1115,7 +1088,7 @@ pub(crate) fn user_parts(content: &UserContent) -> (String, u32) {
     match content {
         UserContent::Text(text) => (text.clone(), 0),
         UserContent::Blocks(blocks) => {
-            let images = blocks.iter().filter(|block| matches!(block, UserContentBlock::Image(_))).count();
+            let images = images_in(blocks).count();
             (output_text(blocks), u32::try_from(images).unwrap_or(u32::MAX))
         }
     }
@@ -1146,13 +1119,14 @@ pub(crate) fn tool_image(image: &ImageContent) -> ToolImage {
 }
 
 fn tool_images(content: &[UserContentBlock]) -> Vec<ToolImage> {
-    content
-        .iter()
-        .filter_map(|block| match block {
-            UserContentBlock::Image(image) => Some(tool_image(image)),
-            UserContentBlock::Text(_) | UserContentBlock::Raw(_) => None,
-        })
-        .collect()
+    images_in(content).map(tool_image).collect()
+}
+
+fn images_in(content: &[UserContentBlock]) -> impl Iterator<Item = &ImageContent> {
+    content.iter().filter_map(|block| match block {
+        UserContentBlock::Image(image) => Some(image),
+        UserContentBlock::Text(_) | UserContentBlock::Raw(_) => None,
+    })
 }
 
 fn arguments_text(arguments: &impl Serialize) -> String {

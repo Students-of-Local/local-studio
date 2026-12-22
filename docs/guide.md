@@ -249,9 +249,8 @@ anthropic/claude-haiku-5-5 at thinking low, and end with a usage report of real 
   (`cargo build -p local-studio-core --examples`) and run it from `<target>/debug/examples/`.
   `local_smoke` (LOC1-2) needs no login, port 18091 free and `bun`.
 - `core/examples/computer_smoke.rs` (CU2, CU4, CU5, CU8): Linux, inside `nix develop ./linux`,
-  under xvfb-run and dbus-run-session. Its Stop step fails on Eukhe v0.10.90: a `type` step
-  cancelled with a key down leaves the release unflushed and X keeps typing. The fix is Eukhe's
-  branch fix/x11-release-flush; until it ships, this failure does not block other work.
+  under xvfb-run and dbus-run-session. Its Stop step needs Eukhe v0.10.103 or later, which
+  releases and flushes a key a cancelled `type` step left down.
 
 Stop a scratch daemon: `cargo run -p local-studio-core --example smoke -- --stop <socket>`.
 Assert what a correct app always shows, never model wording; when a smoke fails a correct build,

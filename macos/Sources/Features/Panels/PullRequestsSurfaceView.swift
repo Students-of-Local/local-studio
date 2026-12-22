@@ -434,15 +434,50 @@ private struct CheckStyle {
     let label: String
 
     init(_ state: String) {
-        switch state {
-        case "success":
+        switch CheckOutcome(state) {
+        case .passing:
             (symbol, tint, label) = ("checkmark", Theme.diffAdded, "Passed")
-        case "failure", "error", "timed_out", "cancelled", "action_required", "startup_failure":
+        case .failing:
             (symbol, tint, label) = ("xmark", Theme.diffRemoved, state == "cancelled" ? "Cancelled" : "Failed")
-        case "neutral", "skipped", "stale":
+        case .skipped:
             (symbol, tint, label) = ("minus", Theme.secondaryText, state == "skipped" ? "Skipped" : "Neutral")
-        default:
+        case .pending, .unknown:
             (symbol, tint, label) = ("clock", Theme.secondaryText, state.isEmpty ? "Pending" : state.replacingOccurrences(of: "_", with: " ").capitalized)
+        }
+    }
+}
+
+enum CheckOutcome {
+    case passing, failing, skipped, pending, unknown
+
+    init(_ state: String) {
+        switch state {
+        case "success": self = .passing
+        case "failure", "error", "timed_out", "cancelled", "action_required", "startup_failure": self = .failing
+        case "neutral", "skipped", "stale": self = .skipped
+        case "pending", "in_progress", "queued", "expected", "waiting", "requested": self = .pending
+        default: self = .unknown
+        }
+    }
+}
+
+enum PullState {
+    case open, merged, closed
+
+    init?(_ raw: String) {
+        switch raw {
+        case "OPEN": self = .open
+        case "MERGED": self = .merged
+        case "CLOSED": self = .closed
+        default: return nil
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .open: "arrow.triangle.pull"
+        case .merged: "arrow.triangle.merge"
+        case .closed: "xmark"
         }
     }
 }
@@ -482,13 +517,12 @@ private struct PullStateStyle {
     let label: String
 
     init(_ state: String) {
-        switch state.uppercased() {
-        case "MERGED":
-            (symbol, tint, label) = ("arrow.triangle.merge", Theme.primary, "Merged")
-        case "CLOSED":
-            (symbol, tint, label) = ("xmark", Theme.diffRemoved, "Closed")
-        default:
-            (symbol, tint, label) = ("arrow.triangle.pull", Theme.diffAdded, "Open")
+        let pull = PullState(state.uppercased()) ?? .open
+        symbol = pull.symbol
+        switch pull {
+        case .merged: (tint, label) = (Theme.primary, "Merged")
+        case .closed: (tint, label) = (Theme.diffRemoved, "Closed")
+        case .open: (tint, label) = (Theme.diffAdded, "Open")
         }
     }
 }

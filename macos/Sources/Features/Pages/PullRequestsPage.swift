@@ -138,9 +138,9 @@ enum PullFilter: CaseIterable {
 
     func includes(_ state: String) -> Bool {
         switch self {
-        case .open: state == "OPEN"
-        case .merged: state == "MERGED"
-        case .closed: state == "CLOSED"
+        case .open: PullState(state) == .open
+        case .merged: PullState(state) == .merged
+        case .closed: PullState(state) == .closed
         case .all: true
         }
     }
@@ -462,11 +462,11 @@ private struct PullChecks: View {
     let checks: [PrCheck]
 
     static func outcome(_ state: String) -> String {
-        switch state {
-        case "success": "passing"
-        case "failure", "error", "timed_out", "cancelled", "action_required", "startup_failure": "failing"
-        case "pending", "in_progress", "queued", "expected", "waiting", "requested": "pending"
-        default: "none"
+        switch CheckOutcome(state) {
+        case .passing: "passing"
+        case .failing: "failing"
+        case .pending: "pending"
+        case .skipped, .unknown: "none"
         }
     }
 

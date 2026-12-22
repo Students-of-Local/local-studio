@@ -615,10 +615,11 @@ struct PullRequestBadge: View {
     }
 
     private var style: (symbol: String, tint: Color) {
-        switch pull.state.uppercased() {
-        case "MERGED": ("arrow.triangle.merge", Theme.primary)
-        case "CLOSED": ("xmark", Theme.danger)
-        default: ("arrow.triangle.pull", Theme.success)
+        let state = PullState(pull.state.uppercased()) ?? .open
+        switch state {
+        case .merged: return (state.symbol, Theme.primary)
+        case .closed: return (state.symbol, Theme.danger)
+        case .open: return (state.symbol, Theme.success)
         }
     }
 }

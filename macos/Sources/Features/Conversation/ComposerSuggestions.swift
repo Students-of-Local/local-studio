@@ -27,20 +27,14 @@ struct ComposerTrigger: Equatable, Hashable {
             start -= 1
         }
         let token = string.substring(with: NSRange(location: start, length: caret - start))
-        let query = String(token.dropFirst())
-        if token.hasPrefix("/"), start == 0 {
-            return ComposerTrigger(kind: .command, query: query, start: start, end: caret)
+        let kind: Kind? = switch token.first {
+        case "/"? where start == 0: .command
+        case "$"?: .skill
+        case "@"? where project: .mention
+        case "#"? where project: .pullRequest
+        default: nil
         }
-        if token.hasPrefix("$") {
-            return ComposerTrigger(kind: .skill, query: query, start: start, end: caret)
-        }
-        if project, token.hasPrefix("@") {
-            return ComposerTrigger(kind: .mention, query: query, start: start, end: caret)
-        }
-        if project, token.hasPrefix("#") {
-            return ComposerTrigger(kind: .pullRequest, query: query, start: start, end: caret)
-        }
-        return nil
+        return kind.map { ComposerTrigger(kind: $0, query: String(token.dropFirst()), start: start, end: caret) }
     }
 }
 

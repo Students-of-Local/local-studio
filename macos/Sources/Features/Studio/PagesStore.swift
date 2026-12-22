@@ -59,7 +59,6 @@ final class PagesStore {
     private(set) var usageLoading = false
     private(set) var usageError: String?
     private(set) var local: LocalSnapshot?
-    private(set) var localLoading = false
     private(set) var localError: String?
     private(set) var localActionError: String?
     private(set) var localPending: [String: LocalPendingKey] = [:]
@@ -131,7 +130,6 @@ final class PagesStore {
         localPending[request] = nil
         guard request == localRequest else { return }
         localRequest = nil
-        localLoading = false
         localError = nil
     }
 
@@ -301,10 +299,8 @@ final class PagesStore {
 
     func refreshLocal() {
         guard live, localRequest == nil else { return }
-        localLoading = local == nil
         let request = issue { pages, message in
             pages.localRequest = nil
-            pages.localLoading = false
             pages.localError = message
         }
         localRequest = request

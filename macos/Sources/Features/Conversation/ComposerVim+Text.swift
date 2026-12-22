@@ -59,7 +59,7 @@ enum VimMotion {
     var linewise: Bool {
         switch self {
         case .down, .up, .nextLine, .documentStart, .documentEnd: true
-        default: false
+        case .left, .right, .wordForward, .wordBackward, .wordEnd, .lineStart, .firstNonBlank, .lineEnd: false
         }
     }
 }

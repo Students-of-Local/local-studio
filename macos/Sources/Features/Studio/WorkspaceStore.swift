@@ -369,8 +369,7 @@ final class PanelState {
             active: activeSurface,
             miniPlayer: miniPlayer
         )
-        let carried = previous == nil && memory[thread] == nil
-        let restored = carried ? memory.removeValue(forKey: nil) ?? PanelMemory() : memory[thread] ?? PanelMemory()
+        let restored = memory[thread] ?? (previous == nil ? memory.removeValue(forKey: nil) : nil) ?? PanelMemory()
         self.thread = thread
         if surfaces.map(\.id) != restored.surfaces.map(\.id) {
             surfaces = restored.surfaces

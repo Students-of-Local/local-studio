@@ -85,7 +85,6 @@ final class InboxStore {
     private(set) var threads: [ThreadRow] = []
     private(set) var sections = InboxSections()
     private(set) var visibleOrder: [String] = []
-    private(set) var searchResults: [ThreadRow] = []
     private(set) var threadSearch: [ThreadSearchHit] = []
     private(set) var currentProject: String?
     private(set) var undo: InboxUndo?
@@ -125,6 +124,7 @@ final class InboxStore {
     @ObservationIgnored private let requests: RequestCenter
     @ObservationIgnored private var projectChosen = false
     @ObservationIgnored private var index: [String: ThreadRow] = [:]
+    @ObservationIgnored private var titleMatches: [ThreadRow] = []
     @ObservationIgnored private var search: (request: String, query: String)?
     @ObservationIgnored private(set) var threadsRevision = 0
     @ObservationIgnored private var pendingRows: [ThreadRow] = []
@@ -494,7 +494,7 @@ final class InboxStore {
             sections = next
         }
         let needle = trimmedQuery
-        searchResults = needle.isEmpty ? [] : threads.filter { row in
+        titleMatches = needle.isEmpty ? [] : threads.filter { row in
             passesFilter(row.project)
                 && (row.title.localizedCaseInsensitiveContains(needle)
                     || projectName(row.project).localizedCaseInsensitiveContains(needle)
@@ -507,7 +507,7 @@ final class InboxStore {
     private func rebuildSearch() {
         let hits = threadSearch
         let snippets = Dictionary(hits.map { ($0.thread, $0.snippet) }, uniquingKeysWith: { first, _ in first })
-        var entries = searchResults.map { row in
+        var entries = titleMatches.map { row in
             InboxSearchEntry(id: row.id, title: row.title, project: row.project, branch: row.branch, snippet: snippets[row.id], updatedAt: row.updatedAt)
         }
         let titled = Set(entries.map(\.id))

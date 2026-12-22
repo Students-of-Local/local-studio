@@ -474,8 +474,8 @@ final class DiffModel {
                 for line in hunk.lines {
                     widest = max(widest, line.oldLine ?? 0, line.newLine ?? 0)
                 }
-                let old = highlight.flatMap { $0.old.indices.contains(hunkIndex) ? $0.old[hunkIndex] : nil } ?? []
-                let new = highlight.flatMap { $0.new.indices.contains(hunkIndex) ? $0.new[hunkIndex] : nil } ?? []
+                let old = highlight.map { Self.entry($0.old, hunkIndex) } ?? []
+                let new = highlight.map { Self.entry($0.new, hunkIndex) } ?? []
                 switch layout {
                 case .stacked:
                     for (lineIndex, line) in hunk.lines.enumerated() {
@@ -485,7 +485,7 @@ final class DiffModel {
                             old: line.oldLine,
                             new: line.newLine,
                             text: Self.display(line.text),
-                            segments: side.indices.contains(lineIndex) ? side[lineIndex] : []
+                            segments: Self.entry(side, lineIndex)
                         )))
                     }
                 case .split:
@@ -501,14 +501,11 @@ final class DiffModel {
         var rows: [DiffRow] = []
         var removed: [Int] = []
         var added: [Int] = []
-        func segments(_ side: [[CodeSegment]], _ index: Int) -> [CodeSegment] {
-            side.indices.contains(index) ? side[index] : []
-        }
         func cell(_ index: Int, _ kind: DiffLineKind) -> DiffCell {
             let line = lines[index]
             return kind == .removed
-                ? DiffCell(kind: kind, number: line.oldLine, text: display(line.text), segments: segments(old, index))
-                : DiffCell(kind: kind, number: line.newLine, text: display(line.text), segments: segments(new, index))
+                ? DiffCell(kind: kind, number: line.oldLine, text: display(line.text), segments: entry(old, index))
+                : DiffCell(kind: kind, number: line.newLine, text: display(line.text), segments: entry(new, index))
         }
         func flush() {
             for index in 0..<max(removed.count, added.count) {
@@ -533,13 +530,17 @@ final class DiffModel {
                 flush()
                 let text = display(line.text)
                 rows.append(DiffRow(id: "\(prefix):s\(rows.count)", kind: .split(
-                    left: DiffCell(kind: .context, number: line.oldLine, text: text, segments: segments(old, index)),
-                    right: DiffCell(kind: .context, number: line.newLine, text: text, segments: segments(new, index))
+                    left: DiffCell(kind: .context, number: line.oldLine, text: text, segments: entry(old, index)),
+                    right: DiffCell(kind: .context, number: line.newLine, text: text, segments: entry(new, index))
                 )))
             }
         }
         flush()
         return rows
+    }
+
+    private static func entry<Element>(_ rows: [[Element]], _ index: Int) -> [Element] {
+        rows.indices.contains(index) ? rows[index] : []
     }
 
     nonisolated static func display(_ text: String) -> String {

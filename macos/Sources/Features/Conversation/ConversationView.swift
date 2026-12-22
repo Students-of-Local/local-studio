@@ -517,6 +517,7 @@ private struct TimelineMinimap: View, Equatable {
         if anchors.count >= 2 {
             let index = current.flatMap { id in anchors.firstIndex { $0.id == id } }
             let previous = (index ?? anchors.count) - 1
+            let next = index.map { $0 + 1 } ?? anchors.count
             VStack(spacing: 4) {
                 MinimapStep(title: "Previous message", symbol: "chevron.up", enabled: previous >= 0) {
                     jump(anchors[max(previous, 0)].id)
@@ -526,10 +527,8 @@ private struct TimelineMinimap: View, Equatable {
                         MinimapTick(anchor: anchor, current: anchor.id == current) { jump(anchor.id) }
                     }
                 }
-                MinimapStep(title: "Next message", symbol: "chevron.down", enabled: index.map { $0 < anchors.count - 1 } ?? false) {
-                    if let index {
-                        jump(anchors[min(index + 1, anchors.count - 1)].id)
-                    }
+                MinimapStep(title: "Next message", symbol: "chevron.down", enabled: next < anchors.count) {
+                    jump(anchors[min(next, anchors.count - 1)].id)
                 }
             }
             .padding(.vertical, 4)

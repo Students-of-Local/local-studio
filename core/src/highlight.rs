@@ -347,11 +347,9 @@ pub(crate) fn highlight_code_lines(
         lines
             .iter()
             .map(|line| {
-                if line.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![CodeSegment { text: line.clone(), kind: SyntaxKind::Plain }]
-                }
+                let mut segments = Vec::new();
+                push(&mut segments, line, SyntaxKind::Plain);
+                segments
             })
             .collect()
     };

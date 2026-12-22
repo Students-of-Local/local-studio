@@ -73,7 +73,7 @@ struct RowModel<'a> {
     id: Text<'a>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum LiveList<'a> {
     Bare(#[serde(borrow)] Vec<Loose<LiveEntry<'a>>>),
@@ -81,9 +81,6 @@ enum LiveList<'a> {
         #[serde(borrow, default)]
         sessions: Loose<Vec<Loose<LiveEntry<'a>>>>,
     },
-    #[default]
-    #[serde(skip)]
-    Absent,
 }
 
 #[derive(Deserialize)]
@@ -157,11 +154,13 @@ pub(crate) async fn load(
         })
         .await
         .ok();
-    let live = live.as_ref().and_then(|live| LiveList::deserialize(live).ok()).unwrap_or_default();
+    let live = live
+        .as_ref()
+        .and_then(|live| LiveList::deserialize(live).ok())
+        .unwrap_or(LiveList::Wrapped { sessions: Loose::Absent });
     let summaries = match &live {
         LiveList::Bare(rows) => rows.as_slice(),
         LiveList::Wrapped { sessions } => sessions.get().map_or(&[][..], Vec::as_slice),
-        LiveList::Absent => &[],
     };
     report.limits = limits(summaries);
     Ok(report)

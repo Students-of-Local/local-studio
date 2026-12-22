@@ -35,13 +35,14 @@ pub(crate) fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
         let value = match byte {
             b'=' => break,
             b' ' | b'\n' | b'\r' | b'\t' => continue,
-            _ => u32::try_from(BASE64.iter().position(|candidate| *candidate == byte)?).ok()?,
+            _ => (0u32..).zip(BASE64).find(|&(_, &candidate)| candidate == byte).map(|(value, _)| value)?,
         };
         buffer = (buffer << 6) | value;
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            out.push(u8::try_from((buffer >> bits) & 0xff).ok()?);
+            let [low, ..] = (buffer >> bits).to_le_bytes();
+            out.push(low);
         }
     }
     Some(out)

@@ -133,9 +133,7 @@ async fn start(
 ) -> anyhow::Result<()> {
     let mut command = Command::new(&launch.program);
     command.args(["--mode", "daemon", "--daemon-socket"]).arg(socket);
-    if let Some(path) = crate::workspace::process::joined_path() {
-        command.env("PATH", path);
-    }
+    crate::workspace::process::set_search_path(&mut command);
     let stop = format!("{} shutdown --force --daemon-socket '{}'", launch.program, socket.display());
     let launcher = ProcessLauncher::new(command, socket, stop);
     let client = bundled.map_or(Build::THIS, |version| Build { version, id: BUNDLED_BUILD });

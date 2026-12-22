@@ -69,6 +69,10 @@ pub(crate) fn own_group(command: &mut std::process::Command) {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    set_search_path(command);
+}
+
+pub(crate) fn set_search_path(command: &mut std::process::Command) {
     if let Some(path) = joined_path() {
         command.env("PATH", path);
     }
@@ -142,9 +146,7 @@ where
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Some(path) = joined_path() {
-        command.env("PATH", path);
-    }
+    set_search_path(command.as_std_mut());
     let mut child = command.spawn().map_err(|error| format!("could not run {program}: {error}"))?;
     if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
         pipe.write_all(input).await.map_err(|error| format!("could not write to {program}: {error}"))?;

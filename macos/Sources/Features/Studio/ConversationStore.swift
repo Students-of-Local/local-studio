@@ -667,14 +667,17 @@ final class ConversationStore {
         focusRequest += 1
     }
 
-    func abort() {
+    private func runOnThread(_ call: (Studio, String) -> Void) {
         guard let thread else { return }
-        core.run { $0.abort(thread: thread) }
+        core.run { call($0, thread) }
+    }
+
+    func abort() {
+        runOnThread { $0.abort(thread: $1) }
     }
 
     func sendNow(_ message: QueuedMessage) {
-        guard let thread else { return }
-        core.run { $0.sendQueuedNow(thread: thread, queued: message.id) }
+        runOnThread { $0.sendQueuedNow(thread: $1, queued: message.id) }
     }
 
     func cancelQueued(_ message: QueuedMessage) {
@@ -686,13 +689,11 @@ final class ConversationStore {
     }
 
     func editFromHere(entry: String) {
-        guard let thread else { return }
-        core.run { $0.editFromHere(thread: thread, entry: entry) }
+        runOnThread { $0.editFromHere(thread: $1, entry: entry) }
     }
 
     func compact() {
-        guard let thread else { return }
-        core.run { $0.compact(thread: thread) }
+        runOnThread { $0.compact(thread: $1) }
     }
 
     func selectModel(_ model: ModelOption) {

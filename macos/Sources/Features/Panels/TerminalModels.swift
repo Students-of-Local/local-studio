@@ -76,9 +76,7 @@ final class TerminalGrid {
         var line = ""
         var column = 0
         for run in row.runs {
-            if Int(run.column) > column {
-                line += String(repeating: " ", count: Int(run.column) - column)
-            }
+            line += String(repeating: " ", count: max(0, Int(run.column) - column))
             line += run.text
             column = Int(run.column) + Int(run.cells)
         }

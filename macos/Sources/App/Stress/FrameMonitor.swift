@@ -114,7 +114,7 @@ final class Watchdog: Sendable {
         }
         let samplePath = ProcessInfo.processInfo.environment["STRESS_HANG_SAMPLE"]
         let thread = Thread { [state] in
-            var sampled = false
+            var pendingSample = samplePath
             while state.withLock({ $0.running }) {
                 let now = ProcessInfo.processInfo.systemUptime
                 let current = state.withLock { current -> State in
@@ -127,11 +127,11 @@ final class Watchdog: Sendable {
                     print("FAIL macOS stress: the harness made no progress for \(Int(Self.progressLimit)) s after \(current.context); the main queue last answered \(answered) s ago, core ticks \(current.ticks)")
                     exit(1)
                 }
-                if let samplePath, !sampled, now - current.answered > 3 {
-                    sampled = true
+                if let path = pendingSample, now - current.answered > 3 {
+                    pendingSample = nil
                     let sample = Process()
                     sample.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
-                    sample.arguments = ["\(getpid())", "4", "1", "-mayDie", "-file", samplePath]
+                    sample.arguments = ["\(getpid())", "4", "1", "-mayDie", "-file", path]
                     try? sample.run()
                 }
                 if !current.outstanding {

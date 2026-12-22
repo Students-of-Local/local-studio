@@ -348,10 +348,6 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
     }
 
     @objc private func blinkTick(_ timer: Timer) {
-        toggleBlink()
-    }
-
-    private func toggleBlink() {
         guard let session else { return }
         blinkVisible.toggle()
         setNeedsDisplay(cursorRect(session.grid.cursor))

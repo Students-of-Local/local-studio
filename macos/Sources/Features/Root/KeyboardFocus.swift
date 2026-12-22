@@ -145,7 +145,6 @@ extension StudioStore {
     }
 
     func closeThread() {
-        guard shell.route == .thread, conversation.selectedID != nil else { return }
         newThread(in: focusedProject ?? inbox.currentProject)
         focus(.composer)
     }
@@ -172,7 +171,6 @@ extension StudioStore {
 
     func stepPanelTab(_ offset: Int) {
         let surfaces = panels.surfaces
-        guard !surfaces.isEmpty else { return }
         let current = surfaces.firstIndex { $0.id == panels.activeSurface } ?? 0
         panels.show(surfaces[Self.wrapped(current + offset, count: surfaces.count)].id)
     }

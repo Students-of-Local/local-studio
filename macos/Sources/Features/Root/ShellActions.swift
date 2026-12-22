@@ -100,11 +100,6 @@ extension StudioStore {
         open(target)
     }
 
-    func jumpToThread(_ number: Int) {
-        guard let target = inbox.jumpTarget(number) else { return }
-        open(target)
-    }
-
     func addProjectInteractively() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true

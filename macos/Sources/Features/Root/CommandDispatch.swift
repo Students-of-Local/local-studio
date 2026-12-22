@@ -141,8 +141,8 @@ extension StudioStore {
             return { self.copy("#\(pull.number)") }
         default:
             guard command.hasPrefix("thread.jump."), let number = Int(command.dropFirst("thread.jump.".count)),
-                  inbox.jumpTarget(number) != nil else { return nil }
-            return { self.jumpToThread(number) }
+                  let target = inbox.jumpTarget(number) else { return nil }
+            return { self.open(target) }
         }
     }
 

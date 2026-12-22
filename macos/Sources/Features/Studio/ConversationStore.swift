@@ -1111,7 +1111,7 @@ enum TimelineLayout {
                 guard candidate.item.turn == turn, case .assistant = candidate.item.kind else { return false }
                 return true
             }
-            if answer == nil, let last = members.first(where: { entries[$0].item.kind.shape == ItemKind.assistantShape }) {
+            if answer == nil, let last = members.first(where: { if case .assistant = entries[$0].item.kind { true } else { false } }) {
                 answer = last
                 members.removeAll { $0 == last }
             }
@@ -1159,8 +1159,6 @@ extension ModelOption {
 }
 
 extension ItemKind {
-    static let assistantShape = 1
-
     var shape: Int {
         switch self {
         case .user: 0

@@ -317,17 +317,18 @@ private struct PullRequestTimeline: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(events.enumerated()), id: \.offset) { _, event in
+                        let style = EventStyle(event.kind)
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Image(systemName: symbol(event.kind))
+                            Image(systemName: style.symbol)
                                 .icon(.inline)
-                                .foregroundStyle(tint(event.kind))
+                                .foregroundStyle(style.tint)
                                 .frame(width: 20)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 4) {
                                     Text(event.actor ?? "Someone")
                                         .fontWeight(.medium)
-                                    Text(verb(event.kind))
+                                    Text(style.verb)
                                         .foregroundStyle(Theme.secondaryText)
                                     Spacer(minLength: 4)
                                     if let created = event.createdAt {
@@ -355,37 +356,29 @@ private struct PullRequestTimeline: View {
             }
         }
     }
+}
 
-    private func symbol(_ kind: String) -> String {
-        switch kind {
-        case "opened": "arrow.triangle.pull"
-        case "commit": "circle"
-        case "comment": "bubble.left"
-        case "review": "eye"
-        case "merged": "arrow.triangle.merge"
-        case "closed": "xmark"
-        default: "circle"
-        }
-    }
+private struct EventStyle {
+    let symbol: String
+    let tint: Color
+    let verb: String
 
-    private func tint(_ kind: String) -> Color {
+    init(_ kind: String) {
         switch kind {
-        case "opened": Theme.diffAdded
-        case "merged": Theme.primary
-        case "closed": Theme.diffRemoved
-        default: Theme.secondaryText
-        }
-    }
-
-    private func verb(_ kind: String) -> String {
-        switch kind {
-        case "opened": "opened this pull request"
-        case "commit": "committed"
-        case "comment": "commented"
-        case "review": "reviewed"
-        case "merged": "merged"
-        case "closed": "closed this pull request"
-        default: kind
+        case "opened":
+            (symbol, tint, verb) = ("arrow.triangle.pull", Theme.diffAdded, "opened this pull request")
+        case "commit":
+            (symbol, tint, verb) = ("circle", Theme.secondaryText, "committed")
+        case "comment":
+            (symbol, tint, verb) = ("bubble.left", Theme.secondaryText, "commented")
+        case "review":
+            (symbol, tint, verb) = ("eye", Theme.secondaryText, "reviewed")
+        case "merged":
+            (symbol, tint, verb) = ("arrow.triangle.merge", Theme.primary, "merged")
+        case "closed":
+            (symbol, tint, verb) = ("xmark", Theme.diffRemoved, "closed this pull request")
+        default:
+            (symbol, tint, verb) = ("circle", Theme.secondaryText, kind)
         }
     }
 }

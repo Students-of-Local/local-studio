@@ -80,8 +80,9 @@ struct RootView: View {
         let leading = shell.sidebarVisible ? 16 : collapsed
         if shell.route == .thread {
             let panels = store.panels
+            let panelCoversThread = panels.rightPanelOpen && panels.rightPanelMaximized
             HStack(spacing: 0) {
-                if !(panels.rightPanelOpen && panels.rightPanelMaximized) {
+                if !panelCoversThread {
                     VStack(spacing: 0) {
                         ThreadHeaderBar(store: store, leadingInset: leading, trailingInset: panels.rightPanelOpen ? 10 : Theme.Metrics.trailingChromeInset)
                             .zIndex(1)
@@ -102,7 +103,7 @@ struct RootView: View {
                 }
             }
             .overlay(alignment: .top) {
-                if panels.rightPanelOpen && panels.rightPanelMaximized {
+                if panelCoversThread {
                     NoticeStack(store: store)
                 }
             }

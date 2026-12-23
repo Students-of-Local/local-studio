@@ -526,7 +526,7 @@ def check-anneal [ctx: record]: nothing -> record {
     let cache = ($env.CARGO_HOME? | default ($nu.home-dir | path join ".cargo") | path join "registry" "cache")
     let crate = (glob ($cache | path join "*" $"cargo-anneal-($version).crate") | get 0? | default "")
     let manifest = if ($crate | is-empty) { {} } else { ^tar -xzOf $crate $"cargo-anneal-($version)/Cargo.toml" | from toml }
-    let receipt = (home | path join "anneal-receipt.json")
+    let receipt = ($ctx.tree | path dirname | path join "anneal-receipt.json")
     rm -f $receipt
     let run = (sh ($ctx.tree | path join "decide") {} ["cargo" "anneal" "verify" "--request" "anneal.json" "--receipt-out" $receipt])
     if not $run.ok {

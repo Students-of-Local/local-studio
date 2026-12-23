@@ -363,6 +363,8 @@ extension SnapshotCatalog {
                 updates.append(.archivedThreads(request: "fixture", threads: PagesFixtures.archived))
             case .local:
                 updates.append(.local(request: "fixture", snapshot: PagesFixtures.localSnapshot))
+            case .phone:
+                updates.append(.remote(state: PagesFixtures.remote))
             default:
                 break
             }

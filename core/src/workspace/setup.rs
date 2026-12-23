@@ -9,8 +9,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::model::{ProjectScript, SetupStage, SetupStageState};
 use super::{git, process, Workspace};
+use crate::mailbox::Mailbox;
 use crate::model::{NoticeLevel, Update};
-use crate::studio::Mailbox;
 
 const TAIL_LINES: usize = 30;
 const TAIL_CHARS: usize = 4000;

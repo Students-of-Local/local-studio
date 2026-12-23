@@ -11,6 +11,7 @@ use crate::model::ModelKey;
 
 const VERSION: u32 = 2;
 const FILE: &str = "state.json";
+const LOCK: &str = "in-use.lock";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,6 +69,7 @@ struct StateFile<'a> {
 #[derive(Debug)]
 pub(crate) struct Store {
     path: PathBuf,
+    lock: Option<std::fs::File>,
     pub(crate) projects: Vec<StoredProject>,
     pub(crate) threads: BTreeMap<String, ThreadFlags>,
     pub(crate) favorites: Vec<ModelKey>,
@@ -98,14 +100,20 @@ impl Store {
                 file.version
             );
         }
+        let lock = std::fs::File::create(data_dir.join(LOCK)).ok().filter(|file| file.try_lock().is_ok());
         Ok(Self {
             path,
+            lock,
             projects: file.projects.into_owned(),
             threads: file.threads.into_owned(),
             favorites: file.favorites.into_owned(),
             hidden: file.hidden.into_owned(),
             distills: file.distills.into_owned(),
         })
+    }
+
+    pub(crate) fn alone(&self) -> bool {
+        self.lock.is_some()
     }
 
     pub(crate) fn project_id(&self, project: &str) -> Option<String> {

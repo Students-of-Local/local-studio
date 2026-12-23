@@ -16,6 +16,8 @@ The source and the releases are at
 - [Reference](reference.md): every feature, every settings page and every shortcut.
 - [Recipes](recipes.md): short how-tos for common tasks.
 - [Troubleshooting](troubleshooting.md): what you see, why, and what to do.
+- [Your phone](phone.md): pair a phone, reach this machine over Tailscale or your own Cloudflare
+  Tunnel, and run Local Studio on a server.
 - [Glossary](glossary.md): the words these pages use.
 
 ## Guides by audience

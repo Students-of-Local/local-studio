@@ -6,9 +6,9 @@ use local_studio_core::{
     DiffLineKind, FileChange, FileDiff, GitStatus, Item, ItemKind, Keybinding, LocalController, LocalEndpoint,
     LocalEngineState, LocalGpu, LocalHardware, LocalJob, LocalMachineStatus, LocalModelUsage, LocalRecipe,
     LocalRegistry, LocalRegistryMatch, LocalSnapshot, LocalUsage, ModelKey, ModelOption, ModelRef, NoticeLevel,
-    Project, ProviderCredential, ProviderKind, ProviderStatus, QueuedMessage, RegistryModel, RegistryVariant,
-    ReportLine, Settings, Shelf, ThreadInfo, ThreadRow, ThreadStatus, TokenHistory, ToolImage, ToolKind, ToolState,
-    TranscriptOp, UndoOutcome, Update, UsageDay, UsagePeriod, UsageReport,
+    Pairing, Project, ProviderCredential, ProviderKind, ProviderStatus, QueuedMessage, RegistryModel, RegistryVariant,
+    RemoteDevice, RemoteState, ReportLine, Settings, Shelf, ThreadInfo, ThreadRow, ThreadStatus, TokenHistory,
+    ToolImage, ToolKind, ToolState, TranscriptOp, UndoOutcome, Update, UsageDay, UsagePeriod, UsageReport,
 };
 
 use crate::app::{App, Dirty};
@@ -27,7 +27,7 @@ pub fn scenes() -> Vec<&'static str> {
     all
 }
 
-pub const SCENES: [&str; 64] = [
+pub const SCENES: [&str; 66] = [
     "01-empty",
     "02-new-thread",
     "03-conversation",
@@ -92,6 +92,8 @@ pub const SCENES: [&str; 64] = [
     "62-computer-use",
     "63-computer-driving",
     "64-composer-ghost",
+    "65-settings-phone",
+    "66-pair-phone",
 ];
 
 pub const FOCUSED: &str = "t-sidebar";
@@ -242,6 +244,14 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             app.apply(vec![Update::Keybindings { bindings: keybindings() }]);
             app.open_settings(Some("keybindings"));
         }
+        "65-settings-phone" | "66-pair-phone" => {
+            conversation(app, false);
+            app.apply(vec![Update::Remote { state: remote() }]);
+            app.open_settings(Some("phone"));
+            if scene == "66-pair-phone" {
+                app.apply(vec![Update::RemotePairing { request: "fixture".to_string(), pairing: pairing() }]);
+            }
+        }
         "12-local" => {
             app.apply(base());
             app.open_page(Page::Local);
@@ -289,6 +299,38 @@ pub fn teardown(app: &Rc<App>) {
     app.render_pending();
     crate::theme::color_scheme(ColorScheme::System);
     app.render(Dirty::all());
+}
+
+fn remote() -> RemoteState {
+    let device = |id: &str, name: &str, platform: &str, connected: bool, minutes: i64| RemoteDevice {
+        id: id.to_string(),
+        name: name.to_string(),
+        platform: platform.to_string(),
+        connected,
+        last_seen: Some(format::now_ms() - minutes * MINUTE),
+    };
+    RemoteState {
+        on: true,
+        port: 18_092,
+        error: None,
+        routes: ["ws://192.168.1.24:18092", "ws://100.101.102.103:18092", "wss://studio.example.com"]
+            .map(str::to_string)
+            .to_vec(),
+        tunnel_url: Some("wss://studio.example.com".to_string()),
+        tunnel_access_id: Some("0123456789abcdef.access".to_string()),
+        devices: vec![
+            device("phone-1", "Ada’s iPhone", "iOS", true, 0),
+            device("phone-2", "Pixel 9", "Android", false, 200),
+        ],
+    }
+}
+
+fn pairing() -> Pairing {
+    let (key, code, id, secret) = ("k".repeat(43), "c".repeat(43), "0".repeat(32), "f".repeat(64));
+    Pairing {
+        link: format!("localstudio://pair?k={key}&c={code}&n=workstation&u=ws%3A%2F%2F192.168.1.24%3A18092&u=ws%3A%2F%2F100.101.102.103%3A18092&u=wss%3A%2F%2Fstudio.example.com&i={id}.access&s={secret}"),
+        expires_at: format::now_ms() + 10 * MINUTE,
+    }
 }
 
 fn first_expander(widget: &impl IsA<gtk::Widget>) -> Option<adw::ExpanderRow> {

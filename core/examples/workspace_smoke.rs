@@ -264,6 +264,9 @@ impl Fold for View {
             | Update::TurnDiff { .. }
             | Update::ProviderModels { .. }
             | Update::Daemon { .. }
+            | Update::Sent { .. }
+            | Update::Remote { .. }
+            | Update::RemotePairing { .. }
             | Update::Kernel { .. }
             | Update::Distills { .. }
             | Update::Optimizer { .. }

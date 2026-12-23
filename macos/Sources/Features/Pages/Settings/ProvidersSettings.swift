@@ -244,7 +244,7 @@ extension ProviderApi {
     }
 }
 
-private struct EmptyNote<Items: Collection>: View {
+struct EmptyNote<Items: Collection>: View {
     let items: Items
     let text: LocalizedStringKey
 

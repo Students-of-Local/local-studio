@@ -10,6 +10,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
     case providers
     case local
     case connections
+    case phone
     case project
     case sourceControl
     case storage
@@ -17,7 +18,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
 
     static let groups: [[SettingsPane]] = [
         [.general, .appearance, .keybindings, .snapshots],
-        [.providers, .local, .connections],
+        [.providers, .local, .connections, .phone],
         [.project, .sourceControl, .storage, .archive],
     ]
 
@@ -46,6 +47,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
         case .providers: Entry("Providers", "key.horizontal.fill", .systemBlue, "API keys, sign-in, custom endpoints and the models you can choose.")
         case .local: Entry("Local", "server.rack", .systemPurple, "The Local controller on this Mac and the machines in your fleet.")
         case .connections: Entry("Connections", "network", .systemBlue, "The Eukhe agent daemon that runs every thread.")
+        case .phone: Entry("Phone", "iphone", .systemBlue, "Continue the threads on this Mac from a paired phone.")
         case .project: Entry("Project", "folder.fill", .systemGray, "Name, icon, checkout, defaults and scripts for each project.")
         case .sourceControl: Entry("Source Control", "arrow.triangle.branch", .systemOrange, "Background Git sync and how commits and pull requests are written.")
         case .storage: Entry("Storage", "internaldrive.fill", .systemGray, "Worktree cleanup and the data Local Studio keeps.")
@@ -92,7 +94,10 @@ enum SettingsGroup: Hashable {
     case controller
     case fleet
     case daemon
-    case unsupported
+    case remoteAccess
+    case remoteAddresses
+    case pairedPhones
+    case cloudflareTunnel
     case archived
 
     private struct Entry {
@@ -136,7 +141,10 @@ enum SettingsGroup: Hashable {
         case .controller: Entry("Controller", .local)
         case .fleet: Entry("Fleet", .local)
         case .daemon: Entry("Agent Daemon", .connections)
-        case .unsupported: Entry("Remote Environments", .connections)
+        case .remoteAccess: Entry("Remote Access", .phone)
+        case .remoteAddresses: Entry("Addresses", .phone)
+        case .pairedPhones: Entry("Paired phones", .phone)
+        case .cloudflareTunnel: Entry("Cloudflare Tunnel", .phone)
         case .archived: Entry("Archived Threads", .archive)
         }
     }
@@ -172,7 +180,8 @@ enum SettingKey: CaseIterable {
     case dataLocation
     case controllerURL, fleetKey, startController
     case machines, registry, localUsage
-    case daemonStatus, remoteEnvironments
+    case daemonStatus
+    case remoteAccess, remoteAddresses, pairedPhones, cloudflareTunnel
     case archivedThreads
     case snapshotEnabled, snapshotShortcut, snapshotIncludeText, snapshotPermission
     case snapshotSound, snapshotFlash, snapshotAnimations
@@ -268,7 +277,10 @@ enum SettingKey: CaseIterable {
         case .registry: Entry(.fleet, "Registry", "models recipes download")
         case .localUsage: Entry(.fleet, "Local usage", "tokens requests")
         case .daemonStatus: Entry(.daemon, "Eukhe daemon", "socket connection")
-        case .remoteEnvironments: Entry(.unsupported, "Remote environments", "ssh pairing connections")
+        case .remoteAccess: Entry(.remoteAccess, "Remote access", "phone mobile litter pairing remote")
+        case .remoteAddresses: Entry(.remoteAddresses, "Addresses", "tailscale local network route port")
+        case .pairedPhones: Entry(.pairedPhones, "Paired phones", "pair phone qr code device remove")
+        case .cloudflareTunnel: Entry(.cloudflareTunnel, "Cloudflare Tunnel", "cloudflared access service token address")
         case .archivedThreads: Entry(.archived, "Archived threads", "unarchive restore")
         case .snapshotEnabled: Entry(.snapshotCapture, "Enable SnapShots", "screenshot capture window screen recording")
         case .snapshotShortcut: Entry(.snapshotCapture, "Capture shortcut", "screenshot capture window screen recording")

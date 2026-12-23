@@ -2,11 +2,11 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use decide::{Phase, Report, Run, Seen};
-use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent, RequestRejected};
+use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent, RequestRejected, LONG_RUNNING_REQUEST_TIMEOUT_MS};
 use eukhe_client::saved_sessions;
 use eukhe_types::acceptance::AcceptanceSeed;
 use eukhe_types::ai::{ImageContent, ServiceTier, UserContent, UserContentBlock};
@@ -26,7 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize};
     reason = "eukhe-client answers every daemon command and roster entry as untyped JSON"
 )]
 use serde_json::Value;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 mod skill_runs;
@@ -37,22 +37,22 @@ use crate::computer;
 use crate::daemon::{self, DaemonQuery};
 use crate::distill::DistillRequest;
 use crate::images;
+use crate::mailbox::{Mailbox, ViewerId};
 use crate::model::{
-    Block, ComputerAccess, ComputerUse, Connection, ContextUsage, DaemonMismatch, Delivery, ItemKind, ModelKey,
-    ModelOption, ModelRef, NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, Suggestion, ThreadInfo,
-    ThreadRow, ThreadSearchHit, ThreadSettings, TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
+    Block, ComputerAccess, ComputerUse, Connection, ContextUsage, DaemonMismatch, Delivery, Item, ItemKind, ModelKey,
+    ModelOption, ModelRef, NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, ThreadInfo, ThreadRow,
+    ThreadSettings, TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
 use crate::oneshot::TextGen;
 use crate::optimize::OptimizeTarget;
+use crate::remote::{Desk, Remote, RemoteTunnel};
 use crate::search;
 use crate::session::{self, Lane, LiveState};
-use crate::skills::Resources;
+use crate::skills::{self, Resources};
 use crate::store::{self, Store, StoredProject, ThreadFlags};
 use crate::threads::{self, ChildRow, Facts, GitHead, InboxPrefs, RosterRow, SavedRow};
 use crate::transcript::{self, Transcript};
-use crate::workspace::model::{
-    FollowUpBehavior, NewThreadWorkspace, PullRequest, ResponseStreaming, Settings, TerminalFrame,
-};
+use crate::workspace::model::{FollowUpBehavior, NewThreadWorkspace, PullRequest, ResponseStreaming, Settings};
 use crate::workspace::{PreparedWorktree, Workspace};
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
@@ -61,6 +61,8 @@ const TIMER_PERIOD: Duration = Duration::from_secs(15);
 const NOTICE_AFTER_MS: i64 = 5000;
 const EVENT_BURST: usize = 512;
 const NEW_THREAD_TITLE: &str = "New thread";
+const UNANSWERED: &str = "This message may have been sent. Look in the thread before you send it again.";
+const SHARED_FOLDER: &str = "Another Local Studio is running on the same data folder. Quit one of them: each overwrites the pins, projects and unread marks the other saves.";
 const BODY_LIMIT: usize = 140;
 const GENERATED_TITLE_LIMIT: usize = 80;
 const TITLE_QUESTION: &str =
@@ -115,114 +117,25 @@ pub trait Waker: Send + Sync {
     fn wake(&self);
 }
 
-pub(crate) struct Mailbox {
-    queue: Mutex<Queue>,
-    waker: Arc<dyn Waker>,
+pub(crate) struct Launch {
+    pub(crate) draft: String,
+    pub(crate) project: Option<String>,
+    pub(crate) prompt: PromptDraft,
+    pub(crate) settings: ThreadSettings,
+    pub(crate) fan_out: Option<String>,
+    pub(crate) learn: bool,
 }
 
-#[derive(Default)]
-struct Queue {
-    updates: Vec<Update>,
-    asked: u64,
+enum Place {
+    Folder(String),
+    NewWorktree { project: String, branch: String, base: Option<String> },
 }
 
-impl Mailbox {
-    fn lock(&self) -> MutexGuard<'_, Queue> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn put(&self, mut queue: MutexGuard<'_, Queue>, change: impl FnOnce(&mut Vec<Update>)) {
-        let was_empty = queue.updates.is_empty();
-        change(&mut queue.updates);
-        drop(queue);
-        if was_empty {
-            self.waker.wake();
-        }
-    }
-
-    pub(crate) fn push(&self, update: Update) {
-        self.put(self.lock(), |updates| updates.push(update));
-    }
-
-    pub(crate) fn notice(&self, level: NoticeLevel, text: impl Into<String>) {
-        self.push(Update::Notice { level, text: text.into() });
-    }
-
-    fn push_all(&self, batch: Vec<Update>) {
-        if batch.is_empty() {
-            return;
-        }
-        self.put(self.lock(), |updates| updates.extend(batch));
-    }
-
-    fn push_threads(&self, threads: Vec<ThreadRow>) {
-        let mut queue = self.lock();
-        queue.updates.retain(|update| !matches!(update, Update::Threads { .. }));
-        self.put(queue, |updates| updates.push(Update::Threads { threads }));
-    }
-
-    pub(crate) fn push_frame(&self, terminal: &str, frame: TerminalFrame) {
-        self.put(self.lock(), |updates| {
-            let pending = updates.iter_mut().rev().find_map(|update| match update {
-                Update::TerminalFrame { terminal: id, frame } if id == terminal => Some(frame),
-                _ => None,
-            });
-            match pending {
-                Some(pending) => merge_frame(pending, frame),
-                None => updates.push(Update::TerminalFrame { terminal: terminal.to_owned(), frame }),
-            }
-        });
-    }
-
-    fn ask_search(&self) -> u64 {
-        let mut queue = self.lock();
-        queue.asked += 1;
-        queue.updates.retain(|update| !matches!(update, Update::ThreadSearch { .. }));
-        queue.asked
-    }
-
-    pub(crate) fn answer_search(&self, asked: u64, request: String, hits: Vec<ThreadSearchHit>) {
-        let queue = self.lock();
-        if queue.asked != asked {
-            return;
-        }
-        self.put(queue, |updates| updates.push(Update::ThreadSearch { request, hits }));
-    }
-
-    pub(crate) fn push_suggestion(&self, composer: String, suggestion: Option<Suggestion>) {
-        let mut queue = self.lock();
-        queue.updates.retain(|update| !matches!(update, Update::Suggestion { composer: id, .. } if *id == composer));
-        self.put(queue, |updates| updates.push(Update::Suggestion { composer, suggestion }));
-    }
-
-    fn drain(&self) -> Vec<Update> {
-        std::mem::take(&mut self.lock().updates)
-    }
-}
-
-fn merge_frame(pending: &mut TerminalFrame, mut next: TerminalFrame) {
-    let title = next.title.take().or_else(|| pending.title.take());
-    let bell = pending.bell || next.bell;
-    if next.full || next.cols != pending.cols || next.rows != pending.rows {
-        *pending = next;
-    } else {
-        for row in next.dirty {
-            match pending.dirty.iter_mut().find(|existing| existing.index == row.index) {
-                Some(existing) => *existing = row,
-                None => pending.dirty.push(row),
-            }
-        }
-        pending.cursor = next.cursor;
-        pending.scrollback_len = next.scrollback_len;
-        pending.viewport_offset = next.viewport_offset;
-        pending.has_selection = next.has_selection;
-        pending.mouse_tracking = next.mouse_tracking;
-    }
-    pending.title = title;
-    pending.bell = bell;
-}
-
-enum Command {
+pub(crate) enum Command {
+    ReadThread {
+        thread: String,
+        answer: oneshot::Sender<(ThreadInfo, Vec<Item>)>,
+    },
     AddProject {
         path: String,
     },
@@ -238,14 +151,17 @@ enum Command {
         icon: Option<String>,
     },
     SelectThread {
+        viewer: ViewerId,
         thread: Option<String>,
     },
+    Join {
+        viewer: ViewerId,
+    },
+    Leave {
+        viewer: ViewerId,
+    },
     StartThread {
-        draft: String,
-        project: Option<String>,
-        prompt: PromptDraft,
-        settings: ThreadSettings,
-        learn: bool,
+        launch: Launch,
     },
     StartThreads {
         draft: String,
@@ -270,6 +186,7 @@ enum Command {
         queued: String,
     },
     RemoveQueued {
+        viewer: ViewerId,
         thread: String,
         queued: String,
     },
@@ -305,7 +222,11 @@ enum Command {
         entry: String,
     },
     ForkThread {
+        draft: String,
         thread: String,
+    },
+    Settled {
+        request: String,
     },
     Compact {
         thread: String,
@@ -341,9 +262,15 @@ enum Command {
     Indexed {
         batch: Vec<local_studio_search::Fresh>,
     },
-    Switched {
+    ModelsLoaded {
         epoch: u64,
-        on: Result<bool, String>,
+        switch_epoch: u64,
+        catalog: Result<Catalog, String>,
+        fresh: Result<Fresh, String>,
+    },
+    Renamed {
+        thread: String,
+        title: String,
     },
     ReorderPinned {
         threads: Vec<String>,
@@ -444,6 +371,7 @@ pub struct Studio {
     mailbox: Arc<Mailbox>,
     pub(crate) workspace: Workspace,
     autocomplete: std::sync::mpsc::Sender<Ask>,
+    remote: Remote,
     _runtime: tokio::runtime::Runtime,
 }
 
@@ -461,6 +389,7 @@ fn hook_workspace(workspace: &Workspace, commands: &mpsc::UnboundedSender<Comman
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Studio {
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
+    #[expect(clippy::too_many_lines, reason = "one actor built in place, a line per field")]
     pub fn new(config: StudioConfig, waker: Arc<dyn Waker>) -> Result<Arc<Self>, StudioError> {
         let socket = daemon::socket_path(config.socket_path.as_deref());
         let data_dir =
@@ -476,7 +405,10 @@ impl Studio {
             .enable_all()
             .build()
             .map_err(|error| StudioError::Runtime { message: error.to_string() })?;
-        let mailbox = Arc::new(Mailbox { queue: Mutex::default(), waker });
+        let mailbox = Arc::new(Mailbox::new(waker));
+        if !store.alone() {
+            mailbox.notice(NoticeLevel::Warning, SHARED_FOLDER);
+        }
         let (client_slot, client_watch) = watch::channel(None);
         let query = DaemonQuery::new(client_watch.clone(), session_dir.clone());
         let home = home.to_string_lossy().into_owned();
@@ -498,6 +430,7 @@ impl Studio {
         let pull_requests = workspace.pull_requests_changed();
         let (commands, receiver) = mpsc::unbounded_channel();
         let shared = Arc::new(search::Shared::default());
+        let remote_dir = data_dir.clone();
         hook_workspace(&workspace, &commands);
         let actor = Actor {
             socket,
@@ -519,7 +452,6 @@ impl Studio {
             children: HashMap::new(),
             threads: HashMap::new(),
             by_active: HashMap::new(),
-            focused: None,
             heads: HashMap::new(),
             models: Vec::new(),
             models_waiting: Vec::new(),
@@ -538,6 +470,7 @@ impl Studio {
             browser,
             browser_use: None,
             switch_epoch: 0,
+            models_epoch: 0,
             state_file: StateFile::Written,
             notice_due: None,
             search: Arc::clone(&shared),
@@ -556,7 +489,10 @@ impl Studio {
             .name("local-studio-search".to_owned())
             .spawn(move || search::serve(&shared, &searcher, &asked))
             .map_err(|error| StudioError::Runtime { message: error.to_string() })?;
-        Ok(Arc::new(Self { commands, asks, mailbox, workspace, autocomplete, _runtime: runtime }))
+        let desk = Desk::new(&commands, &asks, &mailbox, &workspace);
+        let remote =
+            Remote::open(&remote_dir, desk, runtime.handle()).map_err(|message| StudioError::Config { message })?;
+        Ok(Arc::new(Self { commands, asks, mailbox, workspace, autocomplete, remote, _runtime: runtime }))
     }
 
     pub fn distill_skill(&self, request: String, distill: DistillRequest) {
@@ -576,7 +512,7 @@ impl Studio {
     }
 
     pub fn tick(&self) -> Vec<Update> {
-        self.mailbox.drain()
+        self.mailbox.drain(ViewerId::GUI)
     }
 
     pub fn shutdown(&self) {
@@ -606,12 +542,13 @@ impl Studio {
     }
 
     pub fn select_thread(&self, thread: Option<String>) {
-        self.send_command(Command::SelectThread { thread });
+        self.send_command(Command::SelectThread { viewer: ViewerId::GUI, thread });
     }
 
     pub fn start_thread(&self, draft: String, project: Option<String>, prompt: PromptDraft, settings: ThreadSettings) {
         let learn = self.workspace.autocomplete_on();
-        self.send_command(Command::StartThread { draft, project, prompt, settings, learn });
+        let launch = Launch { draft, project, prompt, settings, fan_out: None, learn };
+        self.send_command(Command::StartThread { launch });
     }
 
     pub fn start_threads(
@@ -648,7 +585,7 @@ impl Studio {
     }
 
     pub fn remove_queued(&self, thread: String, queued: String) {
-        self.send_command(Command::RemoveQueued { thread, queued });
+        self.send_command(Command::RemoveQueued { viewer: ViewerId::GUI, thread, queued });
     }
 
     pub fn rename_thread(&self, thread: String, title: String) {
@@ -688,7 +625,7 @@ impl Studio {
     }
 
     pub fn fork_thread(&self, thread: String) {
-        self.send_command(Command::ForkThread { thread });
+        self.send_command(Command::ForkThread { draft: format!("fork:{thread}"), thread });
     }
 
     pub fn compact(&self, thread: String) {
@@ -724,7 +661,7 @@ impl Studio {
     }
 
     pub fn search_threads(&self, request: String, query: String, limit: u32) {
-        let asked = self.mailbox.ask_search();
+        let asked = self.mailbox.ask_search(&request);
         if self.asks.send(search::Ask { asked, request, query, limit }).is_err() {
             self.mailbox.notice(NoticeLevel::Error, "The Local Studio thread search has stopped.");
         }
@@ -758,6 +695,25 @@ impl Studio {
         self.send_command(Command::SetBrowserUse { request, on });
     }
 
+    pub fn set_remote_access(&self, request: String, on: bool) {
+        self.answer(request, self.remote.set_on(on));
+    }
+
+    pub fn set_remote_tunnel(&self, request: String, tunnel: Option<RemoteTunnel>) {
+        self.answer(request, self.remote.set_tunnel(tunnel));
+    }
+
+    pub fn pair_device(&self, request: String) {
+        self.mailbox.push(match self.remote.pair() {
+            Ok(pairing) => Update::RemotePairing { request, pairing },
+            Err(message) => Update::RequestFailed { request, message },
+        });
+    }
+
+    pub fn remove_device(&self, request: String, device: &str) {
+        self.answer(request, self.remote.remove(device));
+    }
+
     pub fn restart_thread(&self, thread: String) {
         self.send_command(Command::RestartThread { thread });
     }
@@ -784,6 +740,13 @@ impl Studio {
 }
 
 impl Studio {
+    fn answer(&self, request: String, done: Result<(), String>) {
+        self.mailbox.push(match done {
+            Ok(()) => Update::RequestDone { request, message: String::new() },
+            Err(message) => Update::RequestFailed { request, message },
+        });
+    }
+
     fn send_command(&self, command: Command) {
         if self.commands.send(command).is_err() {
             self.mailbox.notice(NoticeLevel::Error, "The Local Studio core has stopped.");
@@ -1033,36 +996,65 @@ fn word<'de, T: Deserialize<'de>>(text: &'de str) -> Option<T> {
     clippy::disallowed_types,
     reason = "eukhe-types takes session configs, images and queue mutations as untyped JSON"
 )]
-async fn fresh_session(client: &DaemonClient, config: Value) -> Result<Fresh, String> {
-    let call =
-        |command: DaemonCommand| async move { client.request_ok(command).await.map_err(|error| format!("{error:#}")) };
-    let created = call(DaemonCommand::Create {
+async fn call(client: &DaemonClient, command: DaemonCommand) -> Result<Value, String> {
+    client.request_ok(command).await.map_err(|error| format!("{error:#}"))
+}
+
+fn temporary(config: impl Serialize) -> Result<DaemonCommand, String> {
+    Ok(DaemonCommand::Create {
         id: None,
         session_path: None,
         continue_recent: None,
         no_session: Some(true),
         name: None,
-        config: Some(config),
+        config: Some(wire(config)?),
         runtime_metadata: None,
         lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
         env: None,
         launch_env: None,
         rest: daemon::no_rest(),
     })
-    .await?;
-    let active = read::<CreatedReply>(&created)
+}
+
+async fn open_temporary(client: &DaemonClient, create: DaemonCommand) -> Result<String, String> {
+    read::<CreatedReply>(&call(client, create).await?)
         .active_session_id
-        .ok_or_else(|| "The daemon opened a session without an id.".to_owned())?;
-    let state =
-        call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() }).await;
-    let tool = call(DaemonCommand::GetToolDefinition {
+        .ok_or_else(|| "The daemon opened a session without an id.".to_owned())
+}
+
+async fn fresh_session(client: &DaemonClient, create: DaemonCommand) -> Result<Fresh, String> {
+    let active = open_temporary(client, create).await?;
+    read_and_close(client, active).await
+}
+
+async fn models_and_defaults(
+    client: &DaemonClient,
+    create: DaemonCommand,
+) -> (Result<Catalog, String>, Result<Fresh, String>) {
+    let active = match open_temporary(client, create).await {
+        Ok(active) => active,
+        Err(error) => return (Err(error.clone()), Err(error)),
+    };
+    let catalog =
+        DaemonCommand::GetModelCatalog { id: None, active_session_id: active.clone(), rest: daemon::no_rest() };
+    let catalog = call(client, catalog)
+        .await
+        .and_then(|data| session::model_options(&data).map_err(|error| format!("Unreadable model catalog: {error:#}")));
+    (catalog, read_and_close(client, active).await)
+}
+
+async fn read_and_close(client: &DaemonClient, active: String) -> Result<Fresh, String> {
+    let state = DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() };
+    let state = call(client, state).await;
+    let tool = DaemonCommand::GetToolDefinition {
         id: None,
         active_session_id: active.clone(),
         name: computer::OBSERVE.to_owned(),
         rest: daemon::no_rest(),
-    })
-    .await;
-    let killed = call(DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() }).await;
+    };
+    let tool = call(client, tool).await;
+    let kill = DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() };
+    let killed = call(client, kill).await;
     let state: FreshState = read(&state?);
     let tool: ToolReply = read(&tool?);
     killed?;
@@ -1169,10 +1161,10 @@ struct Actor {
     children: HashMap<String, ChildRow>,
     threads: HashMap<String, Thread>,
     by_active: HashMap<String, String>,
-    focused: Option<String>,
     heads: HashMap<String, GitHead>,
     models: Vec<ModelOption>,
     models_waiting: Vec<Option<(String, String)>>,
+    models_epoch: u64,
     utility: Option<String>,
     titles: HashMap<String, String>,
     last_rows: Option<Vec<ThreadRow>>,
@@ -1224,7 +1216,9 @@ struct NewSession<'a> {
     extras: SessionExtras,
 }
 
-struct Fresh {
+type Catalog = (Vec<ModelOption>, Vec<String>);
+
+pub(crate) struct Fresh {
     model: Option<ModelKey>,
     thinking_level: Option<String>,
     computer: bool,
@@ -1380,9 +1374,9 @@ impl Actor {
         self.flush();
         let mut reopen: Vec<String> =
             self.threads.iter().filter(|(_, thread)| thread.reopen).map(|(id, _)| id.clone()).collect();
-        if let Some(focused) = self.focused.clone() {
-            if !reopen.contains(&focused) {
-                reopen.push(focused);
+        for watched in self.mailbox.all_watched() {
+            if !reopen.contains(&watched) {
+                reopen.push(watched);
             }
         }
         for id in reopen {
@@ -1392,26 +1386,7 @@ impl Actor {
             let opened = self.ensure_open(&id).await;
             self.report(opened);
         }
-        let waiting = std::mem::take(&mut self.models_waiting);
-        if waiting.is_empty() {
-            let config = wire(self.session_config(&self.home, &NO_EXTRAS));
-            let epoch = self.switch_epoch;
-            let itself = self.itself.clone();
-            let client = self.client.clone();
-            tokio::spawn(async move {
-                let on = match (client, config) {
-                    (Some(client), Ok(config)) => fresh_session(&client, config).await.map(|fresh| fresh.computer),
-                    (None, _) => Err("Not connected to the Eukhe daemon yet.".to_owned()),
-                    (_, Err(error)) => Err(error),
-                };
-                itself.send(Command::Switched { epoch, on }).ok();
-            });
-        } else {
-            self.fetch_models().await;
-            for (request, message) in waiting.into_iter().flatten() {
-                self.mailbox.push(Update::RequestDone { request, message });
-            }
-        }
+        self.load_models();
         self.dirty = true;
     }
 
@@ -1421,6 +1396,7 @@ impl Actor {
         self.by_active.clear();
         self.utility = None;
         self.roster.clear();
+        self.titles.clear();
         self.daemon = None;
         self.daemon_pushed = None;
         for thread in self.threads.values_mut() {
@@ -1532,28 +1508,33 @@ impl Actor {
             Command::SetProjectIcon { project, icon } => {
                 self.edit_project(&project, |known| known.icon = icon.filter(|icon| !icon.trim().is_empty()));
             }
-            Command::SelectThread { thread } => self.select(thread).await,
-            Command::StartThread { draft, project, prompt, settings, learn } => {
-                if self.start_thread(&draft, project.as_deref(), &prompt, settings, None).await && learn {
-                    self.learn(prompt.text);
+            Command::SelectThread { viewer, thread } => self.select(viewer, thread).await,
+            Command::Join { viewer } => self.join(viewer),
+            Command::Leave { viewer } => {
+                if let Some(thread) = self.mailbox.leave(viewer) {
+                    self.release(&thread).await;
                 }
             }
+            Command::StartThread { launch } => self.launch(vec![launch]).await,
             Command::StartThreads { draft, project, prompt, settings, models, learn } => {
-                if self.start_threads(&draft, project.as_deref(), &prompt, settings, models).await && learn {
-                    self.learn(prompt.text);
-                }
+                let launch = Launch { draft, project, prompt, settings, fan_out: None, learn };
+                self.launch(fan_out(launch, models)).await;
             }
             Command::Send { request, thread, prompt, delivery, learn } => {
                 match self.send_prompt(&thread, &prompt, delivery).await {
-                    Ok(()) if learn => self.learn(prompt.text),
-                    Ok(()) => {}
+                    Ok(()) => {
+                        self.mailbox.push(Update::Sent { request, thread });
+                        if learn {
+                            self.learn(prompt.text);
+                        }
+                    }
                     Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
                 }
             }
             Command::Abort { thread } => self.stop_run(&thread).await,
             Command::SendQueuedNow { thread, queued } => self.send_queued_now(&thread, &queued).await,
-            Command::RemoveQueued { thread, queued } => self.remove_queued(&thread, &queued).await,
-            Command::RenameThread { thread, title } => self.rename(&thread, &title).await,
+            Command::RemoveQueued { viewer, thread, queued } => self.remove_queued(viewer, &thread, &queued).await,
+            Command::RenameThread { thread, title } => self.rename(&thread, &title),
             Command::DeleteThread { thread } => self.delete(&thread).await,
             Command::SetArchived { thread, archived } => self.flag(&thread, |flags, _| flags.archived = archived),
             Command::SetPinned { thread, pinned } => {
@@ -1580,9 +1561,17 @@ impl Actor {
                 let result = self.edit_from_here(&thread, entry).await;
                 self.report(result);
             }
-            Command::ForkThread { thread } => {
-                let result = self.fork(&thread).await;
-                self.report(result);
+            Command::ForkThread { draft, thread } => {
+                if let Err(message) = self.fork(&draft, &thread).await {
+                    if ViewerId::asker(&draft).0 == ViewerId::GUI {
+                        self.mailbox.notice(NoticeLevel::Error, message);
+                    } else {
+                        self.mailbox.push(Update::RequestFailed { request: draft, message });
+                    }
+                }
+            }
+            Command::Settled { request } => {
+                self.mailbox.push(Update::RequestDone { request, message: String::new() });
             }
             Command::Compact { thread } => match self.ensure_open(&thread).await {
                 Ok(active) => {
@@ -1592,7 +1581,7 @@ impl Actor {
                         custom_instructions: None,
                         rest: daemon::no_rest(),
                     };
-                    self.report(self.call(command).await);
+                    self.report(self.run_apart(command));
                 }
                 Err(error) => self.mailbox.notice(NoticeLevel::Error, error),
             },
@@ -1604,8 +1593,18 @@ impl Actor {
                 let result = self.apply_model(&thread, None, None, Some(level)).await;
                 self.report(result);
             }
-            Command::LoadModels { answer } if self.client.is_none() => self.models_waiting.push(answer),
-            Command::LoadModels { answer } => self.load_models(answer).await,
+            Command::LoadModels { answer } => {
+                self.models_waiting.push(answer);
+                if self.client.is_some() {
+                    self.load_models();
+                }
+            }
+            Command::ModelsLoaded { epoch, switch_epoch, catalog, fresh } => {
+                if epoch == self.models_epoch {
+                    self.models_loaded(switch_epoch, catalog, fresh);
+                }
+            }
+            Command::Renamed { thread, title } => self.renamed(&thread, title),
             Command::SetFavoriteModel { provider, model, favorite } => {
                 toggle_key(&mut self.store.favorites, ModelKey { provider, model }, favorite);
                 self.save();
@@ -1634,13 +1633,6 @@ impl Actor {
                 let threads = self.rows(true);
                 self.mailbox.push(Update::ArchivedThreads { request, threads });
             }
-            Command::Switched { epoch, on } => match on {
-                Ok(on) if epoch == self.switch_epoch => self.take_switch(on),
-                Ok(_) => {}
-                Err(error) => self
-                    .mailbox
-                    .notice(NoticeLevel::Warning, format!("Could not read whether computer use is on: {error}")),
-            },
             Command::Indexed { batch } => {
                 self.reindex_all = true;
                 self.index_rows(None, Some(batch));
@@ -1665,7 +1657,7 @@ impl Actor {
                 }
             }
             Command::TitleGenerated { thread, result } => match result.map(|answer| clean_generated_title(&answer)) {
-                Ok(Some(title)) => self.rename(&thread, &title).await,
+                Ok(Some(title)) => self.rename(&thread, &title),
                 Ok(None) => self.mailbox.notice(NoticeLevel::Warning, "The model returned no usable title."),
                 Err(error) => {
                     self.mailbox.notice(NoticeLevel::Error, format!("Could not regenerate the title: {error}"));
@@ -1730,6 +1722,7 @@ impl Actor {
                 self.report(result);
                 self.refresh_subagents(&thread).await;
             }
+            Command::ReadThread { thread, answer } => self.read_thread(&thread, answer),
             Command::LoadMessageImage { request, thread, entry, index } => {
                 let update = match self.message_image(&thread, &entry, index).await {
                     Ok((mime_type, data)) => Update::MessageImage { request, mime_type, data },
@@ -1857,20 +1850,34 @@ impl Actor {
         self.dirty = true;
     }
 
-    async fn select(&mut self, thread: Option<String>) {
+    fn join(&self, viewer: ViewerId) {
+        let connection = if self.client.is_some() { Connection::Ready } else { Connection::Connecting };
+        let mut batch = vec![
+            Update::Connection { state: connection },
+            Update::Projects { projects: self.store.projects.iter().map(threads::project_record).collect() },
+            Update::Models {
+                models: self.models.clone(),
+                favorites: self.store.favorites.clone(),
+                hidden: self.store.hidden.clone(),
+            },
+        ];
+        batch.extend(self.last_rows.clone().map(|threads| Update::Threads { threads }));
+        self.mailbox.push_to(viewer, batch);
+    }
+
+    async fn select(&mut self, viewer: ViewerId, thread: Option<String>) {
         if let Some(id) = thread.as_deref() {
             if !self.known(id) {
                 self.mailbox.notice(NoticeLevel::Error, format!("Unknown thread {id}."));
                 return;
             }
         }
-        let previous =
-            std::mem::replace(&mut self.focused, thread.clone()).filter(|previous| Some(previous) != thread.as_ref());
+        let previous = self.mailbox.focus(viewer, thread.clone()).filter(|previous| Some(previous) != thread.as_ref());
         if let Some(update) = self.computer_bar() {
             self.mailbox.push(update);
         }
         let opened = match thread {
-            Some(id) => self.focus(id).await,
+            Some(id) => self.focus(viewer, id).await,
             None => None,
         };
         if let Some(previous) = previous {
@@ -1881,7 +1888,7 @@ impl Actor {
         }
     }
 
-    async fn focus(&mut self, id: String) -> Option<String> {
+    async fn focus(&mut self, viewer: ViewerId, id: String) -> Option<String> {
         let unseen = self
             .store
             .flags(&id)
@@ -1900,7 +1907,7 @@ impl Actor {
         match self.ensure_open(&id).await {
             Ok(_) => {
                 if open {
-                    self.emit_focus(&id);
+                    self.emit_focus(&id, Some(viewer));
                 }
                 Some(id)
             }
@@ -1911,17 +1918,20 @@ impl Actor {
         }
     }
 
-    fn emit_focus(&mut self, id: &str) {
+    fn emit_focus(&mut self, id: &str, only: Option<ViewerId>) {
         let Some(live) = self.threads.get(id).and_then(|thread| thread.live.as_ref()) else { return };
+        let queued = live.state.queue.messages(&live.sending);
+        let reset = snapshot(self.settings.borrow().response_streaming, live);
         let mut batch = Vec::new();
         batch.extend(self.info(id).map(|info| Update::Thread { thread: id.to_string(), info }));
-        batch.push(Update::Transcript {
-            thread: id.to_string(),
-            op: TranscriptOp::Reset { items: live.transcript.items().to_vec() },
-        });
-        batch.extend(self.computer_use(id));
-        self.mailbox.push_all(batch);
-        self.emit_queue(id);
+        batch.push(Update::Transcript { thread: id.to_string(), op: reset });
+        batch.push(Update::Queue { thread: id.to_string(), queued });
+        match only {
+            Some(viewer) => self.mailbox.push_to(viewer, batch),
+            None => self.mailbox.push_all(batch),
+        }
+        let driving = self.computer_use(id);
+        self.mailbox.push_all(driving);
     }
 
     fn computer_use(&mut self, id: &str) -> Vec<Update> {
@@ -1931,7 +1941,8 @@ impl Actor {
     }
 
     fn computer_bar(&mut self) -> Option<Update> {
-        let shown = self.focused.as_ref().filter(|focused| self.computer.contains_key(*focused)).or_else(|| {
+        let focused = self.mailbox.focused(ViewerId::GUI);
+        let shown = focused.as_ref().filter(|focused| self.computer.contains_key(*focused)).or_else(|| {
             self.computer
                 .iter()
                 .filter_map(|(id, state)| match state {
@@ -2022,7 +2033,7 @@ impl Actor {
     }
 
     fn emit_info(&self, id: &str) {
-        if self.focused.as_deref() != Some(id) {
+        if !self.mailbox.watched(id) {
             return;
         }
         if let Some(info) = self.info(id) {
@@ -2182,7 +2193,19 @@ impl Actor {
         if let Some(active) = self.live_active(id) {
             return Ok(active.to_owned());
         }
-        let client = self.client()?;
+        let (path, cwd) = self.session_file(id)?;
+        let config = wire(self.session_config(&cwd, &NO_EXTRAS))?;
+        let created = saved_sessions::create_resident(self.client()?, Some(path), config)
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        let entry = self.threads.entry(id.to_string()).or_default();
+        entry.path = Some(created.session_file);
+        entry.cwd = Some(cwd);
+        self.attach(id, &created.active_session_id).await?;
+        Ok(created.active_session_id)
+    }
+
+    fn session_file(&self, id: &str) -> Result<(String, String), String> {
         let thread = self.threads.get(id);
         let roster = self.roster_for(id);
         let path = thread
@@ -2198,14 +2221,37 @@ impl Actor {
             .filter(|cwd| !cwd.is_empty())
             .unwrap_or(&self.home)
             .to_owned();
-        let created = saved_sessions::create_resident(client, Some(path), wire(self.session_config(&cwd, &NO_EXTRAS))?)
-            .await
-            .map_err(|error| format!("{error:#}"))?;
-        let entry = self.threads.entry(id.to_string()).or_default();
-        entry.path = Some(created.session_file);
-        entry.cwd = Some(cwd);
-        self.attach(id, &created.active_session_id).await?;
-        Ok(created.active_session_id)
+        Ok((path, cwd))
+    }
+
+    fn read_thread(&self, id: &str, answer: oneshot::Sender<(ThreadInfo, Vec<Item>)>) {
+        let live = self.threads.get(id).and_then(|thread| thread.live.as_ref());
+        if let Some((info, live)) = self.info(id).zip(live) {
+            answer.send((info, shown_items(self.settings.borrow().response_streaming, live))).ok();
+            return;
+        }
+        let Ok((path, cwd)) = self.session_file(id) else { return };
+        let (Ok(client), Ok(config)) = (self.client().cloned(), wire(self.session_config(&cwd, &NO_EXTRAS))) else {
+            return;
+        };
+        let project = self.project_of(id, &cwd).map(str::to_owned);
+        let (thread, title) = (id.to_owned(), self.title(id));
+        tokio::spawn(async move {
+            let created = saved_sessions::create_resident(&client, Some(path), config).await.ok()?;
+            let active = created.active_session_id;
+            let state =
+                DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() };
+            let state = call(&client, state).await.ok()?;
+            let messages = DaemonCommand::GetMessages { id: None, active_session_id: active, rest: daemon::no_rest() };
+            let messages = Messages::deserialize(call(&client, messages).await.ok()?).ok()?;
+            let mut live = LiveState::default();
+            live.merge(&state);
+            let mut transcript = Transcript::default();
+            transcript.ledger(&state);
+            transcript.reset(&messages.messages, live.busy);
+            let info = ThreadInfo { project, ..live.info(&thread, title) };
+            answer.send((info, transcript.items().to_vec())).ok()
+        });
     }
 
     async fn attach(&mut self, id: &str, active: &str) -> Result<(), String> {
@@ -2264,9 +2310,9 @@ impl Actor {
             self.report_end(id, failed);
             self.note_text(id);
         }
-        let focused = self.focused.as_deref() == Some(id);
+        let focused = self.mailbox.watched(id);
         if focused {
-            self.emit_focus(id);
+            self.emit_focus(id, None);
         }
         if let Some(active) = self.live_active(id) {
             let client = self.client()?;
@@ -2303,7 +2349,7 @@ impl Actor {
             .into_iter()
             .filter_map(|message| Some((message.entry_id?, message.text.unwrap_or_default())))
             .collect();
-        let focused = self.focused.as_deref() == Some(id);
+        let focused = self.mailbox.watched(id);
         let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) else { return };
         let ops = live.transcript.set_entries(entries);
         if emit && focused {
@@ -2314,7 +2360,7 @@ impl Actor {
     }
 
     async fn release(&mut self, id: &str) {
-        if self.focused.as_deref() == Some(id) {
+        if self.mailbox.watched(id) {
             return;
         }
         let Some(thread) = self.threads.get(id) else { return };
@@ -2342,26 +2388,85 @@ impl Actor {
         }
     }
 
-    async fn start_thread(
-        &mut self,
-        draft: &str,
-        project: Option<&str>,
-        prompt: &PromptDraft,
-        settings: ThreadSettings,
-        fan_out: Option<String>,
-    ) -> bool {
-        match self.create_thread(draft, project, settings, fan_out, &prompt.text).await {
-            Ok(id) => match self.send_prompt(&id, prompt, Delivery::Queue).await {
-                Ok(()) => true,
-                Err(error) => {
-                    self.mailbox.notice(NoticeLevel::Error, error);
-                    false
-                }
-            },
-            Err(message) => {
-                self.mailbox.push(Update::RequestFailed { request: draft.to_owned(), message });
-                false
+    async fn launch(&mut self, launches: Vec<Launch>) {
+        let mut waiting = Vec::new();
+        for launch in launches {
+            match self.place(&launch) {
+                Ok(Place::Folder(folder)) => self.start_thread(launch, folder).await,
+                Ok(Place::NewWorktree { project, branch, base }) => waiting.push((launch, project, branch, base)),
+                Err(message) => self.mailbox.push(Update::RequestFailed { request: launch.draft, message }),
             }
+        }
+        if waiting.is_empty() {
+            return;
+        }
+        let (workspace, mailbox, itself) = (self.workspace.clone(), Arc::clone(&self.mailbox), self.itself.clone());
+        tokio::spawn(async move {
+            for (mut launch, project, branch, base) in waiting {
+                let project = Path::new(&project);
+                match workspace.prepare_worktree(&launch.draft, project, &branch, base.as_deref()).await {
+                    Ok(prepared) => {
+                        launch.settings.worktree = match prepared {
+                            PreparedWorktree::Worktree(path) => {
+                                WorktreeChoice::Existing { path: path.to_string_lossy().into_owned() }
+                            }
+                            PreparedWorktree::Local => WorktreeChoice::Local,
+                        };
+                        itself.send(Command::StartThread { launch }).ok();
+                    }
+                    Err(message) => mailbox.push(Update::RequestFailed { request: launch.draft, message }),
+                }
+            }
+        });
+    }
+
+    fn place(&self, launch: &Launch) -> Result<Place, String> {
+        self.client()?;
+        let project = self.known_project(launch.project.as_deref())?;
+        let folder = |project: Option<String>| Place::Folder(project.unwrap_or_else(|| self.home.clone()));
+        Ok(match launch.settings.worktree.clone() {
+            WorktreeChoice::Local => folder(project),
+            WorktreeChoice::Existing { path } => Place::Folder(path),
+            WorktreeChoice::NewWorktree { branch, base } => {
+                let project = project.ok_or_else(|| "A new worktree needs a project.".to_owned())?;
+                Place::NewWorktree { project, branch, base }
+            }
+            WorktreeChoice::Default => {
+                let place = self.workspace.effective_settings(project.as_deref()).new_thread_workspace;
+                match (place, project) {
+                    (NewThreadWorkspace::Worktree, Some(project)) => {
+                        Place::NewWorktree { project, branch: format!("local-studio/{}", now_ms()), base: None }
+                    }
+                    (NewThreadWorkspace::Worktree, None) => return Err("A new worktree needs a project.".to_owned()),
+                    (NewThreadWorkspace::Local, project) => folder(project),
+                }
+            }
+        })
+    }
+
+    fn known_project(&self, project: Option<&str>) -> Result<Option<String>, String> {
+        project
+            .map(|project| self.store.project_id(project).ok_or_else(|| format!("Unknown project {project}.")))
+            .transpose()
+    }
+
+    async fn start_thread(&mut self, launch: Launch, folder: String) {
+        let Launch { draft, project, prompt, settings, fan_out, learn } = launch;
+        let id = match self.create_thread(&draft, project.as_deref(), folder, settings, fan_out, &prompt.text).await {
+            Ok(id) => id,
+            Err(message) => {
+                self.mailbox.push(Update::RequestFailed { request: draft, message });
+                return;
+            }
+        };
+        match self.send_prompt(&id, &prompt, Delivery::Queue).await {
+            Ok(()) => {
+                self.mailbox.push(Update::Sent { request: draft, thread: id });
+                if learn {
+                    self.learn(prompt.text);
+                }
+            }
+            Err(message) => self.mailbox.push(Update::RequestFailed { request: draft, message }),
         }
     }
 
@@ -2373,54 +2478,20 @@ impl Actor {
         &mut self,
         draft: &str,
         project: Option<&str>,
+        cwd: String,
         settings: ThreadSettings,
         fan_out: Option<String>,
         prompt: &str,
     ) -> Result<String, String> {
-        self.client()?;
-        let project_path = match project {
-            Some(project) => Some(self.store.project_id(project).ok_or_else(|| format!("Unknown project {project}."))?),
-            None => None,
-        };
-        let effective = self.workspace.effective_settings(project_path.as_deref());
-        let choice = match settings.worktree {
-            WorktreeChoice::Default => match effective.new_thread_workspace {
-                NewThreadWorkspace::Local => WorktreeChoice::Local,
-                NewThreadWorkspace::Worktree => {
-                    WorktreeChoice::NewWorktree { branch: format!("local-studio/{}", now_ms()), base: None }
-                }
-            },
-            other => other,
-        };
-        let cwd = match (choice, project_path.as_deref()) {
-            (WorktreeChoice::Existing { path }, _) => path,
-            (WorktreeChoice::NewWorktree { branch, base }, Some(project)) => {
-                match self.workspace.prepare_worktree(draft, Path::new(project), &branch, base.as_deref()).await? {
-                    PreparedWorktree::Worktree(path) => path.to_string_lossy().into_owned(),
-                    PreparedWorktree::Local => project.to_owned(),
-                }
-            }
-            (WorktreeChoice::NewWorktree { .. }, None) => {
-                return Err("A new worktree needs a project.".to_owned());
-            }
-            (WorktreeChoice::Local | WorktreeChoice::Default, Some(project)) => project.to_owned(),
-            (WorktreeChoice::Local | WorktreeChoice::Default, None) => self.home.clone(),
-        };
+        let project = self.known_project(project)?;
+        let effective = self.workspace.effective_settings(project.as_deref());
         let chosen = ChosenModel {
             provider: settings.provider.or(effective.default_provider),
             model: settings.model.or(effective.default_model),
             thinking: settings.thinking_level.or(effective.default_thinking_level),
         };
-        self.create_at(NewSession {
-            draft,
-            cwd,
-            project: project_path,
-            fan_out,
-            prompt,
-            chosen,
-            extras: SessionExtras::default(),
-        })
-        .await
+        self.create_at(NewSession { draft, cwd, project, fan_out, prompt, chosen, extras: SessionExtras::default() })
+            .await
     }
 
     async fn create_at(&mut self, new: NewSession<'_>) -> Result<String, String> {
@@ -2467,42 +2538,6 @@ impl Actor {
         Ok(id)
     }
 
-    async fn start_threads(
-        &mut self,
-        draft: &str,
-        project: Option<&str>,
-        prompt: &PromptDraft,
-        settings: ThreadSettings,
-        models: Vec<ModelKey>,
-    ) -> bool {
-        if models.is_empty() {
-            return self.start_thread(draft, project, prompt, settings, None).await;
-        }
-        let base = match &settings.worktree {
-            WorktreeChoice::NewWorktree { base, .. } => base.clone(),
-            WorktreeChoice::Local | WorktreeChoice::Existing { .. } | WorktreeChoice::Default => None,
-        };
-        let group = format!("fanout-{}", now_ms());
-        let mut sent = false;
-        for (index, key) in models.into_iter().enumerate() {
-            let member = if index == 0 { Cow::Borrowed(draft) } else { Cow::Owned(format!("{draft}#{index}")) };
-            let mut branch = format!("local-studio/{group}-{index}-");
-            push_slug(&mut branch, key.provider.chars().chain(['-']).chain(key.model.chars()));
-            let member_settings = ThreadSettings {
-                provider: Some(key.provider),
-                model: Some(key.model),
-                thinking_level: settings.thinking_level.clone(),
-                worktree: if project.is_some() {
-                    WorktreeChoice::NewWorktree { branch, base: base.clone() }
-                } else {
-                    WorktreeChoice::Local
-                },
-            };
-            sent |= self.start_thread(&member, project, prompt, member_settings, Some(group.clone())).await;
-        }
-        sent
-    }
-
     async fn send_prompt(&mut self, id: &str, prompt: &PromptDraft, delivery: Delivery) -> Result<(), String> {
         if !self.known(id) {
             return Err(format!("Unknown thread {id}."));
@@ -2538,19 +2573,33 @@ impl Actor {
             Delivery::Steer => StreamingBehavior::Steer,
             Delivery::Queue | Delivery::Default => StreamingBehavior::FollowUp,
         };
-        let before = self.threads.get(id).map(|thread| (thread.run, thread.failed_at, thread.sent)).unwrap_or_default();
+        if skills::is_session_command(&message) {
+            let input = PromptInput { images, ..prompt_input(behavior) };
+            self.run_apart(DaemonCommand::Prompt {
+                id: None,
+                active_session_id: active,
+                message,
+                input,
+                rest: daemon::no_rest(),
+            })?;
+            return Ok(());
+        }
+        let before = self
+            .threads
+            .get(id)
+            .map(|thread| (thread.run, thread.failed_at, thread.sent, thread.run_started_at))
+            .unwrap_or_default();
         if let Some(thread) = self.threads.get_mut(id) {
             let seen = match thread.live.as_ref() {
                 Some(live) if live.state.busy => Seen::SentWhileBusy,
                 live => {
                     thread.sent = Sent { at: now_ms(), after: live.and_then(|live| live.transcript.last_user_at()) };
+                    thread.run_started_at = None;
                     Seen::Sent
                 }
             };
             thread.step(seen);
-            if thread.run_started_at.is_none() {
-                thread.run_started_at = Some(now_ms());
-            }
+            thread.run_started_at = thread.run_started_at.or(Some(now_ms()));
         }
         self.emit_info(id);
         self.store.update(id, |flags| {
@@ -2561,22 +2610,33 @@ impl Actor {
         self.save();
         self.dirty = true;
         let indexed = self.text_with(id, &message);
-        let command = DaemonCommand::Prompt {
-            id: None,
-            active_session_id: active,
-            message,
-            input: PromptInput { images, ..prompt_input(behavior) },
-            rest: daemon::no_rest(),
-        };
-        if let Err(error) = self.call(command).await {
+        let input = PromptInput { images, ..prompt_input(behavior) };
+        if let Err(error) = self.admit(active, message, input).await {
             if let Some(thread) = self.threads.get_mut(id) {
-                (thread.run, thread.failed_at, thread.sent) = before;
-                thread.run_started_at = None;
+                (thread.run, thread.failed_at, thread.sent, thread.run_started_at) = before;
             }
             self.emit_info(id);
             return Err(error);
         }
         self.note_sent(id, indexed);
+        Ok(())
+    }
+
+    async fn admit(&self, active: String, message: String, input: PromptInput) -> Result<(), String> {
+        let command =
+            DaemonCommand::Prompt { id: None, active_session_id: active, message, input, rest: daemon::no_rest() };
+        let Err(error) = self.client()?.request_ok(command).await else { return Ok(()) };
+        Err(if rejection(&error).is_some() { format!("{error:#}") } else { format!("{UNANSWERED} ({error:#})") })
+    }
+
+    fn run_apart(&self, command: DaemonCommand) -> Result<(), String> {
+        let client = self.client()?.clone();
+        let mailbox = Arc::clone(&self.mailbox);
+        tokio::spawn(async move {
+            if let Err(error) = client.request_ok_with_timeout(command, LONG_RUNNING_REQUEST_TIMEOUT_MS).await {
+                mailbox.notice(NoticeLevel::Error, format!("{error:#}"));
+            }
+        });
         Ok(())
     }
 
@@ -2663,7 +2723,7 @@ impl Actor {
         }
     }
 
-    async fn remove_queued(&self, id: &str, queued: &str) {
+    async fn remove_queued(&self, viewer: ViewerId, id: &str, queued: &str) {
         let Some(live) = self.threads.get(id).and_then(|thread| thread.live.as_ref()) else {
             self.mailbox.notice(NoticeLevel::Info, "Nothing is queued in that thread.");
             return;
@@ -2683,12 +2743,15 @@ impl Actor {
             Ok(data) if matches!(read::<QueueReply>(&data).status, Some(MutationStatus::Rejected)) => {
                 self.mailbox.notice(NoticeLevel::Info, "The queue changed; try again.");
             }
-            Ok(_) => self.mailbox.push(Update::ComposerText { thread: id.to_owned(), text: text.to_owned() }),
+            Ok(_) => {
+                let text = text.to_owned();
+                self.mailbox.push_to(viewer, vec![Update::ComposerText { thread: id.to_owned(), text }]);
+            }
             Err(error) => self.mailbox.notice(NoticeLevel::Error, error),
         }
     }
 
-    async fn rename(&mut self, id: &str, title: &str) {
+    fn rename(&self, id: &str, title: &str) {
         let title = title.trim().to_owned();
         if title.is_empty() {
             self.mailbox.notice(NoticeLevel::Warning, "A thread needs a title.");
@@ -2719,17 +2782,34 @@ impl Actor {
                 rest: daemon::no_rest(),
             }
         };
-        match self.call(command).await {
-            Ok(_) => {
-                if let Some(saved) = self.saved.get_mut(id) {
-                    saved.title = Some(title.clone());
-                }
-                self.threads.entry(id.to_string()).or_default().title = Some(title);
-                self.emit_info(id);
-                self.dirty = true;
+        let client = match self.client() {
+            Ok(client) => client.clone(),
+            Err(error) => {
+                self.mailbox.notice(NoticeLevel::Error, error);
+                return;
             }
-            Err(error) => self.mailbox.notice(NoticeLevel::Error, error),
+        };
+        let (thread, mailbox, itself) = (id.to_owned(), Arc::clone(&self.mailbox), self.itself.clone());
+        tokio::spawn(async move {
+            match client.request_ok(command).await {
+                Ok(_) => {
+                    itself.send(Command::Renamed { thread, title }).ok();
+                }
+                Err(error) => mailbox.notice(NoticeLevel::Error, format!("{error:#}")),
+            }
+        });
+    }
+
+    fn renamed(&mut self, id: &str, title: String) {
+        if !self.known(id) {
+            return;
         }
+        if let Some(saved) = self.saved.get_mut(id) {
+            saved.title = Some(title.clone());
+        }
+        self.threads.entry(id.to_owned()).or_default().title = Some(title);
+        self.emit_info(id);
+        self.dirty = true;
     }
 
     fn session_path(&self, id: &str) -> Option<&str> {
@@ -2783,9 +2863,7 @@ impl Actor {
                 self.roster.retain(|_, row| row.session_id != id);
                 self.store.threads.remove(id);
                 self.save();
-                if self.focused.as_deref() == Some(id) {
-                    self.focused = None;
-                }
+                self.mailbox.unfocus(id);
                 self.dirty = true;
             }
             Err(error) => self.mailbox.notice(NoticeLevel::Error, error),
@@ -2812,7 +2890,7 @@ impl Actor {
         Ok(())
     }
 
-    async fn fork(&mut self, id: &str) -> Result<(), String> {
+    async fn fork(&mut self, draft: &str, id: &str) -> Result<(), String> {
         let active = self.ensure_open(id).await?;
         let tree: TreeReply = read(
             &self
@@ -2855,7 +2933,7 @@ impl Actor {
         self.threads.insert(fork_id.clone(), Thread { path, cwd, ..Thread::default() });
         self.attach(&fork_id, &active).await?;
         self.note_text(&fork_id);
-        self.mailbox.push(Update::ThreadStarted { draft: format!("fork:{id}"), thread: fork_id });
+        self.mailbox.push(Update::ThreadStarted { draft: draft.to_owned(), thread: fork_id });
         Ok(())
     }
 
@@ -2942,11 +3020,11 @@ impl Actor {
         }
         self.fetch_entries(id, false).await;
         let mut batch = Vec::new();
-        if self.focused.as_deref() == Some(id) {
+        if self.mailbox.watched(id) {
             if let Some(live) = self.threads.get(id).and_then(|thread| thread.live.as_ref()) {
                 batch.push(Update::Transcript {
                     thread: id.to_string(),
-                    op: TranscriptOp::Reset { items: live.transcript.items().to_vec() },
+                    op: snapshot(self.settings.borrow().response_streaming, live),
                 });
             }
         }
@@ -3016,8 +3094,8 @@ impl Actor {
         }
         self.computer_switch = Some(on);
         self.mailbox.push(Update::ComputerSwitch { on });
-        if let Some(id) = self.focused.as_deref() {
-            self.emit_info(id);
+        for id in self.mailbox.all_watched() {
+            self.emit_info(&id);
         }
     }
 
@@ -3038,7 +3116,7 @@ impl Actor {
     }
 
     async fn utility_session(&mut self) -> Result<String, String> {
-        if let Some(active) = self.focused.as_deref().and_then(|id| self.live_active(id)) {
+        if let Some(active) = self.mailbox.all_watched().iter().find_map(|id| self.live_active(id)) {
             return Ok(active.to_owned());
         }
         if let Some(active) =
@@ -3074,28 +3152,39 @@ impl Actor {
         Ok(active)
     }
 
-    async fn load_models(&mut self, answer: Option<(String, String)>) {
-        self.fetch_models().await;
-        if let Some((request, message)) = answer {
-            self.mailbox.push(Update::RequestDone { request, message });
-        }
-    }
-
-    async fn fetch_models(&mut self) {
-        let active = match self.utility_session().await {
-            Ok(active) => active,
+    fn load_models(&mut self) {
+        self.models_epoch += 1;
+        let (epoch, switch_epoch) = (self.models_epoch, self.switch_epoch);
+        let ready = self
+            .client()
+            .cloned()
+            .and_then(|client| Ok((client, temporary(self.session_config(&self.home, &NO_EXTRAS))?)));
+        let (client, create) = match ready {
+            Ok(ready) => ready,
             Err(error) => {
                 self.mailbox.notice(NoticeLevel::Warning, format!("Could not load the models: {error}"));
+                self.answer_models();
                 return;
             }
         };
-        let catalog =
-            self.call(DaemonCommand::GetModelCatalog { id: None, active_session_id: active, rest: daemon::no_rest() });
-        let (catalog, fresh) = tokio::join!(catalog, self.fresh_session());
+        let itself = self.itself.clone();
+        tokio::spawn(async move {
+            let mut loaded = models_and_defaults(&client, create.clone()).await;
+            if loaded.1.is_err() {
+                loaded = models_and_defaults(&client, create).await;
+            }
+            let (catalog, fresh) = loaded;
+            itself.send(Command::ModelsLoaded { epoch, switch_epoch, catalog, fresh }).ok();
+        });
+    }
+
+    fn models_loaded(&mut self, switch_epoch: u64, catalog: Result<Catalog, String>, fresh: Result<Fresh, String>) {
         match fresh {
             Ok(Fresh { model, thinking_level, computer }) => {
                 self.mailbox.push(Update::DaemonDefault { model, thinking_level });
-                self.take_switch(computer);
+                if switch_epoch == self.switch_epoch {
+                    self.take_switch(computer);
+                }
             }
             Err(error) => {
                 self.mailbox.push(Update::DaemonDefault { model: None, thinking_level: None });
@@ -3104,20 +3193,24 @@ impl Actor {
             }
         }
         match catalog {
-            Ok(data) => match session::model_options(&data) {
-                Ok((models, errors)) => {
-                    self.models = models;
-                    self.workspace.models_loaded(&self.models, errors);
-                    self.push_models();
-                }
-                Err(error) => self.mailbox.notice(NoticeLevel::Error, format!("Unreadable model catalog: {error:#}")),
-            },
+            Ok((models, errors)) => {
+                self.models = models;
+                self.workspace.models_loaded(&self.models, errors);
+                self.push_models();
+            }
             Err(error) => self.mailbox.notice(NoticeLevel::Error, error),
+        }
+        self.answer_models();
+    }
+
+    fn answer_models(&mut self) {
+        for (request, message) in std::mem::take(&mut self.models_waiting).into_iter().flatten() {
+            self.mailbox.push(Update::RequestDone { request, message });
         }
     }
 
     async fn fresh_session(&self) -> Result<Fresh, String> {
-        fresh_session(self.client()?, wire(self.session_config(&self.home, &NO_EXTRAS))?).await
+        fresh_session(self.client()?, temporary(self.session_config(&self.home, &NO_EXTRAS))?).await
     }
 
     async fn project_resources(&mut self, project: Option<&str>) -> Result<Resources, String> {
@@ -3237,7 +3330,7 @@ impl Actor {
     }
 
     fn forget_run(&mut self, id: &str) {
-        let info = if self.focused.as_deref() == Some(id) { self.info(id) } else { None };
+        let info = if self.mailbox.watched(id) { self.info(id) } else { None };
         if let Some(thread) = self.threads.get_mut(id) {
             if let Some(live) = thread.live.take() {
                 self.by_active.remove(&live.active);
@@ -3259,7 +3352,7 @@ impl Actor {
     }
 
     async fn reopen_focused(&mut self, id: &str) {
-        if self.focused.as_deref() != Some(id) || self.client.is_none() {
+        if !self.mailbox.watched(id) || self.client.is_none() {
             return;
         }
         let opened = self.ensure_open(id).await;
@@ -3635,7 +3728,7 @@ impl Actor {
         let shown =
             self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()?.transcript.show_image(call, at, loaded));
         let mut batch = Vec::new();
-        if let (Some(op), true) = (shown, self.focused.as_deref() == Some(id)) {
+        if let (Some(op), true) = (shown, self.mailbox.watched(id)) {
             batch.push(Update::Transcript { thread: id.to_owned(), op });
         }
         batch.extend(self.computer_use(id));
@@ -3763,8 +3856,8 @@ impl Actor {
         }
         self.push_daemon();
         if children_changed || children_before != self.children.len() {
-            if let Some(focused) = self.focused.as_deref() {
-                self.emit_subagents(focused);
+            for id in self.mailbox.all_watched() {
+                self.emit_subagents(&id);
             }
         }
         self.dirty = true;
@@ -3784,7 +3877,7 @@ impl Actor {
     }
 
     fn mark_done(&mut self, id: &str) {
-        if self.focused.as_deref() != Some(id) {
+        if !self.mailbox.watched(id) {
             let now = now_ms();
             self.store.update(id, |flags| {
                 flags.unread = true;
@@ -3830,9 +3923,7 @@ impl Actor {
                 let Some(id) = self.by_active.remove(&active_session_id) else { return };
                 let seen = self.handed_over(&id);
                 self.close_live(&id, seen);
-                if self.focused.as_deref() == Some(id.as_str())
-                    && !matches!(word(&reason), Some(DaemonSessionClosedReason::Replaced))
-                {
+                if self.mailbox.watched(&id) && !matches!(word(&reason), Some(DaemonSessionClosedReason::Replaced)) {
                     self.mailbox.notice(NoticeLevel::Info, format!("The thread's session closed ({reason})."));
                 }
                 self.dirty = true;
@@ -3917,7 +4008,7 @@ impl Actor {
         }
         let Some(id) = self.titles.remove(request) else { return };
         match (event.status, clean_generated_title(event.answer.unwrap_or_default())) {
-            (Some(QuestionStatus::Complete), Some(title)) => self.rename(&id, &title).await,
+            (Some(QuestionStatus::Complete), Some(title)) => self.rename(&id, &title),
             (Some(QuestionStatus::Complete), None) => {
                 self.mailbox.notice(NoticeLevel::Warning, "The model returned no usable title.");
             }
@@ -3934,7 +4025,7 @@ impl Actor {
 
     async fn session_event(&mut self, active: &str, event: &SessionEvent, sequence: u64) {
         let Some(id) = self.by_active.get(active).cloned() else { return };
-        let focused = self.focused.as_deref() == Some(id.as_str());
+        let focused = self.mailbox.watched(&id);
         let now = now_ms();
         let mode = self.settings.borrow().response_streaming;
         let Some(thread) = self.threads.get_mut(&id) else { return };
@@ -3962,6 +4053,9 @@ impl Actor {
         let mut user_at = None;
         match event {
             SessionEvent::AgentStart => {
+                if !thread.owed() {
+                    thread.run_started_at = None;
+                }
                 thread.step(Seen::Started);
                 thread.run_started_at = thread.run_started_at.or(Some(now));
                 thread.failed_at = None;
@@ -4018,7 +4112,11 @@ impl Actor {
         }
         match event {
             SessionEvent::AgentEnd { .. } => self.agent_end(&id).await,
-            SessionEvent::CompactionEnd { result: Some(_), .. } => self.reload_messages(&id).await,
+            SessionEvent::CompactionEnd { result: Some(_), .. } => {
+                if let Err(error) = self.attach(&id, active).await {
+                    self.mailbox.notice(NoticeLevel::Error, error);
+                }
+            }
             _ => {}
         }
     }
@@ -4035,7 +4133,7 @@ impl Actor {
             self.report_end(id, false);
         }
         self.reload_context(id).await;
-        if self.focused.as_deref() == Some(id) {
+        if self.mailbox.watched(id) {
             self.refresh_subagents(id).await;
         }
         self.note_text(id);
@@ -4245,11 +4343,12 @@ enum Refusal {
     Other,
 }
 
+fn rejection(error: &anyhow::Error) -> Option<&RequestRejected> {
+    error.chain().find_map(|cause| cause.downcast_ref::<RequestRejected>())
+}
+
 fn refusal(error: &anyhow::Error) -> Refusal {
-    let info = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<RequestRejected>())
-        .and_then(|rejected| rejected.error_info.as_ref());
+    let info = rejection(error).and_then(|rejected| rejected.error_info.as_ref());
     match info {
         Some(DaemonErrorInfo::NothingToUndo) => Refusal::NothingToUndo,
         Some(DaemonErrorInfo::NothingToDiff) => Refusal::NothingToDiff,
@@ -4270,6 +4369,37 @@ fn refusal(error: &anyhow::Error) -> Refusal {
     }
 }
 
+fn visible(mode: ResponseStreaming, blocks: Vec<Block>) -> Vec<Block> {
+    blocks
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Thinking { .. } => Some(block),
+            Block::Text { mut text } => {
+                match mode {
+                    ResponseStreaming::Turn => text.clear(),
+                    ResponseStreaming::Paragraph => text.truncate(text.rfind("\n\n").unwrap_or(0)),
+                    ResponseStreaming::Token => {}
+                }
+                (!text.trim().is_empty()).then_some(Block::Text { text })
+            }
+        })
+        .collect()
+}
+
+fn snapshot(mode: ResponseStreaming, live: &Live) -> TranscriptOp {
+    TranscriptOp::Reset { items: shown_items(mode, live) }
+}
+
+fn shown_items(mode: ResponseStreaming, live: &Live) -> Vec<Item> {
+    let mut items = live.transcript.items().to_vec();
+    for item in &mut items {
+        if let ItemKind::Assistant { blocks, streaming: true, .. } = &mut item.kind {
+            *blocks = visible(mode, std::mem::take(blocks));
+        }
+    }
+    items
+}
+
 fn coalesce(mode: ResponseStreaming, shown: &mut HashMap<u64, Vec<Block>>, op: TranscriptOp) -> Option<TranscriptOp> {
     if mode == ResponseStreaming::Token {
         return Some(op);
@@ -4283,20 +4413,7 @@ fn coalesce(mode: ResponseStreaming, shown: &mut HashMap<u64, Vec<Block>>, op: T
         shown.remove(&item.id);
         return Some(if insert { TranscriptOp::Insert { index, item } } else { TranscriptOp::Update { index, item } });
     };
-    let visible: Vec<Block> = std::mem::take(blocks)
-        .into_iter()
-        .filter_map(|block| match block {
-            Block::Thinking { .. } => Some(block),
-            Block::Text { mut text } => {
-                match mode {
-                    ResponseStreaming::Turn => text.clear(),
-                    ResponseStreaming::Paragraph => text.truncate(text.rfind("\n\n").unwrap_or(0)),
-                    ResponseStreaming::Token => {}
-                }
-                (!text.trim().is_empty()).then_some(Block::Text { text })
-            }
-        })
-        .collect();
+    let visible = visible(mode, std::mem::take(blocks));
     if !insert && shown.get(&item.id) == Some(&visible) {
         return None;
     }
@@ -4381,6 +4498,42 @@ fn prompt_text(prompt: &PromptDraft) -> String {
     text
 }
 
+fn fan_out(launch: Launch, models: Vec<ModelKey>) -> Vec<Launch> {
+    if models.is_empty() {
+        return vec![launch];
+    }
+    let base = match &launch.settings.worktree {
+        WorktreeChoice::NewWorktree { base, .. } => base.clone(),
+        WorktreeChoice::Local | WorktreeChoice::Existing { .. } | WorktreeChoice::Default => None,
+    };
+    let group = format!("fanout-{}", now_ms());
+    models
+        .into_iter()
+        .enumerate()
+        .map(|(index, key)| {
+            let mut branch = format!("local-studio/{group}-{index}-");
+            push_slug(&mut branch, key.provider.chars().chain(['-']).chain(key.model.chars()));
+            Launch {
+                draft: if index == 0 { launch.draft.clone() } else { format!("{}#{index}", launch.draft) },
+                project: launch.project.clone(),
+                prompt: launch.prompt.clone(),
+                settings: ThreadSettings {
+                    provider: Some(key.provider),
+                    model: Some(key.model),
+                    thinking_level: launch.settings.thinking_level.clone(),
+                    worktree: if launch.project.is_some() {
+                        WorktreeChoice::NewWorktree { branch, base: base.clone() }
+                    } else {
+                        WorktreeChoice::Local
+                    },
+                },
+                fan_out: Some(group.clone()),
+                learn: launch.learn && index == 0,
+            }
+        })
+        .collect()
+}
+
 fn prompt_input(behavior: StreamingBehavior) -> PromptInput {
     PromptInput {
         content: None,
@@ -4445,7 +4598,7 @@ fn pending_left(sent: i64) -> Option<Duration> {
     START_GRACE.checked_sub(elapsed).filter(|left| !left.is_zero())
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))

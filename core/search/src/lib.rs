@@ -550,6 +550,28 @@ fn snippet_for(doc: &Doc, vocabulary: &[Arc<str>], wanted: &[&[(Word, Fit)]]) ->
     snippet(text, at, length)
 }
 
+#[must_use]
+pub fn locate<'a>(parts: impl IntoIterator<Item = (usize, &'a str)>, snippet: &str, query: &str) -> Option<usize> {
+    let mut whole = String::new();
+    let mut starts = Vec::new();
+    for (index, part) in parts {
+        starts.push((whole.len(), index));
+        for word in part.split_whitespace() {
+            whole.push_str(word);
+            whole.push(' ');
+        }
+    }
+    let shown = snippet.trim_matches(['…', ' ']);
+    let guess = || snippet.starts_with('…').then(|| shown.floor_char_boundary(SNIPPET_BEFORE));
+    let inside = tokens(&fold(query)).filter_map(|word| find_word(shown, word)).min().or_else(guess)?;
+    let at = whole.find(shown).map(|at| at + inside).or_else(|| {
+        let words: Vec<&str> = shown.get(inside..)?.split(' ').collect();
+        [16, 8, 4, 2].into_iter().find_map(|count| whole.find(&words.get(..count)?.join(" ")))
+    })?;
+    let after = starts.partition_point(|&(start, _)| start <= at);
+    starts.get(after.checked_sub(1)?).map(|&(_, index)| index)
+}
+
 fn find_word(text: &str, word: &str) -> Option<usize> {
     if !word.is_ascii() {
         return text

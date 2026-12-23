@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "core/search", "decide", "kit"]
+members = ["core", "core/search", "decide", "host", "kit", "remote"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ publish = false
 local-studio-core = { path = "core" }
 local-studio-search = { path = "core/search" }
 decide = { path = "decide" }
+local-studio-remote = { path = "remote" }
 eukhe-client = { git = "https://github.com/gildrb/eukhe", tag = "eukhe-v0.10.103" }
 eukhe-types = { git = "https://github.com/gildrb/eukhe", tag = "eukhe-v0.10.103" }
 anyhow = "1"

@@ -109,6 +109,7 @@ struct SettingsView: View {
         case .storage: StorageSettings(pages: store.pages)
         case .local: LocalSettings(store: store)
         case .connections: ConnectionsSettings(store: store, open: { selection = $0 })
+        case .phone: PhoneSettings(pages: store.pages)
         case .archive: ArchivePage(store: store, embedded: true)
         }
     }

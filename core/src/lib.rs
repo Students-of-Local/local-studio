@@ -5,9 +5,11 @@ mod daemon;
 mod distill;
 mod highlight;
 mod images;
+mod mailbox;
 mod model;
 mod oneshot;
 mod optimize;
+mod remote;
 mod scratch;
 mod search;
 mod session;
@@ -33,6 +35,7 @@ pub use model::{
     TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
 pub use optimize::{optimizer_availability, OptimizeGoal, OptimizeOutcome, OptimizeTarget, OptimizerAvailability};
+pub use remote::{Pairing, RemoteDevice, RemoteState, RemoteTunnel};
 pub use scratch::{check_scratch_agent, stored_keys_empty};
 pub use studio::{DaemonLaunch, Studio, StudioConfig, StudioError, Waker};
 pub use workspace::model::*;

@@ -137,6 +137,12 @@ bundled controller. `Studio` calls include `start_thread`, `start_threads` (fan-
 - Browser use (`spec/browser.md` BR1): `core/src/browser.rs` adds the `browser/` package (a
   pinned `@playwright/mcp`) to Eukhe with `eukhe mcp add` (`Studio::set_browser_use`); the core
   reports `Update::BrowserUse`. Linux has the switch in Settings › General; macOS has none.
+- Remote access (`spec/remote.md` REM1 to REM9): `core/src/remote.rs` listens on port 18092 for
+  paired phones while the user has it on; `core/src/remote/session.rs` is one phone's session,
+  `core/src/remote/view.rs` what it is sent. `core/src/mailbox.rs:Mailbox` gives the GUI and each
+  phone its own queue and open thread. The crate `remote/` holds the wire types, the encrypted
+  link and the phone's side (`remote/src/phone.rs:Phone`), which the Litter app links. `host/` is
+  Local Studio without a window. A new `Update` must say in both places whether a phone sees it.
 
 ## 5. Autocomplete and thread search
 
@@ -162,8 +168,8 @@ keeps it current from Eukhe's saved-session list at connect, each prompt as it i
 (`core/src/studio.rs:note_sent`) and each run it watched end, and answers on its own thread
 (`core/src/search.rs:serve`). SRCH1: with 5 000 threads every query is answered within 16 ms,
 inside words and with typos, ranked, and a rename, delete or send shows in the next answer.
-SRCH2: only the newest query is answered: `core/src/studio.rs:Mailbox` numbers each ask and
-`core/src/studio.rs:answer_search` queues an answer only if it is the newest asked; the GUIs
+SRCH2: only the newest query is answered: `core/src/mailbox.rs:Mailbox` numbers each ask and
+`core/src/mailbox.rs:answer_search` queues an answer only if it is the newest asked; the GUIs
 draw what they get. SRCH3: the list is searchable within 10 s of start, and a thread deleted
 during the first index build is not found. `core/examples/search_smoke.rs` checks all three on
 5 000 saved sessions (`core/examples/search_smoke.rs:SEARCH_BOUND`, `LIST_BOUND`), about 4 min;
@@ -260,7 +266,8 @@ anthropic/claude-haiku-5-5 at thinking low, and end with a usage report of real 
 - `--example workspace_smoke`: files (WSP1), git (WSP2), PR links, Local numbers, usage.
 - `--example working_smoke`: RUN1, RUN5. `--example durable_smoke`: DUR1.
   `--example order_smoke`: ORD1, ORD2. `--example stuck_smoke`: RUN2-4.
-  `--example search_smoke`: SRCH1-3.
+  `--example search_smoke`: SRCH1-3. `--example remote_smoke`: REM1-9, a phone and a host in one
+  process on a real thread.
 - `providers_smoke` (PRV1-3) starts its sibling `provider_stub`, so build the examples
   (`cargo build -p local-studio-core --examples`) and run it from `<target>/debug/examples/`.
   `local_smoke` (LOC1-2) needs no login, port 18091 free and `bun`.

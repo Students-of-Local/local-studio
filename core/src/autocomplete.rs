@@ -6,8 +6,8 @@ use std::sync::{mpsc, Arc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::mailbox::Mailbox;
 use crate::model::{NoticeLevel, Suggestion};
-use crate::studio::Mailbox;
 use crate::workspace::model::Settings;
 use crate::workspace::settings::{invalid, read_existing, save_json};
 

@@ -209,6 +209,9 @@ impl Fold for Watch {
             | Update::ProjectSettings { .. }
             | Update::WorktreeSetup { .. }
             | Update::Daemon { .. }
+            | Update::Sent { .. }
+            | Update::Remote { .. }
+            | Update::RemotePairing { .. }
             | Update::Kernel { .. }
             | Update::Distills { .. }
             | Update::Optimization { .. } => {}

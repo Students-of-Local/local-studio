@@ -11,8 +11,9 @@ use eukhe_types::daemon::DaemonCommand;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
+use crate::mailbox::Mailbox;
 use crate::model::NoticeLevel;
-use crate::studio::{DaemonLaunch, Mailbox};
+use crate::studio::DaemonLaunch;
 
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 const BUNDLED_BUILD: &str = "local-studio-bundled";

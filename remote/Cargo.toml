@@ -1,0 +1,28 @@
+[package]
+name = "local-studio-remote"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Local Studio away from the desk: the encrypted link between a host and a phone, and the phone's side of it"
+
+[features]
+ffi = ["dep:uniffi"]
+
+[dependencies]
+base64 = "0.22"
+flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+rmp-serde = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde.workspace = true
+serde_bytes = "0.11"
+serde_json.workspace = true
+snow = "0.10"
+tokio = { workspace = true, features = ["net"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+uniffi = { workspace = true, optional = true }
+url = "2"
+
+[lints]
+workspace = true

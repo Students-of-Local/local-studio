@@ -2,8 +2,8 @@ use std::sync::{mpsc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use local_studio_search::{Fresh, Index};
 
+use crate::mailbox::Mailbox;
 use crate::model::ThreadSearchHit;
-use crate::studio::Mailbox;
 
 pub(crate) struct Ask {
     pub(crate) asked: u64,

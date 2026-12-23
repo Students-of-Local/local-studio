@@ -46,9 +46,9 @@ use self::setup::Setups;
 use self::terminal::{Launch, Message, Terminals};
 use self::watch::GitWatcher;
 use crate::daemon::DaemonQuery;
+use crate::mailbox::Mailbox;
 use crate::model::{NoticeLevel, Update};
 use crate::oneshot::TextGen;
-use crate::studio::Mailbox;
 
 const PULL_REQUEST_TTL: Duration = Duration::from_secs(60);
 const DASHBOARD_EVERY: Duration = Duration::from_secs(3);

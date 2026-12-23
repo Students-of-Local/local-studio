@@ -59,6 +59,8 @@ pub enum Target {
     Provider,
     Distill,
     Optimize,
+    Phone,
+    Tunnel,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -336,10 +338,7 @@ impl App {
                 match &state {
                     Connection::Ready => {
                         self.banner.set_revealed(false);
-                        self.core.run(|studio| {
-                            studio.load_models();
-                            studio.load_providers();
-                        });
+                        self.core.run(local_studio_core::Studio::load_providers);
                     }
                     Connection::Lost { reason } => {
                         self.show_banner(&format!("Disconnected from the Eukhe daemon: {reason}"));
@@ -430,6 +429,7 @@ impl App {
                     self.render_pending();
                 }
             }
+            Update::Sent { .. } => {}
             Update::ComposerText { thread, text } => {
                 if self.state.borrow().selected.as_deref() == Some(thread.as_str()) {
                     self.composer.set_text(&text);
@@ -526,6 +526,16 @@ impl App {
             Update::BrowserUse { state } => {
                 self.state.borrow_mut().browser_use = Some(state);
                 dirty.settings = true;
+            }
+            Update::Remote { state } => {
+                self.state.borrow_mut().remote = Some(state);
+                dirty.settings = true;
+            }
+            Update::RemotePairing { request, pairing } => {
+                self.take_request(&request);
+                if let Some(settings) = self.settings.borrow().as_ref() {
+                    settings.phone().show_code(self, &pairing);
+                }
             }
             Update::GitStatus { project, status } => {
                 self.state.borrow_mut().git.insert(project, status);
@@ -651,7 +661,12 @@ impl App {
             }
             Update::RequestDone { request, message } => match self.take_request(&request) {
                 Some(Target::Provider) => crate::providers::done(self, &request, &message),
-                Some(Target::Distill) => {}
+                Some(Target::Distill | Target::Phone) => {}
+                Some(Target::Tunnel) => {
+                    if let Some(settings) = self.settings.borrow().as_ref() {
+                        settings.phone().tunnel_saved(self.state.borrow().remote.as_ref());
+                    }
+                }
                 Some(Target::Optimize) => {
                     let mut state = self.state.borrow_mut();
                     if let Some((controller, port)) = state.optimize_pending.remove(&request) {
@@ -683,6 +698,16 @@ impl App {
                     Some(Target::Files | Target::Preview) => self.panel.files.failed(&message),
                     Some(Target::Devices) => self.panel.devices.failed(&message),
                     Some(Target::Provider) => crate::providers::failed(self, &request, &message),
+                    Some(Target::Phone) => {
+                        if let Some(settings) = self.settings.borrow().as_ref() {
+                            settings.phone().toast(&message);
+                        }
+                    }
+                    Some(Target::Tunnel) => {
+                        if let Some(settings) = self.settings.borrow().as_ref() {
+                            settings.phone().tunnel_failed(&message);
+                        }
+                    }
                     Some(Target::Distill) => self.show_notice(&format!("The distill could not start: {message}")),
                     Some(Target::Optimize) => {
                         self.state.borrow_mut().optimize_pending.remove(&request);

@@ -175,6 +175,16 @@ enum PagesFixtures {
         ),
     ]
 
+    static let remote = RemoteState(
+        on: true, port: 18_092, error: nil,
+        routes: ["ws://192.168.1.24:18092", "ws://100.101.102.103:18092", "wss://studio.example.com"],
+        tunnelUrl: "wss://studio.example.com", tunnelAccessId: "0123456789abcdef.access",
+        devices: [
+            RemoteDevice(id: "phone-1", name: "Ada’s iPhone", platform: "iOS", connected: true, lastSeen: now),
+            RemoteDevice(id: "phone-2", name: "Pixel 9", platform: "Android", connected: false, lastSeen: now - 12_000_000),
+        ]
+    )
+
     static let projects: [Project] = [
         Project(id: "/Users/gil/Repos/local-studio", name: "local-studio", path: "/Users/gil/Repos/local-studio", icon: nil, isGit: true),
         Project(id: "/Users/gil/Repos/eukhe", name: "eukhe", path: "/Users/gil/Repos/eukhe", icon: nil, isGit: true),

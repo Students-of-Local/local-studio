@@ -32,6 +32,7 @@ struct Inner {
     archive_page: adw::PreferencesPage,
     archive: RefCell<Vec<adw::PreferencesGroup>>,
     fleet: crate::fleet::Fleet,
+    phone: crate::remote::Phone,
     kernel: adw::ActionRow,
     kernel_button: gtk::Button,
     computer: adw::SwitchRow,
@@ -62,6 +63,8 @@ impl SettingsDialog {
         let fleet = crate::fleet::Fleet::new(&weak);
         fleet.render(&state);
         dialog.add(&local_page(&weak, &fleet));
+        let phone = crate::remote::Phone::new(&weak, &dialog);
+        dialog.add(phone.page());
         let archive_page = page("archive", "Archive", icons::ARCHIVE);
         dialog.add(&archive_page);
         drop(state);
@@ -76,6 +79,7 @@ impl SettingsDialog {
                 archive_page,
                 archive: RefCell::new(Vec::new()),
                 fleet,
+                phone,
                 kernel,
                 kernel_button,
                 computer,
@@ -100,6 +104,10 @@ impl SettingsDialog {
         self.inner.dialog.clone().upcast()
     }
 
+    pub fn phone(&self) -> &crate::remote::Phone {
+        &self.inner.phone
+    }
+
     pub fn close(&self) {
         self.inner.dialog.close();
     }
@@ -120,6 +128,7 @@ impl SettingsDialog {
         self.refresh_archive(&state);
         self.refresh_kernel(&state);
         self.refresh_computer(&state);
+        self.inner.phone.refresh(&weak, state.remote.as_ref());
     }
 
     fn refresh_computer(&self, state: &State) {

@@ -289,9 +289,8 @@ impl Actor {
         self.skill_roles.insert(teacher.clone(), SkillRole::Teacher { distill: id.to_owned() });
         self.save();
         self.push_distills();
-        if let Err(message) =
-            self.send_prompt(&teacher, &prompt(distill::retry_brief(&evidence)), Delivery::Queue).await
-        {
+        let brief = prompt(distill::retry_brief(&evidence));
+        if let Err(message) = self.send_prompt(&teacher, &brief, Delivery::Queue).await {
             self.finish(id, Progress::Failed { message });
         }
     }

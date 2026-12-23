@@ -195,9 +195,11 @@ Open with Cmd+,.
   notifications and autocomplete, keyboard/vim, projects, confirmations, text generation,
   about/version, legacy, diagnostics/Python kernel), Appearance (theme, interface, SnapShots,
   typography, open links), Keybindings, Providers (incl. Skill Distill), Source Control,
-  Storage, Local, Archive.
+  Storage, Local, Phone, Archive.
 - M: General, Appearance, Keybindings, SnapShots, Providers (incl. Skill Distill), Local,
-  Connections (Eukhe daemon), Project, Source Control, Storage, Archive.
+  Connections (Eukhe daemon), Phone, Project, Source Control, Storage, Archive.
+- Phone (both): remote access, pairing, paired phones and your own Cloudflare Tunnel. See
+  [Your phone](phone.md).
 
 ## Command palette and keyboard navigation
 

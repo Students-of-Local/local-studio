@@ -45,6 +45,11 @@ const SESSION_COMMANDS: [(&str, &str); 6] = [
     ("dynamic-workflow", "Start a dynamic workflow"),
 ];
 
+pub(crate) fn is_session_command(message: &str) -> bool {
+    let name = message.strip_prefix('/').and_then(|rest| rest.split_whitespace().next());
+    name.is_some_and(|name| SESSION_COMMANDS.iter().any(|(known, _)| *known == name))
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Resources {
     skills: Vec<Resource>,

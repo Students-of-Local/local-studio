@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use local_studio_core::{
     BrowserUse, ComputerUse, Connection, DaemonMismatch, GitStatus, KernelState, Keybinding, LocalDashboard,
     LocalEngine, LocalSnapshot, ModelKey, ModelOption, Project, ProjectScript, ProjectSettings, ProviderStatus,
-    QueuedMessage, Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsagePeriod, UsageReport,
+    QueuedMessage, RemoteState, Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsagePeriod, UsageReport,
 };
 
 #[derive(Clone, Default)]
@@ -96,6 +96,7 @@ pub struct State {
     pub computer_bar: Option<String>,
     pub computer_switch: Option<bool>,
     pub browser_use: Option<BrowserUse>,
+    pub remote: Option<RemoteState>,
     pub distills: Vec<local_studio_core::DistillState>,
     pub optimizer_bundled: bool,
     pub optimizer_runs: Vec<crate::skills::OptimizerRun>,

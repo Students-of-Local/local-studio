@@ -239,6 +239,9 @@ impl Fold for View {
             | Update::ProjectSettings { .. }
             | Update::WorktreeSetup { .. }
             | Update::Daemon { .. }
+            | Update::Sent { .. }
+            | Update::Remote { .. }
+            | Update::RemotePairing { .. }
             | Update::Kernel { .. }
             | Update::Distills { .. }
             | Update::Optimizer { .. }

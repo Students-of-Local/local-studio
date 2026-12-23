@@ -79,6 +79,11 @@ final class PagesStore {
     private(set) var distills: [DistillState] = []
     private var optimizerBundled = false
     private var optimizerRuns: [OptimizerRun] = []
+    private(set) var remote: RemoteState?
+    private(set) var remoteActionError: String?
+    private(set) var pairing: Pairing?
+    private(set) var pairedPhone: String?
+    private var phonesBeforePairing: Set<String>?
 
     @ObservationIgnored var openThread: (String) -> Void = { _ in }
     @ObservationIgnored var onOptimizeFailure: (String) -> Void = { _ in }
@@ -373,6 +378,52 @@ final class PagesStore {
     func cleanupWorktrees(_ finished: @escaping (RequestOutcome) -> Void) {
         let request = requests.issue(onOutcome: finished)
         core.run { $0.cleanupWorktrees(request: request) }
+    }
+
+    var pairingShown: Bool {
+        phonesBeforePairing != nil
+    }
+
+    func setRemote(_ state: RemoteState) {
+        remote = state
+        guard let known = phonesBeforePairing, let phone = state.devices.first(where: { !known.contains($0.id) }) else { return }
+        phonesBeforePairing = nil
+        pairedPhone = phone.name
+    }
+
+    func setPairing(_ pairing: Pairing) {
+        self.pairing = pairing
+        phonesBeforePairing = Set(remote?.devices.map(\.id) ?? [])
+    }
+
+    func endPairing() {
+        phonesBeforePairing = nil
+    }
+
+    func setRemoteAccess(_ on: Bool) {
+        remoteAction { $0.setRemoteAccess(request: $1, on: on) }
+    }
+
+    func pairDevice() {
+        remoteAction { $0.pairDevice(request: $1) }
+    }
+
+    func removeDevice(_ id: String) {
+        remoteAction { $0.removeDevice(request: $1, device: id) }
+    }
+
+    func setRemoteTunnel(_ tunnel: RemoteTunnel?, finished: @escaping (RequestOutcome) -> Void) {
+        let request = requests.issue(onOutcome: finished)
+        core.run { $0.setRemoteTunnel(request: request, tunnel: tunnel) }
+    }
+
+    private func remoteAction(_ call: (Studio, String) -> Void) {
+        remoteActionError = nil
+        pairedPhone = nil
+        let request = issue { pages, message in
+            pages.remoteActionError = message
+        }
+        core.run { call($0, request) }
     }
 
     func setDistills(_ distills: [DistillState]) {

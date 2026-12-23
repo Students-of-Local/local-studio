@@ -38,6 +38,7 @@ mod prefs;
 mod project;
 mod providers;
 mod pulls;
+mod remote;
 mod scenes;
 mod scenes_pickers;
 mod scenes_providers;

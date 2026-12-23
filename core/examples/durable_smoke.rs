@@ -95,6 +95,9 @@ impl Fold for View {
             | Update::Distills { .. }
             | Update::Optimizer { .. }
             | Update::Optimization { .. }
+            | Update::Sent { .. }
+            | Update::Remote { .. }
+            | Update::RemotePairing { .. }
             | Update::RequestDone { .. } => {}
         }
         Ok(())

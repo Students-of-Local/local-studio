@@ -171,6 +171,8 @@ final class StudioStore {
             }
         case .queue(let thread, let queued):
             conversation.setQueue(thread: thread, queued: queued)
+        case .sent:
+            break
         case .composerText(let thread, let text):
             conversation.setComposerText(thread: thread, text: text)
         case .suggestion(let composer, let suggestion):
@@ -200,6 +202,11 @@ final class StudioStore {
             inbox.setComputerSwitch(on)
         case .browserUse:
             break
+        case .remote(let state):
+            pages.setRemote(state)
+        case .remotePairing(let request, let pairing):
+            requests.settle(request)
+            pages.setPairing(pairing)
         case .gitStatus(let project, let status):
             workspace.setGitStatus(project: project, status: status)
         case .branches(let request, let branches, let total):

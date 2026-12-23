@@ -13,8 +13,8 @@ use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, Pt
 pub(crate) use self::emulator::preview;
 use self::emulator::Emulator;
 use super::model::{TerminalKey, TerminalMouse, TerminalScroll, TerminalSelect, TerminalSize};
+use crate::mailbox::Mailbox;
 use crate::model::{NoticeLevel, Update};
-use crate::studio::Mailbox;
 
 const FRAME: Duration = Duration::from_millis(16);
 const READ_CHUNK: usize = 64 * 1024;

@@ -114,6 +114,13 @@ def verdict [steps: list<record>]: nothing -> record {
     { status: pass, note: "" }
 }
 
+def require-none [problems: list, rule: string]: nothing -> record {
+    if ($problems | is-empty) {
+        return { status: pass, note: "" }
+    }
+    { status: fail, note: $"($rule)\n($problems | str join "\n")" }
+}
+
 def held [repo: path, rev: string, file: string]: nothing -> string {
     let found = (do { ^git --git-dir $repo show $"($rev):($file)" } | complete)
     if $found.exit_code == 0 { $found.stdout } else { "" }
@@ -151,10 +158,7 @@ def check-skill-pins [ctx: record]: nothing -> record {
         }
     }
     let moved = (rehashed $ctx $SKILL_PINS "commit" { |rev| held $ctx.repo $rev $SKILL_PINS | lines | first | default "" })
-    if ($moved | is-not-empty) {
-        return { status: fail, note: $"the files of a pinned commit never change, so ($SKILL_PINS) changes only in the commit that moves its first line:\n($moved | str join "\n")" }
-    }
-    { status: pass, note: "" }
+    require-none $moved $"the files of a pinned commit never change, so ($SKILL_PINS) changes only in the commit that moves its first line:"
 }
 
 def pin-of [lock: string, key: string]: nothing -> string {
@@ -205,10 +209,7 @@ def check-spec [ctx: record]: nothing -> record {
         return { status: fail, note: $"decide/src builds one program for Anneal and for core: `#[cfg\(not\(anneal))]` only on `Run` and its `impl`, and `cfg_attr\(not\(anneal), ...)` only for derives, else core links code Anneal never proved:\n($unseen | str join "\n")" }
     }
     let moved = (respecced $ctx)
-    if ($moved | is-not-empty) {
-        return { status: fail, note: $"a commit after the one the `since` line of ($ANNEAL_LOCK) names that changes ($SPEC), ($PINS.request | str join ' or '), their pins or that line re-pins them in ($ANNEAL_LOCK) and edits the RUN6 row of spec/README.md:\n($moved | str join "\n")" }
-    }
-    { status: pass, note: "" }
+    require-none $moved $"a commit after the one the `since` line of ($ANNEAL_LOCK) names that changes ($SPEC), ($PINS.request | str join ' or '), their pins or that line re-pins them in ($ANNEAL_LOCK) and edits the RUN6 row of spec/README.md:"
 }
 
 def check-pin [ctx: record]: nothing -> record {
@@ -323,10 +324,7 @@ def check-workflows [ctx: record]: nothing -> record {
             (if (open --raw $file) =~ '(?i)accept.skip' { "accepts a skip by name: a workflow runs `nu gate.nu full --runner`, which skips only what the other OS builds" })
         ] | compact | each { |problem| $"  ($name) ($problem)" }
     } | flatten)
-    if ($differs | append $found | is-empty) {
-        return { status: pass, note: "" }
-    }
-    { status: fail, note: $"AGENTS.md: workflows run on the owner's own machines for a public repo, and only the repo settings keep a fork's pull request off them:\n($found | append $differs | str join "\n")" }
+    require-none ($found | append $differs) "AGENTS.md: workflows run on the owner's own machines for a public repo, and only the repo settings keep a fork's pull request off them:"
 }
 
 def lexer [file: string]: nothing -> string {
@@ -379,10 +377,7 @@ def check-comments [ctx: record]: nothing -> record {
         let marked = (commented $file (open --raw ($ctx.tree | path join $file) | decode utf-8))
         $rows | where { |row| $row.line in $marked and not ($row.text starts-with "#!" or $row.text starts-with "// swift-tools-version:") }
     } | flatten)
-    if ($found | is-empty) {
-        return { status: pass, note: "" }
-    }
-    { status: fail, note: $"added lines hold code comments \(AGENTS.md: add no code comments):\n($found | each { |row| $'  ($row.file):($row.line): ($row.text | str trim)' } | str join "\n")" }
+    require-none ($found | each { |row| $"  ($row.file):($row.line): ($row.text | str trim)" }) "added lines hold code comments (AGENTS.md: add no code comments):"
 }
 
 def check-guide [ctx: record]: nothing -> record {
@@ -403,10 +398,7 @@ def check-guide [ctx: record]: nothing -> record {
     let scripts = ($text | parse --regex '\bnu (?<script>[\w./-]+\.nu)\b' | where { |cite| not (do $exists $cite.script) } | each { |cite| $"  `nu ($cite.script)` does not exist" })
     let wide = ($text | lines | enumerate | where { |line| ($line.item | str length -g) > 100 } | each { |line| $"  line ($line.index + 1) is wider than 100 columns" })
     let wrong = ($paths | append $gate | append $examples | append $scripts | append $wide | compact | uniq)
-    if ($wrong | is-empty) {
-        return { status: pass, note: "" }
-    }
-    { status: fail, note: $"($GUIDE) cites what the tree does not have; fix the guide with the change that moved it:\n($wrong | str join "\n")" }
+    require-none $wrong $"($GUIDE) cites what the tree does not have; fix the guide with the change that moved it:"
 }
 
 def spec-rows [file: string, text: string]: nothing -> list<record> {
@@ -535,10 +527,7 @@ def check-anneal [ctx: record]: nothing -> record {
     }
     let wanted = ($pins | select cargo-anneal crate archive capture | merge { status: "crate_verified", scope: "crate", taint: "", uncovered: "" })
     let wrong = ($wanted | columns | where { |key| ($found | get $key) != ($wanted | get $key) })
-    if ($wrong | is-not-empty) {
-        return { status: fail, note: $"the Anneal run is not the one the law needs: ($ANNEAL_LOCK) pins the cargo-anneal on PATH, the crate it was built from, the toolchain archive it downloads and the capture binary, and the receipt is crate_verified over the whole crate, untainted, covering ($ANNEAL_ROOTS | str join ', '):\n($wrong | each { |key| $'  ($key): found ($found | get $key), wanted ($wanted | get $key)' } | str join "\n")" }
-    }
-    { status: pass, note: "" }
+    require-none ($wrong | each { |key| $"  ($key): found ($found | get $key), wanted ($wanted | get $key)" }) $"the Anneal run is not the one the law needs: ($ANNEAL_LOCK) pins the cargo-anneal on PATH, the crate it was built from, the toolchain archive it downloads and the capture binary, and the receipt is crate_verified over the whole crate, untainted, covering ($ANNEAL_ROOTS | str join ', '):"
 }
 
 def computer [tree: path]: nothing -> bool {

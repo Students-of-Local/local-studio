@@ -15,7 +15,6 @@ const ACTIONS = [
 const RELEASE_GUARD = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
 const RELEASE_GO = "needs.admit.outputs.go == 'true'"
 const FLOW_EVENTS = [push workflow_dispatch workflow_call]
-const ACTIONS_APP = 15368
 const MACOS_VARIABLE = "MACOS_RUNNER"
 const RUNNER_TOOLS = [nu bun nix cargo gh git]
 const RUNNER_UNIT = "actions-runner"
@@ -856,7 +855,6 @@ def pick [wanted: any, found: any]: nothing -> any {
 def settings-wanted [repo: string]: nothing -> list<record> {
     let root = $"repos/($repo)"
     let macos = (gh-api $"($root)/actions/runners?per_page=100" | get runners | any { |runner| ["macOS" "ARM64"] | all { |label| $label in ($runner.labels | get name) } })
-    let checks = ([linux-x64] | append (if $macos { [macos-arm64] } else { [] }) | each { |context| { context: $context, integration_id: $ACTIONS_APP } })
     let refs = { |include| { ref_name: { include: [$include], exclude: [] } } }
     [
         { name: "Actions run only the selected actions, each pinned by its full commit SHA, and the owner's own (GitHub allows those whenever actions are selected)", path: $"($root)/actions/permissions", wanted: { enabled: true, allowed_actions: selected, sha_pinning_required: true } }
@@ -896,21 +894,21 @@ def settings-wanted [repo: string]: nothing -> list<record> {
 
 def read-setting [part: record]: nothing -> record {
     try {
-        if ($part.ruleset? | is-empty) {
+        let read = if ($part.ruleset? | is-empty) {
             { id: null, found: (gh-api $part.path) }
         } else {
             let held = (gh-api $"($part.ruleset)?includes_parents=false" | where name == $part.wanted.name)
             if ($held | is-empty) { { id: null, found: null } } else { { id: $held.0.id, found: (gh-api $"($part.ruleset)/($held.0.id)") } }
         }
+        { id: $read.id, found: (pick $part.wanted $read.found) }
     } catch { |failure| { id: null, found: { unreadable: $failure.msg } } }
 }
 
 def drifted [parts: list<record>]: nothing -> list<record> {
     $parts | each { |part|
         let read = (read-setting $part)
-        let found = if ($read.found | describe) starts-with "record" and "unreadable" in ($read.found | columns) { $read.found } else { pick $part.wanted $read.found }
-        if ($found | to json --raw) != (pick $part.wanted $part.wanted | to json --raw) {
-            $part | merge { id: $read.id, found: $found }
+        if ($read.found | to json --raw) != (pick $part.wanted $part.wanted | to json --raw) {
+            $part | merge $read
         }
     } | compact
 }
@@ -922,10 +920,12 @@ def write-setting [part: record] {
         } else {
             gh-api $"($part.ruleset)/($part.id)" --method PUT --body $part.wanted | ignore
         }
-    } else if ($part.create? | is-not-empty) and ($part.found | get --optional name) == null {
+    } else if ($part.create? | is-empty) {
+        gh-api $part.path --method PUT --body $part.wanted | ignore
+    } else if ($part.found | get --optional name) == null {
         gh-api $part.create --method POST --body $part.wanted | ignore
     } else {
-        gh-api $part.path --method (if ($part.create? | is-not-empty) { "PATCH" } else { "PUT" }) --body $part.wanted | ignore
+        gh-api $part.path --method PATCH --body $part.wanted | ignore
     }
 }
 
@@ -943,13 +943,13 @@ def "main settings" [--check] {
     let repo = (github-repo)
     let parts = (settings-wanted $repo)
     let found = (drifted $parts)
-    if not $check {
+    let left = if $check { $found } else {
         for part in $found {
             print $"SETTING ($part.name)"
             write-setting $part
         }
+        drifted $parts
     }
-    let left = if $check { $found } else { drifted $parts }
     let login = if $check and $env.GITHUB_ACTIONS? == "true" { login-administers $repo }
     if ($left | is-empty) and $login == null {
         print $"SETTINGS ($repo): all ($parts | length) are as gate.nu states"

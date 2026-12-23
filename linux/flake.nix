@@ -98,12 +98,16 @@
             }"
             bwrap="${bundled "${pkgs.bubblewrap}/bin/bwrap"}"
             if grep -qs 1 /proc/sys/kernel/apparmor_restrict_unprivileged_userns &&
-              ! "$loader" --library-path "$libraries" "$bwrap" --dev-bind / / true 2> /dev/null; then
+              ! "$loader" --library-path "$libraries" "$bwrap" --dev-bind / / true 2> /dev/null &&
+              { [ -t 2 ] || [ -z "$DISPLAY$WAYLAND_DISPLAY" ] || ! pkexec "$here/local-studio" --allow-on-ubuntu; }; then
               echo "Ubuntu does not let Local Studio start its own sandbox yet. Allow it once, then start it again:" >&2
               echo "  sudo '$here/local-studio' --allow-on-ubuntu" >&2
               exit 1
             fi
-            exec "$loader" --library-path "$libraries" "$bwrap" "$@"
+            "$loader" --library-path "$libraries" "$bwrap" "$@"
+            status=$?
+            [ "$status" = 75 ] && exec "$here/local-studio"
+            exit "$status"
           '';
           shell = pkgs.mkShell {
             packages = [

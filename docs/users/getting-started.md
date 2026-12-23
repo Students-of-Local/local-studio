@@ -54,7 +54,8 @@ tar xzf local-studio-linux-x64.tar.gz
 Requirements and limits:
 
 - Unprivileged user namespaces must be allowed. Ubuntu 24.04+ asks for that once: the first start
-  prints the command to run (`sudo <folder>/local-studio --allow-on-ubuntu`). It writes the
+  asks for your password in a window, or in a terminal prints the command to run
+  (`sudo <folder>/local-studio --allow-on-ubuntu`). It writes the
   AppArmor profile `/etc/apparmor.d/local-studio` for this folder, so run it again only if you
   move the folder.
 - `bun` on `PATH`, only for the Local controller.

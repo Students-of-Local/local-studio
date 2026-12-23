@@ -110,12 +110,8 @@ final class StudioStore {
 
     func setComputerUse(_ on: Bool) {
         let request = requests.issue { [weak self] outcome in
-            switch outcome {
-            case .done(let message):
-                self?.post(.info, message)
-            case .failed(let message):
-                self?.post(.error, message)
-            }
+            guard let self else { return }
+            GitRunner.report(self, outcome)
         }
         core.run { $0.setComputerUse(request: request, enabled: on) }
     }

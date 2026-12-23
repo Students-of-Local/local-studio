@@ -1267,11 +1267,11 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, skill
         { name: pin-manifest-only, mode: fast, expect: [pin clippy], plant: [(edit "Cargo.toml" $"tag = \"($tag)\"" $"tag = \"($tag)9\"")] }
         { name: pin-one-lock-other-commit, mode: fast, expect: [pin], plant: [(edit "linux/Cargo.lock" $"#($revision)" $"#($revision | str reverse)")] }
         { name: hashes-garbled, mode: fast, expect: [pin], plant: [(edit "eukhe.sha256" "" "planted\n")] }
-        { name: hashes-left-at-old-tag, mode: fast, expect: [pin], needs: [hashes], plant: $bumped }
-        { name: hash-digit-flipped, mode: fast, expect: [pin], says: 'changes eukhe\.sha256 and leaves the pin at', needs: [hashes], plant: $flipped }
+        { name: hashes-left-at-old-tag, mode: fast, expect: [pin], plant: $bumped }
+        { name: hash-digit-flipped, mode: fast, expect: [pin], says: 'changes eukhe\.sha256 and leaves the pin at', plant: $flipped }
         { name: skill-hash-changed, mode: fast, expect: [pin], says: 'changes skills\.sha256 and leaves the commit at', needs: [skills], plant: $skill_flipped }
-        { name: wrong-hash-read, mode: push, expect: [pin ...$mac smokes], says: 'not the one committed in eukhe\.sha256', needs: [hashes login], plant: $flipped }
-        { name: wrong-hash-unread, law: ran, mode: push, expect: [pin ...$mac "smokes:skipped"], says: '--accept-skip smokes is refused', needs: [hashes], plant: $flipped }
+        { name: wrong-hash-read, mode: push, expect: [pin ...$mac smokes], says: 'not the one committed in eukhe\.sha256', needs: [login], plant: $flipped }
+        { name: wrong-hash-unread, law: ran, mode: push, expect: [pin ...$mac "smokes:skipped"], says: '--accept-skip smokes is refused', plant: $flipped }
         (flow-plant workflow-runs-fork-code "runs on pull_request_target, push" "on:\n  push:\n" "on:\n  pull_request_target:\n  push:\n")
         (flow-plant workflow-pull-request "runs on pull_request, push" "on:\n  push:\n" "on:\n  pull_request:\n  push:\n")
         (flow-plant workflow-grants-write "grants write to planted" "    runs-on: ubuntu-24.04\n" "    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n")
@@ -1287,7 +1287,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, skill
         (flow-plant workflow-accepts-skip "accepts a skip" "full --runner" "full --accept-skip smokes")
         { name: gate-runs-fork-code, mode: fast, expect: [workflows], says: 'gate\.yml is not the workflow', plant: [(edit $flow "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository\n" "")] }
         { name: workflow-skips-the-gate, mode: fast, expect: [workflows], says: 'gate\.yml is not the workflow', plant: [(edit $flow "run: nu gate.nu full --runner" "run: \"true\"")] }
-        { name: hashes-dropped, mode: fast, expect: [pin], says: 'eukhe\.sha256 is gone', needs: [hashes], plant: [(gone "eukhe.sha256") (edit "eukhe.nu" "export def pins [" "def pins [")] }
+        { name: hashes-dropped, mode: fast, expect: [pin], says: 'eukhe\.sha256 is gone', plant: [(gone "eukhe.sha256") (edit "eukhe.nu" "export def pins [" "def pins [")] }
         { name: guide-cites-gone, mode: fast, expect: [guide], says: '`core/examples/gone_smoke\.rs` does not exist', plant: [(edit $GUIDE "" "\nRun `core/examples/gone_smoke.rs`.\n")] }
         { name: guide-too-wide, mode: fast, expect: [guide], says: 'is wider than 100 columns', plant: [(edit $GUIDE "" "\n| Smoke | Proves |\n| --- | --- |\n| `core/examples/smoke.rs` | A real tool call, its file, summary and reply (CNV1); reopened equals live (CNV2) |\n")] }
         { name: spec-cites-renamed, mode: fast, expect: [cites], says: '`linux/src/smoke\.rs` has no `verify_turn`', plant: [(edit "linux/src/smoke.rs" "verify_turn" "verify_done")] }
@@ -1468,7 +1468,6 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
         let missing = ($needs | each { |need|
             match $need {
                 "login" => (if ($agent | is-empty) { "runs only with LOCAL_STUDIO_SMOKE_AGENT set" })
-                "hashes" => (if ($hashes | is-empty) { "runs only on a tree that commits eukhe.sha256" })
                 "skills" => (if ($skills | is-empty) { "runs only on a tree that commits skills.sha256" })
                 "computer" => (if not $desktop { $"runs only on a tree that has ($COMPUTER)" })
                 "anneal" => (if (which cargo-anneal | is-empty) or $nu.os-info.name != "linux" { "runs only on x86-64 Linux with cargo-anneal installed" })

@@ -82,7 +82,7 @@ The two failures of `smoke` on a correct build each have a cause and a change, n
 - The run report listing two steps (`gate-ci-verify`, first run) was the check's fault. `smoke.rs:run_report` required exactly one listed step, which is the model's behavior and not the app's. On `run-report` (`6e7f7ae90`) it requires what a correct app always shows: at least one step, every one the write outside the project, the report last in its turn (`README.md` CNV6).
 - The fan-out timeout (`integration`, second pass) was the app's fault, on `main` as well. A re-attach whose snapshot already held the end of the run dropped the end event as seen and left the end to a roster row that still said running, so the thread was never reported finished. Reproduced on that tree with a forced timing and debug prints that were not kept; the natural failure had the same signature and was not traced directly. Fixed on `resync-race` (`ca95d74dd`), where `working_smoke.rs:end_during_resync` forces that timing in every run (`README.md` RUN5).
 
-Left on `gate-ci` after the second pass, now that `eukhe.sha256` shares a tree with it: `AGENTS.md` still carries the sentence that begins "Until `eukhe.sha256` lands a tree without it passes", and the hash plants still carry `needs: [hashes]`.
+Left on `gate-ci` after the second pass, now that `eukhe.sha256` shares a tree with it: `AGENTS.md` still carries the sentence that begins "Until `eukhe.sha256` lands a tree without it passes".
 
 What those runs do not show:
 

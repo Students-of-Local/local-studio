@@ -688,14 +688,21 @@ def lock [slot: path, --wait] {
     let file = ($slot | path join "lock")
     let mine = ($slot | path join $"lock.($nu.pid)")
     runs | where { |run| $run starts-with $"($nu.pid) " } | first | save -f $mine
+    let held = { || try { open --raw $file | decode utf-8 | str trim } catch { "" } }
     mut told = false
     mut stale = 0
     loop {
         if (do { ^ln $mine $file } | complete | get exit_code) == 0 {
             break
         }
-        let holder = (try { open --raw $file | decode utf-8 | str trim } catch { "" })
+        let holder = (do $held)
+        if ($holder | is-empty) {
+            continue
+        }
         if $holder not-in (runs) {
+            if (do $held) != $holder {
+                continue
+            }
             $stale = $stale + 1
             if $stale > 2 {
                 rm -f $mine

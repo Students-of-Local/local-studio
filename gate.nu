@@ -506,8 +506,12 @@ def check-anneal [ctx: record]: nothing -> record {
     }
     let version = ((sh $ctx.tree {} ["cargo" "anneal" "--version"]).text | str trim | str replace --regex '^cargo-anneal ' "")
     let cache = ($env.CARGO_HOME? | default ($nu.home-dir | path join ".cargo") | path join "registry" "cache")
-    let crate = (glob ($cache | path join "*" $"cargo-anneal-($version).crate") | get 0? | default "")
-    let manifest = if ($crate | is-empty) { {} } else { ^tar -xzOf $crate $"cargo-anneal-($version)/Cargo.toml" | from toml }
+    let crate = (glob ($cache | path join "*" $"cargo-anneal-($version).crate") | get 0?)
+    let source = if $crate == null {
+        { manifest: {}, sum: $"no cargo-anneal-($version).crate under ($cache)" }
+    } else {
+        { manifest: (^tar -xzOf $crate $"cargo-anneal-($version)/Cargo.toml" | from toml), sum: (open --raw $crate | hash sha256) }
+    }
     let receipt = ($ctx.tree | path dirname | path join "anneal-receipt.json")
     rm -f $receipt
     let run = (sh ($ctx.tree | path join "decide") {} ["cargo" "anneal" "verify" "--request" "anneal.json" "--receipt-out" $receipt])
@@ -517,8 +521,8 @@ def check-anneal [ctx: record]: nothing -> record {
     let read = (open $receipt)
     let found = {
         cargo-anneal: $version
-        crate: (if ($crate | is-empty) { $"no cargo-anneal-($version).crate under ($cache)" } else { open --raw $crate | hash sha256 })
-        archive: ($manifest.package?.metadata?.exocrate? | default [] | where os == "linux" and arch == "x86_64" | get sha256 | str join " ")
+        crate: $source.sum
+        archive: ($source.manifest.package?.metadata?.exocrate? | default [] | where os == "linux" and arch == "x86_64" | get sha256 | str join " ")
         capture: $read.capture_binary_sha256
         status: $read.status
         scope: $read.scope.kind

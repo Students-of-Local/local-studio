@@ -592,7 +592,7 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     studio.select_thread(Some(first.clone()));
     harness.pump_until("first thread reopened", |view| view.resets.get(&first).is_some_and(|count| *count > before))?;
     harness.pump_until("user entries resolved", |view| {
-        view.items(&first).iter().any(|item| matches!(&item.kind, ItemKind::User { entry: Some(_), .. }))
+        view.items(&first).iter().all(|item| !matches!(&item.kind, ItemKind::User { entry: None, .. }))
     })?;
     let reopened = shape(harness.view.items(&first));
     ensure!(

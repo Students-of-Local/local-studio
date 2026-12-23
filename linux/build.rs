@@ -5,7 +5,9 @@ use std::path::PathBuf;
 const PREFIX: &str = "/dev/localstudio/LocalStudio/icons/scalable/actions";
 
 fn main() -> io::Result<()> {
-    println!("cargo:rerun-if-changed=icons");
+    for input in ["icons", "flake.nix", "flake.lock"] {
+        println!("cargo:rerun-if-changed={input}");
+    }
     let mut names = Vec::new();
     for entry in std::fs::read_dir("icons")? {
         if let Ok(name) = entry?.file_name().into_string() {

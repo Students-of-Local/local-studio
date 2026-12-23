@@ -480,7 +480,7 @@ def check-fmt [ctx: record]: nothing -> record {
 }
 
 def check-clippy [ctx: record]: nothing -> record {
-    verdict [{ dir: $ctx.tree, env: { CARGO_TARGET_DIR: $ctx.target }, run: ["cargo" "clippy" "--workspace" "--all-targets" "--locked" "--" "-D" "warnings"] }]
+    verdict [{ dir: $ctx.tree, env: { CARGO_TARGET_DIR: $ctx.build }, run: ["cargo" "clippy" "--workspace" "--all-targets" "--locked" "--" "-D" "warnings"] }]
 }
 
 def check-controller [ctx: record, script: string]: nothing -> record {
@@ -499,15 +499,16 @@ def check-linux [ctx: record, command: list<string>]: nothing -> record {
         return { status: skip, note: "nix is not on PATH, and the GTK toolchain is the linux/ dev shell" }
     }
     let dir = ($ctx.tree | path join "linux")
-    verdict [{ dir: $dir, env: { CARGO_TARGET_DIR: ($ctx.target | path join "linux") }, run: ["nix" "develop" $"path:($dir)" "-c" ...$command] }]
+    verdict [{ dir: $dir, env: { CARGO_TARGET_DIR: ($ctx.build | path join "linux") }, run: ["nix" "develop" $"path:($dir)" "-c" ...$command] }]
 }
 
 def check-macos [ctx: record]: nothing -> record {
     if $nu.os-info.name != "macos" {
         return { status: skip, note: "the Swift app builds only on macOS" }
     }
+    ^find $ctx.tree -type f -not -path "*/node_modules/*" -exec touch "{}" +
     verdict [
-        { dir: $ctx.tree, env: { CARGO_TARGET_DIR: $ctx.target }, run: ["env" "-u" "DEVELOPER_DIR" "nu" "macos/build.nu"] }
+        { dir: $ctx.tree, env: { CARGO_TARGET_DIR: $ctx.build }, run: ["env" "-u" "DEVELOPER_DIR" "nu" "macos/build.nu"] }
         { dir: ($ctx.tree | path join "macos"), env: { TOOLCHAIN_DIR: "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain" }, run: ["nix" "run" "nixpkgs#swiftlint" "--" "lint" "--strict"] }
     ]
 }
@@ -607,13 +608,13 @@ def check-smokes [ctx: record]: nothing -> record {
     if $desktop and (which nix | is-empty) {
         return { status: skip, note: $"nix is not on PATH, and ($COMPUTER) drives a GTK app on the X server, D-Bus and AT-SPI bus of the linux/ dev shell" }
     }
-    let cargo = { CARGO_TARGET_DIR: $ctx.target }
+    let cargo = { CARGO_TARGET_DIR: $ctx.build }
     let built = (verdict [{ dir: $ctx.tree, env: $cargo, run: ["cargo" "build" "--locked" "-p" "local-studio-core" "--examples"] }])
     if $built.status != pass {
         return $built
     }
     let binary = (eukhe binary $ctx.tree ($ctx.target | path join "eukhe"))
-    let examples = ($ctx.target | path join "debug" "examples")
+    let examples = ($ctx.build | path join "debug" "examples")
     let bus = 'exec dbus-run-session --config-file="$(dirname "$(readlink -f "$(command -v dbus-daemon)")")/../share/dbus-1/session.conf" -- "$@"'
     mut notes = []
     for name in ((if $desktop { [$COMPUTER] } else { [] }) | append $SMOKES) {
@@ -739,7 +740,8 @@ def judge [mode: string, label: string, repo: path, rev: string, base: string, s
     lock $slot
     let tree = (git $repo ["rev-parse" $"($rev)^{tree}"])
     let changed = (git $repo ["-c" "core.quotePath=false" "diff" "--name-only" "--no-renames" $base $tree] | lines)
-    let ctx = { mode: $mode, repo: $repo, rev: $rev, base: $base, id: $tree, history: (if $mode == "fast" { "HEAD" } else { $rev }), tree: (materialize $repo $slot $tree), target: (target), added: (added $repo $base $tree) }
+    let target = (target)
+    let ctx = { mode: $mode, repo: $repo, rev: $rev, base: $base, id: $tree, history: (if $mode == "fast" { "HEAD" } else { $rev }), tree: (materialize $repo $slot $tree), target: $target, build: ($target | path join "gate"), added: (added $repo $base $tree) }
     let unread = if $HASHES in $changed { [smokes] } else { [] }
     mut rejected = []
     for entry in (catalog | where { |entry| $mode in $entry.modes }) {
@@ -752,8 +754,7 @@ def judge [mode: string, label: string, repo: path, rev: string, base: string, s
         if $builds {
             lock --wait (builder)
         }
-        ^find $ctx.tree -type f -not -path "*/node_modules/*" -exec touch "{}" +
-        let result = (try { check $entry.name $ctx } catch { |failure| { status: fail, note: $failure.msg } })
+        let result = (try { check $entry.name (if $builds { $ctx | update tree (materialize $repo $ctx.build $tree) } else { $ctx }) } catch { |failure| { status: fail, note: $failure.msg } })
         if $builds {
             rm -f (builder | path join "lock")
         }

@@ -38,14 +38,16 @@ const freeGpus = () => byCard(false);
 const jobs = makeJobs({ config: () => config, catalog: () => catalog, freeGpus, listening: () => Effect.map(listeners, (ls) => new Set((ls ?? []).map((l) => l.port))) });
 const scanner = makeScanner(config.id, (p) => jobs.jobPort(p));
 
+const endpoints = () => scanner.current().map((ep) => ({ ...ep, running: telemetry.running(ep) }));
+
 const selfNode = (): LocalNode => ({
   controller: { id: config.id, name: config.name, url: config.url, version: VERSION },
-  endpoints: scanner.current().map(({ base: _base, ...ep }) => ep),
+  endpoints: endpoints().map(({ base: _base, ...ep }) => ep),
   usage: usage.list(),
   peers: config.peers,
 });
 const graph = makeGraph(() => config, selfNode);
-const gw = { config: () => config, local: () => scanner.current(), usage: () => usage.list(), graph: () => graph.get(), record: usage.record };
+const gw = { config: () => config, local: endpoints, usage: () => usage.list(), graph, record: usage.record };
 
 const excluded = (): Set<number> => {
   const out = new Set([port, ...config.excludePorts]);
@@ -140,7 +142,7 @@ const share = (port: number) =>
     if (!ep) return yield* fail(404, "NOT_RUNNING", `nothing is serving on port ${port}`);
     const recipeId = jobs.list().find((j) => j.id === ep.jobId)?.recipeId;
     const l = yield* lib();
-    const preview = yield* previewShare(l, ep, (recipeId && catalog.recipes.get(recipeId)) || null, yield* matches(l), secretValues([config.fleetKey, ...Object.values(config.engineKeys)]), config.engineKeys[String(port)]);
+    const preview = yield* previewShare(l, ep, (recipeId && catalog.recipes.get(recipeId)) || null, yield* matches(l), secretValues([config.fleetKey, ...Object.values(config.engineKeys), ...Object.values(config.access ?? {}).flatMap((a) => [a.id, a.secret])]), config.engineKeys[String(port)]);
     shares.set(port, { preview, at: Date.now() });
     return preview;
   });
@@ -258,3 +260,4 @@ void loop(30 * 60_000, async () => {
 void Effect.runPromise(jobs.reconcile);
 void loop(10_000, () => Effect.runPromise(scanner.scan(excluded(), config.engineKeys)));
 void loop(5_000, () => Effect.runPromise(sample));
+void loop(5_000, () => graph.get());

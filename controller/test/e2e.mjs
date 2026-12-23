@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -41,6 +41,14 @@ const call = (port, path, body, headers = auth) =>
       : { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) }),
     signal: AbortSignal.timeout(10_000),
   });
+const stop = async () => {
+  for (const child of children) child.kill("SIGTERM");
+  await Promise.all(
+    children.map((child) =>
+      child.exitCode === null && child.signalCode === null ? once(child, "exit") : undefined,
+    ),
+  );
+};
 const snapshot = async (port) => (await call(port, "/api/snapshot")).json();
 
 try {
@@ -121,11 +129,12 @@ try {
   const engineA = await engine(["alpha", "shared"]);
   const engineB = await engine(["beta", "shared"]);
   const ports = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 5; i++) {
     const s = createServer();
     ports.push(await listen(s));
     await new Promise((resolve) => s.close(resolve));
   }
+  const [near, far] = ports.splice(3);
   const fakeBin = join(root, "bin");
   mkdirSync(fakeBin);
   writeFileSync(
@@ -140,46 +149,34 @@ try {
     ].join("\n"),
     { mode: 0o755 },
   );
-  for (const [i, port] of ports.entries()) {
-    const home = join(root, `controller-${i}`);
+  const start = async (id, port, config, env = {}) => {
+    const home = join(root, id);
     mkdirSync(home);
     writeFileSync(
       join(home, "usage.json"),
       JSON.stringify({ legacy: { requests: 7, lastAt: "2025-01-01T00:00:00Z" } }),
     );
-    const excludePorts = [
-      ...ports,
-      ...(i === 0 ? [engineB] : i === 1 ? [engineA] : [engineA, engineB]),
-    ];
-    const peers = [`http://127.0.0.1:${ports[(i + 1) % ports.length]}`];
-    const config = {
-      id: `fixture-${i}`,
-      name: `Fixture ${i}`,
-      url: `http://127.0.0.1:${port}`,
-      fleetKey: key,
-      peers,
-      excludePorts,
-    };
-    const registry = { url: root, dir: root, ref: commit };
     writeFileSync(
       join(home, "config.json"),
       JSON.stringify({
-        ...config,
-        engineKeys: { [engineA]: "fixture-engine-secret" },
-        registry,
+        id,
+        name: id,
+        url: `http://127.0.0.1:${port}`,
+        fleetKey: key,
+        registry: { url: root, dir: root, ref: commit },
         modelsDir: join(home, "models"),
+        ...config,
       }),
       { mode: 0o600 },
     );
-    const env = {
-      ...process.env,
-      LOCAL_STUDIO_CONTROLLER_HOME: home,
-      LOCAL_STUDIO_CONTROLLER_PORT: String(port),
-      LOCAL_STUDIO_CONTROLLER_HOST: "127.0.0.1",
-      ...(i === 0 ? { PATH: `${fakeBin}:${process.env.PATH}` } : {}),
-    };
     const child = spawn("bun", [new URL("../src/main.ts", import.meta.url).pathname], {
-      env,
+      env: {
+        ...process.env,
+        LOCAL_STUDIO_CONTROLLER_HOME: home,
+        LOCAL_STUDIO_CONTROLLER_PORT: String(port),
+        LOCAL_STUDIO_CONTROLLER_HOST: "127.0.0.1",
+        ...env,
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let log = "";
@@ -188,8 +185,23 @@ try {
     await waitFor(async () => {
       if (child.exitCode !== null) throw new Error(log);
       return (await call(port, "/api/health", undefined, {})).ok;
-    }, `controller ${i} health`);
-  }
+    }, `${id} health`);
+    return () => log;
+  };
+  for (const [i, port] of ports.entries())
+    await start(
+      `controller-${i}`,
+      port,
+      {
+        peers: [`http://127.0.0.1:${ports[(i + 1) % ports.length]}`],
+        excludePorts: [
+          ...ports,
+          ...(i === 0 ? [engineB] : i === 1 ? [engineA] : [engineA, engineB]),
+        ],
+        engineKeys: { [engineA]: "fixture-engine-secret" },
+      },
+      i === 0 ? { PATH: `${fakeBin}:${process.env.PATH}` } : {},
+    );
   const [a, b, c] = ports;
   assert.equal((await call(a, "/api/snapshot", undefined, {})).status, 401);
   await waitFor(async () => {
@@ -377,14 +389,255 @@ try {
   const models = await (await call(a, "/v1/models")).json();
   assert(models.data.some((m) => m.id === "auto"));
   assert(!models.data.some((m) => m.id === "beta"));
+  await stop();
+
+  const twin = async (name, running) => {
+    const t = { name, running, status: 200, hits: [], held: [], cut: 0 };
+    t.port = await listen(
+      createServer(async (req, res) => {
+        if (req.url === "/v1/models") return res.end('{"data":[{"id":"twin"}]}');
+        if (req.url === "/metrics") return res.end(`vllm:num_requests_running ${t.running}\n`);
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        t.hits.push({ raw, headers: req.headers });
+        if (!t.status) return req.socket.destroy();
+        res.on("close", () => (t.cut += Number(!res.writableEnded)));
+        res.writeHead(t.status, { "content-type": "application/json", "x-engine": name });
+        res.write(`{"from":"${name}"`);
+        if (JSON.parse(raw).hold) t.held.push(res);
+        else res.end("}");
+      }),
+    );
+    return t;
+  };
+  const nearEngine = await twin("near", 3);
+  const farEngine = await twin("far", 6);
+  const access = { id: "fixture-access-id", secret: "fixture-access-secret" };
+  const front = { asleep: false, denied: [], passed: [], ignored: [] };
+  const frontPort = await listen(
+    createServer((req, res) => {
+      if (front.asleep) return front.ignored.push(req.url);
+      if (
+        req.headers["cf-access-client-id"] !== access.id ||
+        req.headers["cf-access-client-secret"] !== access.secret
+      ) {
+        if (req.url !== "/v1/models") front.denied.push(req.url);
+        return res.writeHead(403).end();
+      }
+      front.passed.push(req.url);
+      const { method, url: path, headers } = req;
+      const up = request({ host: "127.0.0.1", port: far, method, path, headers }, (r) => {
+        res.writeHead(r.statusCode, { ...r.headers, "set-cookie": "CF_Authorization=fixture" });
+        r.pipe(res);
+      });
+      up.on("error", () => res.destroy());
+      res.on("close", () => up.destroy());
+      req.pipe(up);
+    }),
+  );
+  const frontUrl = `http://127.0.0.1:${frontPort}`;
+  await start("far", far, { url: frontUrl, excludePorts: [near, frontPort, nearEngine.port] });
+  const nearLog = await start("near", near, {
+    excludePorts: [far, frontPort, farEngine.port],
+    access: { [`${frontUrl}/`]: access },
+  });
+  const onFar = { "x-local-studio-endpoint": `far:${farEngine.port}` };
+  let talks = 0;
+  const chat = (first = `conversation ${talks++}`, extra = {}) => ({
+    model: "twin",
+    messages: [{ role: "user", content: first }],
+    ...extra,
+  });
+  const ask = (body = chat(), pin = {}, path = "/v1/chat/completions") =>
+    call(near, path, body, { ...auth, ...pin });
+  const servedBy = async (...args) => {
+    try {
+      const r = await ask(...args);
+      await r.text();
+      return r.headers.get("x-engine");
+    } catch (error) {
+      return error.name;
+    }
+  };
+  const hold = (...args) => ask(chat(undefined, { hold: true }), ...args);
+  const release = async (held) => {
+    for (const engine of [nearEngine, farEngine])
+      for (const res of engine.held.splice(0)) res.end("}");
+    await Promise.all(held.map((r) => r.text()));
+  };
+  const timed = async (fn) => {
+    const from = performance.now();
+    return [await fn(), Math.round(performance.now() - from)];
+  };
+  const telemetryShows = (...running) =>
+    waitFor(async () => {
+      const { endpoints } = await snapshot(near);
+      return [nearEngine, farEngine].every(
+        ({ port }, i) => endpoints.find((e) => e.port === port)?.running === running[i],
+      );
+    }, `telemetry shows ${running} running`);
+
+  assert.equal((await snapshot(near)).controllers.length, 1);
+  await call(near, "/api/peers", { url: frontUrl });
+  assert(
+    (await snapshot(near)).controllers.some((x) => x.id === "far" && x.reachable),
+    "the read after linking a peer waits for a fresh walk",
+  );
+  await telemetryShows(3, 6);
+  assert.equal(await servedBy(), "near", "load reported by a peer's telemetry");
+  farEngine.running = 0;
+  await telemetryShows(3, 0);
+  assert.equal(await servedBy(), "far", "load reported by local telemetry");
+  nearEngine.running = 0;
+  await telemetryShows(0, 0);
+  assert.equal(await servedBy(), "near", "a tie goes to the local endpoint");
+
+  const parallel = await Promise.all([hold(), hold(), hold(), hold()]);
+  assert.deepEqual(
+    parallel.map((r) => r.headers.get("x-engine")).sort(),
+    ["far", "far", "near", "near"],
+    "parallel requests use both devices",
+  );
+  await release(parallel);
+  const client = new AbortController();
+  const left = await fetch(`http://127.0.0.1:${near}/v1/chat/completions`, {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify(chat(undefined, { hold: true })),
+    signal: client.signal,
+  });
+  assert.equal(left.headers.get("x-engine"), "near");
+  client.abort();
+  await waitFor(
+    async () => (await servedBy()) === "near",
+    "a client that leaves frees its place",
+    3_000,
+  );
+  nearEngine.held.length = 0;
+
+  const user = (content) => ({ role: "user", content });
+  const later = [{ role: "assistant", content: "answer" }, user("next")];
+  const cached = { type: "text", text: "first", cache_control: { type: "ephemeral" } };
+  const prefix = "p".repeat(1024);
+  const conversations = [
+    [
+      "/v1/chat/completions",
+      { messages: [{ role: "system", content: "rules" }, user("first")] },
+      { messages: [{ role: "system", content: "rules" }, user("first"), ...later] },
+      { messages: [{ role: "system", content: "other rules" }, user("first")] },
+    ],
+    [
+      "/v1/messages",
+      { system: [{ type: "text", text: "be brief" }], messages: [user([cached])] },
+      { system: "be brief", messages: [user("first"), ...later] },
+      { system: "be brief", messages: [user("second")] },
+    ],
+    [
+      "/v1/responses",
+      { instructions: "be exact", input: "first" },
+      { instructions: "be exact", input: [user("first"), ...later] },
+      { instructions: "be loose", input: "first" },
+    ],
+    [
+      "/v1/completions",
+      { prompt: prefix },
+      { prompt: `${prefix} and more` },
+      { prompt: `q${prefix}` },
+    ],
+  ];
+  for (const [path, first, next, other] of conversations) {
+    const at = (body, pin) => servedBy({ model: "twin", ...body }, pin, path);
+    assert.equal(await at(first, onFar), "far");
+    assert.equal(await at(next), "far", `${path}: a conversation returns to its endpoint`);
+    assert.equal(await at(other), "near", `${path}: another conversation does not`);
+  }
+  const talk = chat();
+  const busy = [await hold(onFar), await hold(onFar)];
+  assert.equal(await servedBy(talk, onFar), "far");
+  assert.equal(await servedBy(talk), "far", "affinity holds at 2 more in flight");
+  busy.push(await hold(onFar));
+  assert.equal(await servedBy(talk), "near", "affinity ends at 3 more in flight");
+  await release(busy);
+  const others = async (n) => {
+    for (; n > 0; n -= 32)
+      await Promise.all(Array.from({ length: Math.min(n, 32) }, () => servedBy()));
+  };
+  assert.equal(await servedBy(talk, onFar), "far");
+  await others(1023);
+  assert.equal(await servedBy(talk), "far", "1024 conversations are remembered");
+  await others(1024);
+  assert.equal(await servedBy(talk), "near", "the oldest conversation is dropped");
+
+  for (const status of [429, 502, 503, 504]) {
+    nearEngine.status = status;
+    const { cut } = nearEngine;
+    const answered = await hold();
+    assert.equal(answered.headers.get("x-engine"), "far", `failover on ${status}`);
+    assert.equal(farEngine.hits.at(-1).raw, nearEngine.hits.at(-1).raw);
+    await waitFor(() => nearEngine.cut > cut, "the body of a failed answer is cancelled", 400);
+    await release([answered]);
+  }
+  nearEngine.status = 0;
+  assert.equal(await servedBy(), "far", "failover when the connection breaks");
+  nearEngine.status = 503;
+  farEngine.status = 429;
+  const refused = await ask();
+  assert.deepEqual([refused.status, await refused.text()], [429, '{"from":"far"}'], "last answer");
+  farEngine.status = 200;
+  nearEngine.status = 500;
+  const before = farEngine.hits.length;
+  assert.equal((await ask()).status, 500, "a 500 is returned as it is");
+  assert.equal(farEngine.hits.length, before, "no retry after a 500");
+  nearEngine.status = 200;
+
+  assert.equal(await servedBy(talk, onFar), "far");
+  front.asleep = true;
+  for (let i = 0; i < 30; i++) {
+    const [, ms] = await timed(async () => (await call(near, "/v1/models")).text());
+    assert(ms < 1_000, `a request waited ${ms} ms for the graph`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  const walks = front.ignored.filter((path) => path === "/api/node").length;
+  assert(walks > 0 && walks <= 2, `${walks} walks in 6 s`);
+  const [skipped, skipMs] = await timed(() => servedBy(talk));
+  assert.equal(skipped, "near", "a sleeping peer is skipped");
+  assert(skipMs < 2_500, `a sleeping peer cost ${skipMs} ms`);
+  const working = [await hold()];
+  const [known, knownMs] = await timed(() => servedBy());
+  assert.equal(known, "near");
+  assert(knownMs < 1_000, `a peer known to sleep cost ${knownMs} ms`);
+  await release(working);
+  nearEngine.status = 503;
+  const kept = await ask();
+  assert.deepEqual([kept.status, await kept.text()], [503, '{"from":"near"}'], "last answer");
+  nearEngine.status = 200;
+  const unreachable = await ask(chat(), onFar);
+  assert.equal(unreachable.status, 502);
+  const errors = await unreachable.text();
+  front.asleep = false;
+  const woken = await ask(chat(), onFar);
+  assert.equal(await woken.text(), '{"from":"far"}', "a peer that wakes up serves again");
+  assert.equal(woken.headers.get("set-cookie"), null, "no Access cookie for the client");
+
+  assert.deepEqual(front.denied, [], "every request to the peer carries the access headers");
+  for (const path of ["/api/node", "/api/health", "/v1/chat/completions"])
+    assert(front.passed.includes(path), path);
+  const shown = await Promise.all(
+    ["/api/node", "/api/snapshot"].map(async (path) => (await call(near, path)).text()),
+  );
+  const engineSaw = JSON.stringify([...nearEngine.hits, ...farEngine.hits]);
+  for (const secret of Object.values(access)) {
+    assert(![...shown, errors, nearLog(), engineSaw].some((x) => x.includes(secret)), "leaked");
+    assert(readFileSync(join(root, "near/config.json"), "utf8").includes(secret));
+  }
+  console.log(
+    `PASS routing: load, affinity, failover, access; sleeping peer ${skipMs} ms, then ${knownMs} ms.`,
+  );
   console.log(
     "PASS E2E: authentication, discovery, multi-API models, cyclic federation, native streams/errors, credential isolation, registry launch guard, auto, usage and engine/GPU telemetry.",
   );
 } finally {
-  for (const child of children) child.kill("SIGTERM");
-  await Promise.all(
-    children.map((child) => (child.exitCode === null ? once(child, "exit") : undefined)),
-  );
+  await stop();
   for (const server of servers) {
     server.closeAllConnections();
     server.close();

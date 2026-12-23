@@ -226,5 +226,7 @@ export const makeTelemetry = () => {
       };
     });
 
-  return { sample, view };
+  const running = (ep: Endpoint): number | null => live.engines.find((e) => engineKey(e.ep) === engineKey(ep))?.reading?.running ?? null;
+
+  return { sample, view, running };
 };

@@ -1,30 +1,34 @@
+import { createHash } from "node:crypto";
 import * as Schema from "effect/Schema";
 import { LOCAL_STUDIO_CONTROLLER_HEADER, type LocalUsage } from "./contracts.ts";
 import { type Config, decodeJson, errorMessage } from "./core.ts";
 import { bearer, type Endpoint } from "./discovery.ts";
-import { type Graph, graphUsage, liveModels, pickAuto } from "./graph.ts";
+import { accessHeaders, graphUsage, liveModels, type makeGraph, pickAuto, type Route } from "./graph.ts";
 import { observeUsage } from "./usage.ts";
 
 export const HOP_HEADER = "x-local-studio-hop";
 const PIN_HEADER = "x-local-studio-endpoint";
 const FORWARD = ["content-type", "accept", "anthropic-version", "anthropic-beta", "openai-beta", "openai-organization", "openai-project", "x-request-id", "idempotency-key", "user-agent"];
-const DROP = new Set(["content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive", "upgrade", "proxy-authenticate", "trailer", "te"]);
+const DROP = new Set(["content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive", "upgrade", "proxy-authenticate", "trailer", "te", "set-cookie"]);
+const RETRY = new Set([429, 502, 503, 504]);
+const CONVERSATIONS = 1024;
+const CONVERSATION_MS = 30 * 60_000;
 const Body = Schema.Record(Schema.String, Schema.Unknown);
 
 export interface GatewayDeps {
   config: () => Config;
   local: () => Endpoint[];
   usage: () => LocalUsage[];
-  graph: () => Promise<Graph>;
+  graph: ReturnType<typeof makeGraph>;
   record: (model: string, tokens?: number | null) => void;
 }
 
 const apiError = (status: number, type: string, message: string): Response => Response.json({ error: { type, code: type, message } }, { status });
 
-export const routes = async (d: GatewayDeps, hop = false) => liveModels(d.local(), hop ? { links: [], nodes: [] } : await d.graph());
+export const routes = async (d: GatewayDeps, hop = false) => liveModels(d.local(), hop ? { links: [], nodes: [] } : await d.graph.get());
 
 export const autoModel = async (d: GatewayDeps): Promise<string | null> => {
-  const g = await d.graph();
+  const g = await d.graph.get();
   return pickAuto(liveModels(d.local(), g), graphUsage(d.usage(), g));
 };
 
@@ -37,6 +41,40 @@ export const listModels = async (d: GatewayDeps): Promise<Response> => {
     owned_by: id === "auto" ? "local-studio" : [...new Set(live.get(id)?.map((r) => r.endpoint.controllerId))].join(","),
   }));
   return Response.json({ object: "list", data });
+};
+
+const open = new Map<string, number>();
+const served = new Map<string, { endpoint: string; at: number }>();
+
+const count = (endpoint: string, by: number) => open.set(endpoint, (open.get(endpoint) ?? 0) + by);
+
+const text = (v: unknown): string => {
+  if (typeof v === "string") return v;
+  if (Array.isArray(v)) return v.map(text).join("\n");
+  return v && typeof v === "object" ? text("text" in v ? v.text : "content" in v ? v.content : "") : "";
+};
+
+const conversation = (model: string, body: typeof Body.Type): string => {
+  const turns = body.messages ?? body.input;
+  const user = Array.isArray(turns) ? turns.findIndex((t) => t?.role === "user") : -1;
+  const start = body.prompt === undefined
+    ? [body.system, body.instructions, Array.isArray(turns) ? turns.slice(0, user + 1) : turns].map(text)
+    : (typeof body.prompt === "string" ? body.prompt : JSON.stringify(body.prompt)).slice(0, 1024);
+  return createHash("sha256").update(JSON.stringify([model, start])).digest("base64url");
+};
+
+const forget = () => {
+  for (const [id, { at }] of served) {
+    if (served.size <= CONVERSATIONS && Date.now() - at < CONVERSATION_MS) return;
+    served.delete(id);
+  }
+};
+
+export const choose = (routes: Route[], load: (r: Route) => number, last: string | undefined): Route => {
+  const least = Math.min(...routes.map(load));
+  const rank = (r: Route) => (r.endpoint.id === last && load(r) <= least + 2 ? -1 : load(r));
+  const latency = (r: Route) => r.endpoint.latencyMs ?? Infinity;
+  return routes.reduce((a, b) => ((rank(a) - rank(b) || a.depth - b.depth || latency(a) - latency(b) || a.endpoint.id.localeCompare(b.endpoint.id)) <= 0 ? a : b));
 };
 
 export const passthrough = async (d: GatewayDeps, req: Request, path: string): Promise<Response> => {
@@ -54,8 +92,15 @@ export const passthrough = async (d: GatewayDeps, req: Request, path: string): P
   if (!candidates.length) return apiError(404, "model_not_found", `model ${model} is not live on any reachable endpoint`);
   const payload = model === requested ? raw : JSON.stringify({ ...body, model });
   const cfg = d.config();
+  const load = (r: Route) => (r.peer && d.graph.down(r.peer) ? Infinity : Math.max(open.get(r.endpoint.id) ?? 0, r.endpoint.running ?? 0));
+  const talk = conversation(model, body);
+  forget();
+  const last = served.get(talk)?.endpoint;
+  let answer: { r: Route; res: Response } | undefined;
   let lastError = "";
-  for (const r of candidates) {
+  for (let left = candidates; left.length; ) {
+    const r = choose(left, load, last);
+    left = left.filter((x) => x !== r);
     const headers = new Headers([
       ...FORWARD.flatMap((h) => { const v = req.headers.get(h); return v ? [[h, v] as [string, string]] : []; }),
       ...Object.entries(bearer(r.peer ? cfg.fleetKey : cfg.engineKeys[String(r.endpoint.port)])),
@@ -63,34 +108,57 @@ export const passthrough = async (d: GatewayDeps, req: Request, path: string): P
     if (r.peer) {
       headers.set(HOP_HEADER, "1");
       headers.set(PIN_HEADER, r.endpoint.id);
+      for (const [name, value] of Object.entries(accessHeaders(cfg, r.peer))) headers.set(name, value);
     }
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(new Error("upstream headers timeout")), 30 * 60_000);
-    let res: Response;
+    let serving = false;
+    count(r.endpoint.id, 1);
     try {
-      res = await fetch(`${r.base}${path}${new URL(req.url).search}`, { method: "POST", headers, body: payload, signal: AbortSignal.any([req.signal, ac.signal]), redirect: "manual", decompress: true } as RequestInit);
+      if (r.peer && !(await d.graph.alive(r.peer))) throw new Error(`${r.peer} did not answer /api/health`);
+      const res = await fetch(`${r.base}${path}${new URL(req.url).search}`, { method: "POST", headers, body: payload, signal: AbortSignal.any([req.signal, ac.signal]), redirect: "manual", decompress: true, timeout: false } as RequestInit);
+      if (r.peer && res.headers.has(LOCAL_STUDIO_CONTROLLER_HEADER)) d.graph.heard(r.peer, true);
+      answer?.res.body?.cancel().catch(() => {});
+      answer = { r, res };
+      serving = !RETRY.has(res.status);
+      if (serving) break;
     } catch (e) {
       if (req.signal.aborted) return new Response(null, { status: 499 });
+      if (r.peer) d.graph.heard(r.peer, false);
       lastError = errorMessage(e);
-      continue;
     } finally {
       clearTimeout(timer);
+      if (!serving) count(r.endpoint.id, -1);
     }
-    const out = new Headers([...res.headers].filter(([k]) => !DROP.has(k.toLowerCase())));
-    out.set(PIN_HEADER, r.endpoint.id);
-    out.set(LOCAL_STUDIO_CONTROLLER_HEADER, cfg.id);
-    const usage = res.ok && !r.peer ? observeUsage(res.headers.get("content-type") ?? "", path === "/v1/messages") : null;
-    const stream = res.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-      transform(value, ctrl) {
-        usage?.push(value);
-        ctrl.enqueue(value);
-      },
-      flush() {
-        if (usage && !req.signal.aborted) d.record(model, usage.finish());
-      },
-    }));
-    if (!stream && usage) d.record(model);
-    return new Response(stream ?? null, { status: res.status, statusText: res.statusText, headers: out });
   }
-  return apiError(502, "upstream_unreachable", `no endpoint for ${model} answered: ${lastError}`);
+  if (!answer) return apiError(502, "upstream_unreachable", `no endpoint for ${model} answered: ${lastError}`);
+  const { r, res } = answer;
+  const release = () => {
+    if (!RETRY.has(res.status)) count(r.endpoint.id, -1);
+  };
+  if (res.ok) {
+    served.delete(talk);
+    served.set(talk, { endpoint: r.endpoint.id, at: Date.now() });
+    forget();
+  }
+  const out = new Headers([...res.headers].filter(([k]) => !DROP.has(k.toLowerCase())));
+  out.set(PIN_HEADER, r.endpoint.id);
+  out.set(LOCAL_STUDIO_CONTROLLER_HEADER, cfg.id);
+  const usage = res.ok && !r.peer ? observeUsage(res.headers.get("content-type") ?? "", path === "/v1/messages") : null;
+  if (!res.body) {
+    release();
+    if (usage) d.record(model);
+    return new Response(null, { status: res.status, statusText: res.statusText, headers: out });
+  }
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
+    transform(value, ctrl) {
+      usage?.push(value);
+      ctrl.enqueue(value);
+    },
+    flush() {
+      if (usage && !req.signal.aborted) d.record(model, usage.finish());
+    },
+  });
+  void res.body.pipeTo(writable).then(release, release);
+  return new Response(readable, { status: res.status, statusText: res.statusText, headers: out });
 };

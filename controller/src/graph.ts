@@ -7,10 +7,16 @@ import { MISSES } from "./discovery.ts";
 
 const MAX_DEPTH = 4;
 const MAX_NODES = 32;
+const FRESH_MS = 5_000;
 
 export const normUrl = (u: string): string => u.trim().replace(/\/+$/, "");
 
 const isLoopback = (u: string): boolean => /^https?:\/\/(localhost|127\.[\d.]+|\[::1\])(:|$)/.test(u);
+
+export const accessHeaders = (config: Config, url: string): Record<string, string> => {
+  const access = Object.entries(config.access ?? {}).find(([peer]) => normUrl(peer) === url)?.[1];
+  return access ? { "CF-Access-Client-Id": access.id, "CF-Access-Client-Secret": access.secret } : {};
+};
 
 export interface Graph {
   links: LocalControllerLink[];
@@ -46,11 +52,17 @@ export const makeUsage = () => {
 };
 
 export const makeGraph = (config: () => Config, self: () => LocalNode) => {
-  let cache: { at: number; value: Promise<Graph> } | null = null;
-  const seen = new Map<string, { node: LocalNode; at: string; misses: number }>();
+  let last: { at: number; graph: Graph } | null = null;
+  let walking: Promise<Graph> | null = null;
+  const seen = new Map<string, { node: LocalNode; at: string; misses: number; down: boolean }>();
+
+  const heard = (url: string, answered: boolean) => {
+    const peer = seen.get(url);
+    if (peer) seen.set(url, { ...peer, at: answered ? now() : peer.at, down: !answered });
+  };
 
   const fetchNode = (url: string) =>
-    fetchJson(`${url}/api/node`, 8_000, { authorization: `Bearer ${config().fleetKey}` }).pipe(
+    fetchJson(`${url}/api/node`, 8_000, { authorization: `Bearer ${config().fleetKey}`, ...accessHeaders(config(), url) }).pipe(
       Effect.flatMap((r) =>
         r.status !== 200 ? Effect.fail(`HTTP ${r.status}`) : Schema.decodeUnknownEffect(LocalNode)(r.body).pipe(Effect.mapError(() => "not a Local Studio controller")),
       ),
@@ -67,9 +79,9 @@ export const makeGraph = (config: () => Config, self: () => LocalNode) => {
     for (let depth = 1; depth <= MAX_DEPTH && frontier.length && nodes.length < MAX_NODES; depth++) {
       const batch = [...new Set(frontier)].filter((u) => !urls.has(u)).slice(0, MAX_NODES - nodes.length);
       for (const u of batch) urls.add(u);
-      const got = yield* Effect.forEach(batch, (u) => fetchNode(u).pipe(Effect.map((r) => [u, r] as const)), { concurrency: 8 });
+      const got = yield* Effect.forEach(batch, (u) => fetchNode(u).pipe(Effect.map((r) => [u, r, now()] as const)), { concurrency: 8 });
       frontier = [];
-      for (const [url, r] of got) {
+      for (const [url, r, at] of got) {
         const prev = seen.get(url);
         let found: { node: LocalNode; at: string; error: string | null };
         if (r._tag === "Failure") {
@@ -85,8 +97,8 @@ export const makeGraph = (config: () => Config, self: () => LocalNode) => {
           }
           found = { node: prev.node, at: prev.at, error: r.failure };
         } else {
-          found = { node: r.success, at: now(), error: null };
-          seen.set(url, { node: found.node, at: found.at, misses: 0 });
+          found = { node: r.success, at, error: null };
+          seen.set(url, { node: found.node, at: found.at, misses: 0, down: false });
         }
         const n = found.node;
         if (ids.has(n.controller.id)) continue;
@@ -99,13 +111,37 @@ export const makeGraph = (config: () => Config, self: () => LocalNode) => {
     return { links, nodes };
   });
 
+  const refresh = (): Promise<Graph> => {
+    const at = Date.now();
+    const current = Effect.runPromise(walk).then((graph) => {
+      if (walking === current) {
+        last = { at, graph };
+        walking = null;
+      }
+      return graph;
+    });
+    return current;
+  };
+
   return {
-    get: (): Promise<Graph> => {
-      if (!cache || Date.now() - cache.at >= 5_000) cache = { at: Date.now(), value: Effect.runPromise(walk) };
-      return cache.value;
+    get: async (): Promise<Graph> => {
+      if (last && Date.now() - last.at < FRESH_MS) return last.graph;
+      walking ??= refresh();
+      return last?.graph ?? walking;
     },
     invalidate: () => {
-      cache = null;
+      last = null;
+      walking = null;
+    },
+    heard,
+    down: (url: string): boolean => seen.get(url)?.down === true,
+    alive: async (url: string): Promise<boolean> => {
+      const peer = seen.get(url);
+      if (peer && !peer.down && Date.now() - Date.parse(peer.at) < FRESH_MS) return true;
+      const health = await Effect.runPromise(Effect.result(fetchJson(`${url}/api/health`, 1_500, accessHeaders(config(), url))));
+      const answered = health._tag === "Success" && health.success.status === 200;
+      heard(url, answered);
+      return answered;
     },
   };
 };
@@ -114,16 +150,16 @@ export interface Route {
   endpoint: LocalEndpoint;
   base: string;
   peer: string | null;
+  depth: number;
 }
 
 export const liveModels = (local: (LocalEndpoint & { base: string })[], g: Graph): Map<string, Route[]> => {
   const out = new Map<string, Route[]>();
-  const add = (ep: LocalEndpoint, base: string, peer: string | null) => {
-    if (ep.live) for (const m of ep.models) out.set(m, [...(out.get(m) ?? []), { endpoint: ep, base, peer }]);
+  const add = (ep: LocalEndpoint, base: string, peer: string | null, depth: number) => {
+    if (ep.live) for (const m of ep.models) out.set(m, [...(out.get(m) ?? []), { endpoint: ep, base, peer, depth }]);
   };
-  for (const ep of local) add(ep, ep.base, null);
-  for (const n of [...g.nodes].sort((a, b) => a.depth - b.depth || a.node.controller.id.localeCompare(b.node.controller.id)))
-    for (const ep of n.node.endpoints) add(ep, n.url, n.url);
+  for (const ep of local) add(ep, ep.base, null, 0);
+  for (const n of g.nodes) for (const ep of n.node.endpoints) add(ep, n.url, n.url, n.depth);
   return out;
 };
 

@@ -20,6 +20,7 @@ export const Config = Schema.Struct({
   engineKeys: Schema.Record(Schema.String, Schema.String),
   registry: Schema.Struct({ url: Schema.String, dir: Schema.String, ref: Schema.String }),
   modelsDir: Schema.String,
+  access: Schema.optionalKey(Schema.Record(Schema.String, Schema.Struct({ id: Schema.String, secret: Schema.String }))),
 });
 export type Config = typeof Config.Type;
 
@@ -64,7 +65,9 @@ export const loadConfig = (): Config => {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   if (!existsSync(configPath)) writeJson(configPath, defaults);
   chmodSync(configPath, 0o600);
-  return Schema.decodeUnknownSync(Config)({ ...defaults, ...(JSON.parse(readFileSync(configPath, "utf8")) as object) });
+  const stored = decodeJson(Schema.Record(Schema.String, Schema.Unknown), readFileSync(configPath, "utf8"));
+  if (!stored) throw new Error(`${configPath} is not a JSON object`);
+  return Schema.decodeUnknownSync(Config)({ ...defaults, ...stored });
 };
 
 export const saveConfig = (c: Config): void => writeJson(configPath, c);

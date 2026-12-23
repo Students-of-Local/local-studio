@@ -23,6 +23,7 @@ The controller is a small Bun service (`controller/`). It watches the inference 
 | `excludePorts`          | Local ports never treated as inference servers                                   |
 | `engineKeys`            | API keys for local engines, by port                                              |
 | `registry`, `modelsDir` | Recipe registry checkout and weights directory                                   |
+| `access`                | Optional. Cloudflare Access service tokens, by peer URL (below)                  |
 
 The following environment variables change the defaults:
 
@@ -39,6 +40,14 @@ To link machines by hand:
 2. Set `url` to that address.
 3. Give every machine the same `fleetKey`.
 4. Link the peers with `POST /api/peers`.
+
+A peer behind your own Cloudflare Tunnel has an `https` URL. If Cloudflare Access protects it, add its service token to `config.json` under the same URL as in `peers`, then restart the controller:
+
+```json
+"access": { "https://gpu.example.com": { "id": "<client id>", "secret": "<client secret>" } }
+```
+
+The controller sends them as `CF-Access-Client-Id` and `CF-Access-Client-Secret` on every request to that peer. No API route returns `access`, and it is never logged. A cookie an upstream sets, such as Access's own, is not passed on to clients.
 
 ## Installing on a tailnet machine
 
@@ -76,6 +85,24 @@ The registry backs captured fleet configurations up next to the catalog. They ar
 `GET /api/registry` reads `data/registry` from the same checkout. It matches each machine's GPUs, or an Apple Silicon chip and its unified memory, to registry hardware records within 1 GB, groups recipes by Hugging Face repository, and keeps one variant per hardware, engine, format and precision. `GET /api/registry/records/<id>` returns the full recipe, model instance, model and hardware records, and `POST /api/registry/download` runs `hf download` at the pinned revision on that machine.
 
 `GET /api/registry/share?port=<port>` builds registry records from a running server's launch command or container, sends one short validation request, scrubs credentials, home paths, hostnames, private addresses and device IDs, and validates the records against the registry's JSON Schemas at the checked-out commit. Nothing is sent until `POST /api/registry/share`; the controller then forks `0xSero/local-ai-registry` and opens the pull request with your `gh` CLI login. `"dryRun": true` lists the `gh` calls without running them.
+
+## Routing
+
+When several endpoints serve the requested model, the gateway picks one per request:
+
+1. A conversation returns to the endpoint that served it last while that endpoint is live and has at most 2 more requests in flight than the least loaded one, so the engine can reuse its prefix cache.
+2. Otherwise the endpoint with the fewest requests in flight gets it: the larger of what this gateway has open to it and `running`, the figure its own controller last read from the engine's metrics (null when unknown).
+3. Ties go to the local endpoint, then the one fewer links away, then the lower `latencyMs`, then the lower id.
+
+A conversation is a hash of the model and how the conversation starts: system text and first user message (chat completions and messages), instructions and the input up to the first user message (responses), or the first 1024 characters of the prompt (completions). The gateway keeps the last 1024 conversations in memory and forgets one 30 minutes after its last answer. Only the hash is kept.
+
+A `/v1/responses` request that continues a stored response with `previous_response_id` and sends only the new input counts as a new conversation, so it can reach an endpoint that does not hold that response. Send the whole input, or name the endpoint in `x-local-studio-endpoint` (each answer carries it).
+
+If an endpoint cannot be reached or answers 429, 502, 503 or 504, the request goes to the next endpoint. When none is left, the client gets the last upstream answer unchanged, or a 502 when none answered. Any other status is final and is never retried. The request body is passed on as it came; only `auto` is replaced by the model's name.
+
+A peer that has answered nothing for 5 seconds is asked for `/api/health` first and skipped if it does not answer within 1.5 seconds; after that it is tried last until it answers again. A live peer has 30 minutes to start its answer, because a large prompt can take that long.
+
+The controller walks its peers every 5 seconds. Requests use the last finished walk and never wait for a new one, except the first read after a start or after a change to the peers or the name.
 
 ## Discovery
 

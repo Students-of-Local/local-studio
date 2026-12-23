@@ -42,6 +42,7 @@ export const LocalEndpoint = Schema.Struct({
   failures: Schema.optionalKey(Schema.Number),
   error: Schema.optionalKey(OptionalString),
   latencyMs: Schema.optionalKey(OptionalNumber),
+  running: Schema.optionalKey(OptionalNumber),
 });
 export type LocalEndpoint = typeof LocalEndpoint.Type;
 

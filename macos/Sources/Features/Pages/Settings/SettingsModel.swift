@@ -76,7 +76,6 @@ enum SettingsGroup: Hashable {
     case theme
     case interface
     case typography
-    case shortcuts
     case snapshotCapture
     case snapshotFeedback
     case providerKeys
@@ -121,7 +120,6 @@ enum SettingsGroup: Hashable {
         case .theme: Entry("Theme", .appearance)
         case .interface: Entry("Interface", .appearance)
         case .typography: Entry("Typography", .appearance)
-        case .shortcuts: Entry("Shortcuts", .keybindings)
         case .snapshotCapture: Entry("Capture", .snapshots)
         case .snapshotFeedback: Entry("Feedback", .snapshots)
         case .providerKeys: Entry("API Keys", .providers)

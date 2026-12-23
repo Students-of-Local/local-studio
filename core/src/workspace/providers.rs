@@ -208,7 +208,7 @@ impl Files {
     }
 
     pub(super) fn own_key(&self, id: &str) -> Option<&str> {
-        Account::of(self.auth.get(id)?).filter(Account::is_key)?.key.value()
+        accounts(self.auth.get(id)?).find(Account::is_key)?.key.value()
     }
 }
 
@@ -279,11 +279,12 @@ fn accounts(entry: &Value) -> impl Iterator<Item = Account<'_>> {
 }
 
 fn stored(auth: &Object, id: &str) -> Option<ProviderCredential> {
-    accounts(auth.get(id)?).find_map(|account| match account.kind.value()? {
-        AccountKind::ApiKey => Some(ProviderCredential::StoredKey),
-        AccountKind::Oauth => Some(ProviderCredential::SignedIn),
-        AccountKind::Other => None,
-    })
+    let entry = auth.get(id)?;
+    let has = |kind| accounts(entry).any(|account| account.kind.value() == Some(kind));
+    if has(AccountKind::ApiKey) {
+        return Some(ProviderCredential::StoredKey);
+    }
+    has(AccountKind::Oauth).then_some(ProviderCredential::SignedIn)
 }
 
 pub(super) fn resolve_reference(key: &str) -> Option<String> {
@@ -557,13 +558,21 @@ fn store_key(agent: &Path, id: &str, key: Option<&str>) -> Result<(), String> {
     let path = agent.join("auth.json");
     let _lock = AuthLock::acquire(agent, &path)?;
     let mut auth = read_object(&path)?;
+    let is_key = |account: &Value| Account::of(account).is_some_and(|account| account.is_key());
     if let Some(key) = key {
-        auth.insert(id.to_string(), json!({ "accounts": [{ "type": "api_key", "key": key }] }));
+        let mut accounts: Vec<Value> =
+            auth.get(id).map(raw_accounts).unwrap_or_default().into_iter().cloned().collect();
+        let account = json!({ "type": "api_key", "key": key });
+        if let Some(saved) = accounts.iter_mut().find(|account| is_key(account)) {
+            *saved = account;
+        } else {
+            accounts.push(account);
+        }
+        auth.insert(id.to_string(), json!({ "accounts": accounts }));
     } else {
         let Some(entry) = auth.get(id) else { return Ok(()) };
-        let (keys, rest): (Vec<&Value>, Vec<&Value>) = raw_accounts(entry)
-            .into_iter()
-            .partition(|account| Account::of(account).is_some_and(|account| account.is_key()));
+        let (keys, rest): (Vec<&Value>, Vec<&Value>) =
+            raw_accounts(entry).into_iter().partition(|account| is_key(account));
         if keys.is_empty() {
             return Ok(());
         }

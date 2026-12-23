@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use super::process::{self, run, run_ok};
 const QUICK: Duration = Duration::from_secs(15);
 const SLOW: Duration = Duration::from_secs(60);
 const NETWORK: Duration = Duration::from_secs(120);
-const CLONE: Duration = Duration::from_mins(15);
+const LONG: Duration = Duration::from_mins(15);
 const MAX_UNTRACKED_DIFFS: usize = 200;
 const MAX_UNTRACKED_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -175,11 +176,23 @@ async fn worktree_path(project: &Path, root: &Path, stem: &str) -> Result<PathBu
     std::fs::create_dir_all(&parent).map_err(|error| format!("could not create {}: {error}", parent.display()))?;
     let mut path = parent.join(stem);
     let mut suffix = 2;
-    while path.exists() {
+    while let Err(error) = std::fs::create_dir(&path) {
+        if error.kind() != ErrorKind::AlreadyExists {
+            return Err(format!("could not create {}: {error}", path.display()));
+        }
         path = parent.join(format!("{stem}-{suffix}"));
         suffix += 1;
     }
     Ok(path)
+}
+
+async fn add_worktree(project: &Path, path: &Path, args: &[&str]) -> Result<(), String> {
+    let added = git(project, args, LONG).await.map(drop);
+    if added.is_err() {
+        let _ = tokio::fs::remove_dir_all(path).await;
+        let _ = remove_worktree(project, path).await;
+    }
+    added
 }
 
 pub(crate) async fn create_worktree(
@@ -208,7 +221,7 @@ pub(crate) async fn create_worktree(
             args.push(base);
         }
     }
-    git(project, &args, SLOW).await?;
+    add_worktree(project, &path, &args).await?;
     Ok(path)
 }
 
@@ -393,7 +406,7 @@ pub(crate) async fn commit(project: &Path, message: Option<&str>, style: Writing
         Some(message) => message.into(),
         None => generated_message(project, style).await?.into(),
     };
-    git(project, &["commit", "--quiet", "-m", &message], NETWORK).await?;
+    git(project, &["commit", "--quiet", "-m", &message], LONG).await?;
     let sha = git(project, &["rev-parse", "--short", "HEAD"], QUICK).await?;
     let subject = message.lines().next().unwrap_or_default();
     Ok(format!("Committed {} {subject}", sha.trim()))
@@ -410,8 +423,10 @@ async fn branch_status(project: &Path, verb: &str) -> Result<(String, Option<Str
 
 pub(crate) async fn push(project: &Path) -> Result<String, String> {
     let (branch, upstream) = branch_status(project, "push").await?;
-    if let Some(upstream) = upstream {
-        git(project, &["push"], NETWORK).await?;
+    let merge = git(project, &["config", "--get", &format!("branch.{branch}.merge")], QUICK).await.unwrap_or_default();
+    let same_name = merge.trim().strip_prefix("refs/heads/") == Some(branch.as_str());
+    if let Some(upstream) = upstream.filter(|_| same_name) {
+        git(project, &["push"], LONG).await?;
         return Ok(format!("Pushed {branch} to {upstream}"));
     }
     let remotes = git(project, &["remote"], QUICK).await?;
@@ -422,7 +437,8 @@ pub(crate) async fn push(project: &Path) -> Result<String, String> {
         .or_else(|| remotes.first())
         .copied()
         .ok_or("This repository has no remote to push to.")?;
-    git(project, &["push", "--set-upstream", remote, &branch], NETWORK).await?;
+    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    git(project, &["push", "--set-upstream", remote, &refspec], LONG).await?;
     Ok(format!("Pushed {branch} to {remote}/{branch}"))
 }
 
@@ -629,7 +645,7 @@ pub(crate) async fn publish_repository(project: &Path, name: &str, private: bool
         "gh",
         ["repo", "create", name, visibility, "--source", ".", "--remote", "origin", "--push"],
         project,
-        NETWORK,
+        LONG,
     )
     .await?;
     let url = last_url(&out).unwrap_or(name);
@@ -643,7 +659,7 @@ pub(crate) async fn origin_base(project: &Path) -> Option<String> {
 }
 
 pub(crate) async fn remove_worktree(project: &Path, worktree: &Path) -> Result<(), String> {
-    worktree_remove(project, worktree, &["--force"]).await
+    worktree_remove(project, worktree, &["--force", "--force"]).await
 }
 
 async fn worktree_remove(project: &Path, worktree: &Path, flags: &[&str]) -> Result<(), String> {
@@ -701,7 +717,7 @@ pub(crate) async fn checkout_pull_request(project: &Path, root: &Path, number: u
     let branch = head.head_ref_name.as_deref().unwrap_or_default();
     let path = worktree_path(project, root, &format!("pr-{number}-{}", slug(branch))).await?;
     let path_text = path.to_string_lossy().into_owned();
-    git(project, &["worktree", "add", "--detach", "--", &path_text], SLOW).await?;
+    add_worktree(project, &path, &["worktree", "add", "--detach", "--", &path_text]).await?;
     if let Err(error) = run_ok("gh", ["pr", "checkout", number_text.as_str()], &path, NETWORK).await {
         let _ = remove_worktree(project, &path).await;
         return Err(error);
@@ -739,7 +755,7 @@ pub(crate) async fn clone_project(url: &str, parent: &Path) -> Result<PathBuf, S
     } else {
         ("git", &["clone", "--quiet", "--", url, destination_text.as_str()])
     };
-    run_ok(program, args, parent, CLONE).await?;
+    run_ok(program, args, parent, LONG).await?;
     destination.canonicalize().map_err(|error| error.to_string())
 }
 
@@ -792,7 +808,7 @@ fn clip(text: &mut String, limit: usize) {
 }
 
 pub(crate) async fn stage_all(project: &Path) -> Result<(), String> {
-    git(project, &["add", "-A"], SLOW).await.map(drop)
+    git(project, &["add", "-A"], LONG).await.map(drop)
 }
 
 pub(crate) async fn staged_summary(project: &Path) -> Result<String, String> {
@@ -827,6 +843,7 @@ pub(crate) async fn branch_summary(project: &Path) -> (String, String) {
 }
 
 pub(crate) fn pull_request_template(project: &Path) -> Option<String> {
+    let root = project.canonicalize().ok()?;
     [
         ".github/pull_request_template.md",
         ".github/PULL_REQUEST_TEMPLATE.md",
@@ -835,7 +852,9 @@ pub(crate) fn pull_request_template(project: &Path) -> Option<String> {
         "PULL_REQUEST_TEMPLATE.md",
     ]
     .iter()
-    .find_map(|relative| std::fs::read_to_string(project.join(relative)).ok())
+    .map(|relative| root.join(relative))
+    .filter(|path| path.canonicalize().is_ok_and(|real| real.as_os_str().eq_ignore_ascii_case(path)))
+    .find_map(|path| std::fs::read_to_string(path).ok())
     .map(|template| template.trim().to_string())
     .filter(|template| !template.is_empty())
 }

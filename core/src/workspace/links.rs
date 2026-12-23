@@ -57,12 +57,14 @@ impl Workspace {
         pull
     }
 
-    pub(crate) fn refresh_links_for(&self, dir: &str) {
+    pub(crate) fn refresh_links_for(&self, dir: &str, older_than: Duration) {
         let keys: Vec<(String, String)> = {
             let mut cache = self.inner.links.cache.lock().unwrap_or_else(PoisonError::into_inner);
             cache
                 .iter_mut()
-                .filter(|((owner, _), entry)| owner == dir && !entry.loading)
+                .filter(|((owner, _), entry)| {
+                    owner == dir && !entry.loading && entry.fetched.is_none_or(|at| at.elapsed() >= older_than)
+                })
                 .map(|(key, entry)| {
                     entry.loading = true;
                     key.clone()

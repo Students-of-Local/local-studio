@@ -32,7 +32,7 @@ impl GitWatcher {
         let folders = Folders::default();
         let lookup = Arc::clone(&folders);
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            let Ok(event) = event else { return };
+            let Some(event) = event.ok().filter(|event| !event.kind.is_access()) else { return };
             let paths: Vec<&PathBuf> = event.paths.iter().filter(|path| relevant(path)).collect();
             let folders = lookup.lock().unwrap_or_else(PoisonError::into_inner);
             for (project, roots) in folders.iter() {

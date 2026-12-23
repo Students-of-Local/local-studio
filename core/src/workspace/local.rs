@@ -1088,7 +1088,7 @@ impl Local {
                         .map(String::as_str)
                         .chain(base.as_ref().map(|base| normalize(base.as_str())))
                         .collect();
-                    self.engines.targets(self.agent_dir.as_deref(), &gateways)
+                    engines::Engines::targets(self.agent_dir.as_deref(), &gateways)
                 };
                 self.engines.refresh(&self.client, &targets).await;
                 let mut controllers = Vec::new();
@@ -1218,7 +1218,7 @@ impl Local {
                 .map(|link| normalize(&link.0.url.0))
                 .chain(std::iter::once(normalize(root.base.as_str())))
                 .collect();
-            self.engines.targets(self.agent_dir.as_deref(), &gateways)
+            engines::Engines::targets(self.agent_dir.as_deref(), &gateways)
         };
         let (mut controllers, ()) = tokio::join!(
             self.controllers(root, Arc::clone(&graph), true),

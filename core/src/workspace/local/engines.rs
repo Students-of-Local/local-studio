@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -9,6 +8,7 @@ use reqwest::{StatusCode, Url};
 
 use super::{is_loopback, normalize};
 use crate::workspace::model::{LocalController, LocalEndpoint, LocalEngineState, LocalMachineStatus, ProviderApi};
+use crate::workspace::process;
 use crate::workspace::providers::{self, Listing, NO_KEY};
 use crate::workspace::time::now_ms;
 
@@ -17,6 +17,8 @@ const PROBE_WAIT: Duration = Duration::from_millis(2500);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
 const PROBE_EVERY_MS: i64 = 4_000;
 const RESOLVE_EVERY_MS: i64 = 60_000;
+const KEY_TIMEOUT: Duration = Duration::from_secs(30);
+const KEY_RETRY_MS: i64 = 60_000;
 const MISSES: u32 = 3;
 const STALE_AFTER_MS: i64 = 15_000;
 
@@ -26,7 +28,7 @@ pub(super) struct Target {
     id: String,
     name: String,
     base: String,
-    secret: Option<String>,
+    key_source: Option<String>,
     url: Url,
 }
 
@@ -42,11 +44,13 @@ struct Probe {
     running: bool,
 }
 
+type Keys = Mutex<HashMap<String, (i64, Option<String>)>>;
+
 #[derive(Default)]
 pub(super) struct Engines {
     probes: Arc<Mutex<HashMap<String, Probe>>>,
     resolved: tokio::sync::Mutex<HashMap<String, (i64, Vec<IpAddr>)>>,
-    commands: Mutex<HashMap<String, String>>,
+    keys: Arc<Keys>,
 }
 
 fn unbracket(host: &str) -> &str {
@@ -86,31 +90,25 @@ fn machine_name(host: &str) -> String {
     .to_string()
 }
 
-impl Engines {
-    fn secret(&self, raw: &str) -> Option<String> {
-        let Some(command) = raw.strip_prefix('!') else { return providers::resolve_reference(raw) };
-        let mut commands = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(found) = commands.get(raw) {
-            return Some(found.clone());
-        }
-        let output = Command::new("bash")
-            .arg("-c")
-            .arg(command)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|output| output.status.success())?;
-        let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if value.is_empty() {
-            return None;
-        }
-        commands.insert(raw.to_string(), value.clone());
-        Some(value)
+async fn secret(keys: &Keys, source: &str) -> Option<String> {
+    let Some(command) = source.strip_prefix('!') else { return providers::resolve_reference(source) };
+    let known = keys
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(source)
+        .filter(|(at, key)| key.is_some() || now_ms() - at < KEY_RETRY_MS)
+        .map(|(_, key)| key.clone());
+    if let Some(key) = known {
+        return key;
     }
+    let output = process::run_ok("bash", ["-c", command], Path::new("/"), KEY_TIMEOUT).await;
+    let key = output.ok().map(|output| output.trim().to_string()).filter(|key| !key.is_empty());
+    keys.lock().unwrap_or_else(PoisonError::into_inner).insert(source.to_string(), (now_ms(), key.clone()));
+    key
+}
 
-    pub(super) fn targets(&self, agent: Option<&Path>, gateways: &[&str]) -> Vec<Target> {
+impl Engines {
+    pub(super) fn targets(agent: Option<&Path>, gateways: &[&str]) -> Vec<Target> {
         let files = providers::read_files(agent);
         files
             .customs()
@@ -121,17 +119,13 @@ impl Engines {
                 if !private_host(&url) || gateways.iter().any(|gateway| base.starts_with(gateway)) {
                     return None;
                 }
-                let secret = files
-                    .own_key(id)
-                    .or_else(|| entry.api_key())
-                    .and_then(|raw| self.secret(raw))
-                    .filter(|key| key != NO_KEY);
+                let key_source = files.own_key(id).or_else(|| entry.api_key()).map(str::to_string);
                 Some(Target {
                     key: format!("{id} {base}"),
                     id: id.to_string(),
                     name: entry.name().unwrap_or(id).to_string(),
                     base,
-                    secret,
+                    key_source,
                     url,
                 })
             })
@@ -139,10 +133,10 @@ impl Engines {
     }
 }
 
-async fn ask(client: &reqwest::Client, target: &Target) -> Result<(Vec<String>, u32), String> {
+async fn ask(client: &reqwest::Client, target: &Target, key: Option<&str>) -> Result<(Vec<String>, u32), String> {
     let started = Instant::now();
     let request = client.get(format!("{}/models", target.base)).timeout(PROBE_TIMEOUT);
-    let response = super::authorized(request, target.secret.as_deref()).send().await.map_err(|error| {
+    let response = super::authorized(request, key).send().await.map_err(|error| {
         if error.is_timeout() {
             format!("No answer to /models within {} s.", PROBE_TIMEOUT.as_secs())
         } else if error.is_connect() {
@@ -153,7 +147,7 @@ async fn ask(client: &reqwest::Client, target: &Target) -> Result<(Vec<String>, 
     })?;
     let status = response.status();
     if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-        return Err(if target.secret.is_some() {
+        return Err(if key.is_some() {
             format!("HTTP {}: the endpoint rejected the {} key.", status.as_u16(), target.name)
         } else {
             format!("HTTP {}: the endpoint needs an API key for {}.", status.as_u16(), target.name)
@@ -225,10 +219,15 @@ impl Engines {
                 }
                 probe.running = true;
                 let probes = Arc::clone(&self.probes);
+                let keys = Arc::clone(&self.keys);
                 let client = client.clone();
                 let target = target.clone();
                 handles.push(tokio::spawn(async move {
-                    let result = ask(&client, &target).await;
+                    let key = match &target.key_source {
+                        Some(source) => secret(&keys, source).await.filter(|key| key != NO_KEY),
+                        None => None,
+                    };
+                    let result = ask(&client, &target, key.as_deref()).await;
                     if let Some(probe) = probes.lock().unwrap_or_else(PoisonError::into_inner).get_mut(&target.key) {
                         settle(probe, result, now_ms());
                     }

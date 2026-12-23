@@ -1,11 +1,14 @@
 use std::ffi::OsStr;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use tokio::process::Command;
+
+const STOP_GRACE: Duration = Duration::from_secs(5);
 
 pub(crate) struct Output {
     pub(crate) code: Option<i32>,
@@ -129,12 +132,19 @@ where
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    set_search_path(command.as_std_mut());
+    own_group(command.as_std_mut());
     let child = command.spawn().map_err(|error| format!("could not run {program}: {error}"))?;
-    let output = tokio::time::timeout(timeout, child.wait_with_output())
-        .await
-        .map_err(|_elapsed| format!("{program} timed out after {}s", timeout.as_secs()))?
-        .map_err(|error| format!("{program} failed: {error}"))?;
+    let group = child.id();
+    let mut finished = pin!(child.wait_with_output());
+    let Ok(output) = tokio::time::timeout(timeout, finished.as_mut()).await else {
+        if let Some(group) = group {
+            signal_pid_group("-TERM", group);
+            let _ = tokio::time::timeout(STOP_GRACE, finished).await;
+            signal_pid_group("-KILL", group);
+        }
+        return Err(format!("{program} timed out after {}s", timeout.as_secs()));
+    };
+    let output = output.map_err(|error| format!("{program} failed: {error}"))?;
     Ok(Output {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

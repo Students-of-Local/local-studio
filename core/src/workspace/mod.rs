@@ -266,7 +266,7 @@ impl Workspace {
         if let (Some(branch), Some(_)) = (&status.branch, &status.upstream) {
             status.pull_request = self.pull_request_for(project, branch).await;
         }
-        self.refresh_links_for(project);
+        self.refresh_links_for(project, PULL_REQUEST_TTL);
         Ok(Update::GitStatus { project: project.to_string(), status })
     }
 
@@ -295,6 +295,7 @@ impl Workspace {
 
     fn forget_pull_requests(&self, project: &str) {
         self.inner.pull_requests.lock().unwrap_or_else(PoisonError::into_inner).remove(project);
+        self.refresh_links_for(project, Duration::ZERO);
     }
 
     pub(crate) fn git_status(&self, project: String) {

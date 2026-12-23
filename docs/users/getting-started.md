@@ -53,10 +53,12 @@ tar xzf local-studio-linux-x64.tar.gz
 
 Requirements and limits:
 
-- Unprivileged user namespaces must be allowed.
+- Unprivileged user namespaces must be allowed. Ubuntu 24.04+ asks for that once: the first start
+  prints the command to run (`sudo <folder>/local-studio --allow-on-ubuntu`). It writes the
+  AppArmor profile `/etc/apparmor.d/local-studio` for this folder, so run it again only if you
+  move the folder.
 - `bun` on `PATH`, only for the Local controller.
-- Debian 13 is the only distribution it has been run on. Ubuntu 24.04+ blocks user
-  namespaces for programs without an AppArmor profile, so it may not start there (untested).
+- It has been started on Debian 13, Ubuntu 22.04 and Ubuntu 24.04.
 - No GL driver is bundled: expect CPU rendering outside NixOS.
 - Everything the app starts runs in its namespace, including agent commands and terminals.
   `sudo` and other setuid programs do not work there.

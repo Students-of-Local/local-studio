@@ -63,6 +63,11 @@
           launcher = pkgs.writeScript "local-studio" ''
             #!/bin/sh
             here=$(dirname "$(readlink -f "$0")")
+            loader="${bundled pkgs.stdenv.cc.bintools.dynamicLinker}"
+            if [ "$1" = --allow-on-ubuntu ]; then
+              printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile local-studio "%s/nix/store/*/lib/%s" flags=(unconfined) {\n  userns,\n}\n' "$here" "''${loader##*/}" > /etc/apparmor.d/local-studio || exit 1
+              exec apparmor_parser -r /etc/apparmor.d/local-studio
+            fi
             export XDG_DATA_DIRS="${data}:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
             export GIO_EXTRA_MODULES="${modules}"
             export FONTCONFIG_FILE="${fonts}"
@@ -82,7 +87,7 @@
             for entry in /*; do
               set -- --dev-bind-try "$entry" "$entry" "$@"
             done
-            exec "${bundled pkgs.stdenv.cc.bintools.dynamicLinker}" --library-path "${
+            libraries="${
               lib.concatMapStringsSep ":" (pkg: bundled "${lib.getLib pkg}/lib") [
                 pkgs.libselinux
                 pkgs.libcap
@@ -90,7 +95,15 @@
                 pkgs.stdenv.cc.cc.libgcc
                 pkgs.glibc
               ]
-            }" "${bundled "${pkgs.bubblewrap}/bin/bwrap"}" "$@"
+            }"
+            bwrap="${bundled "${pkgs.bubblewrap}/bin/bwrap"}"
+            if grep -qs 1 /proc/sys/kernel/apparmor_restrict_unprivileged_userns &&
+              ! "$loader" --library-path "$libraries" "$bwrap" --dev-bind / / true 2> /dev/null; then
+              echo "Ubuntu does not let Local Studio start its own sandbox yet. Allow it once, then start it again:" >&2
+              echo "  sudo '$here/local-studio' --allow-on-ubuntu" >&2
+              exit 1
+            fi
+            exec "$loader" --library-path "$libraries" "$bwrap" "$@"
           '';
           shell = pkgs.mkShell {
             packages = [

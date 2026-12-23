@@ -6,8 +6,8 @@ Each entry: what you see, why, what to do.
 
 - Unprivileged user namespaces are off. The launcher always runs the bundled bubblewrap and
   has no other way in. Turn them on, or build from source ([Getting started](getting-started.md)).
-- Ubuntu 24.04+: AppArmor denies user namespaces to programs without a profile. Untested;
-  Debian 13 is the only distribution the asset has run on.
+- Ubuntu 24.04+: "Ubuntu does not let Local Studio start its own sandbox yet". Run the `sudo`
+  command it prints, once. Run it again only if you move the folder.
 - Slow drawing: no GL driver is bundled, so outside NixOS it renders on the CPU.
 
 ## `sudo` fails in an agent command or a terminal

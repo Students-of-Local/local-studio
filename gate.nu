@@ -129,22 +129,11 @@ def commits [ctx: record, paths: list<string>]: nothing -> list<record> {
     } | flatten
 }
 
-def rehashed [ctx: record]: nothing -> list<string> {
-    let pin = { |rev| try { held $ctx.repo $rev "Cargo.toml" | from toml | get workspace.dependencies.eukhe-client.tag } catch { "" } }
-    commits $ctx [$HASHES] | each { |step|
-        let before = (held $ctx.repo $step.old $HASHES)
-        if ($before | is-not-empty) and $before != (held $ctx.repo $step.new $HASHES) and (do $pin $step.old) == (do $pin $step.new) {
-            $"  ($step.name) changes ($HASHES) and leaves the pin at (do $pin $step.new)"
-        }
-    } | compact
-}
-
-def reskilled [ctx: record]: nothing -> list<string> {
-    let commit = { |rev| held $ctx.repo $rev $SKILL_PINS | lines | first | default "" }
-    commits $ctx [$SKILL_PINS] | each { |step|
-        let before = (held $ctx.repo $step.old $SKILL_PINS)
-        if ($before | is-not-empty) and $before != (held $ctx.repo $step.new $SKILL_PINS) and (do $commit $step.old) == (do $commit $step.new) {
-            $"  ($step.name) changes ($SKILL_PINS) and leaves the commit at (do $commit $step.new | split row ' ' | first)"
+def rehashed [ctx: record, file: string, what: string, pin: closure]: nothing -> list<string> {
+    commits $ctx [$file] | each { |step|
+        let before = (held $ctx.repo $step.old $file)
+        if ($before | is-not-empty) and $before != (held $ctx.repo $step.new $file) and (do $pin $step.old) == (do $pin $step.new) {
+            $"  ($step.name) changes ($file) and leaves the ($what) at (do $pin $step.new | split row ' ' | first)"
         }
     } | compact
 }
@@ -161,7 +150,7 @@ def check-skill-pins [ctx: record]: nothing -> record {
             return { status: fail, note: $"($SKILL_PINS) must be read by skill-pins.nu:\n($read.text)" }
         }
     }
-    let moved = (reskilled $ctx)
+    let moved = (rehashed $ctx $SKILL_PINS "commit" { |rev| held $ctx.repo $rev $SKILL_PINS | lines | first | default "" })
     if ($moved | is-not-empty) {
         return { status: fail, note: $"the files of a pinned commit never change, so ($SKILL_PINS) changes only in the commit that moves its first line:\n($moved | str join "\n")" }
     }
@@ -253,7 +242,7 @@ def check-pin [ctx: record]: nothing -> record {
             return { status: fail, note: $"eukhe.sha256 must hold the hashes of ($tags.0), the tag Cargo.toml pins:\n($read.text)" }
         }
     }
-    let moved = (rehashed $ctx)
+    let moved = (rehashed $ctx $HASHES "pin" { |rev| try { held $ctx.repo $rev "Cargo.toml" | from toml | get workspace.dependencies.eukhe-client.tag } catch { "" } })
     if ($moved | is-not-empty) {
         return { status: fail, note: $"the hashes of a published Eukhe release never change, so ($HASHES) changes only in the commit that moves the pin in Cargo.toml:\n($moved | str join "\n")" }
     }

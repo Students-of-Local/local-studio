@@ -664,6 +664,13 @@ fn typing(session: &mut Session, word: &str, pause: Duration) -> anyhow::Result<
     Ok(())
 }
 
+fn open(session: &mut Session, label: &str, id: &str) -> anyhow::Result<()> {
+    session.view.opened.clear();
+    session.studio.select_thread(Some(id.to_owned()));
+    session.pump(label, |view| view.opened.iter().any(|opened| opened == id))?;
+    Ok(())
+}
+
 fn ranked_first(session: &mut Session, label: &str, query: &str, id: &str) -> anyhow::Result<()> {
     first(&timed(session, label, query)?, id, query)
 }
@@ -729,10 +736,8 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
         session.pump("projects added", |view| view.projects.len() == PROJECTS.len())?;
         timed(session, "after projects were added", TYPED)?;
         ranking(session, planted)?;
-        session.studio.select_thread(Some(planted.title.clone()));
-        session.pump("planted thread opened", |view| view.opened.contains(&planted.title))?;
-        session.studio.select_thread(Some(planted.text.clone()));
-        session.pump("thread to rename opened", |view| view.opened.contains(&planted.text))?;
+        open(session, "planted thread opened", &planted.title)?;
+        open(session, "thread to rename opened", &planted.text)?;
         session.studio.rename_thread(planted.text.clone(), RENAMED.to_owned());
         session
             .pump("planted thread renamed", |view| view.row(&planted.text).is_some_and(|row| row.title == RENAMED))?;
@@ -791,6 +796,9 @@ fn second_run(config: StudioConfig, planted: &Planted, fresh: &str) -> anyhow::R
         let ready = connected + listed + searchable;
         println!("ok   thread list shown and searchable {} ms after a restart", ready.as_millis());
         ensure!(ready <= LIST_BOUND, "the thread list took {} ms to be searchable after a restart", ready.as_millis());
+        open(session, "a saved thread opened after a restart", &planted.typed)?;
+        open(session, "a second saved thread opened after a restart", &planted.inner)?;
+        session.studio.select_thread(None);
         ranked_first(session, "renamed, after a restart", "xylophone", &planted.text)?;
         ranked_first(session, "sent, after a restart", APPENDED, fresh)?;
         ranked_first(session, "sent while running, after a restart", SENT, fresh)?;

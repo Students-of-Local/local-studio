@@ -381,6 +381,10 @@ enum Command {
     Indexed {
         batch: Vec<local_studio_search::Fresh>,
     },
+    Switched {
+        epoch: u64,
+        on: Result<bool, String>,
+    },
     ReorderPinned {
         threads: Vec<String>,
     },
@@ -483,6 +487,17 @@ pub struct Studio {
     _runtime: tokio::runtime::Runtime,
 }
 
+fn hook_workspace(workspace: &Workspace, commands: &mpsc::UnboundedSender<Command>) {
+    let adder = commands.clone();
+    workspace.set_project_adder(Arc::new(move |path: String| {
+        adder.send(Command::AddProject { path }).ok();
+    }));
+    let reloader = commands.clone();
+    workspace.set_models_reloader(Arc::new(move |answer| {
+        reloader.send(Command::LoadModels { answer }).ok();
+    }));
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Studio {
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
@@ -523,14 +538,7 @@ impl Studio {
         let pull_requests = workspace.pull_requests_changed();
         let (commands, receiver) = mpsc::unbounded_channel();
         let shared = Arc::new(search::Shared::default());
-        let adder = commands.clone();
-        workspace.set_project_adder(Arc::new(move |path: String| {
-            adder.send(Command::AddProject { path }).ok();
-        }));
-        let reloader = commands.clone();
-        workspace.set_models_reloader(Arc::new(move |answer| {
-            reloader.send(Command::LoadModels { answer }).ok();
-        }));
+        hook_workspace(&workspace, &commands);
         let actor = Actor {
             socket,
             session_dir,
@@ -569,6 +577,8 @@ impl Studio {
             computer_switch: None,
             browser,
             browser_use: None,
+            switch_epoch: 0,
+            state_file: StateFile::Written,
             notice_due: None,
             search: Arc::clone(&shared),
             reindex_all: true,
@@ -1063,6 +1073,50 @@ fn word<'de, T: Deserialize<'de>>(text: &'de str) -> Option<T> {
     clippy::disallowed_types,
     reason = "eukhe-types takes session configs, images and queue mutations as untyped JSON"
 )]
+async fn fresh_session(client: &DaemonClient, config: Value) -> Result<Fresh, String> {
+    let call =
+        |command: DaemonCommand| async move { client.request_ok(command).await.map_err(|error| format!("{error:#}")) };
+    let created = call(DaemonCommand::Create {
+        id: None,
+        session_path: None,
+        continue_recent: None,
+        no_session: Some(true),
+        name: None,
+        config: Some(config),
+        runtime_metadata: None,
+        lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
+        env: None,
+        launch_env: None,
+        rest: daemon::no_rest(),
+    })
+    .await?;
+    let active = read::<CreatedReply>(&created)
+        .active_session_id
+        .ok_or_else(|| "The daemon opened a session without an id.".to_owned())?;
+    let state =
+        call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() }).await;
+    let tool = call(DaemonCommand::GetToolDefinition {
+        id: None,
+        active_session_id: active.clone(),
+        name: computer::OBSERVE.to_owned(),
+        rest: daemon::no_rest(),
+    })
+    .await;
+    let killed = call(DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() }).await;
+    let state: FreshState = read(&state?);
+    let tool: ToolReply = read(&tool?);
+    killed?;
+    let model = state
+        .model
+        .filter(|model| !model.provider.is_empty())
+        .map(|model| ModelKey { provider: model.provider, model: model.id });
+    Ok(Fresh { model, thinking_level: state.thinking_level, computer: tool.tool_definition.is_some() })
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "eukhe-types takes session configs, images and queue mutations as untyped JSON"
+)]
 fn wire(value: impl Serialize) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| error.to_string())
 }
@@ -1173,6 +1227,8 @@ struct Actor {
     computer_switch: Option<bool>,
     browser: Browser,
     browser_use: Option<BrowserUse>,
+    switch_epoch: u64,
+    state_file: StateFile,
     notice_due: Option<Instant>,
     search: Arc<search::Shared>,
     reindex_all: bool,
@@ -1212,6 +1268,12 @@ struct Fresh {
     model: Option<ModelKey>,
     thinking_level: Option<String>,
     computer: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StateFile {
+    Written,
+    Behind,
 }
 
 struct DaemonFacts {
@@ -1299,7 +1361,10 @@ impl Actor {
                         return;
                     }
                     Some(command) => self.handle(command).await,
-                    None => return,
+                    None => {
+                        self.write_state();
+                        return;
+                    }
                 },
                 event = next_event(&mut events) => if let Some(event) = event {
                     self.event(event).await;
@@ -1381,12 +1446,18 @@ impl Actor {
         }
         let waiting = std::mem::take(&mut self.models_waiting);
         if waiting.is_empty() {
-            match self.fresh_session().await {
-                Ok(fresh) => self.take_switch(fresh.computer),
-                Err(error) => self
-                    .mailbox
-                    .notice(NoticeLevel::Warning, format!("Could not read whether computer use is on: {error}")),
-            }
+            let config = wire(self.session_config(&self.home, &NO_EXTRAS));
+            let epoch = self.switch_epoch;
+            let itself = self.itself.clone();
+            let client = self.client.clone();
+            tokio::spawn(async move {
+                let on = match (client, config) {
+                    (Some(client), Ok(config)) => fresh_session(&client, config).await.map(|fresh| fresh.computer),
+                    (None, _) => Err("Not connected to the Eukhe daemon yet.".to_owned()),
+                    (_, Err(error)) => Err(error),
+                };
+                itself.send(Command::Switched { epoch, on }).ok();
+            });
         } else {
             self.fetch_models().await;
             for (request, message) in waiting.into_iter().flatten() {
@@ -1417,7 +1488,8 @@ impl Actor {
         self.dirty = true;
     }
 
-    async fn stop(&self, done: &std::sync::mpsc::Sender<()>) {
+    async fn stop(&mut self, done: &std::sync::mpsc::Sender<()>) {
+        self.write_state();
         if let Some(client) = &self.client {
             for live in self.threads.values().filter_map(|thread| thread.live.as_ref()) {
                 let detach = DaemonCommand::Detach {
@@ -1618,6 +1690,13 @@ impl Actor {
                 let threads = self.rows(true);
                 self.mailbox.push(Update::ArchivedThreads { request, threads });
             }
+            Command::Switched { epoch, on } => match on {
+                Ok(on) if epoch == self.switch_epoch => self.take_switch(on),
+                Ok(_) => {}
+                Err(error) => self
+                    .mailbox
+                    .notice(NoticeLevel::Warning, format!("Could not read whether computer use is on: {error}")),
+            },
             Command::Indexed { batch } => {
                 self.reindex_all = true;
                 self.index_rows(None, Some(batch));
@@ -1812,7 +1891,14 @@ impl Actor {
         });
     }
 
-    fn save(&self) {
+    fn save(&mut self) {
+        self.state_file = StateFile::Behind;
+    }
+
+    fn write_state(&mut self) {
+        if std::mem::replace(&mut self.state_file, StateFile::Written) == StateFile::Written {
+            return;
+        }
         if let Err(error) = self.store.save() {
             self.mailbox.notice(NoticeLevel::Error, format!("Could not save Local Studio state: {error:#}"));
         }
@@ -1853,13 +1939,19 @@ impl Actor {
     }
 
     async fn focus(&mut self, id: String) -> Option<String> {
-        self.store.update(&id, |flags| {
-            flags.unread = false;
-            flags.done_at = None;
-            flags.woke_at = None;
-        });
-        self.save();
-        self.dirty = true;
+        let unseen = self
+            .store
+            .flags(&id)
+            .is_some_and(|flags| flags.unread || flags.done_at.is_some() || flags.woke_at.is_some());
+        if unseen {
+            self.store.update(&id, |flags| {
+                flags.unread = false;
+                flags.done_at = None;
+                flags.woke_at = None;
+            });
+            self.save();
+            self.dirty = true;
+        }
         self.client.as_ref()?;
         let open = self.live_active(&id).is_some();
         match self.ensure_open(&id).await {
@@ -2221,6 +2313,14 @@ impl Actor {
         for turn in settled.into_iter().filter(|turn| !turn.files.is_empty()) {
             self.workspace.record_turn_files(id.to_string(), turn.turn, turn.files);
         }
+        if self.settle_run(id) {
+            self.report_end(id, failed);
+            self.note_text(id);
+        }
+        let focused = self.focused.as_deref() == Some(id);
+        if focused {
+            self.emit_focus(id);
+        }
         if let Some(active) = self.live_active(id) {
             let client = self.client()?;
             let access = tokio::spawn({
@@ -2230,15 +2330,8 @@ impl Actor {
             });
             let entries = client.request_ok(entries_command(active)).await.map(|data| read::<ForkMessages>(&data));
             let access = access.await.map_err(anyhow::Error::from).and_then(std::convert::identity);
-            self.take_entries(id, entries.map_err(|error| format!("{error:#}")), false);
+            self.take_entries(id, entries.map_err(|error| format!("{error:#}")), focused);
             self.take_computer_access(id, access.map_err(|error| format!("{error:#}")));
-        }
-        if self.settle_run(id) {
-            self.report_end(id, failed);
-            self.note_text(id);
-        }
-        if self.focused.as_deref() == Some(id) {
-            self.emit_focus(id);
         }
         self.dirty = true;
         Ok(())
@@ -2974,6 +3067,7 @@ impl Actor {
     }
 
     fn take_switch(&mut self, on: bool) {
+        self.switch_epoch += 1;
         if self.computer_switch == Some(on) {
             return;
         }
@@ -3080,45 +3174,7 @@ impl Actor {
     }
 
     async fn fresh_session(&self) -> Result<Fresh, String> {
-        let created = self
-            .call(DaemonCommand::Create {
-                id: None,
-                session_path: None,
-                continue_recent: None,
-                no_session: Some(true),
-                name: None,
-                config: Some(wire(self.session_config(&self.home, &NO_EXTRAS))?),
-                runtime_metadata: None,
-                lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
-                env: None,
-                launch_env: None,
-                rest: daemon::no_rest(),
-            })
-            .await?;
-        let active = read::<CreatedReply>(&created)
-            .active_session_id
-            .ok_or_else(|| "The daemon opened a session without an id.".to_owned())?;
-        let state = self
-            .call(DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() })
-            .await;
-        let tool = self
-            .call(DaemonCommand::GetToolDefinition {
-                id: None,
-                active_session_id: active.clone(),
-                name: computer::OBSERVE.to_owned(),
-                rest: daemon::no_rest(),
-            })
-            .await;
-        let killed =
-            self.call(DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() }).await;
-        let state: FreshState = read(&state?);
-        let tool: ToolReply = read(&tool?);
-        killed?;
-        let model = state
-            .model
-            .filter(|model| !model.provider.is_empty())
-            .map(|model| ModelKey { provider: model.provider, model: model.id });
-        Ok(Fresh { model, thinking_level: state.thinking_level, computer: tool.tool_definition.is_some() })
+        fresh_session(self.client()?, wire(self.session_config(&self.home, &NO_EXTRAS))?).await
     }
 
     async fn project_resources(&mut self, project: Option<&str>) -> Result<Resources, String> {
@@ -4140,6 +4196,11 @@ impl Actor {
     }
 
     fn flush(&mut self) {
+        self.flush_rows();
+        self.write_state();
+    }
+
+    fn flush_rows(&mut self) {
         let mut ids: Vec<String> = self.computer.keys().cloned().collect();
         ids.extend(
             self.threads

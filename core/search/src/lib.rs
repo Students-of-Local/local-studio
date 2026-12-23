@@ -396,22 +396,19 @@ impl Index {
             ranked.truncate(limit);
         }
         ranked.sort_unstable_by(order);
-        let picked: Vec<(Slot, String)> = {
-            let wanted: Vec<&[(Word, Fit)]> = matched.iter().map(|found| found.words.as_slice()).collect();
-            ranked
-                .into_iter()
-                .filter_map(|(_, _, slot)| {
-                    let doc = self.docs.get(slot.at()).and_then(Option::as_ref)?;
-                    Some((slot, snippet_for(doc, &self.vocabulary, &wanted)))
-                })
-                .collect()
-        };
         self.keep(matched);
-        picked
+        let wanted: Vec<&[(Word, Fit)]> =
+            self.matches.iter().take(terms.len()).map(|found| found.words.as_slice()).collect();
+        ranked
             .into_iter()
-            .filter_map(|(slot, snippet)| {
+            .filter_map(|(_, _, slot)| {
                 let doc = self.docs.get(slot.at()).and_then(Option::as_ref)?;
-                Some(Found { thread: &doc.thread, title: &doc.title, project: doc.project.as_deref(), snippet })
+                Some(Found {
+                    thread: &doc.thread,
+                    title: &doc.title,
+                    project: doc.project.as_deref(),
+                    snippet: snippet_for(doc, &self.vocabulary, &wanted),
+                })
             })
             .collect()
     }

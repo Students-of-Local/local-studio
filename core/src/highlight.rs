@@ -276,16 +276,16 @@ fn push(segments: &mut Vec<CodeSegment>, text: &str, kind: SyntaxKind) {
     }
 }
 
-struct LineParser<'a> {
-    set: &'a SyntaxSet,
+struct LineParser {
     state: Option<ParseState>,
     stack: ScopeStack,
     classifier: Classifier,
 }
 
-impl<'a> LineParser<'a> {
-    fn new(set: &'a SyntaxSet, syntax: &SyntaxReference) -> Self {
-        Self { set, state: Some(ParseState::new(syntax)), stack: ScopeStack::new(), classifier: Classifier::default() }
+impl LineParser {
+    fn new(fits: bool, language: Option<&str>, path: Option<&str>, first_line: &str) -> Self {
+        let syntax = if fits { resolve(&SYNTAXES, language, path, first_line) } else { None };
+        Self { state: syntax.map(ParseState::new), stack: ScopeStack::new(), classifier: Classifier::default() }
     }
 
     fn line(&mut self, line: &str, segments: &mut Vec<CodeSegment>) {
@@ -293,7 +293,7 @@ impl<'a> LineParser<'a> {
             push(segments, line, SyntaxKind::Plain);
             return;
         };
-        let Ok(ops) = state.parse_line(line, self.set) else {
+        let Ok(ops) = state.parse_line(line, &SYNTAXES) else {
             self.state = None;
             push(segments, line, SyntaxKind::Plain);
             return;
@@ -319,18 +319,8 @@ fn first_line(code: &str) -> &str {
 }
 
 pub(crate) fn highlight_code(code: &str, language: Option<&str>, path: Option<&str>) -> Vec<CodeSegment> {
-    let plain = || vec![CodeSegment { text: code.to_string(), kind: SyntaxKind::Plain }];
-    if code.is_empty() {
-        return Vec::new();
-    }
-    if code.len() > MAX_BYTES || code.lines().nth(MAX_LINES).is_some() {
-        return plain();
-    }
-    let set = &*SYNTAXES;
-    let Some(syntax) = resolve(set, language, path, first_line(code)) else {
-        return plain();
-    };
-    let mut parser = LineParser::new(set, syntax);
+    let fits = code.len() <= MAX_BYTES && code.lines().nth(MAX_LINES).is_none();
+    let mut parser = LineParser::new(fits, language, path, first_line(code));
     let mut segments = Vec::new();
     for line in code.split_inclusive('\n') {
         parser.line(line, &mut segments);
@@ -343,25 +333,8 @@ pub(crate) fn highlight_code_lines(
     language: Option<&str>,
     path: Option<&str>,
 ) -> Vec<Vec<CodeSegment>> {
-    let plain = || {
-        lines
-            .iter()
-            .map(|line| {
-                let mut segments = Vec::new();
-                push(&mut segments, line, SyntaxKind::Plain);
-                segments
-            })
-            .collect()
-    };
-    let bytes = lines.iter().map(String::len).sum::<usize>();
-    if lines.len() > MAX_LINES || bytes > MAX_BYTES {
-        return plain();
-    }
-    let set = &*SYNTAXES;
-    let Some(syntax) = resolve(set, language, path, lines.first().map_or("", String::as_str)) else {
-        return plain();
-    };
-    let mut parser = LineParser::new(set, syntax);
+    let fits = lines.len() <= MAX_LINES && lines.iter().map(String::len).sum::<usize>() <= MAX_BYTES;
+    let mut parser = LineParser::new(fits, language, path, lines.first().map_or("", String::as_str));
     let mut buffer = String::new();
     lines
         .iter()

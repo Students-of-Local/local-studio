@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -122,10 +121,8 @@ impl Progress {
             }
             text.push_str(line);
         }
-        if text.len() > TAIL_CHARS {
-            let start = text.ceil_char_boundary(text.len() - TAIL_CHARS);
-            text.drain(..start);
-        }
+        let start = text.ceil_char_boundary(text.len().saturating_sub(TAIL_CHARS));
+        text.drain(..start);
         if let Some(stage) = self.stages.get_mut(index) {
             stage.output_tail = text;
         }
@@ -203,11 +200,7 @@ async fn run_script(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Some(path) = process::joined_path() {
-        command.env("PATH", path);
-    }
-    #[cfg(unix)]
-    command.process_group(0);
+    process::own_group(command.as_std_mut());
     let mut child = command.spawn().map_err(|error| format!("could not run {}: {error}", script.name))?;
     let pid = child.id();
     if let Some(pid) = pid {
@@ -281,13 +274,10 @@ impl Workspace {
         let mut progress = Progress::new(draft, names, Arc::clone(&self.inner.mailbox));
         let mut signal = self.inner.setups.register(draft);
         progress.set(0, SetupStageState::Running);
-        let base: Option<Cow<'_, str>> = match base.map(str::trim).filter(|base| !base.is_empty()) {
-            Some(base) => Some(base.into()),
-            None if from_origin => git::origin_base(project).await.map(Cow::Owned),
-            None => None,
-        };
-        let created =
-            git::create_worktree(project, &self.inner.data_dir.join("worktrees"), branch, base.as_deref()).await;
+        let typed = base.map(str::trim).filter(|base| !base.is_empty());
+        let origin = if typed.is_none() && from_origin { git::origin_base(project).await } else { None };
+        let base = typed.or(origin.as_deref());
+        let created = git::create_worktree(project, &self.inner.data_dir.join("worktrees"), branch, base).await;
         let worktree = created.inspect_err(|error| {
             progress.set(0, SetupStageState::Failed);
             progress.skip_from(1);

@@ -43,14 +43,13 @@ pub(crate) fn resolve(root: &Path, relative: &str) -> Result<PathBuf, String> {
 }
 
 fn relative_of(root: &Path, path: &Path) -> String {
-    let mut relative = String::new();
-    for component in path.strip_prefix(root).unwrap_or(path).components() {
-        if !relative.is_empty() {
-            relative.push('/');
-        }
-        relative.push_str(&component.as_os_str().to_string_lossy());
-    }
-    relative
+    let components: Vec<Cow<'_, str>> = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect();
+    components.join("/")
 }
 
 fn walker(dir: &Path) -> WalkBuilder {
@@ -331,11 +330,8 @@ pub(crate) fn search_text(project: &str, query: &str, limit: u32) -> Result<Vec<
         let Ok(file) = std::fs::File::open(entry.path()) else { continue };
         let mut reader = BufReader::new(file);
         let Ok(head) = reader.fill_buf() else { continue };
-        if head.iter().take(8192).any(|byte| *byte == 0) {
-            continue;
-        }
         let mut bytes = Vec::new();
-        if reader.read_to_end(&mut bytes).is_err() {
+        if head.iter().take(8192).any(|byte| *byte == 0) || reader.read_to_end(&mut bytes).is_err() {
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);

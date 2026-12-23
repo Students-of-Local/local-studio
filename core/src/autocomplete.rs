@@ -134,10 +134,12 @@ fn run(path: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, rec
         let mut answers = Vec::new();
         for (index, ask) in batch.iter().enumerate() {
             match ask {
-                Ask::Suggest { composer, before, after } if newest.get(composer.as_str()) == Some(&index) => {
-                    let suggestion =
-                        engine.as_mut().filter(|_| on).and_then(|engine| engine.suggest(composer, before, after));
-                    answers.push((composer.clone(), suggestion));
+                Ask::Suggest { composer, before, after } => {
+                    if newest.get(composer.as_str()) == Some(&index) {
+                        let suggestion =
+                            engine.as_mut().filter(|_| on).and_then(|engine| engine.suggest(composer, before, after));
+                        answers.push((composer.clone(), suggestion));
+                    }
                 }
                 Ask::Accept { composer } => {
                     if let Some(engine) = engine.as_mut().filter(|_| on) {
@@ -149,7 +151,6 @@ fn run(path: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, rec
                         engine.learn(prompt);
                     }
                 }
-                Ask::Suggest { .. } => {}
             }
         }
         if let Some(engine) = engine.as_mut() {
@@ -290,10 +291,9 @@ impl Counts {
         self.refused.retain(|word, _| words.contains_key(word));
     }
 
-    fn weight(&self, context: &[&str], triple: Option<&str>, word: &str, with_word: bool) -> u64 {
+    fn weight(&self, context: &[&str], triple: Option<&str>, word: &str, alone: u32) -> u64 {
         let pair = context.last().map_or(0, |last| count(self.pairs.get(*last), word));
         let triple = triple.map_or(0, |key| count(self.triples.get(key), word));
-        let alone = count(with_word.then_some(&self.words), word);
         weight(triple, pair, alone, count(Some(&self.refused), word))
     }
 
@@ -303,7 +303,7 @@ impl Counts {
         let candidates = self.words.range::<str, _>(from).take_while(|(word, _)| word.starts_with(key));
         Self::majority(candidates.map(|(word, &seen)| {
             let eligible = word.len() > key.len() && seen >= SEEN;
-            (word.as_str(), self.weight(context, triple.as_deref(), word, true), eligible)
+            (word.as_str(), self.weight(context, triple.as_deref(), word, seen), eligible)
         }))
     }
 
@@ -311,9 +311,11 @@ impl Counts {
         let last = context.last()?;
         let triple = triple_key(context);
         let pairs = self.pairs.get(*last)?;
-        Self::majority(pairs.iter().map(|(word, &pair)| {
-            (word.as_str(), self.weight(context, triple.as_deref(), word, false), pair >= FOLLOWED)
-        }))
+        Self::majority(
+            pairs.iter().map(|(word, &pair)| {
+                (word.as_str(), self.weight(context, triple.as_deref(), word, 0), pair >= FOLLOWED)
+            }),
+        )
     }
 
     fn majority<'a>(candidates: impl Iterator<Item = (&'a str, u64, bool)>) -> Option<&'a str> {

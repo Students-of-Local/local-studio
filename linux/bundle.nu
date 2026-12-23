@@ -26,14 +26,11 @@ def main [--profile (-p): string = "debug"] {
         eukhe copy-sidecar $sidecar $bundle
     }
     let controller = ($repo | path join "controller")
-    if ($controller | path join "src" "main.ts" | path exists) {
-        let target = ($bundle | path join "share" "local-studio" "controller")
-        mkdir $target
-        cp -r ($controller | path join "src") $target
-        for file in ["package.json" "bun.lock" "tsconfig.json"] {
-            let path = ($controller | path join $file)
-            if ($path | path exists) { cp $path $target }
-        }
+    let target = ($bundle | path join "share" "local-studio" "controller")
+    mkdir $target
+    cp -r ($controller | path join "src") $target
+    for file in ["package.json" "bun.lock" "tsconfig.json"] {
+        cp ($controller | path join $file) $target
     }
     skill-pins copy $repo ($target_root | path join "skills") ($bundle | path join "share" "local-studio" "skills" "inference-optimisation")
     print $bundle

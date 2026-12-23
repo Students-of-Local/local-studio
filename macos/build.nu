@@ -88,15 +88,10 @@ def bundle-eukhe [cli: path, contents: path, identity: string] {
 
 def bundle-controller [repo: path, target: path] {
     let source = ($repo | path join "controller")
-    if not ($source | path join "src" "main.ts" | path exists) {
-        print -e "warning: no controller sources found; the app will only use a running Local controller"
-        return
-    }
     mkdir $target
     cp -r ($source | path join "src") $target
     for file in ["package.json" "bun.lock" "tsconfig.json"] {
-        let path = ($source | path join $file)
-        if ($path | path exists) { cp $path $target }
+        cp ($source | path join $file) $target
     }
 }
 

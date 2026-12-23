@@ -467,7 +467,7 @@ def check-fmt [ctx: record]: nothing -> record {
 }
 
 def check-clippy [ctx: record]: nothing -> record {
-    verdict [{ dir: $ctx.tree, env: { CARGO_TARGET_DIR: $ctx.build }, run: ["cargo" "clippy" "--workspace" "--all-targets" "--locked" "--" "-D" "warnings"] }]
+    verdict [{ dir: $ctx.tree, env: { CARGO_TARGET_DIR: $ctx.build, CLIPPY_CONF_DIR: $ctx.tree }, run: ["cargo" "clippy" "--workspace" "--all-targets" "--locked" "--" "-D" "warnings"] }]
 }
 
 def check-controller [ctx: record, script: string]: nothing -> record {
@@ -486,7 +486,7 @@ def check-linux [ctx: record, command: list<string>]: nothing -> record {
         return { status: skip, note: "nix is not on PATH, and the GTK toolchain is the linux/ dev shell" }
     }
     let dir = ($ctx.tree | path join "linux")
-    verdict [{ dir: $dir, env: { CARGO_TARGET_DIR: ($ctx.build | path join "linux") }, run: ["nix" "develop" $"path:($dir)" "-c" ...$command] }]
+    verdict [{ dir: $dir, env: { CARGO_TARGET_DIR: ($ctx.build | path join "linux"), CLIPPY_CONF_DIR: $ctx.tree }, run: ["nix" "develop" $"path:($dir)" "-c" ...$command] }]
 }
 
 def check-macos [ctx: record]: nothing -> record {

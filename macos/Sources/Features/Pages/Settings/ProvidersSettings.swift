@@ -56,10 +56,7 @@ struct ProvidersSettings: View {
             }
             SettingsSection(.customEndpoints, footer: "Any OpenAI-compatible, OpenAI Responses or Anthropic Messages server. Its models are listed from the server's /models endpoint.") {
                 SettingRow(.customEndpoints) {
-                    if customs.isEmpty {
-                        Text("No custom endpoints.")
-                            .foregroundStyle(Theme.secondaryText)
-                    }
+                    EmptyNote(items: customs, text: "No custom endpoints.")
                     ForEach(customs, id: \.id) { provider in
                         EndpointRow(provider: provider, pending: pages.isProviderPending(provider.id)) {
                             sheet = EndpointSheetRequest(provider: provider)
@@ -77,10 +74,7 @@ struct ProvidersSettings: View {
             }
             SettingsSection(.localEngines, footer: "Engines the Local controller found running. Using one adds it as an endpoint routed through the controller.") {
                 SettingRow(.localEngines) {
-                    if pages.engines.isEmpty {
-                        Text("No engines are running on the Local fleet.")
-                            .foregroundStyle(Theme.secondaryText)
-                    }
+                    EmptyNote(items: pages.engines, text: "No engines are running on the Local fleet.")
                     ForEach(pages.engines, id: \.id) { engine in
                         EngineRow(engine: engine, pending: pages.isProviderPending(engine.id)) {
                             pages.useLocalEngine(engine)
@@ -97,10 +91,7 @@ struct ProvidersSettings: View {
                     ForEach(usable, id: \.id) { provider in
                         DisclosureGroup(isExpanded: expansion(provider.id)) {
                             let models = store.conversation.models.filter { $0.provider == provider.id }
-                            if models.isEmpty {
-                                Text("No models in the catalog.")
-                                    .foregroundStyle(Theme.secondaryText)
-                            }
+                            EmptyNote(items: models, text: "No models in the catalog.")
                             ForEach(models, id: \.self) { model in
                                 ModelRow(
                                     model: model, favorite: store.conversation.isFavorite(model), hidden: store.conversation.isHidden(model)
@@ -124,10 +115,7 @@ struct ProvidersSettings: View {
             }
             SettingsSection(.skillDistill, footer: "Distill Skill… on a model asks a teacher model to write a skill for a task, then labels the model Capable only if Eukhe's judge confirms every check of its try.") {
                 SettingRow(.distills) {
-                    if pages.distills.isEmpty {
-                        Text("No distilled skills.")
-                            .foregroundStyle(Theme.secondaryText)
-                    }
+                    EmptyNote(items: pages.distills, text: "No distilled skills.")
                     ForEach(pages.distills, id: \.id) { distill in
                         DistillRow(distill: distill, student: displayName(distill.student), teacher: displayName(distill.teacher)) {
                             pages.cancelDistill(distill.id)
@@ -139,10 +127,7 @@ struct ProvidersSettings: View {
             }
             SettingsSection(.hiddenModels, footer: "Hidden models are left out of the model picker.") {
                 SettingRow(.hiddenModels) {
-                    if store.conversation.hiddenModels.isEmpty {
-                        Text("No hidden models.")
-                            .foregroundStyle(Theme.secondaryText)
-                    }
+                    EmptyNote(items: store.conversation.hiddenModels, text: "No hidden models.")
                     ForEach(store.conversation.hiddenModels, id: \.self) { key in
                         HStack(spacing: 8) {
                             VStack(alignment: .leading, spacing: 1) {
@@ -259,6 +244,18 @@ extension ProviderApi {
         case .openAiCompatible: "OpenAI-compatible"
         case .openAiResponses: "OpenAI Responses"
         case .anthropic: "Anthropic Messages"
+        }
+    }
+}
+
+private struct EmptyNote<Items: Collection>: View {
+    let items: Items
+    let text: LocalizedStringKey
+
+    var body: some View {
+        if items.isEmpty {
+            Text(text)
+                .foregroundStyle(Theme.secondaryText)
         }
     }
 }

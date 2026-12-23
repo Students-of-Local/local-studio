@@ -2018,10 +2018,10 @@ impl Actor {
         let previous = self.computer.get(id);
         let next = match thread.live.as_ref() {
             Some(live) => match live.transcript.driving() {
-                Some((call, target, started_at)) => {
+                Some((call, target)) => {
                     let since = match previous {
                         Some(ComputerUse::Driving { call: known, since, .. }) if known == call => *since,
-                        _ => started_at.unwrap_or_else(now_ms),
+                        _ => now_ms(),
                     };
                     ComputerUse::Driving {
                         call: call.to_string(),

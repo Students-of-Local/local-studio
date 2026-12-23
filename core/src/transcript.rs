@@ -769,23 +769,17 @@ impl Transcript {
         )
     }
 
-    pub(crate) fn driving(&self) -> Option<(&str, Option<String>, Option<i64>)> {
+    pub(crate) fn driving(&self) -> Option<(&str, Option<String>)> {
         self.items.iter().rev().find_map(|item| {
             let ItemKind::Tool {
-                call_id,
-                name,
-                kind: ToolKind::Computer,
-                state: ToolState::Running,
-                arguments,
-                started_at,
-                ..
+                call_id, name, kind: ToolKind::Computer, state: ToolState::Running, arguments, ..
             } = &item.kind
             else {
                 return None;
             };
             Tool::parse(name)
                 .filter(|tool| tool.drives())
-                .map(|tool| (call_id.as_str(), tool.target(&Args::parse(arguments)), started_at.or(item.created_at)))
+                .map(|tool| (call_id.as_str(), tool.target(&Args::parse(arguments))))
         })
     }
 

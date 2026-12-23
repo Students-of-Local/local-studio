@@ -13,6 +13,7 @@ mod dashboard_charts;
 mod dashboard_engines;
 mod dashboard_parts;
 mod dashboard_scenes;
+mod desktop;
 mod diffview;
 mod drawer;
 mod editor;
@@ -58,6 +59,7 @@ mod theme;
 mod themes;
 mod timeline;
 mod tools;
+mod updates;
 mod usage_dashboard;
 mod usage_scenes;
 mod vim;
@@ -161,11 +163,13 @@ fn main() -> glib::ExitCode {
         }
     };
     icons::register();
-    let application = adw::Application::builder().application_id("dev.localstudio.LocalStudio").flags(flags).build();
+    let application = adw::Application::builder().application_id(desktop::APP_ID).flags(flags).build();
     let failed = Rc::new(Cell::new(false));
     let holder: Rc<RefCell<Option<Rc<App>>>> = Rc::default();
     let activation = Rc::clone(&holder);
     let status = Rc::clone(&failed);
+    let restarting = Rc::new(Cell::new(false));
+    let again = Rc::clone(&restarting);
     let mode = Cell::new(Some(mode));
     application.connect_activate(move |application| {
         if let Some(app) = activation.borrow().as_ref() {
@@ -177,7 +181,13 @@ fn main() -> glib::ExitCode {
         activation.replace(Some(Rc::clone(&app)));
         match mode {
             Mode::Snapshot(dir, filter) => return snapshot::start(&app, dir, filter, Rc::clone(&status)),
-            Mode::App => app.wizard_due.set(true),
+            Mode::App => {
+                app.wizard_due.set(true);
+                gtk::Window::set_default_icon_name(desktop::APP_ID);
+                if let Some(install) = core::release_folder() {
+                    desktop::register(&install);
+                }
+            }
             Mode::Smoke => smoke::start(&app, Rc::clone(&status)),
             Mode::SmokeKernel(expect_install) => smoke::start_kernel(&app, Rc::clone(&status), expect_install),
             Mode::SmokeProviders => smoke::start_providers(&app, Rc::clone(&status)),
@@ -188,12 +198,15 @@ fn main() -> glib::ExitCode {
     let shutdown = Rc::clone(&holder);
     application.connect_shutdown(move |_| {
         if let Some(app) = shutdown.take() {
+            again.set(app.restarting.get());
             app.core.stop();
         }
     });
     let code = application.run_with_args::<&str>(&[]);
     if failed.get() {
         glib::ExitCode::FAILURE
+    } else if restarting.get() {
+        glib::ExitCode::new(updates::RESTART)
     } else {
         code
     }

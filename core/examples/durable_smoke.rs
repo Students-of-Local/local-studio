@@ -95,6 +95,7 @@ impl Fold for View {
             | Update::Optimization { .. }
             | Update::Sent { .. }
             | Update::Remote { .. }
+            | Update::Release { .. }
             | Update::RemotePairing { .. }
             | Update::RequestDone { .. } => {}
         }

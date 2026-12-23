@@ -289,6 +289,10 @@ impl Drawer {
         self.panes.borrow().iter().find(|pane| pane.id.borrow().as_deref() == Some(terminal)).cloned()
     }
 
+    pub fn running(&self) -> usize {
+        self.panes.borrow().iter().filter(|pane| pane.id.borrow().is_some()).count()
+    }
+
     fn pane_for(&self, id: &Rc<RefCell<Option<String>>>) -> Option<(usize, Rc<Pane>)> {
         self.panes
             .borrow()

@@ -163,6 +163,7 @@ impl Fold for View {
             | Update::Daemon { .. }
             | Update::Sent { .. }
             | Update::Remote { .. }
+            | Update::Release { .. }
             | Update::RemotePairing { .. }
             | Update::Kernel { .. }
             | Update::Distills { .. }

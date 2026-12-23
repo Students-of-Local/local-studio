@@ -37,6 +37,8 @@ struct Inner {
     kernel_button: gtk::Button,
     computer: adw::SwitchRow,
     browser: adw::SwitchRow,
+    version: adw::ActionRow,
+    version_button: gtk::Button,
 }
 
 impl SettingsDialog {
@@ -44,7 +46,10 @@ impl SettingsDialog {
         let dialog = adw::PreferencesDialog::builder().content_width(900).content_height(720).build();
         dialog.set_search_enabled(true);
         let state = app.state.borrow();
-        let (general, computer, browser) = general_page(app, &state);
+        let version_button = gtk::Button::builder().valign(gtk::Align::Center).visible(false).build();
+        let version = adw::ActionRow::builder().title("Version").subtitle_selectable(true).build();
+        version.add_suffix(&version_button);
+        let (general, computer, browser) = general_page(app, &state, &version);
         let diagnostics = group(&general, "Diagnostics");
         let kernel_button =
             gtk::Button::builder().action_name("win.install-kernel").valign(gtk::Align::Center).visible(false).build();
@@ -83,6 +88,8 @@ impl SettingsDialog {
                 kernel_button,
                 computer,
                 browser,
+                version,
+                version_button,
             }),
         };
         settings.refresh(app);
@@ -127,6 +134,7 @@ impl SettingsDialog {
         self.refresh_archive(&state);
         self.refresh_kernel(&state);
         self.refresh_computer(&state);
+        self.refresh_version(&state);
         self.inner.phone.refresh(&weak, state.remote.as_ref());
     }
 
@@ -138,6 +146,15 @@ impl SettingsDialog {
         self.inner.browser.set_active(browser == Some(BrowserUse::On));
         let reason = browser.and_then(browser_use_reason);
         self.inner.browser.set_subtitle(reason.as_deref().unwrap_or(BROWSER_SUBTITLE));
+    }
+
+    fn refresh_version(&self, state: &State) {
+        let running = local_studio_core::VERSION;
+        let update = state.app_update.as_ref();
+        self.inner.version_button.set_visible(update.is_some());
+        let Some(update) = update else { return self.inner.version.set_subtitle(running) };
+        crate::updates::render(&self.inner.version_button, update);
+        self.inner.version.set_subtitle(&format::escape(&format!("{running} · {}", crate::updates::status(update))));
     }
 
     fn refresh_kernel(&self, state: &State) {
@@ -505,7 +522,11 @@ fn model_combo(
 }
 
 #[expect(clippy::too_many_lines, reason = "one general page built in place")]
-fn general_page(app: &Rc<App>, state: &State) -> (adw::PreferencesPage, adw::SwitchRow, adw::SwitchRow) {
+fn general_page(
+    app: &Rc<App>,
+    state: &State,
+    version: &adw::ActionRow,
+) -> (adw::PreferencesPage, adw::SwitchRow, adw::SwitchRow) {
     let page = page("general", "General", icons::SETTINGS);
     let defaults = group(&page, "Project defaults");
     model_combo(
@@ -855,13 +876,7 @@ fn general_page(app: &Rc<App>, state: &State) -> (adw::PreferencesPage, adw::Swi
             settings.text_generation_model = model;
         },
     );
-    group(&page, "About").add(
-        &adw::ActionRow::builder()
-            .title("Version")
-            .subtitle(local_studio_core::VERSION)
-            .subtitle_selectable(true)
-            .build(),
-    );
+    group(&page, "About").add(version);
     let legacy = group(&page, "Legacy features");
     switch(
         &legacy,

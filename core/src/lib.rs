@@ -18,6 +18,7 @@ mod store;
 mod studio;
 mod threads;
 mod transcript;
+mod updates;
 mod workspace;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -39,6 +40,7 @@ pub use optimize::{optimizer_availability, OptimizeGoal, OptimizeOutcome, Optimi
 pub use remote::{Pairing, RemoteDevice, RemoteState, RemoteTunnel};
 pub use scratch::{check_scratch_agent, stored_keys_empty};
 pub use studio::{DaemonLaunch, Studio, StudioConfig, StudioError, Waker};
+pub use updates::{AppUpdate, ReleaseSigner, ReleaseSource};
 pub use workspace::model::*;
 pub use workspace::{endpoint_presets, now_ms, terminal_preview};
 

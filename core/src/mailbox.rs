@@ -116,6 +116,7 @@ fn audience(update: &Update) -> Audience<'_> {
         | Update::Distills { .. }
         | Update::Optimizer { .. }
         | Update::Optimization { .. }
+        | Update::Release { .. }
         | Update::Remote { .. } => Audience::Gui,
     }
 }

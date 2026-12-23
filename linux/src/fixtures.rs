@@ -28,7 +28,7 @@ pub fn scenes() -> Vec<&'static str> {
     all
 }
 
-pub const SCENES: [&str; 66] = [
+pub const SCENES: [&str; 67] = [
     "01-empty",
     "02-new-thread",
     "03-conversation",
@@ -95,6 +95,7 @@ pub const SCENES: [&str; 66] = [
     "64-composer-ghost",
     "65-settings-phone",
     "66-pair-phone",
+    "67-update-available",
 ];
 
 pub const FOCUSED: &str = "t-sidebar";
@@ -252,6 +253,11 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             if scene == "66-pair-phone" {
                 app.apply(vec![Update::RemotePairing { request: "fixture".to_string(), pairing: pairing() }]);
             }
+        }
+        "67-update-available" => {
+            conversation(app, false);
+            let version = "0.2.0".to_string();
+            app.apply(vec![Update::Release { state: local_studio_core::AppUpdate::Available { version } }]);
         }
         "12-local" => {
             app.apply(base());

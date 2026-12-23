@@ -137,6 +137,9 @@ bundled controller. `Studio` calls include `start_thread`, `start_threads` (fan-
 - Browser use (`spec/browser.md` BR1): `core/src/browser.rs` adds the `browser/` package (a
   pinned `@playwright/mcp`) to Eukhe with `eukhe mcp add` (`Studio::set_browser_use`); the core
   reports `Update::BrowserUse`. Linux has the switch in Settings › General; macOS has none.
+- Updates (`spec/updates.md` UPD1, UPD2): `core/src/updates.rs` looks for a newer release, checks
+  who signed it and swaps the app folder (`Studio::install_update`); the core reports
+  `Update::Release`. Linux draws it in `linux/src/updates.rs`; macOS does not update itself.
 - Remote access (`spec/remote.md` REM1 to REM9): `core/src/remote.rs` listens on port 18092 for
   paired phones while the user has it on; `core/src/remote/session.rs` is one phone's session,
   `core/src/remote/view.rs` what it is sent. `core/src/mailbox.rs:Mailbox` gives the GUI and each
@@ -225,7 +228,8 @@ rejected).
   `linux-build`, `macos`, `smokes`, `selftest`.
 - `nu gate.nu full`: every check on `HEAD`, comments since `gate.nu:SINCE`; then names what no
   check runs (`gate.nu:unwired`): `local_smoke`, `browser_smoke`, the GUI smokes and snapshots,
-  `linux/bundle.nu`, `release.nu` and the release workflow, `computer_smoke` off Linux.
+  `linux/bundle.nu`, `release.nu` and the release workflow, `computer_smoke` off Linux. No gate
+  check runs `update_smoke` either, and `gate.nu:unwired` does not name it yet.
 - `nu gate.nu selftest [plant ...] [--at <rev>]`: plants each break of `gate.nu:plants` in a
   scratch clone, side by side but for the real-model ones; each must be rejected by exactly its
   checks, for its own reason (else MISJUDGED). A check with no plant stops it; a plant that cannot
@@ -274,6 +278,8 @@ anthropic/claude-haiku-5-5 at thinking low, and end with a usage report of real 
   `local_smoke` (LOC1-2) needs no login, port 18091 free and `bun`.
 - `--example browser_smoke -- <eukhe> <scratch> <chromium>` (BR1): `bun install` in `browser/`
   first, with `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`.
+- `--example update_smoke -- <eukhe> <scratch>` (UPD1, UPD2): a real turn runs on while the app
+  folder is replaced by a signed release from a stub on 127.0.0.1.
 - `core/examples/computer_smoke.rs` (CU2, CU4, CU5, CU8): Linux, inside `nix develop ./linux`,
   under xvfb-run and dbus-run-session. Its Stop step needs Eukhe v0.10.103 or later, which
   releases and flushes a key a cancelled `type` step left down.

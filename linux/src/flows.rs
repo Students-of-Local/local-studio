@@ -54,11 +54,14 @@ type StringAction = fn(&Rc<App>, String);
 type PullAction = fn(&Rc<App>, String, u64);
 
 pub fn install(app: &Rc<App>) {
-    let plain: [(&str, AppAction); 5] = [
+    let plain: [(&str, AppAction); 8] = [
         ("clone-project", clone_project),
         ("provider-settings", |app| app.open_settings(Some("providers"))),
         ("install-kernel", |app| app.core.run(local_studio_core::Studio::install_kernel)),
         ("restart-daemon", restart_daemon),
+        ("check-update", |app| app.core.run(local_studio_core::Studio::check_for_update)),
+        ("install-update", |app| app.core.run(local_studio_core::Studio::install_update)),
+        ("restart-app", crate::updates::confirm_restart),
         ("cleanup-worktrees", |app| {
             let request = app.core.request();
             app.toast("Cleaning up worktrees…");

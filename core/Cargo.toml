@@ -27,9 +27,14 @@ notify.workspace = true
 percent-encoding.workspace = true
 portable-pty.workspace = true
 reqwest.workspace = true
+semver.workspace = true
+sigstore-verify.workspace = true
 syntect.workspace = true
 two-face.workspace = true
 uniffi = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
 
 [lints]
 workspace = true

@@ -6,8 +6,8 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::gio;
 use local_studio_core::{
-    ChatWidth, ComputerUse, Connection, Delivery, FollowUpBehavior, Item, ItemKind, NotificationKind, NotificationMode,
-    Shelf, ThreadRow, ThreadSettings, TranscriptOp, Update,
+    AppUpdate, ChatWidth, ComputerUse, Connection, Delivery, FollowUpBehavior, Item, ItemKind, NotificationKind,
+    NotificationMode, Shelf, ThreadRow, ThreadSettings, TranscriptOp, Update,
 };
 
 use crate::branches::BranchBar;
@@ -125,6 +125,8 @@ pub struct App {
     pub requests: RefCell<HashMap<String, Target>>,
     pub undo: RefCell<Option<Hook>>,
     pub keys: crate::keyboard::Keys,
+    pub restarting: Cell<bool>,
+    pub resume: RefCell<Option<crate::updates::Resume>>,
 }
 
 pub struct Hero {
@@ -281,6 +283,8 @@ impl App {
                 pulls,
                 branches,
                 search,
+                restarting: Cell::new(false),
+                resume: RefCell::new(None),
             }
         });
         app.sidebar.bind_split(&app.split);
@@ -300,9 +304,16 @@ impl App {
     }
 
     pub fn start_core(self: &Rc<Self>) {
+        let resume = crate::updates::Resume::load();
+        let local = resume.as_ref().is_some_and(|resume| resume.local);
+        self.resume.replace(resume);
         let started = self.core.start(upgrading(Rc::downgrade(self), Self::tick));
         if let Err(error) = started {
             self.show_banner(&error.to_string());
+        }
+        if local {
+            let request = self.core.request();
+            self.core.run(|studio| studio.local_snapshot(request));
         }
     }
 
@@ -367,6 +378,7 @@ impl App {
                 dirty.sidebar = true;
                 dirty.header = true;
                 dirty.page = true;
+                crate::updates::resume(self);
             }
             Update::ArchivedThreads { request: _, threads } => {
                 let mut state = self.state.borrow_mut();
@@ -536,6 +548,15 @@ impl App {
             Update::BrowserUse { state } => {
                 self.state.borrow_mut().browser_use = Some(state);
                 dirty.settings = true;
+            }
+            Update::Release { state } => {
+                let installed = matches!(state, AppUpdate::Installed { .. });
+                self.state.borrow_mut().app_update = Some(state);
+                dirty.sidebar = true;
+                dirty.settings = true;
+                if installed {
+                    crate::updates::restart_if_idle(self);
+                }
             }
             Update::Remote { state } => {
                 self.state.borrow_mut().remote = Some(state);
@@ -1036,7 +1057,7 @@ impl App {
         true
     }
 
-    fn give_back(&self, thread: Option<String>, draft: ComposerDraft) {
+    pub fn give_back(&self, thread: Option<String>, draft: ComposerDraft) {
         if self.state.borrow().selected == thread {
             let typed = self.composer.take();
             self.composer.put(draft.then(typed));

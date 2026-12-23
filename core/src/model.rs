@@ -529,6 +529,7 @@ pub enum Update {
     Optimization { thread: String, outcome: crate::optimize::OptimizeOutcome },
     Remote { state: crate::remote::RemoteState },
     RemotePairing { request: String, pairing: crate::remote::Pairing },
+    Release { state: crate::updates::AppUpdate },
     RequestDone { request: String, message: String },
     RequestFailed { request: String, message: String },
     Notice { level: NoticeLevel, text: String },

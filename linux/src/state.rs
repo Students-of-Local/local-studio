@@ -2,9 +2,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use local_studio_core::{
-    BrowserUse, Connection, DaemonMismatch, GitStatus, ImageThumbnail, KernelState, Keybinding, LocalDashboard,
-    LocalEngine, LocalSnapshot, ModelKey, ModelOption, Project, ProjectScript, ProjectSettings, ProviderStatus,
-    QueuedMessage, RemoteState, Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsageReport,
+    AppUpdate, BrowserUse, Connection, DaemonMismatch, GitStatus, ImageThumbnail, KernelState, Keybinding,
+    LocalDashboard, LocalEngine, LocalSnapshot, ModelKey, ModelOption, Project, ProjectScript, ProjectSettings,
+    ProviderStatus, QueuedMessage, RemoteState, Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsageReport,
 };
 
 use crate::composer::ComposerDraft;
@@ -109,6 +109,7 @@ pub struct State {
     pub computer_bar: Option<String>,
     pub computer_switch: Option<bool>,
     pub browser_use: Option<BrowserUse>,
+    pub app_update: Option<AppUpdate>,
     pub remote: Option<RemoteState>,
     pub distills: Vec<local_studio_core::DistillState>,
     pub optimizer_bundled: bool,

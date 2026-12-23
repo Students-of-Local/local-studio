@@ -202,6 +202,8 @@ final class StudioStore {
             inbox.setComputerSwitch(on)
         case .browserUse:
             break
+        case .release:
+            break
         case .remote(let state):
             pages.setRemote(state)
         case .remotePairing(let request, let pairing):

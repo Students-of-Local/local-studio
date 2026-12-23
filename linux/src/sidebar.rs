@@ -73,6 +73,7 @@ pub struct Sidebar {
     collapsed: RefCell<Vec<Shelf>>,
     show_all_settled: Cell<bool>,
     footer: Vec<(Page, gtk::Button)>,
+    update: gtk::Button,
     hits: RefCell<Option<(String, Vec<ThreadSearchHit>)>>,
     marked: RefCell<Vec<String>>,
     anchor: RefCell<Option<String>>,
@@ -216,6 +217,9 @@ impl Sidebar {
             footer_box.append(&button);
             footer.push((page, button));
         }
+        let update = gtk::Button::builder().hexpand(true).halign(gtk::Align::End).visible(false).build();
+        update.add_css_class("suggested-action");
+        footer_box.append(&update);
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&search_row);
@@ -265,6 +269,7 @@ impl Sidebar {
             collapsed: RefCell::new(Vec::new()),
             show_all_settled: Cell::new(false),
             footer,
+            update,
             hits: RefCell::new(None),
             marked: RefCell::new(Vec::new()),
             anchor: RefCell::new(None),
@@ -464,6 +469,11 @@ impl Sidebar {
         self.render_projects(state);
         for (page, button) in &self.footer {
             crate::dashboard_parts::mark(button, "active", state.page == *page);
+        }
+        let offered = state.app_update.as_ref().filter(|update| crate::updates::shown_in_sidebar(update));
+        self.update.set_visible(offered.is_some());
+        if let Some(offered) = offered {
+            crate::updates::render(&self.update, offered);
         }
         self.filter.set_icon_name(if state.filter.is_some() { icons::FOLDER_OPEN } else { icons::FOLDER });
         let marked = self.marked.borrow();

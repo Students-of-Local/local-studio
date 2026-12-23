@@ -1,10 +1,10 @@
 use std::cell::{Cell, RefCell};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use local_studio_core::{DaemonLaunch, Studio, StudioConfig, StudioError, Update, Waker};
+use local_studio_core::{DaemonLaunch, ReleaseSource, Studio, StudioConfig, StudioError, Update, Waker};
 
 const FRAME: Duration = Duration::from_millis(16);
 
@@ -35,6 +35,9 @@ impl Core {
             browser_executable: std::env::var("LOCAL_STUDIO_BROWSER").ok(),
         };
         let studio = Studio::new(config, Arc::new(ChannelWaker(sender)))?;
+        if let Some(install) = release_folder() {
+            studio.follow_releases(install, ReleaseSource::default());
+        }
         self.studio.replace(Some(studio));
         gtk::glib::spawn_future_local(async move {
             while receiver.recv().await.is_ok() {
@@ -100,4 +103,10 @@ fn controller_main() -> Option<String> {
 
 fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
+}
+
+pub fn release_folder() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let install = exe.parent().filter(|dir| dir.ends_with("bundle"))?.parent()?;
+    (install.join("local-studio").is_file() && install.join("nix/store").is_dir()).then(|| install.to_owned())
 }

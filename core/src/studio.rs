@@ -53,6 +53,7 @@ use crate::skills::{self, Resources};
 use crate::store::{self, Store, StoredProject, ThreadFlags};
 use crate::threads::{self, ChildRow, Facts, GitHead, InboxPrefs, RosterRow, SavedRow};
 use crate::transcript::{self, Transcript};
+use crate::updates;
 use crate::workspace::model::{FollowUpBehavior, NewThreadWorkspace, PullRequest, ResponseStreaming, Settings};
 use crate::workspace::{now_ms, Workspace};
 
@@ -373,6 +374,7 @@ pub struct Studio {
     pub(crate) workspace: Workspace,
     autocomplete: std::sync::mpsc::Sender<Ask>,
     remote: Remote,
+    pub(crate) updates: mpsc::UnboundedSender<updates::Ask>,
     _runtime: tokio::runtime::Runtime,
 }
 
@@ -401,6 +403,7 @@ impl Studio {
             mailbox.notice(NoticeLevel::Warning, SHARED_FOLDER);
         }
         let (client_slot, client_watch) = watch::channel(None);
+        let (engine, engine_watch) = watch::channel(None);
         let query = DaemonQuery::new(client_watch.clone(), session_dir.clone());
         let home = home.to_string_lossy().into_owned();
         let text = TextGen::new(client_watch, session_dir.clone(), home.clone());
@@ -471,8 +474,11 @@ impl Studio {
             data_dir,
             optimizer_skill: config.optimizer_skill.filter(|value| !value.is_empty()).map(PathBuf::from),
             skill_roles: HashMap::new(),
+            engine,
         };
         runtime.spawn(actor.run(receiver));
+        let (updates, update_asks) = mpsc::unbounded_channel();
+        runtime.spawn(updates::serve(update_asks, Arc::clone(&mailbox), engine_watch));
         let (asks, asked) = std::sync::mpsc::channel();
         let searcher = Arc::clone(&mailbox);
         std::thread::Builder::new()
@@ -482,7 +488,7 @@ impl Studio {
         let desk = Desk::new(&commands, &asks, &mailbox, &workspace);
         let remote =
             Remote::open(&remote_dir, desk, runtime.handle()).map_err(|message| StudioError::Config { message })?;
-        Ok(Arc::new(Self { commands, asks, mailbox, workspace, autocomplete, remote, _runtime: runtime }))
+        Ok(Arc::new(Self { commands, asks, mailbox, workspace, autocomplete, remote, updates, _runtime: runtime }))
     }
 
     pub fn distill_skill(&self, request: String, distill: DistillRequest) {
@@ -758,6 +764,14 @@ struct Messages {
 #[serde(rename_all = "camelCase")]
 struct Hello {
     supervisor_pid: Option<u32>,
+    runtime: Option<HelloRuntime>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HelloRuntime {
+    #[serde(default)]
+    executable_path: PathBuf,
 }
 
 #[derive(Deserialize, Default)]
@@ -1117,6 +1131,7 @@ struct Actor {
     data_dir: PathBuf,
     optimizer_skill: Option<PathBuf>,
     skill_roles: HashMap<String, skill_runs::SkillRole>,
+    engine: watch::Sender<Option<PathBuf>>,
 }
 
 #[derive(Default)]
@@ -1251,7 +1266,10 @@ impl Actor {
         self.client_slot.send_replace(Some(client.clone()));
         self.mailbox.push(Update::Connection { state: Connection::Ready });
         let version = Some(client.daemon_build().version).filter(|version| !version.is_empty()).map(str::to_owned);
-        let pid = read::<Hello>(client.hello()).supervisor_pid;
+        let hello = read::<Hello>(client.hello());
+        let pid = hello.supervisor_pid;
+        let program = hello.runtime.map(|runtime| runtime.executable_path).filter(|path| path.is_absolute());
+        self.engine.send_replace(program);
         let mismatch = self.bundled.as_deref().and_then(|bundled| daemon::mismatch(bundled, client.daemon_build()));
         self.daemon = Some(DaemonFacts { version, pid, mismatch });
         self.push_daemon();

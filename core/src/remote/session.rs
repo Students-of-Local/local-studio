@@ -569,6 +569,7 @@ impl Session {
             | Update::Optimizer { .. }
             | Update::Optimization { .. }
             | Update::Remote { .. }
+            | Update::Release { .. }
             | Update::RemotePairing { .. } => {}
         }
     }

@@ -83,10 +83,7 @@ struct ProvidersSettings: View {
             }
             SettingsSection(.providerList, footer: "Star models to pin them to the top of the model picker; hide models you never use to keep them out of it.") {
                 SettingRow(.providers) {
-                    if usable.isEmpty {
-                        Text(pages.providersLoaded ? "No provider is configured yet." : "Loading providers…")
-                            .foregroundStyle(Theme.secondaryText)
-                    }
+                    EmptyNote(items: usable, text: pages.providersLoaded ? "No provider is configured yet." : "Loading providers…")
                     ForEach(usable, id: \.id) { provider in
                         DisclosureGroup(isExpanded: expansion(provider.id)) {
                             let models = store.conversation.models.filter { $0.provider == provider.id }

@@ -111,7 +111,6 @@ pub fn install(display: &gdk::Display) {
     if let Err(error) = gtk::gio::resources_register_include!("icons.gresource") {
         eprintln!("icons: {error}");
     }
-    gtk::IconTheme::for_display(display).add_resource_path(RESOURCES);
     let base = gtk::CssProvider::new();
     base.load_from_string(CSS);
     gtk::style_context_add_provider_for_display(display, &base, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 3);

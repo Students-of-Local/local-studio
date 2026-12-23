@@ -105,8 +105,10 @@ export const fail = (status: number, code: string, message: string) => Effect.fa
 
 export const json = (body: unknown, status = 200): Response => Response.json(body, { status });
 
+export const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 export const errorResponse = (e: unknown): Response =>
-  e instanceof HttpError ? json({ error: { code: e.code, message: e.message } }, e.status) : json({ error: { code: "INTERNAL", message: e instanceof Error ? e.message : String(e) } }, 500);
+  e instanceof HttpError ? json({ error: { code: e.code, message: e.message } }, e.status) : json({ error: { code: "INTERNAL", message: errorMessage(e) } }, 500);
 
 export const fetchJson = (url: string, timeoutMs: number, headers: Record<string, string> = {}): Effect.Effect<{ status: number; body: unknown; headers: Headers }, string> =>
   Effect.tryPromise({
@@ -114,7 +116,7 @@ export const fetchJson = (url: string, timeoutMs: number, headers: Record<string
       const r = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs), redirect: "manual" });
       return { status: r.status, body: await r.json().catch(() => null), headers: r.headers };
     },
-    catch: (e) => (e instanceof Error ? e.message : String(e)),
+    catch: errorMessage,
   });
 
 export const now = (): string => new Date().toISOString();

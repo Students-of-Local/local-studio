@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { LOCAL_STUDIO_CONTROLLER_HEADER, type LocalUsage } from "./contracts.ts";
-import { type Config, decodeJson } from "./core.ts";
-import type { Endpoint } from "./discovery.ts";
+import { type Config, decodeJson, errorMessage } from "./core.ts";
+import { bearer, type Endpoint } from "./discovery.ts";
 import { type Graph, graphUsage, liveModels, pickAuto } from "./graph.ts";
 import { observeUsage } from "./usage.ts";
 
@@ -56,9 +56,10 @@ export const passthrough = async (d: GatewayDeps, req: Request, path: string): P
   const cfg = d.config();
   let lastError = "";
   for (const r of candidates) {
-    const headers = new Headers(FORWARD.flatMap((h) => { const v = req.headers.get(h); return v ? [[h, v] as [string, string]] : []; }));
-    const key = r.peer ? cfg.fleetKey : cfg.engineKeys[String(r.endpoint.port)];
-    if (key) headers.set("authorization", `Bearer ${key}`);
+    const headers = new Headers([
+      ...FORWARD.flatMap((h) => { const v = req.headers.get(h); return v ? [[h, v] as [string, string]] : []; }),
+      ...Object.entries(bearer(r.peer ? cfg.fleetKey : cfg.engineKeys[String(r.endpoint.port)])),
+    ]);
     if (r.peer) {
       headers.set(HOP_HEADER, "1");
       headers.set(PIN_HEADER, r.endpoint.id);
@@ -70,7 +71,7 @@ export const passthrough = async (d: GatewayDeps, req: Request, path: string): P
       res = await fetch(`${r.base}${path}${new URL(req.url).search}`, { method: "POST", headers, body: payload, signal: AbortSignal.any([req.signal, ac.signal]), redirect: "manual", decompress: true } as RequestInit);
     } catch (e) {
       if (req.signal.aborted) return new Response(null, { status: 499 });
-      lastError = e instanceof Error ? e.message : String(e);
+      lastError = errorMessage(e);
       continue;
     } finally {
       clearTimeout(timer);

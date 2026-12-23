@@ -227,8 +227,9 @@ rejected).
   check runs (`gate.nu:unwired`): `local_smoke`, `browser_smoke`, the GUI smokes and snapshots,
   `linux/bundle.nu`, `release.nu` and the release workflow, `computer_smoke` off Linux.
 - `nu gate.nu selftest [plant ...] [--at <rev>]`: plants each break of `gate.nu:plants` in a
-  scratch clone; each must be rejected by exactly its checks, for its own reason (else
-  MISJUDGED). A check with no plant stops it; a plant that cannot run here prints UNPROVEN.
+  scratch clone, side by side but for the real-model ones; each must be rejected by exactly its
+  checks, for its own reason (else MISJUDGED). A check with no plant stops it; a plant that cannot
+  run here prints UNPROVEN.
 
 A check that cannot run prints `SKIPPED` and rejects unless named:
 `LOCAL_STUDIO_GATE_ACCEPT_SKIP=smokes git push`, or `--accept-skip` (`gate.nu:SKIPPABLE`).

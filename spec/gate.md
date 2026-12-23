@@ -26,7 +26,7 @@ Checks of different lanes (`gate.nu:catalog`) run side by side and print as they
 
 ## Rows
 
-Each row is one of the gate's laws, or one part of `sound`. The plants are the entries of `gate.nu:plants`; the selftest drives the real hooks over each in a scratch clone and fails on a plant that survives, on one rejected by any other set of checks than the one it names, on one rejected without the message it names (MISJUDGED), and on a sound change that is rejected.
+Each row is one of the gate's laws, or one part of `sound`. The plants are the entries of `gate.nu:plants`; the selftest drives the real hooks over each in a scratch clone and a gate dir of its own (plants without a real model side by side, their builds one at a time under the machine's build lock) and fails on a plant that survives, on one rejected by any other set of checks than the one it names, on one rejected without the message it names (MISJUDGED), and on a sound change that is rejected.
 
 | Id | The gate guarantees that | Gate law | Check | The wrong tree it rejects (plant) |
 | --- | --- | --- | --- | --- |

@@ -24,6 +24,7 @@ const RUNNER_GH_TOKENS = [GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTER
 const SKIPPABLE = [linux-clippy linux-build macos smokes anneal]
 const BUILDS = [clippy linux-clippy linux-build macos smokes]
 const ALONE = [smokes selftest]
+const WRONG = [SURVIVED BLOCKED MISJUDGED]
 const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
 const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke search_smoke]
 const COMPUTER = "computer_smoke"
@@ -1448,16 +1449,20 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
     if ($unplanted | is-not-empty) {
         error make { msg: $"no selftest plant must be rejected by: ($unplanted | str join ', ')" }
     }
-    let clone = (home | path join "selftest")
-    rm -r -f $clone
-    ^git clone -q --shared --no-checkout (git $repo ["rev-parse" "--path-format=absolute" "--git-common-dir"]) $clone
-    ^git -C $clone checkout -q --detach $base
+    let rooms = (home | path join "st")
+    let stop = ($rooms | path join "stop")
+    rm -r -f $rooms
+    mkdir $rooms
+    let source = (git $repo ["rev-parse" "--path-format=absolute" "--git-common-dir"])
+    let target = (target)
     let hooks = ($env.CURRENT_FILE | path dirname | path join ".githooks")
-    mut results = []
-    let chosen = ($all | where { |plant| ($only | is-empty) or $plant.name in $only })
-    let costly = { |plant| "login" in ($plant.needs? | default []) }
-    let ordered = ($chosen | where mode == fast | append ($chosen | where { |plant| $plant.mode != fast and not (do $costly $plant) }) | append ($chosen | where { |plant| $plant.mode != fast and (do $costly $plant) }))
-    for plant in $ordered {
+    let prove = { |row|
+        if ($stop | path exists) {
+            return null
+        }
+        let plant = $row.item
+        let room = ($rooms | path join ($row.index | into string))
+        let clone = ($room | path join "clone")
         let law = ($plant.law? | default sound)
         let needs = ($plant.needs? | default [])
         let missing = ($needs | each { |need|
@@ -1472,12 +1477,14 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
         } | compact | str join " and ")
         if ($missing | is-not-empty) {
             print $"NOT RUN ($plant.name): ($plant.expect | str join ' ') ($missing), so this run does not prove it"
-            $results = ($results | append { law: $law, verdict: "not run", expect: $plant.expect })
-            continue
+            return { law: $law, verdict: "not run", expect: $plant.expect }
         }
         let extra = if "login" in $needs { { LOCAL_STUDIO_SMOKE_AGENT: $agent } } else { $plant.env? | default {} }
         let start = (date now)
-        let ran = (with-env $extra { try-plant $hooks $clone $base $plant $SKIPPABLE })
+        mkdir $room
+        ^git clone -q --shared --no-checkout $source $clone
+        let ran = (with-env ($extra | merge { LOCAL_STUDIO_GATE_DIR: $room, CARGO_TARGET_DIR: $target }) { try-plant $hooks $clone $base $plant $SKIPPABLE })
+        rm -r -f $room
         let took = (((date now) - $start) / 1sec | math round)
         let lines = ($ran.stdout | lines | where $it starts-with "GATE ")
         let rejectors = ($lines | parse --regex ': REJECTED (?<names>.*)$' | get names | each { |names| $names | split row " " } | flatten)
@@ -1497,15 +1504,22 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
             "MISJUDGED" => { print $"MISJUDGED ($plant.name): ($wanted) rejected it, but not for the planted break: the output never says ($plant.says) \(($law), ($plant.mode), ($took) s)\n($ran.stdout)($ran.stderr)" }
             _ => { print $"SURVIVED ($plant.name): must be rejected by exactly: ($wanted); was rejected by: ($rejectors | append (if ($rejectors | is-empty) { 'nothing' }) | str join ' ') \(($law), ($plant.mode), ($took) s)\n($ran.stdout)($ran.stderr)" }
         }
-        $results = ($results | append { law: $law, verdict: $verdict, expect: $plant.expect })
-        if $verdict in ["SURVIVED" "BLOCKED" "MISJUDGED"] {
-            break
+        if $verdict in $WRONG {
+            touch $stop
         }
+        { law: $law, verdict: $verdict, expect: $plant.expect }
     }
-    rm -r -f $clone
-    let results = $results
-    if ($results | any { |row| $row.verdict in ["SURVIVED" "BLOCKED" "MISJUDGED"] }) {
-        print $"SELFTEST: stopped at the first plant the gate got wrong, after (($results | length) - 1) it got right"
+    let phase = { |row|
+        let needs = ($row.item.needs? | default [])
+        if "login" in $needs { 2 } else if $row.item.mode != fast or "anneal" in $needs { 1 } else { 0 }
+    }
+    let chosen = ($all | where { |plant| ($only | is-empty) or $plant.name in $only } | enumerate)
+    let results = (0..2 | each { |now|
+        $chosen | where { |row| (do $phase $row) == $now } | par-each --threads (if $now == 2 { 1 } else { sys cpu | length }) $prove
+    } | flatten)
+    rm -r -f $rooms
+    if ($results | any { |row| $row.verdict in $WRONG }) {
+        print $"SELFTEST: stopped at the first plant the gate got wrong, after ($results | where verdict not-in $WRONG | length) it got right"
         exit 1
     }
     let count = { |rows, verdict| $rows | where verdict == $verdict | length }

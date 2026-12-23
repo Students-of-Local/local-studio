@@ -259,6 +259,10 @@ private struct AssistantMessage: View {
     @Environment(\.responseStreaming) private var responseStreaming
 
     var body: some View {
+        let parts = streaming ? [] : blocks.compactMap { block -> String? in
+            if case .text(let text) = block { text } else { nil }
+        }
+        let answer = parts.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(alignment: .leading, spacing: 12) {
             ForEach(blocks.indices, id: \.self) { index in
                 let live = streaming && index == blocks.count - 1
@@ -302,20 +306,13 @@ private struct AssistantMessage: View {
         .hoverActions(alignment: .bottomLeading, hovering: $hovering) {
             if !streaming, !answer.isEmpty {
                 CopyButton(text: answer)
+                if error == nil { ReplyDocument(parts: parts) }
                 if let createdAt {
                     TimestampText(millis: createdAt)
                         .padding(.leading, 4)
                 }
             }
         }
-    }
-
-    private var answer: String {
-        blocks.compactMap { block in
-            if case .text(let text) = block { text } else { nil }
-        }
-        .joined(separator: "\n\n")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

@@ -374,6 +374,11 @@ enum MarkdownCopy {
     }
 
     static func rich(_ string: NSAttributedString, ranges: [NSRange], type: NSAttributedString.DocumentType) -> Data? {
+        let output = document(string, ranges: ranges)
+        return try? output.data(from: NSRange(location: 0, length: output.length), documentAttributes: [.documentType: type])
+    }
+
+    static func document(_ string: NSAttributedString, ranges: [NSRange]) -> NSAttributedString {
         let output = NSMutableAttributedString()
         for range in ranges {
             if output.length > 0 {
@@ -402,7 +407,7 @@ enum MarkdownCopy {
             }
             output.addAttribute(.paragraphStyle, value: style, range: run)
         }
-        return try? output.data(from: whole, documentAttributes: [.documentType: type])
+        return output
     }
 
     private static func plainTable(columns: Int) -> NSTextTable {

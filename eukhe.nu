@@ -182,9 +182,9 @@ def "main update" [] {
     let newest = (latest)
     let subject = $"eukhe: pin ($newest)"
     let base = (^git rev-parse origin/main | str trim)
-    let refused = (do { ^git log -1 "--format=%P %s" $REFUSED } | complete | get stdout | str trim)
+    let refused = (do { ^git log -1 --since=1.day "--format=%P %s" $REFUSED } | complete | get stdout | str trim)
     if $refused == $"($base) ($subject)" {
-        error make { msg: $"($newest) was refused on main ($base), which has not moved since: fix it from branch ($REFUSED), which holds the pin commit; `journalctl --user -u ($UNIT)` holds the gate's verdict" }
+        error make { msg: $"($newest) was refused on main ($base) less than a day ago: fix it from branch ($REFUSED), which holds the pin commit; `journalctl --user -u ($UNIT)` holds the gate's verdict" }
     }
     ^git checkout --quiet --force --detach origin/main
     let pinned = (tag $tree)
@@ -206,7 +206,7 @@ def "main update" [] {
         ^git -c core.hooksPath=.githooks push origin HEAD:main
     } catch {
         ^git branch --force $REFUSED HEAD
-        error make { msg: $"($newest) did not land on main ($base): the pin commit is on branch ($REFUSED), and it is tried again once main or the newest release moves" }
+        error make { msg: $"($newest) did not land on main ($base): the pin commit is on branch ($REFUSED), and it is tried again once main or the newest release moves, or after a day" }
     }
     let versions = ([$pinned $newest] | str replace "eukhe-v" "")
     ls ($target | path join "eukhe") | where { |entry| not ($versions | any { |version| $entry.name | path basename | str contains $version }) } | each { |entry| rm -r $entry.name }

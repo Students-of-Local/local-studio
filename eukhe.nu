@@ -205,8 +205,8 @@ def "main update" [] {
     let target = $env.CARGO_TARGET_DIR
     let gate = ($target | path join "gate")
     let eukhe = (open --raw Cargo.lock | from toml | get package | where { |package| ($package.source? | default "") =~ "gildrb/eukhe" } | each { |package| [--package $package.name] } | flatten)
-    ^cargo clean --workspace ...$eukhe --target-dir $gate
-    ^cargo clean --workspace ...$eukhe --package local-studio-core --manifest-path linux/Cargo.toml --target-dir ($gate | path join "linux")
+    with-env { CARGO_TARGET_DIR: $gate } { ^cargo clean --workspace ...$eukhe }
+    with-env { CARGO_TARGET_DIR: ($gate | path join "linux") } { ^cargo clean --workspace ...$eukhe --package local-studio-core --manifest-path linux/Cargo.toml }
     try {
         ^git -c core.hooksPath=.githooks push origin HEAD:main
     } catch {

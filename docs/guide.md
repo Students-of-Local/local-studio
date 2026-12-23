@@ -288,6 +288,9 @@ Versions and the pin. One version in the root `Cargo.toml`; `controller/package.
 by `eukhe.nu` against `eukhe.sha256` into `<target>/eukhe/<tag>/` (it heals nothing: remove what
 the error names). `EUKHE_BIN` bundles an unverified binary, for development only. Write the
 hashes only with `nu -c 'use eukhe.nu; eukhe pin .'`, in the commit that moves the pin.
+The pin moves by itself: the hourly timer `eukhe-update` on the owner's Linux machine runs
+`nu eukhe.nu update`, which pushes the newest Eukhe release to main through the push gate. A
+refused release fails that unit and stays on the local branch eukhe/refused: fix it from there.
 `nu release.nu` builds the asset `assets.json` names into dist/ (`--untagged` for a look). A
 release is cut by hand: an administrator runs `gh workflow run release.yml --ref main`, and
 `.github/workflows/release.yml` tags `v<version>` on main's tip once the gate's push run there
@@ -323,6 +326,7 @@ nu gate.nu full --accept-skip macos
 cd decide && cargo anneal verify --request anneal.json
 cargo run -p local-studio-core --example smoke -- <eukhe> <scratch>
 cargo run -p local-studio-core --example smoke -- --stop <socket>
-nu -c 'use eukhe.nu; eukhe pin .'
+nu eukhe.nu    # the pinned Eukhe and the newest release
+systemctl --user start eukhe-update; journalctl --user -u eukhe-update
 local-studio guide
 ```

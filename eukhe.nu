@@ -155,3 +155,85 @@ export def copy-sidecar [source: path, target: path] {
         cp $source $target
     }
 }
+
+const REFUSED = "eukhe/refused"
+const UNIT = "eukhe-update"
+
+def latest []: nothing -> string {
+    ^gh api repos/gildrb/eukhe/releases/latest --jq .tag_name | str trim
+}
+
+def follower [repo: path]: nothing -> path {
+    let tree = ($env.XDG_CACHE_HOME? | default ($nu.home-dir | path join ".cache") | path join "local-studio-eukhe")
+    if not ($tree | path exists) {
+        ^git -C $repo worktree add --quiet --detach $tree origin/main
+    }
+    $tree
+}
+
+def main [] {
+    print $"pinned here: (tag $env.FILE_PWD), newest release: (latest)"
+}
+
+def "main update" [] {
+    let tree = (follower $env.FILE_PWD)
+    cd $tree
+    ^git fetch --quiet origin main
+    let newest = (latest)
+    let subject = $"eukhe: pin ($newest)"
+    let base = (^git rev-parse origin/main | str trim)
+    let refused = (do { ^git log -1 "--format=%P %s" $REFUSED } | complete | get stdout | str trim)
+    if $refused == $"($base) ($subject)" {
+        error make { msg: $"($newest) was refused on main ($base), which has not moved since: fix it from branch ($REFUSED), which holds the pin commit; `journalctl --user -u ($UNIT)` holds the gate's verdict" }
+    }
+    ^git checkout --quiet --force --detach origin/main
+    let pinned = (tag $tree)
+    if $pinned == $newest {
+        print $"main pins ($newest), the newest release"
+        return
+    }
+    let manifest = (open --raw Cargo.toml | str replace --all $'tag = "($pinned)"' $'tag = "($newest)"')
+    $manifest | save -f Cargo.toml
+    ^cargo update --workspace
+    ^cargo update --workspace --manifest-path linux/Cargo.toml
+    pin $tree
+    ^git commit --quiet --no-verify --all --message $subject
+    let target = $env.CARGO_TARGET_DIR
+    let eukhe = (open --raw Cargo.lock | from toml | get package | where { |package| ($package.source? | default "") =~ "gildrb/eukhe" } | each { |package| [--package $package.name] } | flatten)
+    ^cargo clean --workspace ...$eukhe
+    ^cargo clean --workspace ...$eukhe --package local-studio-core --manifest-path linux/Cargo.toml --target-dir ($target | path join "linux")
+    try {
+        ^git -c core.hooksPath=.githooks push origin HEAD:main
+    } catch {
+        ^git branch --force $REFUSED HEAD
+        error make { msg: $"($newest) did not land on main ($base): the pin commit is on branch ($REFUSED), and it is tried again once main or the newest release moves" }
+    }
+    let versions = ([$pinned $newest] | str replace "eukhe-v" "")
+    ls ($target | path join "eukhe") | where { |entry| not ($versions | any { |version| $entry.name | path basename | str contains $version }) } | each { |entry| rm -r $entry.name }
+    print $"main moved from ($pinned) to ($newest)"
+}
+
+def "main update install" [] {
+    let tree = (follower $env.FILE_PWD)
+    let missing = ([CARGO_TARGET_DIR LOCAL_STUDIO_SMOKE_AGENT] | where $it not-in $env)
+    if ($missing | is-not-empty) {
+        error make { msg: $"set ($missing | str join ' and '): the unit runs the push gate with the values set here" }
+    }
+    let paths = ([nu git gh cargo nix bun] | each { |tool| which $tool | get 0.path | path dirname } | append ["/usr/local/bin" "/usr/bin" "/bin"] | uniq | str join ":")
+    let kept = ([CARGO_TARGET_DIR CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG CARGO_BUILD_JOBS LOCAL_STUDIO_SMOKE_AGENT TMPDIR] | where $it in $env | each { |name| $'Environment="($name)=($env | get $name)"' })
+    let units = ($nu.home-dir | path join ".config" "systemd" "user")
+    mkdir $units
+    [
+        "[Unit]" "Description=Move Local Studio's main to the newest Eukhe release" ""
+        "[Service]" "Type=oneshot" $"WorkingDirectory=($tree)" $'Environment="PATH=($paths)"' ...$kept $"ExecStart=(which nu | get 0.path) eukhe.nu update" ""
+    ] | str join "\n" | save -f ($units | path join $"($UNIT).service")
+    [
+        "[Unit]" $"Description=Start ($UNIT) every hour" ""
+        "[Timer]" "OnCalendar=hourly" "Persistent=true" ""
+        "[Install]" "WantedBy=timers.target" ""
+    ] | str join "\n" | save -f ($units | path join $"($UNIT).timer")
+    ^systemctl --user daemon-reload
+    ^systemctl --user enable --now $"($UNIT).timer"
+    ^loginctl enable-linger
+    ^systemctl --user list-timers $"($UNIT).timer" --no-pager
+}

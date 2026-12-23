@@ -310,13 +310,18 @@ def check-workflows [ctx: record]: nothing -> record {
         let events = (events-of $flow)
         let unlisted = ($flow.jobs | values | each { |job| $job.steps? | default [] | each { |step| $step.uses? } | append $job.uses? } | flatten | compact | where $it not-in $ACTIONS)
         let writers = if $name == "release.yml" { [] } else { $flow.jobs | items { |id, job| if ($job.permissions? | to json --raw) =~ 'write' { $id } } | compact }
-        let unadmitted = if $name != "release.yml" { [] } else { $flow.jobs | items { |id, job| if $id != "admit" and ("admit" not-in ([$job.needs?] | flatten | compact) or not ($job.if? | default "" | str contains $RELEASE_GO)) { $id } } | compact }
+        let release = if $name != "release.yml" { [] } else {
+            let unadmitted = ($flow.jobs | items { |id, job| if $id != "admit" and ("admit" not-in ([$job.needs?] | flatten | compact) or not ($job.if? | default "" | str contains $RELEASE_GO)) { $id } } | compact)
+            [
+                (if $events != [workflow_dispatch] { $"runs on ($events | str join ', '): release.yml runs only when an administrator starts it by hand \(workflow_dispatch)" })
+                (if ($flow.jobs.admit?.if? | default "") != $RELEASE_GUARD { $"has no job admit guarded by `($RELEASE_GUARD)`: a release is cut only by hand on main" })
+                (if ($unadmitted | is-not-empty) { $"runs ($unadmitted | str join ', ') without needing admit and `($RELEASE_GO)`: nothing is built or published before admit checked the commit, the gate run and who started it" })
+            ]
+        }
         let decoys = if $name == "gate.yml" { [] } else { $flow.jobs | items { |id, job| let shown = ($job.name? | default $id | into string); if $shown =~ '\$\{\{' or ($shown | str trim | str lowercase) in $checks { $shown } } | compact }
         [
             (if $name != "gate.yml" and ($events | any { |event| $event not-in $FLOW_EVENTS }) { $"runs on ($events | str join ', '): only gate.yml runs on a pull request, and only for a branch of this repository; every other workflow runs on ($FLOW_EVENTS | str join ', ')" })
-            (if $name == "release.yml" and $events != [workflow_dispatch] { $"runs on ($events | str join ', '): release.yml runs only when an administrator starts it by hand \(workflow_dispatch)" })
-            (if $name == "release.yml" and ($flow.jobs.admit?.if? | default "") != $RELEASE_GUARD { $"has no job admit guarded by `($RELEASE_GUARD)`: a release is cut only by hand on main" })
-            (if ($unadmitted | is-not-empty) { $"runs ($unadmitted | str join ', ') without needing admit and `($RELEASE_GO)`: nothing is built or published before admit checked the commit, the gate run and who started it" })
+            ...$release
             (if ($decoys | is-not-empty) { $"has a job reported as ($decoys | str join ', '): only gate.yml's jobs carry the names of the required checks \(($checks | str join ', ')), and no other job's name holds an expression, which could render one" })
             (if ($flow.permissions? | to json --raw) != "{}" { "has no top-level `permissions: {}`" })
             (if ($unlisted | is-not-empty) { $"uses ($unlisted | str join ', '): use only the actions in gate.nu's ACTIONS, each pinned by its full commit SHA, which `nu gate.nu settings` allows and nothing else" })

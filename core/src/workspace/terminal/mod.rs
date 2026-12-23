@@ -4,8 +4,9 @@ mod keys;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
@@ -46,6 +47,15 @@ pub(crate) struct Launch<'a> {
 struct Handle {
     messages: Sender<Message>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    ended: Arc<AtomicBool>,
+}
+
+impl Handle {
+    fn close(mut self) {
+        if !self.ended.load(Ordering::Acquire) {
+            let _ = self.killer.kill();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -110,6 +120,8 @@ impl Terminals {
         or_kill(&mut *killer, writer_thread)?;
         let (messages, inbox) = mpsc::channel();
         let output = messages.clone();
+        let ended = Arc::new(AtomicBool::new(false));
+        let ending = Arc::clone(&ended);
         let reader_thread = std::thread::Builder::new().name(format!("{id}-read")).spawn(move || {
             let mut buffer = vec![0; READ_CHUNK];
             while let Ok(count @ 1..) = reader.read(&mut buffer) {
@@ -118,9 +130,12 @@ impl Terminals {
                 }
             }
             let code = child.wait().ok().map(|status| i32::try_from(status.exit_code()).unwrap_or(i32::MAX));
+            ending.store(true, Ordering::Release);
             let _ = output.send(Message::Exited(code));
         });
         or_kill(&mut *killer, reader_thread)?;
+        let handle = Handle { messages, killer: killer.clone_killer(), ended };
+        self.lock().insert(id.clone(), handle);
         mailbox.push(Update::TerminalOpened { request, terminal: id.clone() });
         let session = Session {
             id: id.clone(),
@@ -132,28 +147,28 @@ impl Terminals {
         };
         let terminal_thread = std::thread::Builder::new().name(format!("{id}-vt")).spawn(move || session.run(&inbox));
         or_kill(&mut *killer, terminal_thread)?;
-        self.open.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), Handle { messages, killer });
         Ok(id)
     }
 
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Handle>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn send(&self, terminal: &str, message: Message) -> Result<(), (Message, String)> {
-        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let open = self.lock();
         let Some(entry) = open.get(terminal) else { return Err((message, unknown(terminal))) };
         entry.messages.send(message).map_err(|refused| (refused.0, "The terminal has closed.".to_string()))
     }
 
     pub(crate) fn close(&self, terminal: &str) -> Result<(), String> {
-        let entry = self.open.lock().unwrap_or_else(PoisonError::into_inner).remove(terminal);
-        let Some(mut entry) = entry else { return Err(unknown(terminal)) };
-        let _ = entry.killer.kill();
+        let entry = self.lock().remove(terminal);
+        entry.ok_or_else(|| unknown(terminal))?.close();
         Ok(())
     }
 
     pub(crate) fn close_all(&self) {
-        let entries: Vec<Handle> =
-            self.open.lock().unwrap_or_else(PoisonError::into_inner).drain().map(|(_, entry)| entry).collect();
-        for mut entry in entries {
-            let _ = entry.killer.kill();
+        for entry in std::mem::take(&mut *self.lock()).into_values() {
+            entry.close();
         }
     }
 }

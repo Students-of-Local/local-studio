@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::rc::Weak;
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio};
@@ -56,6 +56,12 @@ impl Surface {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+struct Place {
+    thread: Option<String>,
+    dir: Option<String>,
+}
+
 pub struct Panel {
     pub root: gtk::Box,
     strip: gtk::Box,
@@ -64,6 +70,7 @@ pub struct Panel {
     maximize: gtk::ToggleButton,
     open: RefCell<Vec<Surface>>,
     active: Cell<Option<Surface>>,
+    place: RefCell<Place>,
     pub diff: DiffView,
     pub files: FilesSurface,
     pub pulls: PullsSurface,
@@ -175,6 +182,7 @@ impl Panel {
             maximize,
             open: RefCell::new(Vec::new()),
             active: Cell::new(None),
+            place: RefCell::new(Place::default()),
             diff,
             files,
             pulls,
@@ -334,6 +342,28 @@ impl Panel {
             });
             tab.add_controller(click);
             self.strip.append(&tab);
+        }
+    }
+
+    pub fn follow(&self, app: &Rc<App>) {
+        let place = {
+            let state = app.state.borrow();
+            Place { thread: state.selected.clone(), dir: state.workspace_dir().map(str::to_owned) }
+        };
+        if *self.place.borrow() == place {
+            return;
+        }
+        if self.place.borrow().dir != place.dir {
+            self.files.forget(app);
+            self.diff.forget_bases(app);
+        }
+        self.place.replace(place);
+        self.diff.forget();
+        match self.active.get().filter(|_| self.root.is_visible()) {
+            Some(kind @ (Surface::Files | Surface::Diff | Surface::Pulls | Surface::Agents)) => {
+                self.refresh(kind, false);
+            }
+            Some(Surface::Browser | Surface::Terminal | Surface::Devices) | None => {}
         }
     }
 

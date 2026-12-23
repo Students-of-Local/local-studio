@@ -31,8 +31,20 @@ struct Line {
     kind: Kind,
 }
 
+#[derive(Clone, Copy)]
+struct Mark {
+    line: usize,
+    link: usize,
+    group: usize,
+    tables: usize,
+    generation: u64,
+}
+
 #[derive(Default)]
 struct Doc {
+    blocks: Vec<Markdown>,
+    marks: Vec<Mark>,
+    starts: Vec<Start>,
     lines: Vec<Line>,
     links: Vec<(gtk::TextTag, String)>,
     generation: u64,
@@ -201,6 +213,7 @@ fn styles(buffer: &gtk::TextBuffer, colors: &Colors) {
 }
 
 struct Job<'a> {
+    block: usize,
     start: i32,
     end: i32,
     code: &'a str,
@@ -216,9 +229,7 @@ struct Start {
 struct Builder<'a> {
     view: &'a gtk::TextView,
     buffer: gtk::TextBuffer,
-    starts: Vec<Start>,
-    lines: Vec<Line>,
-    links: Vec<(gtk::TextTag, String)>,
+    doc: Doc,
     jobs: Vec<Job<'a>>,
     group: usize,
     tables: usize,
@@ -230,11 +241,11 @@ impl<'a> Builder<'a> {
     }
 
     fn begin_with(&mut self, kind: Kind, tags: &[&'static str], table: Option<gtk::TextTag>) {
-        if !self.starts.is_empty() {
+        if !self.doc.starts.is_empty() {
             self.buffer.insert(&mut self.buffer.end_iter(), "\n");
         }
-        self.starts.push(Start { offset: self.buffer.char_count(), tags: tags.to_vec(), table });
-        self.lines.push(Line { group: self.group, kind });
+        self.doc.starts.push(Start { offset: self.buffer.char_count(), tags: tags.to_vec(), table });
+        self.doc.lines.push(Line { group: self.group, kind });
     }
 
     fn insert(&self, text: &str, tags: &[&str]) {
@@ -258,14 +269,21 @@ impl<'a> Builder<'a> {
                 let tag = gtk::TextTag::new(None);
                 self.buffer.tag_table().add(&tag);
                 self.buffer.apply_tag(&tag, &self.buffer.iter_at_offset(start), &self.buffer.end_iter());
-                self.links.push((tag, url.clone()));
+                self.doc.links.push((tag, url.clone()));
             }
         }
     }
 
     fn block(&mut self, block: &'a Markdown, joined: bool) {
+        self.doc.marks.push(Mark {
+            line: self.doc.lines.len(),
+            link: self.doc.links.len(),
+            group: self.group,
+            tables: self.tables,
+            generation: self.doc.generation,
+        });
         if !joined {
-            if !self.starts.is_empty() {
+            if !self.doc.starts.is_empty() {
                 self.begin(Kind::Silent, &[if matches!(block, Markdown::Heading(..)) { "gap-wide" } else { "gap" }]);
             }
             self.group += 1;
@@ -329,7 +347,7 @@ impl<'a> Builder<'a> {
             self.insert(language, &[]);
         }
         let count = code.split('\n').count();
-        let first = self.starts.len();
+        let first = self.doc.starts.len();
         for (index, line) in code.split('\n').enumerate() {
             let edges = [(index == 0 && language.is_none(), "code-top"), (index + 1 == count, "code-bottom")];
             let tags: Vec<&'static str> =
@@ -337,9 +355,9 @@ impl<'a> Builder<'a> {
             self.begin(Kind::Text { prefix: String::new(), skip: 0 }, &tags);
             self.insert(line, &[]);
         }
-        let start = self.starts.get(first).map_or(0, |line| line.offset);
+        let start = self.doc.starts.get(first).map_or(0, |line| line.offset);
         let end = self.buffer.char_count();
-        self.jobs.push(Job { start, end, code, language });
+        self.jobs.push(Job { block: self.doc.marks.len() - 1, start, end, code, language });
     }
 
     fn table(&mut self, rows: &[Vec<Vec<Span>>]) {
@@ -385,14 +403,15 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn finish(self, doc: &Rc<RefCell<Doc>>, generation: u64) {
+    fn finish(self, owner: &Rc<RefCell<Doc>>, kept: usize) -> Doc {
         let buffer = &self.buffer;
-        if self.starts.last().is_some_and(|start| start.offset == buffer.char_count()) {
+        let starts = &self.doc.starts;
+        if starts.last().is_some_and(|start| start.offset == buffer.char_count()) {
             buffer.insert(&mut buffer.end_iter(), HIDDEN_TEXT);
         }
         let total = buffer.char_count();
-        for (index, start) in self.starts.iter().enumerate() {
-            let end = self.starts.get(index + 1).map_or(total, |next| next.offset);
+        for (index, start) in starts.iter().enumerate().skip(kept.saturating_sub(1)) {
+            let end = starts.get(index + 1).map_or(total, |next| next.offset);
             let (from, to) = (buffer.iter_at_offset(start.offset), buffer.iter_at_offset(end));
             if let Some(table) = &start.table {
                 buffer.apply_tag(table, &from, &to);
@@ -401,17 +420,15 @@ impl<'a> Builder<'a> {
                 buffer.apply_tag_by_name(tag, &from, &to);
             }
         }
-        {
-            let mut doc = doc.borrow_mut();
-            doc.lines = self.lines;
-            doc.links = self.links;
-        }
+        let generation = self.doc.generation;
         for job in self.jobs {
             crate::highlight::paint_plain(buffer, job.start, job.end);
-            let (weak, start) = (buffer.downgrade(), job.start);
-            let owner: Weak<RefCell<Doc>> = Rc::downgrade(doc);
+            let (weak, block, start) = (buffer.downgrade(), job.block, job.start);
+            let owner: Weak<RefCell<Doc>> = Rc::downgrade(owner);
             let ready = move |segments: crate::highlight::Segments| {
-                let current = owner.upgrade().is_some_and(|doc| doc.borrow().generation == generation);
+                let current = owner
+                    .upgrade()
+                    .is_some_and(|doc| doc.borrow().marks.get(block).is_some_and(|mark| mark.generation == generation));
                 if let Some(buffer) = weak.upgrade().filter(|_| current) {
                     crate::highlight::paint_segments(&buffer, start, &segments);
                 }
@@ -420,34 +437,36 @@ impl<'a> Builder<'a> {
                 crate::highlight::paint_segments(buffer, job.start, &segments);
             }
         }
+        self.doc
     }
 }
 
-fn fill(view: &gtk::TextView, doc: &Rc<RefCell<Doc>>, text: &str) {
+fn cut(buffer: &gtk::TextBuffer, doc: &mut Doc, blocks: &[Markdown]) -> (usize, usize) {
+    let same = doc.blocks.iter().zip(blocks).take_while(|(old, new)| old == new).count();
+    let kept = same.min(doc.blocks.len().saturating_sub(1));
+    let Some(mark) = doc.marks.get(kept).copied() else { return (0, 0) };
+    let from = doc.starts.get(mark.line).map_or(0, |start| start.offset - 1);
+    buffer.delete(&mut buffer.iter_at_offset(from.max(0)), &mut buffer.end_iter());
+    let table = buffer.tag_table();
+    for (tag, _) in doc.links.drain(mark.link..) {
+        table.remove(&tag);
+    }
+    doc.marks.truncate(kept);
+    doc.starts.truncate(mark.line);
+    doc.lines.truncate(mark.line);
+    (mark.group, mark.tables)
+}
+
+fn fill(view: &gtk::TextView, owner: &Rc<RefCell<Doc>>, text: &str) {
     let buffer = view.buffer();
-    let generation = {
-        let mut doc = doc.borrow_mut();
-        let table = buffer.tag_table();
-        for (tag, _) in doc.links.drain(..) {
-            table.remove(&tag);
-        }
-        doc.generation += 1;
-        doc.generation
-    };
-    buffer.set_text("");
-    let mut builder = Builder {
-        view,
-        buffer,
-        starts: Vec::new(),
-        lines: Vec::new(),
-        links: Vec::new(),
-        jobs: Vec::new(),
-        group: 0,
-        tables: 0,
-    };
     let blocks = format::markdown(text);
-    let mut previous: Option<&Markdown> = None;
-    for block in &blocks {
+    let mut doc = owner.take();
+    doc.generation += 1;
+    let (group, tables) = cut(&buffer, &mut doc, &blocks);
+    let (from, kept) = (doc.marks.len(), doc.starts.len());
+    let mut builder = Builder { view, buffer, doc, jobs: Vec::new(), group, tables };
+    let mut previous = from.checked_sub(1).and_then(|last| blocks.get(last));
+    for block in blocks.iter().skip(from) {
         let joined = matches!(
             (previous, block),
             (Some(Markdown::Bullet(..)), Markdown::Bullet(..)) | (Some(Markdown::Quote(_)), Markdown::Quote(_))
@@ -455,7 +474,9 @@ fn fill(view: &gtk::TextView, doc: &Rc<RefCell<Doc>>, text: &str) {
         builder.block(block, joined);
         previous = Some(block);
     }
-    builder.finish(doc, generation);
+    let mut doc = builder.finish(owner, kept);
+    doc.blocks = blocks;
+    owner.replace(doc);
 }
 
 fn separate(result: &mut String, previous: &mut Option<usize>, group: usize) {

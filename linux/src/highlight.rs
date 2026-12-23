@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -36,11 +36,23 @@ const KINDS: [SyntaxKind; 14] = [
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key(u64);
 
+type Ready<T> = Box<dyn FnOnce(Rc<[T]>)>;
+
+struct Results<T> {
+    done: HashMap<Key, Rc<[T]>>,
+    waiting: HashMap<Key, Vec<Ready<T>>>,
+}
+
+impl<T> Default for Results<T> {
+    fn default() -> Self {
+        Self { done: HashMap::new(), waiting: HashMap::new() }
+    }
+}
+
 #[derive(Default)]
 struct Store {
-    segments: HashMap<Key, Segments>,
-    lines: HashMap<Key, Lines>,
-    pending: HashSet<Key>,
+    segments: Results<CodeSegment>,
+    lines: Results<Vec<CodeSegment>>,
     buffers: Vec<glib::WeakRef<gtk::TextBuffer>>,
 }
 
@@ -93,7 +105,7 @@ fn tag_name(kind: SyntaxKind) -> &'static str {
     }
 }
 
-type Slot<T> = fn(&mut Store) -> &mut HashMap<Key, Rc<[T]>>;
+type Slot<T> = fn(&mut Store) -> &mut Results<T>;
 
 pub fn segments(
     code: &str,
@@ -124,7 +136,7 @@ where
     T: Send + 'static,
 {
     let key = key(&source, language, path);
-    if let Some(found) = STORE.with(|store| slot(&mut store.borrow_mut()).get(&key).cloned()) {
+    if let Some(found) = STORE.with(|store| slot(&mut store.borrow_mut()).done.get(&key).cloned()) {
         return Some(found);
     }
     let (language, path) = (language.map(str::to_owned), path.map(str::to_owned));
@@ -133,18 +145,26 @@ where
         remember(key, slot, &found);
         return Some(found);
     }
-    if !STORE.with(|store| store.borrow_mut().pending.insert(key)) {
+    let running = STORE.with(|store| {
+        let mut store = store.borrow_mut();
+        let waiting = slot(&mut store).waiting.entry(key).or_default();
+        waiting.push(Box::new(ready));
+        waiting.len() > 1
+    });
+    if running {
         return None;
     }
     let owned = source.to_owned();
     let handle = gio::spawn_blocking(move || run(std::borrow::Borrow::borrow(&owned), language, path));
     glib::MainContext::default().spawn_local(async move {
         let result = handle.await;
-        STORE.with(|store| store.borrow_mut().pending.remove(&key));
+        let waiting = STORE.with(|store| slot(&mut store.borrow_mut()).waiting.remove(&key));
         if let Ok(found) = result {
             let found: Rc<[T]> = found.into();
             remember(key, slot, &found);
-            ready(found);
+            for ready in waiting.into_iter().flatten() {
+                ready(Rc::clone(&found));
+            }
         }
     });
     None
@@ -153,7 +173,7 @@ where
 fn remember<T>(key: Key, slot: Slot<T>, found: &Rc<[T]>) {
     STORE.with(|store| {
         let mut store = store.borrow_mut();
-        let map = slot(&mut store);
+        let map = &mut slot(&mut store).done;
         if map.len() >= CACHE_LIMIT {
             map.clear();
         }

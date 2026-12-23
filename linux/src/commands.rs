@@ -162,6 +162,7 @@ fn bulk_delete(app: &Rc<App>) {
     };
     crate::actions::confirm_action(app, &heading, &body, verb, adw::ResponseAppearance::Destructive, |app| {
         bulk(app, local_studio_core::Studio::delete_thread);
+        app.list_archived();
     });
 }
 

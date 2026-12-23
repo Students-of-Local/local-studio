@@ -8,7 +8,7 @@ use gtk::{gdk, glib};
 use local_studio_core::{Connection, ModelKey, PromptDraft, SendShortcut, Suggestion};
 
 use crate::app::{on_thread, App, Dirty};
-use crate::extras::Extras;
+use crate::extras::{Attachments, Extras};
 use crate::format;
 use crate::icons;
 use crate::picker::{Picker, Row, Spec};
@@ -25,6 +25,39 @@ enum Choice {
 impl Choice {
     fn is(&self, active: Option<&ModelKey>) -> bool {
         matches!(self, Self::Model(key) if key.as_ref() == active)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ComposerDraft {
+    pub text: String,
+    pub attached: Attachments,
+}
+
+impl ComposerDraft {
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.attached.is_empty()
+    }
+
+    pub fn prompt(&self) -> PromptDraft {
+        let mut text = String::new();
+        for (label, body) in &self.attached.contexts {
+            write!(text, "{label}:\n```\n{body}\n```\n\n").ok();
+        }
+        text.push_str(&self.text);
+        text.truncate(text.trim_end().len());
+        PromptDraft { text, images: self.attached.images.clone(), files: self.attached.files.clone() }
+    }
+
+    pub fn then(mut self, later: Self) -> Self {
+        if !self.text.is_empty() && !later.text.is_empty() {
+            self.text.push_str("\n\n");
+        }
+        self.text.push_str(&later.text);
+        self.attached.images.extend(later.attached.images);
+        self.attached.files.extend(later.attached.files);
+        self.attached.contexts.extend(later.attached.contexts);
+        self
     }
 }
 
@@ -371,9 +404,15 @@ impl Composer {
         &self.view
     }
 
-    pub fn reset(&self) {
+    pub fn take(&self) -> ComposerDraft {
+        let draft = ComposerDraft { text: self.text(), attached: self.extras.take() };
         self.set_text("");
-        self.extras.reset();
+        draft
+    }
+
+    pub fn put(&self, draft: ComposerDraft) {
+        self.set_text(&draft.text);
+        self.extras.put(draft.attached);
         self.vim.reset(&self.view);
     }
 
@@ -405,20 +444,13 @@ impl Composer {
     }
 
     pub fn submit(&self, app: &std::rc::Rc<App>) {
-        let text = self.text().trim().to_string();
-        if text.is_empty() && !self.extras.has_attachments() {
+        if self.text().trim().is_empty() && !self.extras.has_attachments() {
             return;
         }
-        let (images, files, contexts) = self.extras.take();
-        self.extras.remember(&text);
-        self.set_text("");
-        let mut prompt = String::new();
-        for (label, body) in &contexts {
-            write!(prompt, "{label}:\n```\n{body}\n```\n\n").ok();
-        }
-        prompt.push_str(&text);
-        prompt.truncate(prompt.trim_end().len());
-        app.send(PromptDraft { text: prompt, images, files }, text);
+        let mut draft = self.take();
+        draft.text = draft.text.trim().to_string();
+        self.extras.remember(&draft.text);
+        app.send(draft);
     }
 
     pub fn render(&self, state: &State) {

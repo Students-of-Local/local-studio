@@ -55,7 +55,8 @@ pub struct DiffView {
     collapsed: RefCell<HashSet<String>>,
     headers: RefCell<Vec<(i32, String)>>,
     request: RefCell<Option<String>>,
-    message: RefCell<Option<&'static str>>,
+    message: RefCell<Option<Cow<'static, str>>>,
+    drawn: Cell<u64>,
     syncing: Cell<bool>,
     diff_colors: Cell<DiffColors>,
     app: Weak<App>,
@@ -165,6 +166,7 @@ impl DiffView {
             headers: RefCell::new(Vec::new()),
             request: RefCell::new(None),
             message: RefCell::new(None),
+            drawn: Cell::new(0),
             syncing: Cell::new(false),
             diff_colors: Cell::new(DiffColors::RedGreen),
             app: Weak::clone(app),
@@ -359,8 +361,15 @@ impl DiffView {
 
     fn load_bases(app: &Rc<App>) {
         let Some(dir) = app.state.borrow().workspace_dir().map(str::to_owned) else { return };
-        let request = app.ask(Target::DiffBases);
+        let request = app.ask_newest(Target::DiffBases);
         app.core.run(|studio| studio.list_branches(request, dir, String::new(), 100));
+    }
+
+    pub fn forget_bases(&self, app: &Rc<App>) {
+        self.bases_loaded(Vec::new());
+        if scope_at(self.scope.selected()) == Scope::Branch {
+            Self::load_bases(app);
+        }
     }
 
     pub fn bases_loaded(&self, names: Vec<String>) {
@@ -412,6 +421,19 @@ impl DiffView {
         }
     }
 
+    pub fn forget(&self) {
+        self.request.replace(None);
+        self.message("Loading…");
+    }
+
+    pub fn failed(&self, request: &str, text: &str) -> bool {
+        let shown = self.request.borrow().as_deref() == Some(request);
+        if shown {
+            self.message(text.to_owned());
+        }
+        shown
+    }
+
     pub fn select_turn(&self) {
         self.scope.set_selected(scope_index(Scope::SincePrompt));
     }
@@ -443,18 +465,19 @@ impl DiffView {
         self.syncing.set(true);
         self.collapse.set_active(!self.collapsed.borrow().is_empty());
         self.syncing.set(false);
-        self.message.replace(files.is_empty().then_some("No net changes in this selection."));
+        self.message.replace(files.is_empty().then_some(Cow::Borrowed("No net changes in this selection.")));
         self.files.replace(files);
         self.render();
     }
 
-    pub fn message(&self, text: &'static str) {
+    fn message(&self, text: impl Into<Cow<'static, str>>) {
         self.files.borrow_mut().clear();
-        self.message.replace(Some(text));
+        self.message.replace(Some(text.into()));
         self.render();
     }
 
     fn render(&self) {
+        self.drawn.set(self.drawn.get() + 1);
         let split = self.split.is_active();
         let (main, page) = self.layout();
         self.stack.set_visible_child_name(page);
@@ -462,7 +485,7 @@ impl DiffView {
             view.buffer().set_text("");
         }
         self.headers.borrow_mut().clear();
-        if let Some(message) = *self.message.borrow() {
+        if let Some(message) = self.message.borrow().as_deref() {
             self.summary.set_label("");
             let buffer = self.stacked.buffer();
             buffer.insert_with_tags_by_name(&mut buffer.end_iter(), message, &["empty"]);
@@ -508,59 +531,54 @@ impl DiffView {
                 }
                 continue;
             }
-            let mut sides = self.sides(file);
+            let (mut old, mut new) = (Side::default(), Side::default());
             for hunk in &file.hunks {
                 if split {
                     push_line(&self.left, &hunk.header, Some("hunk"));
                     push_line(&self.right, &hunk.header, Some("hunk"));
-                    self.split_lines(&hunk.lines, &mut sides);
+                    self.split_lines(&hunk.lines, &mut old, &mut new);
                 } else {
                     push_line(&self.stacked, &hunk.header, Some("hunk"));
                     for line in &hunk.lines {
-                        let (prefix, tag, segments) = match line.kind {
-                            DiffLineKind::Added => ("+", Some("add"), sides.new.next()),
-                            DiffLineKind::Removed => ("-", Some("del"), sides.old.next()),
+                        match line.kind {
+                            DiffLineKind::Added => new.push(&self.stacked, "+", &line.text, Some("add")),
+                            DiffLineKind::Removed => old.push(&self.stacked, "-", &line.text, Some("del")),
                             DiffLineKind::Context => {
-                                sides.old.next();
-                                (" ", None, sides.new.next())
+                                old.skip(&line.text);
+                                new.push(&self.stacked, " ", &line.text, None);
                             }
-                        };
-                        push_code(&self.stacked, prefix, &line.text, segments, tag);
+                        }
                     }
                 }
             }
+            self.colour(main, &file.path, old);
+            self.colour(if split { &self.right } else { main }, &file.path, new);
         }
     }
 
-    fn sides(&self, file: &FileDiff) -> Sides {
-        let lines = |keep: DiffLineKind| -> Vec<String> {
-            file.hunks
-                .iter()
-                .flat_map(|hunk| hunk.lines.iter())
-                .filter(|line| line.kind == DiffLineKind::Context || line.kind == keep)
-                .map(|line| line.text.clone())
-                .collect()
-        };
-        let refresh = || {
-            let weak = Weak::clone(&self.app);
-            move |_: crate::highlight::Lines| {
-                let Some(app) = weak.upgrade() else { return };
-                app.panel.diff.render();
+    fn colour(&self, view: &gtk::TextView, path: &str, side: Side) {
+        let buffer = view.buffer();
+        let spots: Rc<[Option<i32>]> = side.spots.into();
+        let ready = {
+            let (weak, buffer, spots) = (Weak::clone(&self.app), buffer.clone(), Rc::clone(&spots));
+            let drawn = self.drawn.get();
+            move |lines: crate::highlight::Lines| {
+                if weak.upgrade().is_some_and(|app| app.panel.diff.drawn.get() == drawn) {
+                    paint(&buffer, &spots, &lines);
+                }
             }
         };
-        let path = Some(file.path.as_str());
-        Sides {
-            old: Side { lines: crate::highlight::lines(&lines(DiffLineKind::Removed), path, refresh()), index: 0 },
-            new: Side { lines: crate::highlight::lines(&lines(DiffLineKind::Added), path, refresh()), index: 0 },
+        if let Some(lines) = crate::highlight::lines(&side.lines, Some(path), ready) {
+            paint(&buffer, &spots, &lines);
         }
     }
 
-    fn split_lines(&self, lines: &[DiffLine], sides: &mut Sides) {
+    fn split_lines(&self, lines: &[DiffLine], old: &mut Side, new: &mut Side) {
         let mut rest = lines;
         while let Some((first, tail)) = rest.split_first() {
             if first.kind == DiffLineKind::Context {
-                push_code(&self.left, " ", &first.text, sides.old.next(), None);
-                push_code(&self.right, " ", &first.text, sides.new.next(), None);
+                old.push(&self.left, " ", &first.text, None);
+                new.push(&self.right, " ", &first.text, None);
                 rest = tail;
                 continue;
             }
@@ -570,8 +588,8 @@ impl DiffView {
                 after.split_at(after.iter().take_while(|line| line.kind == DiffLineKind::Added).count());
             rest = after;
             for row in 0..removed.len().max(added.len()) {
-                push_row(&self.left, "-", removed.get(row), &mut sides.old, "del");
-                push_row(&self.right, "+", added.get(row), &mut sides.new, "add");
+                push_row(&self.left, "-", removed.get(row), old, "del");
+                push_row(&self.right, "+", added.get(row), new, "add");
             }
         }
     }
@@ -586,41 +604,38 @@ impl DiffView {
     }
 }
 
-struct Sides {
-    old: Side,
-    new: Side,
-}
-
+#[derive(Default)]
 struct Side {
-    lines: Option<crate::highlight::Lines>,
-    index: usize,
+    lines: Vec<String>,
+    spots: Vec<Option<i32>>,
 }
 
 impl Side {
-    fn next(&mut self) -> Option<&[CodeSegment]> {
-        let index = self.index;
-        self.index += 1;
-        self.lines.as_ref().and_then(|lines| lines.get(index)).map(Vec::as_slice)
+    fn skip(&mut self, text: &str) {
+        self.lines.push(text.to_owned());
+        self.spots.push(None);
+    }
+
+    fn push(&mut self, view: &gtk::TextView, prefix: &str, text: &str, tag: Option<&str>) {
+        push(view, prefix, tag);
+        self.lines.push(text.to_owned());
+        self.spots.push(Some(view.buffer().char_count()));
+        push_line(view, text, tag);
     }
 }
 
-fn push_code(view: &gtk::TextView, prefix: &str, text: &str, segments: Option<&[CodeSegment]>, tag: Option<&str>) {
-    let buffer = view.buffer();
-    let start = buffer.char_count();
-    push(view, prefix, None);
-    match segments {
-        Some(segments) => crate::highlight::insert(&buffer, segments),
-        None => push(view, text, None),
-    }
-    push(view, "\n", None);
-    if let Some(tag) = tag {
-        buffer.apply_tag_by_name(tag, &buffer.iter_at_offset(start), &buffer.end_iter());
+fn paint(buffer: &gtk::TextBuffer, spots: &[Option<i32>], lines: &[Vec<CodeSegment>]) {
+    for (spot, segments) in spots.iter().zip(lines) {
+        let Some(start) = *spot else { continue };
+        let length: usize = segments.iter().map(|segment| segment.text.chars().count()).sum();
+        crate::highlight::paint_plain(buffer, start, start + i32::try_from(length).unwrap_or(0));
+        crate::highlight::paint_segments(buffer, start, segments);
     }
 }
 
 fn push_row(view: &gtk::TextView, prefix: &str, line: Option<&DiffLine>, side: &mut Side, tag: &str) {
     match line {
-        Some(line) => push_code(view, prefix, &line.text, side.next(), Some(tag)),
+        Some(line) => side.push(view, prefix, &line.text, Some(tag)),
         None => push(view, "\n", Some("blank")),
     }
 }

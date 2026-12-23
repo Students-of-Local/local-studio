@@ -433,6 +433,7 @@ fn delete(app: &Rc<App>, id: String) {
     if !confirm && !running {
         drop(state);
         app.core.run(|studio| studio.delete_thread(id));
+        app.list_archived();
         return;
     }
     let (heading, body, verb) = if running {
@@ -448,6 +449,7 @@ fn delete(app: &Rc<App>, id: String) {
     confirm_action(app, heading, &body, verb, adw::ResponseAppearance::Destructive, move |app| {
         let id = id.clone();
         app.core.run(|studio| studio.delete_thread(id));
+        app.list_archived();
     });
 }
 

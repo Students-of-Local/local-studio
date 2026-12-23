@@ -7,6 +7,8 @@ use local_studio_core::{
     QueuedMessage, RemoteState, Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsageReport,
 };
 
+use crate::composer::ComposerDraft;
+
 #[derive(Clone, Default)]
 pub struct Setup {
     pub stages: Vec<SetupStage>,
@@ -38,15 +40,19 @@ pub struct DraftSettings {
     pub compare: Vec<ModelKey>,
 }
 
+pub struct Starting {
+    pub typed: ComposerDraft,
+    pub thread: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PendingSend {
     pub request: String,
     pub thread: String,
     pub text: String,
-    pub draft: String,
+    pub draft: ComposerDraft,
     pub queued: bool,
-    pub images: u32,
-    pub baseline: usize,
+    pub sent_at: i64,
     pub queue_baseline: usize,
 }
 
@@ -63,6 +69,7 @@ pub struct State {
     pub threads: Vec<ThreadRow>,
     pub selected: Option<String>,
     pub draft: Option<String>,
+    pub awaited: Option<String>,
     pub draft_project: Option<String>,
     pub drafts: u64,
     pub draft_settings: DraftSettings,
@@ -96,6 +103,8 @@ pub struct State {
     pub providers_loaded: bool,
     pub usage: Option<UsageReport>,
     pub pending: Vec<PendingSend>,
+    pub composers: HashMap<Option<String>, ComposerDraft>,
+    pub starting: HashMap<String, Starting>,
     pub computer: HashMap<String, Driving>,
     pub computer_bar: Option<String>,
     pub computer_switch: Option<bool>,
@@ -159,6 +168,7 @@ impl State {
                     .filter(|path| !path.is_empty())
                     .or_else(|| Some(info.cwd.as_str()).filter(|cwd| !cwd.is_empty()))
             })
+            .or_else(|| self.selected.as_deref().and_then(|thread| self.row(thread)?.worktree.as_deref()))
             .or_else(|| self.current_project())
     }
 

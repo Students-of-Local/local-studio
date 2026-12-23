@@ -12,6 +12,7 @@ use local_studio_core::{
 };
 
 use crate::app::{App, Dirty};
+use crate::composer::ComposerDraft;
 use crate::format;
 use crate::pages::UsageMode;
 use crate::panels::Surface;
@@ -289,7 +290,7 @@ pub fn teardown(app: &Rc<App>) {
     app.drawer.reset();
     app.split.set_show_sidebar(true);
     app.sidebar.reset();
-    app.composer.reset();
+    app.composer.put(ComposerDraft::default());
     app.composer.tools.set_fixture(&[]);
     crate::scenes_workflow::reset(app);
     crate::scenes_pickers::reset(app);

@@ -325,7 +325,6 @@ impl Drawer {
 
     pub fn exited(&self, terminal: &str, code: Option<i32>) {
         let Some(pane) = self.pane_by_id(terminal) else { return };
-        pane.id.replace(None);
         if let Some(code) = code.filter(|code| *code != 0) {
             pane.status.set_label(&format!("Process exited with code {code}"));
         } else {

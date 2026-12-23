@@ -176,12 +176,14 @@ pub struct Style {
     pub code: bool,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct Span {
     pub text: String,
     pub style: Style,
     pub link: Option<String>,
 }
 
+#[derive(PartialEq, Eq)]
 pub enum Markdown {
     Paragraph(Vec<Span>),
     Heading(u8, Vec<Span>),

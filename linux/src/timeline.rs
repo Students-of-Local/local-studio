@@ -175,12 +175,10 @@ impl Timeline {
             .any(|object| object.borrow::<Item>().kind.user_text().is_some_and(&wanted))
     }
 
-    pub fn user_count(&self, text: &str) -> usize {
-        self.items
-            .borrow()
-            .iter()
-            .filter(|item| item.kind.user_text().is_some_and(|shown| shown.trim() == text))
-            .count()
+    pub fn user_since(&self, at: i64) -> Option<i64> {
+        let items = self.items.borrow();
+        let mut users = items.iter().filter(|item| item.kind.user_text().is_some());
+        users.find_map(|item| item.created_at.filter(|created| *created >= at))
     }
 
     pub fn refresh_minimap(&self) {

@@ -2,8 +2,11 @@ use std::cell::{Cell, RefCell};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use local_studio_core::{DaemonLaunch, Studio, StudioConfig, StudioError, Update, Waker};
+
+const FRAME: Duration = Duration::from_millis(16);
 
 struct ChannelWaker(async_channel::Sender<()>);
 
@@ -36,6 +39,7 @@ impl Core {
         gtk::glib::spawn_future_local(async move {
             while receiver.recv().await.is_ok() {
                 on_wake();
+                gtk::glib::timeout_future(FRAME).await;
             }
         });
         Ok(())

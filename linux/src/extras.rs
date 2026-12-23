@@ -36,6 +36,19 @@ struct Suggestion {
     context: Option<(String, String)>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct Attachments {
+    pub images: Vec<ImageAttachment>,
+    pub files: Vec<String>,
+    pub contexts: Vec<(String, String)>,
+}
+
+impl Attachments {
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty() && self.files.is_empty() && self.contexts.is_empty()
+    }
+}
+
 pub struct Extras {
     pub menu: gtk::ScrolledWindow,
     pub chips: gtk::ScrolledWindow,
@@ -128,10 +141,20 @@ impl Extras {
         self.render_chips();
     }
 
-    pub fn take(&self) -> (Vec<ImageAttachment>, Vec<String>, Vec<(String, String)>) {
-        let taken = (self.images.take(), self.files.take(), self.contexts.take());
+    pub fn take(&self) -> Attachments {
+        let taken =
+            Attachments { images: self.images.take(), files: self.files.take(), contexts: self.contexts.take() };
         self.render_chips();
         taken
+    }
+
+    pub fn put(&self, attached: Attachments) {
+        self.images.replace(attached.images);
+        self.files.replace(attached.files);
+        self.contexts.replace(attached.contexts);
+        self.history_index.set(None);
+        self.close();
+        self.render_chips();
     }
 
     pub fn remember(&self, text: &str) {
@@ -139,15 +162,6 @@ impl Extras {
         history.retain(|entry| entry != text);
         history.push(text.to_string());
         self.history_index.set(None);
-    }
-
-    pub fn reset(&self) {
-        self.images.borrow_mut().clear();
-        self.files.borrow_mut().clear();
-        self.contexts.borrow_mut().clear();
-        self.history_index.set(None);
-        self.close();
-        self.render_chips();
     }
 
     pub fn changed(&self, app: &Rc<App>, view: &gtk::TextView) {

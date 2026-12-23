@@ -136,6 +136,16 @@ impl FilesSurface {
         self.navigate(app, &dir);
     }
 
+    pub fn forget(&self, app: &App) {
+        app.forget(Target::Files);
+        app.forget(Target::Preview);
+        self.dir.replace(None);
+        self.entries.borrow_mut().clear();
+        self.path.set_label("/");
+        self.root.set_visible_child_name("tree");
+        self.failed("Loading…");
+    }
+
     pub fn navigate(&self, app: &Rc<App>, relative: &str) {
         let root = app.state.borrow().workspace_dir().map(str::to_owned);
         let Some(root) = root else {
@@ -145,7 +155,7 @@ impl FilesSurface {
         self.dir.replace(Some(relative.to_string()));
         self.path.set_label(&format!("/{relative}"));
         self.root.set_visible_child_name("tree");
-        let request = app.ask(Target::Files);
+        let request = app.ask_newest(Target::Files);
         let relative = relative.to_string();
         app.core.run(|studio| studio.list_directory(request, root, relative));
     }
@@ -175,7 +185,7 @@ impl FilesSurface {
         self.file_title.set_label(relative);
         self.preview.set_child(Some(&message("Loading…")));
         self.root.set_visible_child_name("file");
-        let request = app.ask(Target::Preview);
+        let request = app.ask_newest(Target::Preview);
         let relative = relative.to_string();
         app.core.run(|studio| studio.read_file(request, root, relative));
     }
@@ -297,11 +307,13 @@ impl PullsSurface {
         if !force && self.loaded_for.borrow().as_deref() == Some(project.as_str()) {
             return;
         }
-        self.loaded_for.replace(Some(project.clone()));
+        if self.loaded_for.replace(Some(project.clone())).is_some_and(|known| known != project) {
+            self.list.remove_all();
+        }
         self.status.set_label("Loading pull requests…");
         self.status.set_visible(true);
         self.root.set_visible_child_name("list");
-        let request = app.ask(Target::PanelPulls);
+        let request = app.ask_newest(Target::PanelPulls);
         app.core.run(|studio| studio.list_pull_requests(request, project));
     }
 

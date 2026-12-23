@@ -23,6 +23,7 @@ const STUB_KEY: &str = "smoke-key";
 const STUB_NAME: &str = "Smoke Stub";
 const FOLLOW_UP: &str = "Smoke follow-up: without using any tools, reply with only the word again.";
 const REJECTED: &str = "smoke rejected send";
+const REJECTED_NOTE: &str = "smoke rejected note";
 const MISSING: &str = "smoke-missing-thread";
 const GHOST_TYPED: &str = "Then reply with only the wo";
 const KERNEL_PROMPT: &str =
@@ -54,6 +55,7 @@ enum Phase {
     Adding,
     Removing,
     Keys,
+    Unstarted,
     Distill,
     DistillForm,
     DistillRunning,
@@ -304,7 +306,7 @@ fn advance(
         Phase::FollowUp => follow_up(app, phase, failed),
         Phase::Rejected => rejected_send(app, phase, failed),
         Phase::Ghost => ghost_drawn(app, phase, failed),
-        Phase::Accepting => ghost_accepted(app, phase, failed, project),
+        Phase::Accepting => ghost_accepted(app, phase, failed),
         Phase::Workspace => {
             let mention = app.composer.extras.has_suggestion("@notes.md");
             let file = app.panel.files.has_entry("notes.md");
@@ -327,6 +329,7 @@ fn advance(
         Phase::Typing => terminal_echo(app, phase),
         Phase::Chat => terminal_chat(app, phase),
         Phase::Keys => keys(app, phase, failed),
+        Phase::Unstarted => unstarted(app, phase),
         Phase::Distill
         | Phase::DistillForm
         | Phase::DistillRunning
@@ -365,7 +368,13 @@ fn undo(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, project
             }
             dialog.force_close();
             println!("ok   Undo on the turn that only wrote inside the project asked first, then took smoke.txt off disk and said so");
+            let notes = Path::new(project).join("notes.md");
+            if let Err(error) = std::fs::write(&notes, "smoke notes\n") {
+                finish(app, phase, failed, false, &format!("write notes.md: {error}"));
+                return;
+            }
             app.composer.set_text(FOLLOW_UP);
+            app.composer.extras.attach_paths(app, vec![notes]);
             app.composer.submit(app);
             if !app.timeline.has_local(|text| text == FOLLOW_UP) {
                 finish(app, phase, failed, false, "the follow-up was not drawn when it was sent");
@@ -425,39 +434,44 @@ fn start_draft(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) 
     app.composer.submit(app);
 }
 
-fn replied(app: &Rc<App>) -> bool {
+fn replied_once(app: &Rc<App>) -> bool {
     let items = app.timeline.items();
-    let asked =
-        items.iter().rposition(|item| matches!(&item.kind, ItemKind::User { text, .. } if text.trim() == FOLLOW_UP));
-    asked.and_then(|asked| items.get(asked..)).is_some_and(|after| after.iter().any(has_reply))
+    let mut after = items
+        .split(|item| item.kind.user_text().is_some_and(|text| text.starts_with(FOLLOW_UP) && text != FOLLOW_UP))
+        .skip(1);
+    after.next().is_some_and(|after| after.iter().any(has_reply)) && after.next().is_none()
 }
 
 fn follow_up(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
     let busy = app.state.borrow().info.as_ref().is_none_or(|info| info.busy);
-    if busy || app.timeline.has_local(|_| true) || app.timeline.user_count(FOLLOW_UP) != 1 || !replied(app) {
+    if busy || app.timeline.has_local(|_| true) || !replied_once(app) {
         return;
     }
-    println!("ok   the local bubble gave way to the core's user item and the real model answered the follow-up");
+    println!("ok   the local bubble gave way to the core's user item, which names the attached file, and the real model answered the follow-up");
     app.state.borrow_mut().selected = Some(MISSING.to_string());
     app.composer.set_text(REJECTED);
+    app.composer.extras.add_context("Note", REJECTED_NOTE);
     app.composer.submit(app);
-    if !app.timeline.has_local(|text| text == REJECTED) {
+    if !app.timeline.has_local(|text| text.ends_with(REJECTED)) {
         finish(app, phase, failed, false, "the rejected send was not drawn when it was sent");
         return;
     }
     phase.set(Phase::Rejected);
 }
 
+fn given_back(app: &Rc<App>) -> bool {
+    app.composer.text() == REJECTED && app.composer.extras.has_context(REJECTED_NOTE)
+}
+
 fn rejected_send(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
     if !app.state.borrow().pending.is_empty() {
         return;
     }
-    let restored = app.composer.text() == REJECTED && !app.timeline.has_local(|_| true);
-    if !restored {
+    if !given_back(app) || app.timeline.has_local(|_| true) {
         finish(app, phase, failed, false, "a rejected send did not remove its bubble and restore the composer");
         return;
     }
-    println!("ok   a rejected send removed its bubble and returned the text to the composer");
+    println!("ok   a rejected send removed its bubble and returned the text and its attachment to the composer");
     let thread = app.state.borrow().threads.first().map(|row| row.id.clone());
     app.select_thread(thread);
     app.composer.type_text(app, GHOST_TYPED);
@@ -479,7 +493,7 @@ fn ghost_drawn(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) 
     phase.set(Phase::Accepting);
 }
 
-fn ghost_accepted(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, project: &str) {
+fn ghost_accepted(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
     let Some(ghost) = app.composer.shown_ghost() else { return };
     let accepted = app.composer.take_ghost(app);
     let text = app.composer.text();
@@ -489,10 +503,6 @@ fn ghost_accepted(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>
     }
     println!("ok   the composer drew the learned ghost {ghost:?} at the caret, dropped it when the text left it, and Tab took it");
     app.composer.set_text("");
-    if let Err(error) = std::fs::write(std::path::Path::new(project).join("notes.md"), "smoke notes\n") {
-        finish(app, phase, failed, false, &format!("write notes.md: {error}"));
-        return;
-    }
     phase.set(Phase::Workspace);
     app.composer.type_text(app, "look at @notes");
     app.panel.show(Surface::Files);
@@ -532,7 +542,7 @@ fn open_terminal(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
 }
 
 fn terminal_echo(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
-    if !app.drawer.focused_text().lines().any(|line| line.trim() == TERMINAL_OUTPUT) {
+    if !app.drawer.focused_text().lines().any(|line| line.trim_end().ends_with(TERMINAL_OUTPUT)) {
         return;
     }
     println!("ok   keys reached the shell through the core encoder and the output came back as frames");
@@ -609,6 +619,7 @@ fn providers(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, ba
 }
 
 fn keys(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
+    let thread = app.state.borrow().selected.clone();
     if WidgetExt::activate_action(&app.window, crate::keyboard::NEW_THREAD_HERE, None).is_err() {
         finish(app, phase, failed, false, "the Ctrl+T action is not installed");
         return;
@@ -635,7 +646,31 @@ fn keys(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
     }
     let mode = app.composer.vim.mode();
     println!("ok   vim composer edits (dw, dd, u), ending in {mode:?} mode");
-    app.composer.set_text("");
+    app.select_thread(thread);
+    let thread_kept = app.composer.extras.has_context(TERMINAL_OUTPUT) && app.composer.text().is_empty();
+    app.new_thread(None);
+    let draft_kept = !app.composer.extras.has_attachments() && results.last() == Some(&app.composer.text());
+    if !thread_kept || !draft_kept {
+        let detail =
+            format!("after a switch the thread kept its composer: {thread_kept}, the new thread: {draft_kept}");
+        finish(app, phase, failed, false, &detail);
+        return;
+    }
+    println!("ok   the thread and the new thread each kept their own unsent text and attachments");
+    phase.set(Phase::Unstarted);
+    app.new_thread(Some(MISSING.to_string()));
+    app.composer.set_text(REJECTED);
+    app.composer.extras.add_context("Note", REJECTED_NOTE);
+    app.composer.submit(app);
+}
+
+fn unstarted(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
+    if app.state.borrow().selected.is_some() || !given_back(app) {
+        return;
+    }
+    println!("ok   a thread that could not start returned its first prompt and attachment to the composer");
+    let thread = app.state.borrow().threads.first().map(|row| row.id.clone());
+    app.select_thread(thread);
     phase.set(Phase::Distill);
     app.open_settings(Some("providers"));
 }

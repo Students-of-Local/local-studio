@@ -7,11 +7,11 @@ use adw::prelude::*;
 use gtk::gio;
 use local_studio_core::{
     ChatWidth, ComputerUse, Connection, Delivery, FollowUpBehavior, Item, ItemKind, NotificationKind, NotificationMode,
-    PromptDraft, Shelf, ThreadSettings, TranscriptOp, Update,
+    Shelf, ThreadRow, ThreadSettings, TranscriptOp, Update,
 };
 
 use crate::branches::BranchBar;
-use crate::composer::Composer;
+use crate::composer::{Composer, ComposerDraft};
 use crate::core::Core;
 use crate::dashboard::LocalPage;
 use crate::drawer::Drawer;
@@ -26,7 +26,7 @@ use crate::pulls::PullsPage;
 use crate::search::ProjectSearch;
 use crate::settings::SettingsDialog;
 use crate::sidebar::Sidebar;
-use crate::state::{Driving, Page, PendingSend, State};
+use crate::state::{Driving, Page, PendingSend, Starting, State};
 use crate::theme;
 use crate::timeline::Timeline;
 
@@ -316,8 +316,11 @@ impl App {
 
     pub fn apply(self: &Rc<Self>, updates: Vec<Update>) {
         let mut dirty = Dirty::default();
-        for update in updates {
-            self.apply_one(update, &mut dirty);
+        let mut updates = updates.into_iter().peekable();
+        while let Some(update) = updates.next() {
+            if !updates.peek().is_some_and(|next| replaces(next, &update)) {
+                self.apply_one(update, &mut dirty);
+            }
         }
         self.render(dirty);
     }
@@ -353,20 +356,45 @@ impl App {
                 dirty.page = true;
             }
             Update::Threads { threads } => {
-                self.state.borrow_mut().threads = threads;
+                let mut state = self.state.borrow_mut();
+                let listed = |rows: &[ThreadRow]| rows.iter().any(|row| state.selected.as_ref() == Some(&row.id));
+                let left = listed(&state.threads) && !listed(&threads);
+                state.threads = threads;
+                drop(state);
+                if left {
+                    self.list_archived();
+                }
                 dirty.sidebar = true;
                 dirty.header = true;
                 dirty.page = true;
             }
             Update::ArchivedThreads { request: _, threads } => {
-                self.state.borrow_mut().archived = threads;
+                let mut state = self.state.borrow_mut();
+                state.archived = threads;
+                let page = state.page;
+                let deleted = state.selected.as_deref().is_some_and(|selected| state.row(selected).is_none());
+                drop(state);
+                if deleted {
+                    self.select_thread(None);
+                    if page != Page::Thread {
+                        self.open_page(page);
+                    }
+                }
                 dirty.settings = true;
             }
             Update::ThreadStarted { draft, thread } => {
                 let mut state = self.state.borrow_mut();
-                if state.draft.as_deref() == Some(draft.as_str()) || draft.starts_with("fork:") {
-                    state.draft = None;
-                    drop(state);
+                if let Some(start) = state.starting.get_mut(&draft) {
+                    start.thread = Some(thread.clone());
+                }
+                state.draft.take_if(|known| *known == draft);
+                let awaited = state.awaited.take_if(|known| *known == draft).is_some();
+                drop(state);
+                if awaited {
+                    let typed = self.composer.take();
+                    self.select_thread(Some(thread));
+                    self.composer.put(typed);
+                } else if draft.starts_with("fork:") {
                     self.select_thread(Some(thread));
                 }
             }
@@ -411,7 +439,9 @@ impl App {
                     self.render_pending();
                 }
             }
-            Update::Sent { .. } => {}
+            Update::Sent { request, .. } => {
+                self.state.borrow_mut().starting.remove(&request);
+            }
             Update::ComposerText { thread, text } => {
                 if self.state.borrow().selected.as_deref() == Some(thread.as_str()) {
                     self.composer.set_text(&text);
@@ -445,12 +475,14 @@ impl App {
                 _ => {}
             },
             Update::Files { request, entries } => {
-                self.take_request(&request);
-                self.panel.files.loaded(entries);
+                if self.take_request(&request).is_some() {
+                    self.panel.files.loaded(entries);
+                }
             }
             Update::FileContent { request, path, content } => {
-                self.take_request(&request);
-                self.panel.files.preview(&path, &content);
+                if self.take_request(&request).is_some() {
+                    self.panel.files.preview(&path, &content);
+                }
             }
             Update::SearchResults { request, results } => match self.take_request(&request) {
                 Some(Target::Mentions) => self.composer.extras.mentions_loaded(&request, &results),
@@ -532,13 +564,17 @@ impl App {
             }
             Update::TurnDiff { request, thread: _, outcome } => self.panel.diff.turn_loaded(&request, outcome),
             Update::TerminalOpened { request, terminal } => {
-                self.drawer.opened(&request, &terminal);
+                if !self.drawer.opened(&request, &terminal) {
+                    self.core.run(|studio| studio.close_terminal(&terminal));
+                }
             }
             Update::TerminalFrame { terminal, frame } => self.drawer.frame(&terminal, frame),
             Update::TerminalText { request, terminal: _, text } => {
                 Drawer::text_arrived(self, self.take_request(&request), &text);
             }
-            Update::TerminalExited { terminal, code } => self.drawer.exited(&terminal, code),
+            Update::TerminalExited { terminal, code } => {
+                self.drawer.exited(&terminal, code);
+            }
             Update::Usage { request: _, report } => {
                 self.state.borrow_mut().usage = Some(report);
                 dirty.usage = true;
@@ -653,7 +689,10 @@ impl App {
                 _ => self.toast(&message),
             },
             Update::RequestFailed { request, message } => {
-                if self.send_failed(&request, &message) {
+                if self.send_failed(&request, &message)
+                    || self.start_failed(&request, &message)
+                    || self.panel.diff.failed(&request, &message)
+                {
                     return;
                 }
                 self.local.settled(&request, Some(&message));
@@ -728,6 +767,9 @@ impl App {
             }
         }
         self.syncing.set(false);
+        if dirty.header || dirty.page {
+            self.panel.follow(self);
+        }
         if dirty.settings {
             let dialog = self.settings.borrow().clone();
             if let Some(dialog) = dialog {
@@ -784,7 +826,7 @@ impl App {
 
     fn show_thread(self: &Rc<Self>, thread: Option<String>) {
         self.keys.visited(thread.as_deref());
-        {
+        let left = {
             let mut state = self.state.borrow_mut();
             if state.selected == thread && state.page == Page::Thread {
                 return;
@@ -792,30 +834,46 @@ impl App {
             if let Some(thread) = &thread {
                 state.draft_project = state.row(thread).and_then(|row| row.project.clone());
             }
-            state.selected.clone_from(&thread);
             state.page = Page::Thread;
             state.info = None;
             state.queue.clear();
-        }
+            state.awaited = None;
+            std::mem::replace(&mut state.selected, thread.clone())
+        };
         self.timeline.clear();
         self.render_pending();
-        self.composer.reset();
+        self.swap_composer(left);
         self.core.run(|studio| studio.select_thread(thread));
         self.header.render_agents(&self.state.borrow());
         self.render(Dirty::all());
     }
 
+    fn swap_composer(&self, left: Option<String>) {
+        let typed = self.composer.take();
+        let draft = {
+            let mut state = self.state.borrow_mut();
+            let State { selected, composers, .. } = &mut *state;
+            if !typed.is_empty() {
+                composers.insert(left, typed);
+            }
+            composers.remove(selected).unwrap_or_default()
+        };
+        self.composer.put(draft);
+    }
+
     pub fn new_thread(self: &Rc<Self>, project: Option<String>) {
-        {
+        let left = {
             let mut state = self.state.borrow_mut();
             let project = project.or_else(|| state.current_project().map(str::to_owned));
-            state.selected = None;
             state.info = None;
             state.queue.clear();
             state.draft_project = project;
             state.page = Page::Thread;
-        }
+            state.awaited = None;
+            state.selected.take()
+        };
         self.timeline.clear();
+        self.swap_composer(left);
         self.branches.reset();
         self.core.run(|studio| studio.select_thread(None));
         self.render(Dirty::all());
@@ -823,7 +881,11 @@ impl App {
     }
 
     pub fn open_page(self: &Rc<Self>, page: Page) {
-        self.state.borrow_mut().page = page;
+        {
+            let mut state = self.state.borrow_mut();
+            state.page = page;
+            state.awaited = None;
+        }
         match page {
             Page::Thread => {}
             Page::Local => self.local.refresh(self),
@@ -840,8 +902,12 @@ impl App {
     }
 
     pub fn ask_newest(&self, target: Target) -> String {
-        self.requests.borrow_mut().retain(|_, asked| *asked != target);
+        self.forget(target);
         self.ask(target)
+    }
+
+    pub fn forget(&self, target: Target) {
+        self.requests.borrow_mut().retain(|_, asked| *asked != target);
     }
 
     fn take_request(&self, request: &str) -> Option<Target> {
@@ -854,23 +920,23 @@ impl App {
         }
     }
 
-    pub fn send(self: &Rc<Self>, prompt: PromptDraft, draft: String) {
+    pub fn send(self: &Rc<Self>, typed: ComposerDraft) {
+        let prompt = typed.prompt();
         let mut state = self.state.borrow_mut();
         if let Some(thread) = state.selected.clone() {
             let busy = state.info.as_ref().is_some_and(|info| info.busy);
             let forced = self.force_steer.take();
             let steer = busy && (forced || state.settings.follow_up_behavior == FollowUpBehavior::Steer);
             let request = self.core.request();
-            let text = prompt.text.trim().to_string();
-            let queue_baseline = state.queue.iter().filter(|queued| queued.text.trim() == text).count();
+            let ahead = state.pending.iter().filter(|pending| pending.thread == thread).count();
+            let queue_baseline = state.queue.len() + ahead;
             state.pending.push(PendingSend {
                 request: request.clone(),
                 thread: thread.clone(),
-                baseline: self.timeline.user_count(&text),
-                text,
-                draft,
-                images: u32::try_from(prompt.images.len()).unwrap_or(u32::MAX),
+                text: prompt.text.trim().to_string(),
+                draft: typed,
                 queued: busy,
+                sent_at: format::now_ms(),
                 queue_baseline,
             });
             drop(state);
@@ -884,6 +950,8 @@ impl App {
         state.drafts += 1;
         let draft = format!("gtk-draft-{}", state.drafts);
         state.draft = Some(draft.clone());
+        state.awaited = Some(draft.clone());
+        state.starting.insert(draft.clone(), Starting { typed, thread: None });
         let project = state.draft_project.clone().or_else(|| state.current_project().map(str::to_owned));
         let model = state.active_model().map(Cow::into_owned);
         let worktree = self.branches.choice(&state, &draft);
@@ -909,11 +977,21 @@ impl App {
             let mut state = self.state.borrow_mut();
             let State { selected, queue, pending, .. } = &mut *state;
             let before = pending.len();
-            pending.retain(|pending| {
-                Some(&pending.thread) != selected.as_ref()
-                    || (self.timeline.user_count(&pending.text) <= pending.baseline
-                        && queue.iter().filter(|queued| queued.text.trim() == pending.text).count()
-                            <= pending.queue_baseline)
+            let mut unclaimed = i64::MIN;
+            let mut ahead = 0;
+            pending.retain_mut(|pending| {
+                if Some(&pending.thread) != selected.as_ref() {
+                    return true;
+                }
+                pending.sent_at = pending.sent_at.max(unclaimed);
+                if let Some(arrived) = self.timeline.user_since(pending.sent_at) {
+                    unclaimed = arrived + 1;
+                    return false;
+                }
+                pending.queue_baseline = pending.queue_baseline.min(queue.len() + ahead);
+                let waiting = queue.len() <= pending.queue_baseline;
+                ahead += usize::from(waiting);
+                waiting
             });
             removed = pending.len() != before;
             pending
@@ -926,7 +1004,7 @@ impl App {
                     created_at: None,
                     kind: ItemKind::User {
                         text: pending.text.clone(),
-                        images: pending.images,
+                        images: u32::try_from(pending.draft.attached.images.len()).unwrap_or(u32::MAX),
                         entry: None,
                         thumbnails: Vec::new(),
                     },
@@ -945,13 +1023,28 @@ impl App {
         };
         self.render_pending();
         self.toast(&format!("Could not send the message: {message}"));
-        if self.state.borrow().selected.as_deref() == Some(pending.thread.as_str())
-            && self.composer.text().trim().is_empty()
-        {
-            self.composer.set_text(&pending.draft);
-        }
+        self.give_back(Some(pending.thread), pending.draft);
         self.render(Dirty { composer: true, ..Dirty::default() });
         true
+    }
+
+    fn start_failed(&self, request: &str, message: &str) -> bool {
+        let Some(Starting { typed, thread }) = self.state.borrow_mut().starting.remove(request) else { return false };
+        let failed = if thread.is_some() { "send the message" } else { "start the thread" };
+        self.toast(&format!("Could not {failed}: {message}"));
+        self.give_back(thread, typed);
+        true
+    }
+
+    fn give_back(&self, thread: Option<String>, draft: ComposerDraft) {
+        if self.state.borrow().selected == thread {
+            let typed = self.composer.take();
+            self.composer.put(draft.then(typed));
+            return;
+        }
+        let mut state = self.state.borrow_mut();
+        let typed = state.composers.entry(thread).or_default();
+        *typed = draft.then(std::mem::take(typed));
     }
 
     pub fn add_project(self: &Rc<Self>) {
@@ -982,6 +1075,10 @@ impl App {
         self.core.run(|studio| {
             studio.load_providers();
         });
+        self.list_archived();
+    }
+
+    pub fn list_archived(&self) {
         let request = self.core.request();
         self.core.run(|studio| studio.list_archived(request));
     }
@@ -1102,6 +1199,16 @@ impl App {
     pub fn shelf_of(&self, thread: &str) -> Option<Shelf> {
         self.state.borrow().row(thread).map(|row| row.shelf)
     }
+}
+
+fn replaces(next: &Update, update: &Update) -> bool {
+    matches!(
+        (next, update),
+        (
+            Update::Transcript { thread: later, op: TranscriptOp::Update { index: at, .. } },
+            Update::Transcript { thread, op: TranscriptOp::Update { index, .. } },
+        ) if later == thread && at == index
+    )
 }
 
 fn upgrading(weak: Weak<App>, action: impl Fn(&Rc<App>)) -> impl Fn() {

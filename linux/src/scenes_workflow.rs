@@ -154,11 +154,10 @@ fn follow_up(app: &Rc<App>, live: bool) {
     let pending = crate::state::PendingSend {
         request: "fixture-send".to_string(),
         thread: FOCUSED.to_string(),
-        baseline: app.timeline.user_count(&text),
+        sent_at: crate::format::now_ms(),
         queue_baseline: 0,
-        draft: text.clone(),
+        draft: crate::composer::ComposerDraft::default(),
         text,
-        images: 0,
         queued: live,
     };
     app.state.borrow_mut().pending.push(pending);

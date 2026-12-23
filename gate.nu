@@ -674,39 +674,41 @@ def lock [slot: path, --wait] {
     mkdir $slot
     let file = ($slot | path join "lock")
     let mine = ($slot | path join $"lock.($nu.pid)")
+    let reap = ($slot | path join "lock.reap")
     runs | where { |run| $run starts-with $"($nu.pid) " } | first | save -f $mine
-    let held = { || try { open --raw $file | decode utf-8 | str trim } catch { "" } }
+    let held = { || try { open --raw $file | decode utf-8 | str trim } catch { null } }
     mut told = false
-    mut stale = 0
+    mut failed = 0
     loop {
         if (do { ^ln $mine $file } | complete | get exit_code) == 0 {
             break
         }
         let holder = (do $held)
-        if ($holder | is-empty) {
-            continue
-        }
-        if $holder not-in (runs) {
-            if (do $held) != $holder {
-                continue
-            }
-            $stale = $stale + 1
-            if $stale > 2 {
+        if ($holder | is-not-empty) and $holder in (runs) {
+            if not $wait {
                 rm -f $mine
-                error make { msg: $"($file) cannot be taken, and no live gate run holds it" }
+                error make { msg: $"gate run ($holder | split row ' ' | first) is using ($slot); wait for it to finish" }
             }
-            rm -f $file
+            if not $told {
+                print $"WAITING for gate run ($holder | split row ' ' | first) to finish its check: every gate run takes ($slot), one at a time"
+                $told = true
+            }
+            $failed = 0
+            sleep 2sec
             continue
         }
-        if not $wait {
+        if $holder != null and (do { ^mkdir $reap } | complete | get exit_code) == 0 {
+            if (do $held) == $holder {
+                rm -f $file
+            }
+            ^rmdir $reap
+        }
+        $failed = $failed + 1
+        if $failed > 50 {
             rm -f $mine
-            error make { msg: $"gate run ($holder | split row ' ' | first) is using ($slot); wait for it to finish" }
+            error make { msg: $"($file) cannot be taken, and no live gate run holds it: remove it and ($reap)" }
         }
-        if not $told {
-            print $"WAITING for gate run ($holder | split row ' ' | first) to finish its check: every gate run builds into ($slot), one at a time"
-            $told = true
-        }
-        sleep 2sec
+        sleep 100ms
     }
     rm -f $mine
 }
@@ -714,6 +716,7 @@ def lock [slot: path, --wait] {
 def materialize [repo: path, slot: path, tree: string]: nothing -> path {
     let dir = ($slot | path join "tree")
     mkdir $dir
+    rm -f ($slot | path join "index.lock")
     cd $dir
     with-env { GIT_DIR: $repo, GIT_WORK_TREE: $dir, GIT_INDEX_FILE: ($slot | path join "index") } {
         for command in [["read-tree" "--reset" "-u" $tree] ["checkout-index" "-a" "-f" "-u"] ["clean" "-f" "-d" "-q"] ["diff-files" "--quiet"]] {

@@ -2284,8 +2284,12 @@ impl Actor {
         let settled = transcript.take_settled();
         let thread = self.threads.entry(id.to_string()).or_default();
         thread.title = None;
+        let mut computer = ComputerAccess::Unknown;
         if let Some(old) = thread.live.take() {
             transcript.keep_images(&old.transcript);
+            if old.active == attach.active_session_id {
+                computer = old.computer;
+            }
             self.by_active.remove(&old.active);
         }
         if let Some(file) = state.session_file.clone() {
@@ -2306,7 +2310,7 @@ impl Actor {
             transcript,
             sending: Vec::new(),
             shown: HashMap::new(),
-            computer: ComputerAccess::Unknown,
+            computer,
         });
         self.by_active.insert(attach.active_session_id, id.to_owned());
         self.note_user_at(id, last_user_at);

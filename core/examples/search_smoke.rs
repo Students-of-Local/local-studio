@@ -1,30 +1,28 @@
 use std::collections::HashMap;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{bail, ensure, Context};
+use anyhow::{ensure, Context};
 use local_studio_core::{
-    Connection, DaemonLaunch, Delivery, Project, PromptDraft, Studio, StudioConfig, ThreadRow, ThreadSearchHit,
-    ThreadStatus, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
+    Delivery, StudioConfig, ThreadRow, ThreadSearchHit, ThreadStatus, TranscriptOp, Update, WorktreeChoice,
 };
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-#[path = "support/daemon.rs"]
-mod daemon;
-#[path = "support/real_model.rs"]
-mod real_model;
+mod support;
 
-use daemon::{stop_daemon, Signal};
+use support::real_model;
+use support::scratch::{arguments, Scratch};
+use support::session::{prompt, Fold};
+
+type Session = support::session::Session<View>;
 
 const THREADS: usize = 5000;
 const LISTED_AFTER_RESTART: usize = THREADS - 2 + 1;
 const VOCABULARY: usize = 30_000;
 const ZIPF_SCALE: u64 = 1 << 32;
 const LIMIT: u32 = 50;
-const STEP_TIMEOUT: Duration = Duration::from_secs(150);
 const LIST_BOUND: Duration = Duration::from_secs(10);
 const SEARCH_BOUND: Duration = Duration::from_millis(16);
 const HARBOR: &str = "harbor-ops";
@@ -157,156 +155,112 @@ const VERBS: [&str; 12] =
 
 #[derive(Default)]
 struct View {
-    connection: Option<Connection>,
-    projects: Vec<Project>,
     threads: Vec<ThreadRow>,
-    started: HashMap<String, String>,
+    asked: u32,
     opened: Vec<String>,
     answers: HashMap<String, Vec<ThreadSearchHit>>,
     newest: String,
     superseded: usize,
-    usage: Option<UsageReport>,
 }
 
 impl View {
     fn row(&self, id: &str) -> Option<&ThreadRow> {
         self.threads.iter().find(|row| row.id == id)
     }
-}
 
-fn apply(view: &mut View, update: Update) {
-    match update {
-        Update::Connection { state } => view.connection = Some(state),
-        Update::Projects { projects } => view.projects = projects,
-        Update::Threads { threads } => view.threads = threads,
-        Update::ThreadStarted { draft, thread } => {
-            view.started.insert(draft, thread);
-        }
-        Update::Transcript { thread, op: TranscriptOp::Reset { .. } } => view.opened.push(thread),
-        Update::ThreadSearch { request, hits } => {
-            view.superseded += usize::from(request != view.newest);
-            view.answers.insert(request, hits);
-        }
-        Update::Usage { report, .. } => view.usage = Some(report),
-        Update::Notice { level, text } => println!("     notice {level:?}: {text}"),
-        Update::Transcript { .. }
-        | Update::Thread { .. }
-        | Update::ArchivedThreads { .. }
-        | Update::Queue { .. }
-        | Update::Suggestion { .. }
-        | Update::ComposerText { .. }
-        | Update::Models { .. }
-        | Update::DaemonDefault { .. }
-        | Update::Commands { .. }
-        | Update::Skills { .. }
-        | Update::Subagents { .. }
-        | Update::MessageImage { .. }
-        | Update::Notification { .. }
-        | Update::ComputerUse { .. }
-        | Update::ComputerBar { .. }
-        | Update::ComputerSwitch { .. }
-        | Update::BrowserUse { .. }
-        | Update::GitStatus { .. }
-        | Update::Branches { .. }
-        | Update::Diff { .. }
-        | Update::TurnUndone { .. }
-        | Update::TurnDiff { .. }
-        | Update::Files { .. }
-        | Update::FileContent { .. }
-        | Update::SearchResults { .. }
-        | Update::PullRequests { .. }
-        | Update::PullRequestDetail { .. }
-        | Update::Devices { .. }
-        | Update::TerminalOpened { .. }
-        | Update::TerminalFrame { .. }
-        | Update::TerminalText { .. }
-        | Update::TerminalExited { .. }
-        | Update::Local { .. }
-        | Update::LocalDashboard { .. }
-        | Update::Providers { .. }
-        | Update::ProviderModels { .. }
-        | Update::Settings { .. }
-        | Update::Keybindings { .. }
-        | Update::ProjectScripts { .. }
-        | Update::ProjectSettings { .. }
-        | Update::WorktreeSetup { .. }
-        | Update::Daemon { .. }
-        | Update::Kernel { .. }
-        | Update::Distills { .. }
-        | Update::Optimizer { .. }
-        | Update::Optimization { .. }
-        | Update::RequestFailed { .. }
-        | Update::RequestDone { .. } => {}
+    fn settled(&self, id: &str) -> bool {
+        self.row(id).is_some_and(|row| matches!(row.status, ThreadStatus::Done | ThreadStatus::Idle))
+    }
+
+    fn working(&self, id: &str) -> bool {
+        self.row(id).is_some_and(|row| matches!(row.status, ThreadStatus::Working))
     }
 }
 
-struct Session {
-    studio: Arc<Studio>,
-    signal: Arc<Signal>,
-    view: View,
-    asked: u32,
+impl Fold for View {
+    const STEP: Duration = Duration::from_secs(150);
+
+    fn apply(&mut self, update: Update) -> anyhow::Result<()> {
+        match update {
+            Update::Threads { threads } => self.threads = threads,
+            Update::Transcript { thread, op: TranscriptOp::Reset { .. } } => self.opened.push(thread),
+            Update::ThreadSearch { request, hits } => {
+                self.superseded += usize::from(request != self.newest);
+                self.answers.insert(request, hits);
+            }
+            Update::Transcript { .. }
+            | Update::ThreadStarted { .. }
+            | Update::Connection { .. }
+            | Update::Projects { .. }
+            | Update::Usage { .. }
+            | Update::Notice { .. }
+            | Update::Thread { .. }
+            | Update::ArchivedThreads { .. }
+            | Update::Queue { .. }
+            | Update::ComposerText { .. }
+            | Update::Suggestion { .. }
+            | Update::Models { .. }
+            | Update::DaemonDefault { .. }
+            | Update::Commands { .. }
+            | Update::Skills { .. }
+            | Update::Subagents { .. }
+            | Update::MessageImage { .. }
+            | Update::Notification { .. }
+            | Update::ComputerUse { .. }
+            | Update::ComputerBar { .. }
+            | Update::ComputerSwitch { .. }
+            | Update::BrowserUse { .. }
+            | Update::GitStatus { .. }
+            | Update::Branches { .. }
+            | Update::Diff { .. }
+            | Update::TurnUndone { .. }
+            | Update::TurnDiff { .. }
+            | Update::Files { .. }
+            | Update::FileContent { .. }
+            | Update::SearchResults { .. }
+            | Update::PullRequests { .. }
+            | Update::PullRequestDetail { .. }
+            | Update::Devices { .. }
+            | Update::TerminalOpened { .. }
+            | Update::TerminalFrame { .. }
+            | Update::TerminalText { .. }
+            | Update::TerminalExited { .. }
+            | Update::Local { .. }
+            | Update::LocalDashboard { .. }
+            | Update::Providers { .. }
+            | Update::ProviderModels { .. }
+            | Update::Settings { .. }
+            | Update::Keybindings { .. }
+            | Update::ProjectScripts { .. }
+            | Update::ProjectSettings { .. }
+            | Update::WorktreeSetup { .. }
+            | Update::Daemon { .. }
+            | Update::Kernel { .. }
+            | Update::Distills { .. }
+            | Update::Optimizer { .. }
+            | Update::Optimization { .. }
+            | Update::RequestDone { .. }
+            | Update::RequestFailed { .. } => {}
+        }
+        Ok(())
+    }
 }
 
 impl Session {
-    fn open(config: StudioConfig) -> anyhow::Result<(Self, Duration)> {
-        let begun = Instant::now();
-        let signal = Arc::new(Signal::default());
-        let studio = Studio::new(config, Arc::clone(&signal) as Arc<dyn Waker>)?;
-        let mut session = Self { studio, signal, view: View::default(), asked: 0 };
-        session.pump("daemon connected", |view| matches!(view.connection, Some(Connection::Ready)))?;
-        Ok((session, begun.elapsed()))
-    }
-
-    fn pump(&mut self, step: &str, done: impl Fn(&View) -> bool) -> anyhow::Result<Duration> {
-        let begun = Instant::now();
-        let deadline = begun + STEP_TIMEOUT;
-        loop {
-            self.drain();
-            if done(&self.view) {
-                let took = begun.elapsed();
-                println!("ok   {step} ({} ms)", took.as_millis());
-                return Ok(took);
-            }
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                bail!("timed out waiting for: {step}");
-            };
-            self.signal.wait(left.min(Duration::from_millis(100)));
-        }
-    }
-
     fn ask(&mut self, query: &str) -> String {
-        self.asked += 1;
-        let request = format!("search-{}", self.asked);
+        self.view.asked += 1;
+        let request = format!("search-{}", self.view.asked);
         self.studio.search_threads(request.clone(), query.to_owned(), LIMIT);
         self.view.newest.clone_from(&request);
         request
     }
 
-    fn drain(&mut self) {
-        for update in self.studio.tick() {
-            apply(&mut self.view, update);
-        }
-    }
-
     fn search(&mut self, query: &str) -> anyhow::Result<(Vec<ThreadSearchHit>, Duration)> {
         let request = self.ask(query);
         let begun = Instant::now();
-        let deadline = begun + STEP_TIMEOUT;
-        loop {
-            self.drain();
-            if let Some(hits) = self.view.answers.remove(&request) {
-                return Ok((hits, begun.elapsed()));
-            }
-            ensure!(Instant::now() < deadline, "no answer to the search {query:?}");
-            self.signal.wait(Duration::from_millis(50));
-        }
-    }
-
-    fn run<T>(config: StudioConfig, body: impl FnOnce(&mut Self, Duration) -> anyhow::Result<T>) -> anyhow::Result<T> {
-        let (mut session, connected) = Self::open(config)?;
-        let outcome = body(&mut session, connected);
-        session.studio.shutdown();
-        outcome
+        self.take(&format!("search {query:?} answered"), View::STEP, |session| {
+            session.view.answers.remove(&request).map(|hits| (hits, begun.elapsed()))
+        })
     }
 }
 
@@ -520,13 +474,7 @@ fn write_session(
     let id = session_id(number);
     let stamp = iso(at);
     let cwd = cwd.to_string_lossy();
-    let mut body = Vec::with_capacity(text.len() * 2 + 1024);
-    let mut push = |line: &Line<'_>| -> anyhow::Result<()> {
-        serde_json::to_writer(&mut body, line)?;
-        body.push(b'\n');
-        Ok(())
-    };
-    push(&Line::Session { version: 3, id: &id, timestamp: &stamp, cwd: &cwd })?;
+    let mut lines = vec![Line::Session { version: 3, id: &id, timestamp: &stamp, cwd: &cwd }];
     let mut written = 0;
     let mut link = || {
         written += 1;
@@ -537,9 +485,9 @@ fn write_session(
         }
     };
     if named {
-        push(&Line::SessionInfo { link: link(), name: title })?;
+        lines.push(Line::SessionInfo { link: link(), name: title });
     }
-    push(&Line::Message { link: link(), message: Message::User { content: title, timestamp: at } })?;
+    lines.push(Line::Message { link: link(), message: Message::User { content: title, timestamp: at } });
     let mut last = at;
     for (turn, chunk) in text.split("\n\n").enumerate() {
         last += 30_000;
@@ -548,7 +496,12 @@ fn write_session(
         } else {
             Message::User { content: chunk, timestamp: last }
         };
-        push(&Line::Message { link: link(), message })?;
+        lines.push(Line::Message { link: link(), message });
+    }
+    let mut body = Vec::with_capacity(text.len() * 2 + 1024);
+    for line in &lines {
+        serde_json::to_writer(&mut body, line)?;
+        body.push(b'\n');
     }
     let path = dir.join(format!("{id}.jsonl"));
     std::fs::File::create(&path)?.write_all(&body)?;
@@ -648,7 +601,7 @@ fn typing(session: &mut Session, word: &str, pause: Duration) -> anyhow::Result<
     let mut last = String::new();
     for end in word.char_indices().map(|(at, letter)| at + letter.len_utf8()) {
         last = session.ask(word.get(..end).unwrap_or(word));
-        session.drain();
+        session.drain()?;
         std::thread::sleep(pause);
     }
     session.pump(
@@ -667,8 +620,7 @@ fn typing(session: &mut Session, word: &str, pause: Duration) -> anyhow::Result<
 fn open(session: &mut Session, label: &str, id: &str) -> anyhow::Result<()> {
     session.view.opened.clear();
     session.studio.select_thread(Some(id.to_owned()));
-    session.pump(label, |view| view.opened.iter().any(|opened| opened == id))?;
-    Ok(())
+    session.pump(label, |view| view.opened.iter().any(|opened| opened == id))
 }
 
 fn ranked_first(session: &mut Session, label: &str, query: &str, id: &str) -> anyhow::Result<()> {
@@ -693,7 +645,7 @@ fn ranking(session: &mut Session, planted: &Planted) -> anyhow::Result<()> {
     let hits = timed(session, "message text with a typo", TEXT_TYPO)?;
     ensure!(hits.iter().any(|hit| hit.thread == planted.text), "{TEXT_TYPO:?} did not find the periwinkle thread");
     let hits = timed(session, "project", "harbor")?;
-    let harbor = session.view.projects.iter().find(|project| project.name == HARBOR).map(|project| &project.id);
+    let harbor = session.projects.iter().find(|project| project.name == HARBOR).map(|project| &project.id);
     ensure!(
         hits.len() == LIMIT as usize && hits.iter().all(|hit| hit.project.as_ref() == harbor),
         "\"harbor\" did not list {LIMIT} threads of the harbor-ops project"
@@ -710,19 +662,19 @@ fn ranking(session: &mut Session, planted: &Planted) -> anyhow::Result<()> {
 }
 
 fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Result<String> {
-    Session::run(config, |session, connected| {
-        println!("     core connected after {} ms", connected.as_millis());
-        let listed =
-            session.pump(&format!("thread list holds all {THREADS} threads"), |view| view.threads.len() >= THREADS)?;
+    let begun = Instant::now();
+    Session::run(config, View::default(), |session| {
+        println!("     core connected after {} ms", begun.elapsed().as_millis());
+        session.pump(&format!("thread list holds all {THREADS} threads"), |view| view.threads.len() >= THREADS)?;
         session.studio.delete_thread(planted.doomed.clone());
-        let (hits, searchable) = session.search(TYPED)?;
+        let (hits, _) = session.search(TYPED)?;
+        let ready = begun.elapsed();
         ensure!(hits.iter().any(|hit| hit.thread == planted.typed), "the first search did not find {TYPED:?}");
         ensure!(
             session.view.row(&planted.doomed).is_none(),
             "precondition: the thread deleted right after the list was shown was still listed when the first search \
              was answered, so the delete did not land while the index was being built"
         );
-        let ready = connected + listed + searchable;
         println!("ok   thread list shown and searchable {} ms after the core started", ready.as_millis());
         ensure!(ready <= LIST_BOUND, "the thread list took {} ms to be searchable", ready.as_millis());
         let hits = timed(session, "deleted while the index was built", DOOMED)?;
@@ -731,9 +683,8 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
             "a thread deleted while the index was being built is still found"
         );
         for name in PROJECTS {
-            session.studio.add_project(work.join(name).to_string_lossy().into_owned());
+            session.add_project(&work.join(name))?;
         }
-        session.pump("projects added", |view| view.projects.len() == PROJECTS.len())?;
         timed(session, "after projects were added", TYPED)?;
         ranking(session, planted)?;
         open(session, "planted thread opened", &planted.title)?;
@@ -751,49 +702,32 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
             hits.iter().any(|hit| hit.thread == planted.typed),
             "\"zeppelin\" lost the thread that says it in a message"
         );
-        let project = std::mem::take(&mut session.view.projects).into_iter().next().context("project")?.id;
-        let prompt = format!("Reply with only the word ok. Ignore this tag: {APPENDED}");
-        session.studio.start_thread(
-            "draft-appended".to_string(),
-            Some(project),
-            PromptDraft { text: prompt, images: Vec::new(), files: Vec::new() },
-            real_model::thread_settings(WorktreeChoice::Local),
-        );
-        session.pump("real thread started", |view| view.started.contains_key("draft-appended"))?;
-        let fresh = session.view.started.remove("draft-appended").context("real thread id")?;
-        session.pump("real thread answered", |view| {
-            view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Done | ThreadStatus::Idle))
-        })?;
+        let project = session.projects.first().context("project")?.id.clone();
+        let text = format!("Reply with only the word ok. Ignore this tag: {APPENDED}");
+        let fresh =
+            session.start("draft-appended", &project, text, real_model::thread_settings(WorktreeChoice::Local))?;
+        session.pump("real thread answered", |view| view.settled(&fresh))?;
         ranked_first(session, "a message just sent", APPENDED, &fresh)?;
-        let prompt =
-            format!("Run the bash command `sleep 5`, then reply with only the word ok. Ignore this tag: {SENT}");
-        session.studio.send(
-            "send-while-running".to_string(),
-            fresh.clone(),
-            PromptDraft { text: prompt, images: Vec::new(), files: Vec::new() },
-            Delivery::Default,
-        );
-        session.pump("second prompt running", |view| {
-            view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Working))
-        })?;
+        let text = format!("Run the bash command `sleep 5`, then reply with only the word ok. Ignore this tag: {SENT}");
+        session.studio.send("send-while-running".to_string(), fresh.clone(), prompt(text), Delivery::Default);
+        session.pump("second prompt running", |view| view.working(&fresh))?;
         ranked_first(session, "a message sent while its run is going", SENT, &fresh)?;
         ensure!(
-            session.view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Working)),
+            session.view.working(&fresh),
             "precondition: the run of the second prompt ended before its search was answered"
         );
-        session.pump("second prompt answered", |view| {
-            view.row(&fresh).is_some_and(|row| matches!(row.status, ThreadStatus::Done | ThreadStatus::Idle))
-        })?;
+        session.pump("second prompt answered", |view| view.settled(&fresh))?;
         Ok(fresh)
     })
 }
 
 fn second_run(config: StudioConfig, planted: &Planted, fresh: &str) -> anyhow::Result<()> {
-    Session::run(config, |session, connected| {
-        let listed = session.pump("thread list after a restart", |view| view.threads.len() >= LISTED_AFTER_RESTART)?;
-        let (hits, searchable) = session.search(TYPED)?;
+    let begun = Instant::now();
+    Session::run(config, View::default(), |session| {
+        session.pump("thread list after a restart", |view| view.threads.len() >= LISTED_AFTER_RESTART)?;
+        let (hits, _) = session.search(TYPED)?;
+        let ready = begun.elapsed();
         ensure!(hits.iter().any(|hit| hit.thread == planted.typed), "the first search did not find {TYPED:?}");
-        let ready = connected + listed + searchable;
         println!("ok   thread list shown and searchable {} ms after a restart", ready.as_millis());
         ensure!(ready <= LIST_BOUND, "the thread list took {} ms to be searchable after a restart", ready.as_millis());
         open(session, "a saved thread opened after a restart", &planted.typed)?;
@@ -802,9 +736,7 @@ fn second_run(config: StudioConfig, planted: &Planted, fresh: &str) -> anyhow::R
         ranked_first(session, "renamed, after a restart", "xylophone", &planted.text)?;
         ranked_first(session, "sent, after a restart", APPENDED, fresh)?;
         ranked_first(session, "sent while running, after a restart", SENT, fresh)?;
-        session.studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
-        session.pump("usage report loaded", |view| view.usage.is_some())?;
-        real_model::check_usage(session.view.usage.as_ref().context("usage")?)
+        real_model::check_usage(&session.usage()?)
     })
 }
 
@@ -841,41 +773,25 @@ fn keep_every_session(agent_dir: &Path) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let usage = "usage: search_smoke <eukhe> <scratch dir>";
-    let mut args = std::env::args_os().skip(1);
-    let daemon = PathBuf::from(args.next().context(usage)?);
-    let root = std::path::absolute(PathBuf::from(args.next().context(usage)?))?;
-    let agent_dir = root.join("agent");
-    let work = root.join("work");
+    let [daemon, root] = arguments("usage: search_smoke <eukhe> <scratch dir>")?;
+    let root = std::path::absolute(root)?;
+    let scratch = Scratch::open(&daemon, &root)?;
     for name in PROJECTS {
-        let project = work.join(name);
+        let project = scratch.work.join(name);
         std::fs::create_dir_all(&project)?;
         let status =
             std::process::Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(&project).status()?;
         ensure!(status.success(), "git init {}", project.display());
     }
-    let _credentials = real_model::install(&agent_dir)?;
-    keep_every_session(&agent_dir)?;
-    let sessions = agent_dir.join("sessions");
-    let planted = plant(&sessions, &work)?;
-    std::env::set_var("LOCAL_STUDIO_DATA_DIR", root.join("data"));
-    std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent_dir);
+    let _credentials = real_model::install(&scratch.agent)?;
+    keep_every_session(&scratch.agent)?;
+    let planted = plant(&scratch.agent.join("sessions"), &scratch.work)?;
     let temp = root.join("tmp");
     std::fs::create_dir_all(&temp)?;
     std::env::set_var("TMPDIR", &temp);
-    let socket = root.join("d.sock");
-    let config = || StudioConfig {
-        socket_path: Some(socket.to_string_lossy().into_owned()),
-        session_dir: Some(sessions.to_string_lossy().into_owned()),
-        data_dir: None,
-        controller_main: None,
-        optimizer_skill: None,
-        browser_executable: None,
-        launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
-    };
-    let outcome = first_run(config(), &work, &planted).and_then(|fresh| second_run(config(), &planted, &fresh));
-    let stopped = stop_daemon(&socket);
-    outcome.and(stopped)?;
+    let outcome = first_run(scratch.config(), &scratch.work, &planted)
+        .and_then(|fresh| second_run(scratch.config(), &planted, &fresh));
+    scratch.finish(outcome)?;
     println!("PASS search smoke");
     Ok(())
 }

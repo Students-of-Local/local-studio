@@ -1,26 +1,25 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{bail, ensure, Context};
-use eukhe_client::daemon_client::DaemonClient;
 use eukhe_types::acceptance::{AcceptanceState, CheckVerdict};
 use eukhe_types::daemon::{DaemonCommand, SessionSummary};
 use local_studio_core::{
-    Connection, DistillPhase, DistillRequest, DistillState, Item, ItemKind, ModelKey, PromptDraft, SkillEntry, Studio,
-    StudioConfig, ThreadRow, ThreadStatus, TranscriptOp, UsagePeriod, UsageReport, Waker, WorktreeChoice,
+    DistillPhase, DistillRequest, DistillState, Item, ItemKind, ModelKey, SkillEntry, StudioConfig, ThreadRow,
+    ThreadStatus, TranscriptOp, Update, WorktreeChoice,
 };
 use serde::Deserialize;
 
-#[path = "support/daemon.rs"]
-mod daemon;
-#[path = "support/real_model.rs"]
-mod real_model;
+mod support;
 
-use daemon::{no_rest, stop_daemon, Signal};
+use support::daemon::no_rest;
+use support::scratch::{arguments, Scratch};
+use support::session::Fold;
+use support::{daemon, real_model};
 
-const STEP: Duration = Duration::from_secs(120);
+type Session = support::session::Session<Watch>;
+
 const DISTILL: Duration = Duration::from_mins(20);
 const CANCEL: Duration = Duration::from_secs(20);
 const TASK: &str = "Write a file named greeting.txt in the current directory whose only content is the line hello.";
@@ -28,14 +27,10 @@ const SLOW_TASK: &str = "Count the lines of every file in the current directory 
 
 #[derive(Default)]
 struct Watch {
-    connection: Option<Connection>,
     threads: Vec<ThreadRow>,
-    projects: Vec<String>,
     distills: Vec<DistillState>,
     done: BTreeMap<String, String>,
     failed: BTreeMap<String, String>,
-    usage: Option<UsageReport>,
-    started: BTreeMap<String, String>,
     transcripts: BTreeMap<String, Vec<Item>>,
     skills: BTreeMap<String, Vec<SkillEntry>>,
 }
@@ -57,141 +52,100 @@ enum Listed {
     Wrapped { sessions: Vec<SessionSummary> },
 }
 
-fn apply(watch: &mut Watch, update: local_studio_core::Update) {
-    use local_studio_core::Update;
-    match update {
-        Update::Connection { state } => watch.connection = Some(state),
-        Update::Threads { threads } => watch.threads = threads,
-        Update::Projects { projects } => watch.projects = projects.into_iter().map(|project| project.id).collect(),
-        Update::Distills { distills } => watch.distills = distills,
-        Update::Transcript { thread, op: TranscriptOp::Reset { items } } => {
-            watch.transcripts.insert(thread, items);
-        }
-        Update::Skills { request, skills } => {
-            watch.skills.insert(request, skills);
-        }
-        Update::RequestDone { request, message } => {
-            watch.done.insert(request, message);
-        }
-        Update::RequestFailed { request, message } => {
-            watch.failed.insert(request, message);
-        }
-        Update::Usage { report, .. } => watch.usage = Some(report),
-        Update::ThreadStarted { draft, thread } => {
-            watch.started.insert(draft, thread);
-        }
-        Update::Notice { level, text } => println!("     notice {level:?}: {text}"),
-        Update::Transcript { .. }
-        | Update::Thread { .. }
-        | Update::ArchivedThreads { .. }
-        | Update::ThreadSearch { .. }
-        | Update::Queue { .. }
-        | Update::ComposerText { .. }
-        | Update::Suggestion { .. }
-        | Update::Models { .. }
-        | Update::DaemonDefault { .. }
-        | Update::Commands { .. }
-        | Update::Subagents { .. }
-        | Update::MessageImage { .. }
-        | Update::Notification { .. }
-        | Update::ComputerUse { .. }
-        | Update::ComputerBar { .. }
-        | Update::ComputerSwitch { .. }
-        | Update::BrowserUse { .. }
-        | Update::GitStatus { .. }
-        | Update::Branches { .. }
-        | Update::Diff { .. }
-        | Update::TurnUndone { .. }
-        | Update::TurnDiff { .. }
-        | Update::Files { .. }
-        | Update::FileContent { .. }
-        | Update::SearchResults { .. }
-        | Update::PullRequests { .. }
-        | Update::PullRequestDetail { .. }
-        | Update::Devices { .. }
-        | Update::TerminalOpened { .. }
-        | Update::TerminalFrame { .. }
-        | Update::TerminalText { .. }
-        | Update::TerminalExited { .. }
-        | Update::Local { .. }
-        | Update::LocalDashboard { .. }
-        | Update::Providers { .. }
-        | Update::ProviderModels { .. }
-        | Update::Settings { .. }
-        | Update::Keybindings { .. }
-        | Update::ProjectScripts { .. }
-        | Update::ProjectSettings { .. }
-        | Update::WorktreeSetup { .. }
-        | Update::Daemon { .. }
-        | Update::Kernel { .. }
-        | Update::Optimizer { .. }
-        | Update::Optimization { .. } => {}
-    }
-}
+impl Fold for Watch {
+    const STEP: Duration = Duration::from_secs(120);
 
-struct Session {
-    studio: Arc<Studio>,
-    signal: Arc<Signal>,
-    watch: Watch,
+    fn apply(&mut self, update: Update) -> anyhow::Result<()> {
+        match update {
+            Update::Threads { threads } => self.threads = threads,
+            Update::Distills { distills } => self.distills = distills,
+            Update::Transcript { thread, op: TranscriptOp::Reset { items } } => {
+                self.transcripts.insert(thread, items);
+            }
+            Update::Skills { request, skills } => {
+                self.skills.insert(request, skills);
+            }
+            Update::RequestDone { request, message } => {
+                self.done.insert(request, message);
+            }
+            Update::RequestFailed { request, message } => {
+                self.failed.insert(request, message);
+            }
+            Update::Transcript { .. }
+            | Update::ThreadStarted { .. }
+            | Update::Connection { .. }
+            | Update::Projects { .. }
+            | Update::Usage { .. }
+            | Update::Notice { .. }
+            | Update::Thread { .. }
+            | Update::ArchivedThreads { .. }
+            | Update::ThreadSearch { .. }
+            | Update::Queue { .. }
+            | Update::ComposerText { .. }
+            | Update::Suggestion { .. }
+            | Update::Models { .. }
+            | Update::DaemonDefault { .. }
+            | Update::Commands { .. }
+            | Update::Subagents { .. }
+            | Update::MessageImage { .. }
+            | Update::Notification { .. }
+            | Update::ComputerUse { .. }
+            | Update::ComputerBar { .. }
+            | Update::ComputerSwitch { .. }
+            | Update::BrowserUse { .. }
+            | Update::GitStatus { .. }
+            | Update::Branches { .. }
+            | Update::Diff { .. }
+            | Update::TurnUndone { .. }
+            | Update::TurnDiff { .. }
+            | Update::Files { .. }
+            | Update::FileContent { .. }
+            | Update::SearchResults { .. }
+            | Update::PullRequests { .. }
+            | Update::PullRequestDetail { .. }
+            | Update::Devices { .. }
+            | Update::TerminalOpened { .. }
+            | Update::TerminalFrame { .. }
+            | Update::TerminalText { .. }
+            | Update::TerminalExited { .. }
+            | Update::Local { .. }
+            | Update::LocalDashboard { .. }
+            | Update::Providers { .. }
+            | Update::ProviderModels { .. }
+            | Update::Settings { .. }
+            | Update::Keybindings { .. }
+            | Update::ProjectScripts { .. }
+            | Update::ProjectSettings { .. }
+            | Update::WorktreeSetup { .. }
+            | Update::Daemon { .. }
+            | Update::Kernel { .. }
+            | Update::Optimizer { .. }
+            | Update::Optimization { .. } => {}
+        }
+        Ok(())
+    }
 }
 
 impl Session {
-    fn open(config: StudioConfig) -> anyhow::Result<Self> {
-        let signal = Arc::new(Signal::default());
-        let studio = Studio::new(config, Arc::clone(&signal) as Arc<dyn Waker>)?;
-        let mut session = Self { studio, signal, watch: Watch::default() };
-        session.pump("daemon connected", STEP, |watch| Ok(matches!(watch.connection, Some(Connection::Ready))))?;
-        Ok(session)
-    }
-
-    fn pump(
-        &mut self,
-        step: &str,
-        within: Duration,
-        done: impl Fn(&Watch) -> anyhow::Result<bool>,
-    ) -> anyhow::Result<()> {
-        let deadline = Instant::now() + within;
-        loop {
-            for update in self.studio.tick() {
-                apply(&mut self.watch, update);
-            }
-            if done(&self.watch)? {
-                println!("ok   {step}");
-                return Ok(());
-            }
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                bail!("timed out waiting for: {step}");
-            };
-            self.signal.wait(left.min(Duration::from_millis(100)));
-        }
-    }
-
-    fn start(&mut self, request: &str, task: &str) -> anyhow::Result<String> {
+    fn distill(&mut self, request: &str, task: &str) -> anyhow::Result<String> {
         self.studio.distill_skill(
             request.to_owned(),
             DistillRequest { student: haiku(), teacher: haiku(), task: task.to_owned() },
         );
-        self.pump("distill started", STEP, |watch| {
-            if let Some(message) = watch.failed.get(request) {
-                bail!("distill refused: {message}");
-            }
-            Ok(watch.done.contains_key(request))
-        })?;
-        self.watch.done.remove(request).context("distill id")
+        self.pump("distill answered", |watch| watch.done.contains_key(request) || watch.failed.contains_key(request))?;
+        let refused = self.view.failed.get(request);
+        self.view.done.remove(request).with_context(|| format!("distill refused: {refused:?}"))
     }
 
     fn transcript(&mut self, thread: &str) -> anyhow::Result<Vec<Item>> {
-        self.watch.transcripts.remove(thread);
+        self.view.transcripts.remove(thread);
         self.studio.select_thread(Some(thread.to_owned()));
-        self.pump("thread opened", STEP, |watch| Ok(watch.transcripts.contains_key(thread)))?;
-        self.watch.transcripts.remove(thread).context("transcript")
+        self.take("thread opened", Watch::STEP, |session| session.view.transcripts.remove(thread))
     }
 }
 
 fn acceptance(socket: &Path, thread: &str) -> anyhow::Result<AcceptanceState> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let (client, _events) = DaemonClient::connect(socket).await?;
+    daemon::on_daemon(socket, async |client| {
         let listed = client
             .request_ok(DaemonCommand::List {
                 id: None,
@@ -261,10 +215,10 @@ fn tree(dir: &Path) -> anyhow::Result<BTreeMap<PathBuf, Vec<u8>>> {
 }
 
 fn judged(session: &mut Session, id: &str, data: &Path, socket: &Path) -> anyhow::Result<DistillState> {
-    session.pump("distill judged", DISTILL, |watch| {
-        Ok(watch.distill(id).is_some_and(|distill| settled(&distill.phase)))
+    session.pump_within("distill judged", DISTILL, |watch| {
+        watch.distill(id).is_some_and(|distill| settled(&distill.phase))
     })?;
-    let state = std::mem::take(&mut session.watch.distills)
+    let state = std::mem::take(&mut session.view.distills)
         .into_iter()
         .find(|distill| distill.id == id)
         .context("distill row")?;
@@ -299,73 +253,62 @@ fn judged(session: &mut Session, id: &str, data: &Path, socket: &Path) -> anyhow
 }
 
 fn cancel(session: &mut Session) -> anyhow::Result<()> {
-    let id = session.start("distill-slow", SLOW_TASK)?;
-    session.pump("teacher working", STEP, |watch| {
-        Ok(watch
+    let id = session.distill("distill-slow", SLOW_TASK)?;
+    session.pump("teacher working", |watch| {
+        watch
             .distill(&id)
             .and_then(|distill| distill.teacher_thread.as_deref())
-            .is_some_and(|thread| watch.working(thread)))
+            .is_some_and(|thread| watch.working(thread))
     })?;
     session.studio.cancel_distill(id.clone());
-    session.pump("cancel takes every thread off", CANCEL, |watch| {
-        let Some(distill) = watch.distill(&id) else { bail!("cancelled distill vanished") };
-        let threads = distill.teacher_thread.iter().chain(&distill.student_threads);
-        Ok(distill.phase == DistillPhase::Cancelled && !threads.into_iter().any(|thread| watch.working(thread)))
+    session.pump_within("cancel takes every thread off", CANCEL, |watch| {
+        watch.distill(&id).is_some_and(|distill| {
+            let mut threads = distill.teacher_thread.iter().chain(&distill.student_threads);
+            distill.phase == DistillPhase::Cancelled && !threads.any(|thread| watch.working(thread))
+        })
     })
 }
 
 fn first_run(config: StudioConfig, agent: &Path, data: &Path, socket: &Path) -> anyhow::Result<DistillState> {
     let skills = tree(&agent.join("skills"))?;
-    let mut session = Session::open(config)?;
-    let outcome = (|| {
-        let id = session.start("distill-1", TASK)?;
-        let state = judged(&mut session, &id, data, socket)?;
-        no_report(&mut session, &state)?;
-        cancel(&mut session)?;
+    Session::run(config, Watch::default(), |session| {
+        let id = session.distill("distill-1", TASK)?;
+        let state = judged(session, &id, data, socket)?;
+        no_report(session, &state)?;
+        cancel(session)?;
         ensure!(tree(&agent.join("skills"))? == skills, "agent/skills changed");
         println!("ok   contained: agent/skills unchanged");
         Ok(state)
-    })();
-    session.studio.shutdown();
-    outcome
+    })
 }
 
 fn second_run(config: StudioConfig, before: &DistillState, work: &Path) -> anyhow::Result<()> {
     let skill = std::fs::read(&before.skill_path)?;
     let skill_dir = Path::new(&before.skill_path).parent().context("skill dir")?.to_owned();
-    let mut session = Session::open(config)?;
-    let outcome = (|| {
-        session.pump("label survives a restart", STEP, |watch| {
-            Ok(watch
+    Session::run(config, Watch::default(), |session| {
+        session.pump("label survives a restart", |watch| {
+            watch
                 .distill(&before.id)
-                .is_some_and(|distill| distill.phase == before.phase && distill.judged_at == before.judged_at))
+                .is_some_and(|distill| distill.phase == before.phase && distill.judged_at == before.judged_at)
         })?;
         ensure!(std::fs::read(&before.skill_path)? == skill, "the skill file changed across the restart");
-        let known = std::mem::take(&mut session.watch.projects);
-        session.studio.add_project(work.to_string_lossy().into_owned());
-        session.pump("work project added", STEP, |watch| Ok(watch.projects.iter().any(|id| !known.contains(id))))?;
-        let project = std::mem::take(&mut session.watch.projects)
-            .into_iter()
-            .find(|id| !known.contains(id))
-            .context("project id")?;
-        session.studio.start_thread(
-            "draft-after".to_owned(),
-            Some(project.clone()),
-            PromptDraft { text: "Reply with only the word ok.".to_owned(), images: Vec::new(), files: Vec::new() },
+        let project = session.add_project(work)?;
+        let thread = session.start(
+            "draft-after",
+            &project,
+            "Reply with only the word ok.",
             real_model::thread_settings(WorktreeChoice::Local),
-        );
-        session.pump("a student thread after the restart answers", STEP, |watch| {
-            let Some(thread) = watch.started.get("draft-after") else { return Ok(false) };
-            Ok(watch
+        )?;
+        session.pump("a student thread after the restart answers", |watch| {
+            watch
                 .threads
                 .iter()
-                .any(|row| &row.id == thread && matches!(row.status, ThreadStatus::Done | ThreadStatus::Idle)))
+                .any(|row| row.id == thread && matches!(row.status, ThreadStatus::Done | ThreadStatus::Idle))
         })?;
-        let thread = session.watch.started.remove("draft-after").context("thread id")?;
         session.transcript(&thread)?;
         session.studio.list_skills("skills-after".to_owned(), Some(project));
-        session.pump("skills listed", STEP, |watch| Ok(watch.skills.contains_key("skills-after")))?;
-        let listed = session.watch.skills.remove("skills-after").context("skills")?;
+        let listed =
+            session.take("skills listed", Watch::STEP, |session| session.view.skills.remove("skills-after"))?;
         ensure!(
             listed.iter().any(|entry| {
                 let path = Path::new(&entry.path);
@@ -376,40 +319,17 @@ fn second_run(config: StudioConfig, before: &DistillState, work: &Path) -> anyho
             listed.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>()
         );
         println!("ok   the student thread after the restart has the skill loaded");
-        session.studio.load_usage("usage-1".to_owned(), UsagePeriod::Day);
-        session.pump("usage report loaded", STEP, |watch| Ok(watch.usage.is_some()))?;
-        real_model::check_usage(session.watch.usage.as_ref().context("usage")?)
-    })();
-    session.studio.shutdown();
-    outcome
+        real_model::check_usage(&session.usage()?)
+    })
 }
 
 fn main() -> anyhow::Result<()> {
-    let usage = "usage: distill_smoke <eukhe> <scratch dir>";
-    let mut args = std::env::args_os().skip(1);
-    let daemon = PathBuf::from(args.next().context(usage)?);
-    let root = PathBuf::from(args.next().context(usage)?);
-    let agent = root.join("agent");
-    let data = root.join("data");
-    let _credentials = real_model::install(&agent)?;
-    std::env::set_var("LOCAL_STUDIO_DATA_DIR", &data);
-    std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent);
-    let socket = root.join("d.sock");
-    let config = || StudioConfig {
-        socket_path: Some(socket.to_string_lossy().into_owned()),
-        session_dir: Some(agent.join("sessions").to_string_lossy().into_owned()),
-        data_dir: None,
-        controller_main: None,
-        optimizer_skill: None,
-        browser_executable: None,
-        launch: Some(local_studio_core::DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
-    };
-    let work = root.join("work");
-    std::fs::create_dir_all(&work)?;
-    let outcome = first_run(config(), &agent, &data, &socket).and_then(|state| second_run(config(), &state, &work));
-    let stopped = stop_daemon(&socket);
-    outcome?;
-    stopped?;
+    let [daemon, root] = arguments("usage: distill_smoke <eukhe> <scratch dir>")?;
+    let scratch = Scratch::open(&daemon, &root)?;
+    let _credentials = real_model::install(&scratch.agent)?;
+    let outcome = first_run(scratch.config(), &scratch.agent, &root.join("data"), &scratch.socket)
+        .and_then(|state| second_run(scratch.config(), &state, &scratch.work));
+    scratch.finish(outcome)?;
     println!("PASS distill smoke");
     Ok(())
 }

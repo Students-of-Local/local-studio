@@ -3,7 +3,7 @@ use std::fmt;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,15 +12,16 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
 use local_studio_core::{
-    Connection, DaemonLaunch, LocalController, LocalEndpoint, LocalEngineState, LocalMachineStatus, LocalSnapshot,
-    Studio, StudioConfig, Update, Waker,
+    LocalController, LocalEndpoint, LocalEngineState, LocalMachineStatus, LocalSnapshot, StudioConfig, Update,
 };
 use serde::Serialize;
 
-#[path = "support/daemon.rs"]
-mod daemon;
+mod support;
 
-use daemon::{stop_daemon, Signal};
+use support::scratch::{arguments, Scratch};
+use support::session::Fold;
+
+type Harness = support::session::Session<View>;
 
 const CONTROLLER_PORT: u16 = 18091;
 const SLOW_FOR: Duration = Duration::from_secs(4);
@@ -147,53 +148,33 @@ impl Stub {
     }
 }
 
-struct Harness {
-    studio: Arc<Studio>,
-    signal: Arc<Signal>,
-    next: u32,
+struct View {
     started: Instant,
+    next: u32,
+    answer: Option<(String, LocalSnapshot)>,
+}
+
+impl Fold for View {
+    const STEP: Duration = Duration::from_secs(60);
+
+    fn apply(&mut self, update: Update) -> anyhow::Result<()> {
+        match update {
+            Update::Local { request, snapshot } => self.answer = Some((request, snapshot)),
+            Update::RequestFailed { request, message } => bail!("{request} failed: {message}"),
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 impl Harness {
-    fn connected(&self) -> anyhow::Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let mut last = None;
-        loop {
-            for update in self.studio.tick() {
-                match update {
-                    Update::Connection { state: Connection::Ready } => {
-                        println!("ok   daemon connected");
-                        return Ok(());
-                    }
-                    Update::Connection { state: Connection::Lost { reason } } => last = Some(reason),
-                    _ => {}
-                }
-            }
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                bail!("the scratch daemon never connected: {last:?}")
-            };
-            self.signal.wait(left.min(Duration::from_millis(250)));
-        }
-    }
-
     fn snapshot(&mut self) -> anyhow::Result<LocalSnapshot> {
-        self.next += 1;
-        let request = format!("local-{}", self.next);
+        self.view.next += 1;
+        let request = format!("local-{}", self.view.next);
         self.studio.local_snapshot(request.clone());
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            for update in self.studio.tick() {
-                match update {
-                    Update::Local { request: id, snapshot } if id == request => return Ok(snapshot),
-                    Update::RequestFailed { request: id, message } if id == request => {
-                        bail!("snapshot failed: {message}")
-                    }
-                    _ => {}
-                }
-            }
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else { bail!("no snapshot answer") };
-            self.signal.wait(left.min(Duration::from_millis(250)));
-        }
+        self.take("snapshot answered", View::STEP, |harness| {
+            harness.view.answer.take().filter(|(id, _)| *id == request).map(|(_, snapshot)| snapshot)
+        })
     }
 
     fn until(
@@ -205,7 +186,7 @@ impl Harness {
         let deadline = Instant::now() + limit;
         loop {
             let snapshot = self.snapshot()?;
-            print(self.started, &snapshot);
+            print(self.view.started, &snapshot);
             if check(&snapshot)? {
                 println!("ok   {step}");
                 return Ok(snapshot);
@@ -292,12 +273,10 @@ fn write_private(path: &Path, content: &[u8]) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let usage = "usage: local_smoke <eukhe> <scratch dir> <remote bind ip> <remote host name>";
-    let mut args = std::env::args().skip(1);
-    let daemon = PathBuf::from(args.next().context(usage)?);
-    let root = PathBuf::from(args.next().context(usage)?).join(format!("run-{}", std::process::id()));
-    let bind = args.next().context(usage)?;
-    let remote_name = args.next().context(usage)?;
+    let [daemon, base, bind, remote_name] =
+        arguments("usage: local_smoke <eukhe> <scratch dir> <remote bind ip> <remote host name>")?;
+    let root = base.join(format!("run-{}", std::process::id()));
+    let (bind, remote_name) = (bind.to_string_lossy(), remote_name.to_string_lossy());
     ensure!(
         TcpStream::connect(("127.0.0.1", CONTROLLER_PORT)).is_err(),
         "something already answers on {CONTROLLER_PORT}"
@@ -306,9 +285,8 @@ fn main() -> anyhow::Result<()> {
     let mut local = Stub::start("127.0.0.1", "stub-local-model")?;
     let mut remote = Stub::start(&bind, "stub-remote-model")?;
     println!("ok   stubs: local 127.0.0.1:{} remote {bind}:{} ({remote_name})", local.port, remote.port);
-    let agent = root.join("agent");
-    let data = root.join("data");
-    std::fs::create_dir_all(&agent)?;
+    let scratch = Scratch::open(&daemon, &root)?;
+    let (agent, data) = (&scratch.agent, root.join("data"));
     std::fs::create_dir_all(data.join("controller"))?;
     let stub_base = format!("http://{remote_name}:{}/v1", remote.port);
     let mut providers = BTreeMap::new();
@@ -351,28 +329,16 @@ fn main() -> anyhow::Result<()> {
         models_dir: &models_dir,
     };
     write_private(&data.join("controller/config.json"), &serde_json::to_vec(&controller)?)?;
-    std::env::set_var("LOCAL_STUDIO_DATA_DIR", &data);
-    std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent);
     std::env::set_var("LOCAL_STUDIO_CONTROLLER_URL", format!("http://127.0.0.1:{CONTROLLER_PORT}"));
-    let socket = root.join("d.sock");
     let config = StudioConfig {
-        socket_path: Some(socket.to_string_lossy().into_owned()),
-        session_dir: Some(agent.join("sessions").to_string_lossy().into_owned()),
-        data_dir: None,
-        launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
         controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_owned()),
-        optimizer_skill: None,
-        browser_executable: None,
+        ..scratch.config()
     };
-    let signal = Arc::new(Signal::default());
-    let studio = Studio::new(config, Arc::clone(&signal) as Arc<dyn Waker>)?;
-    let mut harness = Harness { studio: Arc::clone(&studio), signal, next: 0, started: Instant::now() };
-    let outcome = harness.connected().and_then(|()| drive(&mut harness, &mut local, &mut remote, &fleet_key));
-    studio.shutdown();
+    let view = View { started: Instant::now(), next: 0, answer: None };
+    let outcome = Harness::run(config, view, |harness| drive(harness, &mut local, &mut remote, &fleet_key));
     local.stop();
     remote.stop();
-    let stopped = stop_daemon(&socket);
-    outcome.and(stopped)?;
+    scratch.finish(outcome)?;
     println!("PASS local smoke ({})", root.display());
     Ok(())
 }

@@ -2,29 +2,28 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, ensure, Context};
+use anyhow::{ensure, Context};
 use local_studio_core::{
-    Connection, Item, ItemKind, LocalEngineState, LocalSnapshot, ModelKey, OptimizeGoal, OptimizeTarget, SkillEntry,
-    Studio, StudioConfig, ThreadRow, ThreadStatus, TranscriptOp, Update, UsagePeriod, UsageReport, Waker,
+    Item, ItemKind, LocalEngineState, LocalSnapshot, ModelKey, OptimizeGoal, OptimizeTarget, SkillEntry, StudioConfig,
+    ThreadRow, ThreadStatus, Update,
 };
 use serde::{Deserialize, Serialize};
 
-#[path = "support/daemon.rs"]
-mod daemon;
-#[path = "support/real_model.rs"]
-#[expect(dead_code, reason = "the optimizer starts its own thread")]
-mod real_model;
+mod support;
 
-use daemon::{stop_daemon, Signal};
+use support::scratch::{arguments, Scratch};
+use support::session::Fold;
+use support::{real_model, transcript};
+
+type Session = support::session::Session<Watch>;
 
 const CONTROLLER_PORT: u16 = 18091;
-const STEP: Duration = Duration::from_secs(120);
 const STOP: Duration = Duration::from_secs(20);
 const MODEL: &str = "stub-optimize-model";
 
@@ -132,13 +131,11 @@ impl Stub {
 
 #[derive(Default)]
 struct Watch {
-    connection: Option<Connection>,
     threads: Vec<ThreadRow>,
     bundled: Option<bool>,
     local: Option<LocalSnapshot>,
     done: BTreeMap<String, String>,
     failed: BTreeMap<String, String>,
-    usage: Option<UsageReport>,
     transcripts: BTreeMap<String, Vec<Item>>,
     skills: BTreeMap<String, Vec<SkillEntry>>,
 }
@@ -149,124 +146,86 @@ impl Watch {
     }
 }
 
-fn apply(watch: &mut Watch, update: Update) {
-    match update {
-        Update::Connection { state } => watch.connection = Some(state),
-        Update::Threads { threads } => watch.threads = threads,
-        Update::Optimizer { bundled } => watch.bundled = Some(bundled),
-        Update::Local { snapshot, .. } => watch.local = Some(snapshot),
-        Update::RequestDone { request, message } => {
-            watch.done.insert(request, message);
-        }
-        Update::RequestFailed { request, message } => {
-            watch.failed.insert(request, message);
-        }
-        Update::Usage { report, .. } => watch.usage = Some(report),
-        Update::Notice { level, text } => println!("     notice {level:?}: {text}"),
-        Update::Transcript { thread, op: TranscriptOp::Reset { items } } => {
-            watch.transcripts.insert(thread, items);
-        }
-        Update::Transcript { thread, op: TranscriptOp::Insert { index, item } } => {
-            let items = watch.transcripts.entry(thread).or_default();
-            let at = usize::try_from(index).map_or(items.len(), |index| index.min(items.len()));
-            items.insert(at, item);
-        }
-        Update::Transcript { thread, op: TranscriptOp::Update { index, item } } => {
-            let items = watch.transcripts.entry(thread).or_default();
-            match usize::try_from(index).ok().and_then(|index| items.get_mut(index)) {
-                Some(slot) => *slot = item,
-                None => items.push(item),
-            }
-        }
-        Update::Skills { request, skills } => {
-            watch.skills.insert(request, skills);
-        }
-        Update::Thread { .. }
-        | Update::ArchivedThreads { .. }
-        | Update::ThreadSearch { .. }
-        | Update::Queue { .. }
-        | Update::ComposerText { .. }
-        | Update::Suggestion { .. }
-        | Update::Models { .. }
-        | Update::DaemonDefault { .. }
-        | Update::Commands { .. }
-        | Update::Subagents { .. }
-        | Update::MessageImage { .. }
-        | Update::Notification { .. }
-        | Update::ComputerUse { .. }
-        | Update::ComputerBar { .. }
-        | Update::ComputerSwitch { .. }
-        | Update::BrowserUse { .. }
-        | Update::GitStatus { .. }
-        | Update::Branches { .. }
-        | Update::Diff { .. }
-        | Update::TurnUndone { .. }
-        | Update::TurnDiff { .. }
-        | Update::Files { .. }
-        | Update::FileContent { .. }
-        | Update::SearchResults { .. }
-        | Update::PullRequests { .. }
-        | Update::PullRequestDetail { .. }
-        | Update::Devices { .. }
-        | Update::TerminalOpened { .. }
-        | Update::TerminalFrame { .. }
-        | Update::TerminalText { .. }
-        | Update::TerminalExited { .. }
-        | Update::LocalDashboard { .. }
-        | Update::Providers { .. }
-        | Update::ProviderModels { .. }
-        | Update::Settings { .. }
-        | Update::Keybindings { .. }
-        | Update::ProjectScripts { .. }
-        | Update::ProjectSettings { .. }
-        | Update::WorktreeSetup { .. }
-        | Update::Daemon { .. }
-        | Update::Kernel { .. }
-        | Update::Projects { .. }
-        | Update::ThreadStarted { .. }
-        | Update::Distills { .. }
-        | Update::Optimization { .. } => {}
-    }
-}
+impl Fold for Watch {
+    const STEP: Duration = Duration::from_secs(120);
 
-struct Session {
-    studio: Arc<Studio>,
-    signal: Arc<Signal>,
-    watch: Watch,
+    fn apply(&mut self, update: Update) -> anyhow::Result<()> {
+        match update {
+            Update::Threads { threads } => self.threads = threads,
+            Update::Optimizer { bundled } => self.bundled = Some(bundled),
+            Update::Local { snapshot, .. } => self.local = Some(snapshot),
+            Update::RequestDone { request, message } => {
+                self.done.insert(request, message);
+            }
+            Update::RequestFailed { request, message } => {
+                self.failed.insert(request, message);
+            }
+            Update::Transcript { thread, op } => transcript::fold(self.transcripts.entry(thread).or_default(), op)?,
+            Update::Skills { request, skills } => {
+                self.skills.insert(request, skills);
+            }
+            Update::ThreadStarted { .. }
+            | Update::Connection { .. }
+            | Update::Projects { .. }
+            | Update::Usage { .. }
+            | Update::Notice { .. }
+            | Update::Thread { .. }
+            | Update::ArchivedThreads { .. }
+            | Update::ThreadSearch { .. }
+            | Update::Queue { .. }
+            | Update::ComposerText { .. }
+            | Update::Suggestion { .. }
+            | Update::Models { .. }
+            | Update::DaemonDefault { .. }
+            | Update::Commands { .. }
+            | Update::Subagents { .. }
+            | Update::MessageImage { .. }
+            | Update::Notification { .. }
+            | Update::ComputerUse { .. }
+            | Update::ComputerBar { .. }
+            | Update::ComputerSwitch { .. }
+            | Update::BrowserUse { .. }
+            | Update::GitStatus { .. }
+            | Update::Branches { .. }
+            | Update::Diff { .. }
+            | Update::TurnUndone { .. }
+            | Update::TurnDiff { .. }
+            | Update::Files { .. }
+            | Update::FileContent { .. }
+            | Update::SearchResults { .. }
+            | Update::PullRequests { .. }
+            | Update::PullRequestDetail { .. }
+            | Update::Devices { .. }
+            | Update::TerminalOpened { .. }
+            | Update::TerminalFrame { .. }
+            | Update::TerminalText { .. }
+            | Update::TerminalExited { .. }
+            | Update::LocalDashboard { .. }
+            | Update::Providers { .. }
+            | Update::ProviderModels { .. }
+            | Update::Settings { .. }
+            | Update::Keybindings { .. }
+            | Update::ProjectScripts { .. }
+            | Update::ProjectSettings { .. }
+            | Update::WorktreeSetup { .. }
+            | Update::Daemon { .. }
+            | Update::Kernel { .. }
+            | Update::Distills { .. }
+            | Update::Optimization { .. } => {}
+        }
+        Ok(())
+    }
 }
 
 impl Session {
-    fn pump(
-        &mut self,
-        step: &str,
-        within: Duration,
-        done: impl Fn(&Watch) -> anyhow::Result<bool>,
-    ) -> anyhow::Result<()> {
-        let deadline = Instant::now() + within;
-        loop {
-            for update in self.studio.tick() {
-                apply(&mut self.watch, update);
-            }
-            if done(&self.watch)? {
-                println!("ok   {step}");
-                return Ok(());
-            }
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                bail!("timed out waiting for: {step}");
-            };
-            self.signal.wait(left.min(Duration::from_millis(100)));
-        }
-    }
-
     fn loaded(&mut self, port: u16) -> anyhow::Result<String> {
         let deadline = Instant::now() + Duration::from_secs(90);
         let mut next = 0_u32;
         loop {
             next += 1;
-            self.watch.local = None;
+            self.view.local = None;
             self.studio.local_snapshot(format!("local-{next}"));
-            self.pump("local snapshot", STEP, |watch| Ok(watch.local.is_some()))?;
-            let snapshot = self.watch.local.as_ref().context("snapshot")?;
+            let snapshot = self.take("local snapshot", Watch::STEP, |session| session.view.local.take())?;
             let found = snapshot
                 .controllers
                 .iter()
@@ -318,15 +277,13 @@ fn started(session: &mut Session, controller: String, port: u16, data: &Path, sk
         "optimize-1".to_owned(),
         OptimizeTarget { controller, port, driver: Some(driver), goal: OptimizeGoal::SingleUserDecode },
     );
-    session.pump("optimize started", STEP, |watch| {
-        if let Some(message) = watch.failed.get("optimize-1") {
-            bail!("optimize refused: {message}");
-        }
-        Ok(watch.done.contains_key("optimize-1"))
+    session.pump("optimize answered", |watch| {
+        watch.done.contains_key("optimize-1") || watch.failed.contains_key("optimize-1")
     })?;
-    let thread = session.watch.done.remove("optimize-1").context("optimize thread")?;
-    session.pump("optimize thread on the driver model", STEP, |watch| {
-        Ok(watch.row(&thread).is_some_and(|row| row.model.as_deref() == Some(real_model::MODEL)))
+    let refused = session.view.failed.get("optimize-1");
+    let thread = session.view.done.remove("optimize-1").with_context(|| format!("optimize refused: {refused:?}"))?;
+    session.pump("optimize thread on the driver model", |watch| {
+        watch.row(&thread).is_some_and(|row| row.model.as_deref() == Some(real_model::MODEL))
     })?;
     let mut configs = Vec::new();
     for entry in std::fs::read_dir(data.join("optimize"))? {
@@ -342,8 +299,8 @@ fn started(session: &mut Session, controller: String, port: u16, data: &Path, sk
     );
     println!("ok   config.json names the endpoint and its model");
     session.studio.select_thread(Some(thread.clone()));
-    session.pump("optimize thread opened", STEP, |watch| Ok(watch.transcripts.contains_key(&thread)))?;
-    let items = session.watch.transcripts.get(&thread).context("transcript")?;
+    session.pump("optimize thread opened", |watch| watch.transcripts.contains_key(&thread))?;
+    let items = session.view.transcripts.get(&thread).context("transcript")?;
     let first = items.iter().find_map(|item| match &item.kind {
         ItemKind::User { text, .. } => Some(text.as_str()),
         _ => None,
@@ -353,10 +310,9 @@ fn started(session: &mut Session, controller: String, port: u16, data: &Path, sk
         "the first prompt names {address} and {MODEL}: {first:?}"
     );
     println!("ok   the first prompt names the endpoint and its model");
-    let project = session.watch.row(&thread).and_then(|row| row.project.clone()).context("optimize project")?;
+    let project = session.view.row(&thread).and_then(|row| row.project.clone()).context("optimize project")?;
     session.studio.list_skills("skills-optimize".to_owned(), Some(project));
-    session.pump("skills listed", STEP, |watch| Ok(watch.skills.contains_key("skills-optimize")))?;
-    let listed = session.watch.skills.remove("skills-optimize").context("skills")?;
+    let listed = session.take("skills listed", Watch::STEP, |session| session.view.skills.remove("skills-optimize"))?;
     let skill = std::fs::canonicalize(skill)?;
     ensure!(
         listed.iter().any(|entry| std::fs::canonicalize(&entry.path).is_ok_and(|path| path.starts_with(&skill))),
@@ -369,17 +325,17 @@ fn started(session: &mut Session, controller: String, port: u16, data: &Path, sk
 }
 
 fn stopped(session: &mut Session, thread: &str, stub: &Stub) -> anyhow::Result<()> {
-    session.pump("optimize thread working", STEP, |watch| {
-        Ok(watch.row(thread).is_some_and(|row| row.status == ThreadStatus::Working))
+    session.pump("optimize thread working", |watch| {
+        watch.row(thread).is_some_and(|row| row.status == ThreadStatus::Working)
     })?;
-    session.pump("the optimize thread's first reply arrives", STEP, |watch| {
-        Ok(watch.transcripts.get(thread).is_some_and(|items| {
+    session.pump("the optimize thread's first reply arrives", |watch| {
+        watch.transcripts.get(thread).is_some_and(|items| {
             items.iter().any(|item| matches!(item.kind, ItemKind::Assistant { streaming: false, error: None, .. }))
-        }))
+        })
     })?;
     session.studio.abort(thread.to_owned());
-    session.pump("Stop takes the optimize thread off", STOP, |watch| {
-        Ok(watch.row(thread).is_some_and(|row| row.status != ThreadStatus::Working))
+    session.pump_within("Stop takes the optimize thread off", STOP, |watch| {
+        watch.row(thread).is_some_and(|row| row.status != ThreadStatus::Working)
     })?;
     ensure!(stub.answers()?, "the engine still answers after the run");
     println!("ok   the engine was not stopped");
@@ -387,25 +343,17 @@ fn stopped(session: &mut Session, thread: &str, stub: &Stub) -> anyhow::Result<(
 }
 
 fn run(config: StudioConfig, data: &Path, stub: &Stub, skill: &Path, fleet_key: &str) -> anyhow::Result<()> {
-    let signal = Arc::new(Signal::default());
-    let studio = Studio::new(config, Arc::clone(&signal) as Arc<dyn Waker>)?;
-    let mut session = Session { studio, signal, watch: Watch::default() };
-    let outcome = (|| {
-        session.pump("daemon connected", STEP, |watch| Ok(matches!(watch.connection, Some(Connection::Ready))))?;
-        session.pump("optimizer bundled", STEP, |watch| Ok(watch.bundled == Some(true)))?;
+    Session::run(config, Watch::default(), |session| {
+        session.pump("optimizer bundled", |watch| watch.bundled == Some(true))?;
         let controller = session.loaded(stub.port)?;
         let before = jobs(fleet_key)?;
-        let thread = started(&mut session, controller, stub.port, data, skill)?;
-        stopped(&mut session, &thread, stub)?;
+        let thread = started(session, controller, stub.port, data, skill)?;
+        stopped(session, &thread, stub)?;
         let after = jobs(fleet_key)?;
         ensure!(before == after, "the controller's jobs changed: {before:?} then {after:?}");
         println!("ok   the controller's job list is unchanged");
-        session.studio.load_usage("usage-1".to_owned(), UsagePeriod::Day);
-        session.pump("usage report loaded", STEP, |watch| Ok(watch.usage.is_some()))?;
-        real_model::check_usage(session.watch.usage.as_ref().context("usage")?)
-    })();
-    session.studio.shutdown();
-    outcome
+        real_model::check_usage(&session.usage()?)
+    })
 }
 
 fn write_private(path: &Path, content: &[u8]) -> anyhow::Result<()> {
@@ -415,20 +363,17 @@ fn write_private(path: &Path, content: &[u8]) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let usage = "usage: optimize_smoke <eukhe> <scratch dir> <inference-optimisation skill dir>";
-    let mut args = std::env::args_os().skip(1);
-    let daemon = PathBuf::from(args.next().context(usage)?);
-    let root = PathBuf::from(args.next().context(usage)?);
-    let skill = PathBuf::from(args.next().context(usage)?);
+    let [daemon, root, skill] =
+        arguments("usage: optimize_smoke <eukhe> <scratch dir> <inference-optimisation skill dir>")?;
     ensure!(skill.join("SKILL.md").is_file(), "{} holds no SKILL.md", skill.display());
     ensure!(
         TcpStream::connect(("127.0.0.1", CONTROLLER_PORT)).is_err(),
         "something already answers on {CONTROLLER_PORT}"
     );
-    let agent = root.join("agent");
+    let scratch = Scratch::open(&daemon, &root)?;
     let data = root.join("data");
     std::fs::create_dir_all(data.join("controller"))?;
-    let _credentials = real_model::install(&agent)?;
+    let _credentials = real_model::install(&scratch.agent)?;
     let mut stub = Stub::start()?;
     let fleet_key = format!("optimize-smoke-{}", std::process::id());
     let registry_dir = root.join("registry");
@@ -441,24 +386,15 @@ fn main() -> anyhow::Result<()> {
         models_dir: &models_dir,
     };
     write_private(&data.join("controller/config.json"), &serde_json::to_vec(&controller)?)?;
-    std::env::set_var("LOCAL_STUDIO_DATA_DIR", &data);
-    std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent);
     std::env::set_var("LOCAL_STUDIO_CONTROLLER_URL", format!("http://127.0.0.1:{CONTROLLER_PORT}"));
-    let socket = root.join("d.sock");
     let config = StudioConfig {
-        socket_path: Some(socket.to_string_lossy().into_owned()),
-        session_dir: Some(agent.join("sessions").to_string_lossy().into_owned()),
-        data_dir: None,
-        launch: Some(local_studio_core::DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
         controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_owned()),
         optimizer_skill: Some(skill.to_string_lossy().into_owned()),
-        browser_executable: None,
+        ..scratch.config()
     };
     let outcome = run(config, &data, &stub, &skill, &fleet_key);
     stub.stop();
-    let stopped = stop_daemon(&socket);
-    outcome?;
-    stopped?;
+    scratch.finish(outcome)?;
     println!("PASS optimize smoke");
     Ok(())
 }

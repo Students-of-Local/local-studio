@@ -4,29 +4,26 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
 use local_studio_core::{
-    Branch, ColorScheme, Connection, DaemonLaunch, Device, DiffLineKind, DiffScope, FileContent, FileDiff, FileEntry,
-    GitStatus, Keybinding, LocalDashboard, LocalSnapshot, MergeMethod, NewThreadWorkspace, ProjectScript,
-    ProjectSettings, PromptDraft, ProviderStatus, PullRequestDetail, SearchHit, SendShortcut, Settings, SetupStage,
-    SetupStageState, Shelf, SnapshotSound, Studio, StudioConfig, TerminalColor, TerminalFrame, TerminalKey,
-    TerminalKeyAction, TerminalMods, TerminalMouse, TerminalMouseAction, TerminalMouseButton, TerminalPoint,
-    TerminalRow, TerminalScroll, TerminalSelect, TerminalSize, ThreadRow, ThreadStatus, Update, UsagePeriod,
-    UsageReport, Waker, WorktreeChoice, WritingStyle,
+    Branch, ColorScheme, Device, DiffLineKind, DiffScope, FileContent, FileDiff, FileEntry, GitStatus, Keybinding,
+    LocalDashboard, LocalSnapshot, MergeMethod, NewThreadWorkspace, ProjectScript, ProjectSettings, ProviderStatus,
+    PullRequestDetail, SearchHit, SendShortcut, Settings, SetupStage, SetupStageState, Shelf, SnapshotSound, Studio,
+    StudioConfig, TerminalColor, TerminalFrame, TerminalKey, TerminalKeyAction, TerminalMods, TerminalMouse,
+    TerminalMouseAction, TerminalMouseButton, TerminalPoint, TerminalRow, TerminalScroll, TerminalSelect, TerminalSize,
+    ThreadRow, ThreadStatus, Update, UsageReport, WorktreeChoice, WritingStyle,
 };
 
-#[path = "support/daemon.rs"]
-mod daemon;
-#[path = "support/real_model.rs"]
-mod real_model;
+mod support;
 
-use daemon::{stop_daemon, Signal};
-use real_model::thread_settings;
+use support::real_model::{self, thread_settings};
+use support::scratch::{arguments, Scratch};
+use support::session::{prompt, Fold};
 
-const STEP_TIMEOUT: Duration = Duration::from_secs(90);
+type Harness = support::session::Session<View>;
+
 const PNG: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
     0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49,
@@ -36,10 +33,8 @@ const PNG: &[u8] = &[
 
 #[derive(Default)]
 struct View {
-    connection: Option<Connection>,
-    projects: Vec<String>,
+    next: u32,
     threads: Vec<ThreadRow>,
-    started: Vec<(String, String)>,
     statuses: Vec<(String, GitStatus)>,
     branches: Vec<(String, Vec<Branch>, u32)>,
     diffs: Vec<(String, Vec<FileDiff>)>,
@@ -50,7 +45,6 @@ struct View {
     screens: HashMap<String, Screen>,
     texts: Vec<(String, String)>,
     exited: Vec<(String, Option<i32>)>,
-    usage: Vec<(String, UsageReport)>,
     local: Vec<(String, LocalSnapshot)>,
     dashboards: Vec<LocalDashboard>,
     providers: Option<Vec<ProviderStatus>>,
@@ -80,7 +74,6 @@ impl View {
             || self.contents.iter().any(|(id, _, _)| id == request)
             || self.hits.iter().any(|(id, _)| id == request)
             || self.terminals.iter().any(|(id, _)| id == request)
-            || self.usage.iter().any(|(id, _)| id == request)
             || self.local.iter().any(|(id, _)| id == request)
             || self.details.iter().any(|(id, _)| id == request)
             || self.devices.iter().any(|(id, _)| id == request)
@@ -160,43 +153,10 @@ fn write_row(line: &mut String, row: &TerminalRow) {
     }
 }
 
-struct Harness {
-    studio: Arc<Studio>,
-    signal: Arc<Signal>,
-    view: View,
-    next: u32,
-}
-
 impl Harness {
-    fn run(config: StudioConfig, steps: impl FnOnce(&mut Self) -> anyhow::Result<()>) -> anyhow::Result<()> {
-        let signal = Arc::new(Signal::default());
-        let studio = Studio::new(config, Arc::clone(&signal) as Arc<dyn Waker>)?;
-        let mut harness = Self { studio, signal, view: View::default(), next: 0 };
-        let outcome = steps(&mut harness);
-        harness.studio.shutdown();
-        outcome
-    }
-
     fn request(&mut self) -> String {
-        self.next += 1;
-        format!("r{}", self.next)
-    }
-
-    fn pump_until(&mut self, step: &str, done: impl Fn(&View) -> bool) -> anyhow::Result<()> {
-        let deadline = Instant::now() + STEP_TIMEOUT;
-        loop {
-            for update in self.studio.tick() {
-                self.apply(update);
-            }
-            if done(&self.view) {
-                println!("ok   {step}");
-                return Ok(());
-            }
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                bail!("timed out waiting for: {step}");
-            };
-            self.signal.wait(left.min(Duration::from_millis(200)));
-        }
+        self.view.next += 1;
+        format!("r{}", self.view.next)
     }
 
     fn pump_find<T>(
@@ -205,17 +165,17 @@ impl Harness {
         what: &'static str,
         find: impl Fn(&View) -> Option<&T>,
     ) -> anyhow::Result<&T> {
-        self.pump_until(step, |view| find(view).is_some())?;
+        self.pump(step, |view| find(view).is_some())?;
         find(&self.view).context(what)
     }
 
     fn answer(&mut self, step: &str, request: &str) -> anyhow::Result<()> {
-        self.pump_until(step, |view| view.answered(request))?;
+        self.pump(step, |view| view.answered(request))?;
         self.view.failure(request).map_or(Ok(()), |message| Err(anyhow::anyhow!("{step} failed: {message}")))
     }
 
     fn refused(&mut self, step: &str, request: &str, needle: &str, what: &str) -> anyhow::Result<()> {
-        self.pump_until(step, |view| view.answered(request))?;
+        self.pump(step, |view| view.answered(request))?;
         ensure!(self.view.failure(request).is_some_and(|message| message.contains(needle)), "{what}");
         Ok(())
     }
@@ -230,36 +190,35 @@ impl Harness {
         self.answer(step, request)?;
         take(&mut self.view).context(what)
     }
+}
 
-    fn apply(&mut self, update: Update) {
-        let view = &mut self.view;
+impl Fold for View {
+    const STEP: Duration = Duration::from_secs(90);
+
+    fn apply(&mut self, update: Update) -> anyhow::Result<()> {
         match update {
-            Update::Connection { state } => view.connection = Some(state),
-            Update::Projects { projects } => view.projects = projects.into_iter().map(|project| project.id).collect(),
-            Update::Threads { threads } => view.threads = threads,
-            Update::ThreadStarted { draft, thread } => view.started.push((draft, thread)),
-            Update::GitStatus { project, status } => view.statuses.push((project, status)),
-            Update::Branches { request, branches, total } => view.branches.push((request, branches, total)),
-            Update::Diff { request, files } => view.diffs.push((request, files)),
-            Update::Files { request, entries } => view.files.push((request, entries)),
-            Update::FileContent { request, path, content } => view.contents.push((request, path, content)),
-            Update::SearchResults { request, results } => view.hits.push((request, results)),
-            Update::TerminalOpened { request, terminal } => view.terminals.push((request, terminal)),
-            Update::TerminalFrame { terminal, frame } => view.frame(terminal, &frame),
-            Update::TerminalText { request, text, .. } => view.texts.push((request, text)),
-            Update::TerminalExited { terminal, code } => view.exited.push((terminal, code)),
-            Update::Usage { request, report } => view.usage.push((request, report)),
-            Update::Local { request, snapshot } => view.local.push((request, snapshot)),
-            Update::LocalDashboard { dashboard } => view.dashboards.push(dashboard),
-            Update::Providers { providers, .. } => view.providers = Some(providers),
-            Update::Settings { settings } => view.settings = Some(settings),
-            Update::Keybindings { bindings } => view.keybindings = Some(bindings),
-            Update::PullRequestDetail { request, detail } => view.details.push((request, detail)),
-            Update::Devices { request, devices } => view.devices.push((request, devices)),
-            Update::PullRequests { request, .. } => view.pulls.push(request),
-            Update::ProjectScripts { project, scripts } => view.project_scripts.push((project, scripts)),
+            Update::Threads { threads } => self.threads = threads,
+            Update::GitStatus { project, status } => self.statuses.push((project, status)),
+            Update::Branches { request, branches, total } => self.branches.push((request, branches, total)),
+            Update::Diff { request, files } => self.diffs.push((request, files)),
+            Update::Files { request, entries } => self.files.push((request, entries)),
+            Update::FileContent { request, path, content } => self.contents.push((request, path, content)),
+            Update::SearchResults { request, results } => self.hits.push((request, results)),
+            Update::TerminalOpened { request, terminal } => self.terminals.push((request, terminal)),
+            Update::TerminalFrame { terminal, frame } => self.frame(terminal, &frame),
+            Update::TerminalText { request, text, .. } => self.texts.push((request, text)),
+            Update::TerminalExited { terminal, code } => self.exited.push((terminal, code)),
+            Update::Local { request, snapshot } => self.local.push((request, snapshot)),
+            Update::LocalDashboard { dashboard } => self.dashboards.push(dashboard),
+            Update::Providers { providers, .. } => self.providers = Some(providers),
+            Update::Settings { settings } => self.settings = Some(settings),
+            Update::Keybindings { bindings } => self.keybindings = Some(bindings),
+            Update::PullRequestDetail { request, detail } => self.details.push((request, detail)),
+            Update::Devices { request, devices } => self.devices.push((request, devices)),
+            Update::PullRequests { request, .. } => self.pulls.push(request),
+            Update::ProjectScripts { project, scripts } => self.project_scripts.push((project, scripts)),
             Update::ProjectSettings { project, settings, effective } => {
-                view.project_settings.push((project, settings, effective));
+                self.project_settings.push((project, settings, effective));
             }
             Update::WorktreeSetup { thread, stages, done, error } => {
                 if done {
@@ -268,44 +227,49 @@ impl Harness {
                         stages.iter().map(|stage| (&stage.name, stage.state, &stage.output_tail)).collect::<Vec<_>>()
                     );
                 }
-                view.setups.push((thread, stages, done, error));
+                self.setups.push((thread, stages, done, error));
             }
             Update::RequestDone { request, message } => {
                 println!("     done {request}: {message}");
-                view.done.push((request, message));
+                self.done.push((request, message));
             }
             Update::RequestFailed { request, message } => {
                 println!("     failed {request}: {message}");
-                view.failed.push((request, message));
+                self.failed.push((request, message));
             }
-            Update::Notice { level, text } => println!("     notice {level:?}: {text}"),
-            Update::Thread { .. }
-            | Update::Transcript { .. }
+            Update::Transcript { .. }
+            | Update::ThreadStarted { .. }
+            | Update::Connection { .. }
+            | Update::Projects { .. }
+            | Update::Usage { .. }
+            | Update::Notice { .. }
+            | Update::Thread { .. }
+            | Update::ArchivedThreads { .. }
+            | Update::ThreadSearch { .. }
             | Update::Queue { .. }
             | Update::ComposerText { .. }
             | Update::Suggestion { .. }
             | Update::Models { .. }
             | Update::DaemonDefault { .. }
             | Update::Commands { .. }
+            | Update::Skills { .. }
+            | Update::Subagents { .. }
+            | Update::MessageImage { .. }
             | Update::Notification { .. }
             | Update::ComputerUse { .. }
             | Update::ComputerBar { .. }
             | Update::ComputerSwitch { .. }
             | Update::BrowserUse { .. }
-            | Update::ArchivedThreads { .. }
-            | Update::ThreadSearch { .. }
+            | Update::TurnUndone { .. }
+            | Update::TurnDiff { .. }
+            | Update::ProviderModels { .. }
             | Update::Daemon { .. }
             | Update::Kernel { .. }
             | Update::Distills { .. }
             | Update::Optimizer { .. }
-            | Update::Optimization { .. }
-            | Update::Skills { .. }
-            | Update::Subagents { .. }
-            | Update::MessageImage { .. }
-            | Update::ProviderModels { .. }
-            | Update::TurnUndone { .. }
-            | Update::TurnDiff { .. } => {}
+            | Update::Optimization { .. } => {}
         }
+        Ok(())
     }
 }
 
@@ -498,48 +462,37 @@ fn install_fake_gh(root: &Path) -> anyhow::Result<PathBuf> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let usage = "usage: workspace_smoke <eukhe> [scratch dir, default /tmp/ls-r2]";
-    let mut args = std::env::args_os().skip(1);
-    let daemon = PathBuf::from(args.next().context(usage)?);
-    let base = args.next().map_or_else(|| PathBuf::from("/tmp/ls-r2"), PathBuf::from);
+    let [daemon] = arguments("usage: workspace_smoke <eukhe> [scratch dir, default /tmp/ls-r2]")?;
+    let base = std::env::args_os().nth(2).map_or_else(|| PathBuf::from("/tmp/ls-r2"), PathBuf::from);
     let root = base.join(format!("run-{}", std::process::id()));
     let repo = root.join("repo");
-    let agent_dir = root.join("agent");
-    let data = root.join("data");
-    let _credentials = real_model::install(&agent_dir)?;
+    let scratch = Scratch::open(&daemon, &root)?;
+    let _credentials = real_model::install(&scratch.agent)?;
     make_repo(&repo)?;
     let repo = repo.canonicalize()?;
     let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
     let fixtures = install_fake_gh(&root)?;
     let engine = start_stub_engine(&root.join("bin"))?;
     println!("     stub engine on port {engine}");
-    std::env::set_var("LOCAL_STUDIO_DATA_DIR", &data);
-    std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent_dir);
     std::env::set_var("LOCAL_STUDIO_CONTROLLER_URL", format!("http://127.0.0.1:{port}"));
-    let socket = root.join("d.sock");
     let config = StudioConfig {
-        socket_path: Some(socket.to_string_lossy().into_owned()),
-        session_dir: Some(agent_dir.join("sessions").to_string_lossy().into_owned()),
-        data_dir: None,
-        launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
         controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_owned()),
-        optimizer_skill: None,
-        browser_executable: None,
+        ..scratch.config()
     };
-    let outcome = drive(config, &repo, port, &fixtures);
-    outcome.and(stop_daemon(&socket))?;
+    let outcome = drive(&config, &repo, port, &fixtures);
+    scratch.finish(outcome)?;
     println!("PASS workspace smoke ({})", root.display());
     Ok(())
 }
 
-fn drive(config: StudioConfig, repo: &Path, port: u16, fixtures: &Path) -> anyhow::Result<()> {
-    Harness::run(config.clone(), |harness| first_run(harness, repo, port, fixtures))?;
+fn drive(config: &StudioConfig, repo: &Path, port: u16, fixtures: &Path) -> anyhow::Result<()> {
+    Harness::run(config.clone(), View::default(), |harness| first_run(harness, repo, port, fixtures))?;
     ensure!(
         TcpStream::connect(("127.0.0.1", port)).is_err(),
         "the Local controller on port {port} is still running after shutdown"
     );
     println!("ok   controller stopped with the studio");
-    Harness::run(config, |harness| second_run(harness, &repo.to_string_lossy()))
+    Harness::run(config.clone(), View::default(), |harness| second_run(harness, &repo.to_string_lossy()))
 }
 
 fn first_run(harness: &mut Harness, repo: &Path, port: u16, fixtures: &Path) -> anyhow::Result<()> {
@@ -563,7 +516,7 @@ fn project_scripts_and_settings(harness: &mut Harness, project: &str) -> anyhow:
     let request = harness.request();
     harness.studio.import_project_scripts(request.clone(), project.to_owned());
     harness.answer("import scripts from local-studio.json (JSONC)", &request)?;
-    harness.pump_until("imported scripts pushed", |view| {
+    harness.pump("imported scripts pushed", |view| {
         view.project_scripts
             .iter()
             .rev()
@@ -578,7 +531,7 @@ fn project_scripts_and_settings(harness: &mut Harness, project: &str) -> anyhow:
     ensure!(hello.id == "hello" && hello.icon.as_deref() == Some("test"), "second script imported");
     hello.keybinding = Some("CMD+SHIFT+1".to_owned());
     harness.studio.set_project_scripts(project.to_owned(), scripts);
-    harness.pump_until("scripts edited", |view| {
+    harness.pump("scripts edited", |view| {
         view.project_scripts.last().is_some_and(|(_, scripts)| {
             scripts.get(1).is_some_and(|script| script.keybinding.as_deref() == Some("cmd+shift+1"))
         })
@@ -587,7 +540,7 @@ fn project_scripts_and_settings(harness: &mut Harness, project: &str) -> anyhow:
     harness.studio.run_project_script(request.clone(), project.to_owned(), "hello".to_string());
     let (_, terminal) = harness
         .answer_with("project script runs in a new terminal", &request, "terminal", |view| view.terminals.pop())?;
-    harness.pump_until("script output streamed", |view| view.terminal_shows(&terminal, "script-ran"))?;
+    harness.pump("script output streamed", |view| view.terminal_shows(&terminal, "script-ran"))?;
     harness.studio.close_terminal(&terminal);
 
     let overrides = ProjectSettings {
@@ -597,7 +550,7 @@ fn project_scripts_and_settings(harness: &mut Harness, project: &str) -> anyhow:
         ..ProjectSettings::default()
     };
     harness.studio.update_project_settings(project.to_owned(), overrides);
-    harness.pump_until("project overrides change the effective settings only for the project", |view| {
+    harness.pump("project overrides change the effective settings only for the project", |view| {
         view.project_settings.iter().rev().find(|(owner, _, _)| *owner == project).is_some_and(
             |(_, settings, effective)| {
                 settings.default_model.as_deref() == Some(real_model::MODEL)
@@ -615,10 +568,10 @@ fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     harness.studio.start_thread(
         "setup-draft".to_string(),
         Some(project.to_owned()),
-        PromptDraft { text: "Reply with only the word hello.".to_string(), images: Vec::new(), files: Vec::new() },
+        prompt("Reply with only the word hello."),
         thread_settings(WorktreeChoice::NewWorktree { branch: "smoke/setup".to_string(), base: Some("main".into()) }),
     );
-    harness.pump_until("worktree setup ran the local-studio.json setup script before the thread", |view| {
+    harness.pump("worktree setup ran the local-studio.json setup script before the thread", |view| {
         view.setups.iter().any(|(draft, stages, done, error)| {
             draft == "setup-draft"
                 && *done
@@ -627,9 +580,7 @@ fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
                 && stages.iter().any(|stage| stage.output_tail.contains("setup-ran-in-smoke-setup"))
         })
     })?;
-    harness.pump_until("thread started in the prepared worktree", |view| {
-        view.started.iter().any(|(draft, _)| draft == "setup-draft")
-    })?;
+    harness.started("setup-draft")?;
 
     let mut scripts = harness.view.project_scripts.pop().map(|(_, scripts)| scripts).unwrap_or_default();
     scripts.push(ProjectScript {
@@ -642,7 +593,7 @@ fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
         wait_for_setup: true,
     });
     harness.studio.set_project_scripts(project.to_owned(), scripts);
-    harness.pump_until("slow setup script saved", |view| {
+    harness.pump("slow setup script saved", |view| {
         view.project_scripts.last().is_some_and(|(_, scripts)| scripts.iter().any(|script| script.id == "slow"))
     })?;
     let stops: [(&str, &str, SetupStop, &str, bool); 2] = [
@@ -653,16 +604,16 @@ fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
         harness.studio.start_thread(
             draft.to_string(),
             Some(project.to_owned()),
-            PromptDraft { text: "Reply with only the word local.".to_string(), images: Vec::new(), files: Vec::new() },
+            prompt("Reply with only the word local."),
             thread_settings(WorktreeChoice::NewWorktree { branch: branch.to_string(), base: Some("main".into()) }),
         );
-        harness.pump_until("slow setup script running", |view| {
+        harness.pump("slow setup script running", |view| {
             view.setups.iter().any(|(owner, stages, _, _)| {
                 owner == draft && stages.iter().any(|stage| stage.output_tail.contains("slow-started"))
             })
         })?;
         stop(&harness.studio, draft);
-        harness.pump_until(step, |view| {
+        harness.pump(step, |view| {
             view.setups.iter().any(|(owner, _, done, error)| {
                 owner == draft && *done && (error.as_deref().is_some_and(|text| text.contains("cancelled")) == cancel)
             })
@@ -671,10 +622,8 @@ fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
             Path::new(&std::env::var("LOCAL_STUDIO_DATA_DIR")?).join("worktrees/repo").join(branch.replace('/', "-"));
         ensure!(!worktree.exists(), "{} should be removed", worktree.display());
     }
-    harness.pump_until("Work locally starts the thread in the project folder", |view| {
-        view.started.iter().any(|(draft, _)| draft == "local-draft")
-    })?;
-    ensure!(!harness.view.started.iter().any(|(draft, _)| draft == "cancel-draft"), "cancelled draft never started");
+    harness.started("local-draft")?;
+    ensure!(!harness.started.contains_key("cancel-draft"), "cancelled draft never started");
     let mut scripts = harness.view.project_scripts.pop().map(|(_, scripts)| scripts).unwrap_or_default();
     scripts.retain(|script| script.id != "slow");
     harness.studio.set_project_scripts(project.to_owned(), scripts);
@@ -682,7 +631,7 @@ fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
 }
 
 fn thread_links_and_forge(harness: &mut Harness, project: &str, fixtures: &Path) -> anyhow::Result<()> {
-    harness.pump_until("thread rows carry their branch PR and merged PRs auto-settle", |view| {
+    harness.pump("thread rows carry their branch PR and merged PRs auto-settle", |view| {
         view.threads.iter().any(|row| {
             row.branch.as_deref() == Some("watched")
                 && row.pull_request.as_ref().is_some_and(|pull| pull.number == 7 && pull.state == "MERGED")
@@ -699,7 +648,7 @@ fn thread_links_and_forge(harness: &mut Harness, project: &str, fixtures: &Path)
     let (_, worktree) =
         harness.answer_with("PR checked out into its own worktree", &request, "pr worktree", |view| view.done.pop())?;
     ensure!(worktree.contains("pr-7-feature"), "worktree named after the PR");
-    harness.pump_until("PR worktree on the PR branch", |view| {
+    harness.pump("PR worktree on the PR branch", |view| {
         view.status(&worktree).is_some_and(|status| status.branch.as_deref() == Some("pr-7"))
     })?;
 
@@ -723,7 +672,9 @@ fn thread_links_and_forge(harness: &mut Harness, project: &str, fixtures: &Path)
     let (_, checkout) =
         harness.answer_with("clone a repository into a new project", &request, "clone path", |view| view.done.pop())?;
     ensure!(Path::new(&checkout).join(".git").is_dir(), "cloned");
-    harness.pump_until("cloned folder added as a project", |view| view.projects.contains(&checkout))
+    harness.take("cloned folder added as a project", View::STEP, |harness| {
+        harness.projects.iter().any(|project| project.id == checkout).then_some(())
+    })
 }
 
 fn text_generation_and_cleanup(harness: &mut Harness, project: &str, fixtures: &Path) -> anyhow::Result<()> {
@@ -739,7 +690,7 @@ fn text_generation_and_cleanup(harness: &mut Harness, project: &str, fixtures: &
         format!("Begin the commit subject or pull request title with the word {GENERATED_MARK}.");
     settings.worktree_cleanup_unchanged = true;
     harness.studio.update_settings(settings);
-    harness.pump_until("text model and cleanup rule saved", |view| {
+    harness.pump("text model and cleanup rule saved", |view| {
         view.settings.as_ref().is_some_and(|settings| settings.worktree_cleanup_unchanged)
     })?;
     std::fs::write(Path::new(project).join("GENERATED.md"), "generated\n")?;
@@ -780,7 +731,7 @@ fn forge(harness: &mut Harness, project: &str, fixtures: &Path) -> anyhow::Resul
     harness.studio.publish_repository(request.clone(), project.to_owned(), "smoke-repo".to_string(), true);
     harness.answer("publish repository through gh repo create", &request)?;
     ensure!(git(Path::new(project), &["remote"])?.trim() == "origin", "origin added");
-    harness.pump_until("published branch tracks origin and reports a remote", |view| {
+    harness.pump("published branch tracks origin and reports a remote", |view| {
         view.status(project)
             .is_some_and(|status| status.upstream.as_deref() == Some("origin/watched") && status.has_remote)
     })?;
@@ -871,14 +822,10 @@ fn devices(harness: &mut Harness) -> anyhow::Result<()> {
 }
 
 fn git_basics(harness: &mut Harness, repo: &Path) -> anyhow::Result<String> {
-    let project = repo.to_string_lossy().into_owned();
-    harness.pump_until("settings and keybindings pushed on start", |view| {
+    harness.pump("settings and keybindings pushed on start", |view| {
         view.settings.is_some() && view.keybindings.is_some()
     })?;
-    harness.pump_until("daemon connected", |view| matches!(view.connection, Some(Connection::Ready)))?;
-    harness.studio.add_project(project);
-    harness.pump_until("project added", |view| !view.projects.is_empty())?;
-    let project = std::mem::take(&mut harness.view.projects).into_iter().next().context("project")?;
+    let project = harness.add_project(repo)?;
 
     harness.studio.git_status(project.clone());
     let status = harness.pump_find("git status", "no status", |view| view.status(&project))?;
@@ -954,7 +901,7 @@ fn diffs_and_worktree(harness: &mut Harness, project: &str) -> anyhow::Result<()
     );
     let (_, worktree) = harness.answer_with("worktree created", &request, "worktree path", |view| view.done.pop())?;
     ensure!(Path::new(&worktree).join("README.md").is_file(), "worktree checked out");
-    harness.pump_until("worktree status", |view| {
+    harness.pump("worktree status", |view| {
         view.status(&worktree).is_some_and(|status| status.branch.as_deref() == Some("smoke/worktree"))
     })
 }
@@ -991,13 +938,13 @@ fn files(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     ] {
         let request = harness.request();
         harness.studio.read_file(request.clone(), project.to_owned(), relative.to_string());
-        harness.pump_until(step, |view| view.answered(&request))?;
+        harness.pump(step, |view| view.answered(&request))?;
         let message = harness.view.failure(&request).context("traversal must fail")?;
         ensure!(message.contains("outside the project"), "unexpected message {message}");
     }
     let request = harness.request();
     harness.studio.list_directory(request.clone(), project.to_owned(), "..".to_string());
-    harness.pump_until("listing the parent rejected", |view| view.answered(&request))?;
+    harness.pump("listing the parent rejected", |view| view.answered(&request))?;
     ensure!(harness.view.failure(&request).is_some(), "parent listing must fail");
 
     let request = harness.request();
@@ -1041,11 +988,11 @@ fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     let request = harness.request();
     harness.studio.open_terminal(request.clone(), project.to_owned(), 100, 30);
     let (_, terminal) = harness.answer_with("terminal opened", &request, "terminal id", |view| view.terminals.pop())?;
-    harness.pump_until("first terminal frame is a full screen", |view| {
+    harness.pump("first terminal frame is a full screen", |view| {
         view.screen(&terminal).is_some_and(|screen| screen.cols == 100 && screen.rows == 30)
     })?;
     harness.studio.resize_terminal(&terminal, cell_size(120, 40));
-    harness.pump_until("resize yields a 120x40 frame", |view| {
+    harness.pump("resize yields a 120x40 frame", |view| {
         view.screen(&terminal).is_some_and(|screen| screen.cols == 120 && screen.rows == 40)
     })?;
     harness.studio.write_terminal(&terminal, b"echo hi-from-$((40+2)); printf '\\033[31mred\\033[0m\\n'".to_vec());
@@ -1058,7 +1005,7 @@ fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
         composing: false,
     };
     harness.studio.terminal_key(&terminal, enter);
-    harness.pump_until("echo through the PTY shows in a frame", |view| {
+    harness.pump("echo through the PTY shows in a frame", |view| {
         view.screen(&terminal).is_some_and(|screen| screen.row_of("hi-from-42").is_some())
     })?;
     let screen = harness.pump_find("SGR colour arrives as a palette run", "screen", |view| {
@@ -1068,7 +1015,7 @@ fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     println!("     {} frames, echo on row {row}", screen.frames);
 
     harness.studio.terminal_select(&terminal, TerminalSelect::Line { at: TerminalPoint { column: 0, row } });
-    harness.pump_until("line selection marks the frame", |view| {
+    harness.pump("line selection marks the frame", |view| {
         view.screen(&terminal).is_some_and(|screen| screen.has_selection)
     })?;
     let request = harness.request();
@@ -1086,7 +1033,7 @@ fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     ] {
         click(harness, &terminal, action, 1, row);
     }
-    harness.pump_until("double click selects a word", |view| {
+    harness.pump("double click selects a word", |view| {
         view.screen(&terminal).is_some_and(|screen| screen.has_selection)
     })?;
     let request = harness.request();
@@ -1103,16 +1050,16 @@ fn terminal(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     ensure!(recent.contains("hi-from-42") && recent.contains("red"), "recent output was {recent:?}");
     reflow_and_scroll(harness, &terminal)?;
     harness.studio.close_terminal(&terminal);
-    harness.pump_until("terminal exited after close", |view| view.exited.iter().any(|(exited, _)| *exited == terminal))
+    harness.pump("terminal exited after close", |view| view.exited.iter().any(|(exited, _)| *exited == terminal))
 }
 
 fn reflow_and_scroll(harness: &mut Harness, terminal: &str) -> anyhow::Result<()> {
     harness.studio.write_terminal(terminal, b"printf 'cat-%s\\n' ready; cat\n".to_vec());
-    harness.pump_until("cat holds the foreground so the shell cannot redraw", |view| {
+    harness.pump("cat holds the foreground so the shell cannot redraw", |view| {
         view.screen(terminal).is_some_and(|screen| screen.row_of("cat-ready").is_some())
     })?;
     harness.studio.resize_terminal(terminal, cell_size(6, 40));
-    harness.pump_until("narrow resize reflows the echo", |view| {
+    harness.pump("narrow resize reflows the echo", |view| {
         view.screen(terminal).is_some_and(|screen| {
             screen.cols == 6
                 && screen
@@ -1122,12 +1069,11 @@ fn reflow_and_scroll(harness: &mut Harness, terminal: &str) -> anyhow::Result<()
         })
     })?;
     harness.studio.resize_terminal(terminal, cell_size(120, 40));
-    harness.pump_until("widening restores the width", |view| {
-        view.screen(terminal).is_some_and(|screen| screen.cols == 120)
-    })?;
+    harness
+        .pump("widening restores the width", |view| view.screen(terminal).is_some_and(|screen| screen.cols == 120))?;
     let top = TerminalScroll { lines: -10_000, x: 0.0, y: 0.0, mods: TerminalMods::default() };
     harness.studio.terminal_scroll(terminal, top);
-    harness.pump_until("widening reflows the echo back onto one row", |view| {
+    harness.pump("widening reflows the echo back onto one row", |view| {
         view.screen(terminal).is_some_and(|screen| screen.row_of("hi-from-42").is_some())
     })?;
     let bottom = TerminalScroll { lines: 10_000, x: 0.0, y: 0.0, mods: TerminalMods::default() };
@@ -1141,17 +1087,17 @@ fn reflow_and_scroll(harness: &mut Harness, terminal: &str) -> anyhow::Result<()
         composing: false,
     };
     harness.studio.terminal_key(terminal, interrupt);
-    harness.pump_until("ctrl+c through the key encoder ends cat", |view| {
+    harness.pump("ctrl+c through the key encoder ends cat", |view| {
         view.screen(terminal).is_some_and(|screen| screen.lines.iter().any(|line| line.trim_end() == "^C"))
     })?;
 
     harness.studio.write_terminal(terminal, b"seq 1 300\n".to_vec());
-    harness.pump_until("long output fills the scrollback", |view| {
+    harness.pump("long output fills the scrollback", |view| {
         view.screen(terminal).is_some_and(|screen| screen.row_of("300").is_some() && screen.scrollback_len > 200)
     })?;
     let scroll = TerminalScroll { lines: -10, x: 0.0, y: 0.0, mods: TerminalMods::default() };
     harness.studio.terminal_scroll(terminal, scroll);
-    harness.pump_until("scrolling moves the viewport into history", |view| {
+    harness.pump("scrolling moves the viewport into history", |view| {
         view.screen(terminal).is_some_and(|screen| {
             screen.viewport_offset + 10 == screen.scrollback_len && screen.row_of("300").is_none()
         })
@@ -1167,9 +1113,9 @@ fn terminal_and_commit(harness: &mut Harness, project: &str) -> anyhow::Result<(
     let subject = git(Path::new(project), &["log", "-1", "--format=%s"])?;
     println!("     committed: {}", subject.trim());
     ensure!(subject.contains("README.md") && subject.contains("notes.txt"), "generated message names files");
-    harness.pump_until("clean after commit", |view| view.status(project).is_some_and(|status| !status.dirty))?;
+    harness.pump("clean after commit", |view| view.status(project).is_some_and(|status| !status.dirty))?;
     git(Path::new(project), &["checkout", "--quiet", "-b", "watched"])?;
-    harness.pump_until("watcher pushed git status after an outside checkout", |view| {
+    harness.pump("watcher pushed git status after an outside checkout", |view| {
         view.status(project).is_some_and(|status| status.branch.as_deref() == Some("watched"))
     })?;
 
@@ -1191,12 +1137,12 @@ fn settings_providers_usage(harness: &mut Harness, project: &str) -> anyhow::Res
     settings.snapshot_sound = SnapshotSound::CameraShutter;
     settings.fleet_key = String::new();
     harness.studio.update_settings(settings);
-    harness.pump_until("settings saved", |view| {
+    harness.pump("settings saved", |view| {
         view.settings.as_ref().is_some_and(|settings| settings.color_scheme == ColorScheme::Dark)
     })?;
     harness.studio.set_keybinding("sidebar.toggle".to_string(), Some("Shift+Cmd+B".to_string()));
     harness.studio.set_keybinding("terminal.toggle".to_string(), None);
-    harness.pump_until("keybindings updated", |view| {
+    harness.pump("keybindings updated", |view| {
         view.keybindings.as_ref().is_some_and(|bindings| {
             bindings.iter().any(|binding| {
                 binding.command == "sidebar.toggle" && binding.shortcut.as_deref() == Some("cmd+shift+b")
@@ -1205,35 +1151,25 @@ fn settings_providers_usage(harness: &mut Harness, project: &str) -> anyhow::Res
     })?;
 
     harness.studio.load_providers();
-    harness.pump_until("providers derived from the model catalog", |view| {
+    harness.pump("providers derived from the model catalog", |view| {
         view.providers.as_ref().is_some_and(|providers| !providers.is_empty())
     })?;
     println!("     providers {:?}", harness.view.providers);
 
-    harness.studio.start_thread(
-        "usage-draft".to_string(),
-        Some(project.to_owned()),
-        PromptDraft {
-            text: "Use the bash tool to run exactly this command once: `echo usage-ok`. Then reply with only the word done.".to_string(),
-            images: Vec::new(),
-            files: Vec::new(),
-        },
+    let thread = harness.start(
+        "usage-draft",
+        project,
+        "Use the bash tool to run exactly this command once: `echo usage-ok`. Then reply with only the word done.",
         thread_settings(WorktreeChoice::Local),
-    );
-    harness
-        .pump_until("thread started for usage", |view| view.started.iter().any(|(draft, _)| draft == "usage-draft"))?;
-    let index = harness.view.started.iter().position(|(draft, _)| draft == "usage-draft").context("thread id")?;
-    let (_, thread) = harness.view.started.swap_remove(index);
-    harness.pump_until("thread finished", |view| {
+    )?;
+    harness.pump("thread finished", |view| {
         view.threads
             .iter()
             .any(|row| row.id == thread && matches!(row.status, ThreadStatus::Done | ThreadStatus::Failed))
     })?;
     let finished = harness.view.threads.iter().find(|row| row.id == thread).map(|row| row.status);
     ensure!(finished != Some(ThreadStatus::Failed), "the usage turn failed; the real model did not answer");
-    let request = harness.request();
-    harness.studio.load_usage(request.clone(), UsagePeriod::Day);
-    let (_, report) = harness.answer_with("usage report", &request, "usage", |view| view.usage.last())?;
+    let report = harness.usage()?;
     println!(
         "     usage requests {} sessions {} tokens {} (in {} cached {} out {}) cost {:.4} models {:?} lifetime {} since {:?} busiest {:?} active {} limits {:?}",
         report.requests,
@@ -1251,8 +1187,8 @@ fn settings_providers_usage(harness: &mut Harness, project: &str) -> anyhow::Res
         report.limits
     );
     ensure!(report.requests >= 1 && !report.by_model.is_empty() && report.series.len() == 24, "usage covers the run");
-    real_model::check_usage(report)?;
-    usage_consistent(report)?;
+    real_model::check_usage(&report)?;
+    usage_consistent(&report)?;
 
     let request = harness.request();
     harness.studio.load_diff(request.clone(), project.to_owned(), DiffScope::LatestTurn { thread });
@@ -1338,7 +1274,7 @@ fn local(harness: &mut Harness, port: u16) -> anyhow::Result<()> {
 
 fn local_dashboard(harness: &mut Harness) -> anyhow::Result<()> {
     harness.studio.watch_local_dashboard(Some(String::new()));
-    harness.pump_until("live dashboard from the stub engine's /metrics and the fake nvidia-smi", |view| {
+    harness.pump("live dashboard from the stub engine's /metrics and the fake nvidia-smi", |view| {
         view.dashboards.last().is_some_and(|dashboard| {
             dashboard.error.is_none()
                 && dashboard.decode_tps.is_some_and(|tps| (tps - 400.0).abs() < 60.0)
@@ -1390,7 +1326,7 @@ fn local_dashboard(harness: &mut Harness) -> anyhow::Result<()> {
 
 fn second_run(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     harness.studio.load_project_settings(project.to_owned());
-    harness.pump_until("project scripts and overrides persisted", |view| {
+    harness.pump("project scripts and overrides persisted", |view| {
         view.project_scripts.iter().any(|(owner, scripts)| owner == project && scripts.len() == 2)
             && view.project_settings.iter().any(|(owner, settings, effective)| {
                 owner == project
@@ -1398,7 +1334,7 @@ fn second_run(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
                     && effective.new_thread_workspace == NewThreadWorkspace::Worktree
             })
     })?;
-    harness.pump_until("persisted settings and keybindings reload", |view| {
+    harness.pump("persisted settings and keybindings reload", |view| {
         view.settings.as_ref().is_some_and(|settings| {
             settings.color_scheme == ColorScheme::Dark
                 && settings.send_shortcut == SendShortcut::ModEnter
@@ -1415,12 +1351,7 @@ fn second_run(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
             })
         })
     })?;
-    harness.pump_until("restarted core connected", |view| matches!(view.connection, Some(Connection::Ready)))?;
-    let request = harness.request();
-    harness.studio.load_usage(request.clone(), UsagePeriod::Day);
-    let (_, report) =
-        harness.answer_with("usage report for the whole run", &request, "usage", |view| view.usage.last())?;
-    real_model::check_usage(report)
+    real_model::check_usage(&harness.usage()?)
 }
 
 fn contains_ignoring_case(text: &str, needle: &str) -> bool {

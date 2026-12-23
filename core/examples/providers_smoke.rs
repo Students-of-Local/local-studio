@@ -7,33 +7,31 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, ensure, Context};
+use anyhow::{ensure, Context};
 use local_studio_core::{
-    Connection, CustomProvider, DaemonLaunch, Delivery, Item, LocalEngine, ModelOption, ModelRef, PromptDraft,
-    ProviderApi, ProviderCredential, ProviderKey, ProviderKind, ProviderModel, ProviderStatus, Studio, StudioConfig,
-    ThreadRow, ThreadSettings, ThreadStatus, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
+    CustomProvider, Delivery, Item, LocalEngine, ModelOption, ModelRef, ProviderApi, ProviderCredential, ProviderKey,
+    ProviderKind, ProviderModel, ProviderStatus, StudioConfig, ThreadRow, ThreadSettings, ThreadStatus, Update,
+    WorktreeChoice,
 };
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::Deserialize;
 
-#[path = "support/daemon.rs"]
-mod daemon;
-#[path = "support/real_model.rs"]
-mod real_model;
+mod support;
 
-use daemon::{stop_daemon, Signal};
+use support::scratch::{arguments, Scratch};
+use support::session::{prompt, Fold};
+use support::{real_model, transcript};
 
-const STEP_TIMEOUT: Duration = Duration::from_secs(90);
+type Session = support::session::Session<View>;
+
 const KEY: &str = "sk-stub-local-smoke-0001";
 const WRONG_KEY: &str = "sk-stub-wrong-0002";
 const OPENAI_KEY: &str = "sk-openai-smoke-not-real";
 
 #[derive(Default)]
 struct View {
-    connection: Option<Connection>,
-    projects: Vec<String>,
+    next: u32,
     threads: Vec<ThreadRow>,
-    started: HashMap<String, String>,
     transcripts: HashMap<String, Vec<Item>>,
     models: Vec<ModelOption>,
     providers: Option<Vec<ProviderStatus>>,
@@ -44,7 +42,6 @@ struct View {
     local: Vec<String>,
     done: Vec<(String, String)>,
     failed: Vec<(String, String)>,
-    usage: Option<UsageReport>,
 }
 
 #[expect(clippy::disallowed_types, reason = "the providers are compared whole, as written")]
@@ -140,67 +137,19 @@ impl View {
     }
 }
 
-struct Harness {
-    studio: Arc<Studio>,
-    signal: Arc<Signal>,
-    view: View,
-    next: u32,
-}
-
-impl Harness {
-    fn new(config: StudioConfig) -> anyhow::Result<Self> {
-        let signal = Arc::new(Signal::default());
-        let studio = Studio::new(config, Arc::clone(&signal) as Arc<dyn Waker>)?;
-        Ok(Self { studio, signal, view: View::default(), next: 0 })
-    }
-
+impl Session {
     fn request(&mut self) -> String {
-        self.next += 1;
-        format!("providers-{}", self.next)
-    }
-
-    fn pump_until(&mut self, step: &str, done: impl Fn(&View) -> bool) -> anyhow::Result<()> {
-        let deadline = Instant::now() + STEP_TIMEOUT;
-        loop {
-            for update in self.studio.tick() {
-                self.apply(update)?;
-            }
-            if done(&self.view) {
-                println!("ok   {step}");
-                return Ok(());
-            }
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                for (thread, items) in &self.view.transcripts {
-                    let model = self.view.thread_models.get(thread);
-                    println!("     {thread} on {:?}", model.map(|model| (&model.provider, &model.id)));
-                    for item in items {
-                        println!("     {thread}: {:?}", item.kind);
-                    }
-                }
-                bail!("timed out waiting for: {step}");
-            };
-            self.signal.wait(left.min(Duration::from_millis(500)));
-        }
+        self.view.next += 1;
+        format!("providers-{}", self.view.next)
     }
 
     fn answer(&mut self, step: &str, request: &str) -> anyhow::Result<()> {
-        self.pump_until(step, |view| view.answered(request))?;
+        self.pump(step, |view| view.answered(request))?;
         self.view.failure(request).map_or(Ok(()), |message| Err(anyhow::anyhow!("{step} failed: {message}")))
     }
 
-    fn settle(&mut self, period: Duration) -> anyhow::Result<()> {
-        let until = Instant::now() + period;
-        while let Some(left) = until.checked_duration_since(Instant::now()) {
-            for update in self.studio.tick() {
-                self.apply(update)?;
-            }
-            self.signal.wait(left.min(Duration::from_millis(250)));
-        }
-        Ok(())
-    }
-
     fn failure(&mut self, step: &str, request: &str, expected: &str) -> anyhow::Result<()> {
-        self.pump_until(step, |view| view.answered(request))?;
+        self.pump(step, |view| view.answered(request))?;
         let message = self.view.failure(request).with_context(|| format!("{step}: expected a failure"))?;
         ensure!(message.contains(expected), "{step}: unexpected message {message:?}");
         ensure!(!message.contains(KEY) && !message.contains(WRONG_KEY), "{step}: the error leaked a key");
@@ -208,59 +157,57 @@ impl Harness {
         Ok(())
     }
 
-    fn start(&mut self, draft: &str, project: &str, text: &str, settings: ThreadSettings) -> anyhow::Result<String> {
-        self.studio.start_thread(draft.to_owned(), Some(project.to_owned()), prompt(text), settings);
-        self.pump_until(&format!("{draft} started"), |view| view.started.contains_key(draft))?;
-        let thread = self.view.started.remove(draft).context("thread")?;
+    fn chat(&mut self, draft: &str, project: &str, text: &str, settings: ThreadSettings) -> anyhow::Result<String> {
+        let thread = self.start(draft, project, text, settings)?;
         self.studio.select_thread(Some(thread.clone()));
         Ok(thread)
     }
+}
+
+impl View {
+    fn print_transcripts(&self) {
+        for (thread, items) in &self.transcripts {
+            let model = self.thread_models.get(thread);
+            println!("     {thread} on {:?}", model.map(|model| (&model.provider, &model.id)));
+            for item in items {
+                println!("     {thread}: {:?}", item.kind);
+            }
+        }
+    }
+}
+
+impl Fold for View {
+    const STEP: Duration = Duration::from_secs(90);
 
     fn apply(&mut self, update: Update) -> anyhow::Result<()> {
-        let view = &mut self.view;
         match update {
-            Update::Connection { state } => view.connection = Some(state),
-            Update::Projects { projects } => view.projects = projects.into_iter().map(|project| project.id).collect(),
-            Update::Threads { threads } => view.threads = threads,
-            Update::ThreadStarted { draft, thread } => {
-                view.started.insert(draft, thread);
-            }
-            Update::Transcript { thread, op } => {
-                let items = view.transcripts.entry(thread).or_default();
-                match op {
-                    TranscriptOp::Reset { items: fresh } => *items = fresh,
-                    TranscriptOp::Insert { index, item } => {
-                        let index = usize::try_from(index)?.min(items.len());
-                        items.insert(index, item);
-                    }
-                    TranscriptOp::Update { index, item } => {
-                        if let Some(slot) = items.get_mut(usize::try_from(index)?) {
-                            *slot = item;
-                        }
-                    }
-                }
-            }
-            Update::Models { models, .. } => view.models = models,
-            Update::Usage { report, .. } => view.usage = Some(report),
+            Update::Threads { threads } => self.threads = threads,
+            Update::Transcript { thread, op } => transcript::fold(self.transcripts.entry(thread).or_default(), op)?,
+            Update::Models { models, .. } => self.models = models,
             Update::Providers { providers, engines, errors } => {
-                view.providers = Some(providers);
-                view.engines = engines;
-                view.errors = errors;
+                self.providers = Some(providers);
+                self.engines = engines;
+                self.errors = errors;
             }
-            Update::ProviderModels { request, base_url, models } => view.discovered.push((request, base_url, models)),
-            Update::Local { request, .. } => view.local.push(request),
+            Update::ProviderModels { request, base_url, models } => self.discovered.push((request, base_url, models)),
+            Update::Local { request, .. } => self.local.push(request),
             Update::RequestDone { request, message } => {
                 println!("     done {request}: {message}");
-                view.done.push((request, message));
+                self.done.push((request, message));
             }
-            Update::RequestFailed { request, message } => view.failed.push((request, message)),
-            Update::Notice { level, text } => println!("     notice {level:?}: {text}"),
-            Update::Thread { thread, info } => view.thread_models.extend(info.model.map(|model| (thread, model))),
-            Update::ArchivedThreads { .. }
+            Update::RequestFailed { request, message } => self.failed.push((request, message)),
+            Update::Thread { thread, info } => self.thread_models.extend(info.model.map(|model| (thread, model))),
+            Update::ThreadStarted { .. }
+            | Update::Connection { .. }
+            | Update::Projects { .. }
+            | Update::Usage { .. }
+            | Update::Notice { .. }
+            | Update::ArchivedThreads { .. }
             | Update::ThreadSearch { .. }
             | Update::Queue { .. }
             | Update::ComposerText { .. }
             | Update::Suggestion { .. }
+            | Update::DaemonDefault { .. }
             | Update::Commands { .. }
             | Update::Skills { .. }
             | Update::Subagents { .. }
@@ -285,25 +232,20 @@ impl Harness {
             | Update::TerminalFrame { .. }
             | Update::TerminalText { .. }
             | Update::TerminalExited { .. }
+            | Update::LocalDashboard { .. }
             | Update::Settings { .. }
             | Update::Keybindings { .. }
             | Update::ProjectScripts { .. }
             | Update::ProjectSettings { .. }
             | Update::WorktreeSetup { .. }
-            | Update::DaemonDefault { .. }
             | Update::Daemon { .. }
             | Update::Kernel { .. }
             | Update::Distills { .. }
             | Update::Optimizer { .. }
-            | Update::Optimization { .. }
-            | Update::LocalDashboard { .. } => {}
+            | Update::Optimization { .. } => {}
         }
         Ok(())
     }
-}
-
-fn prompt(text: &str) -> PromptDraft {
-    PromptDraft { text: text.to_string(), images: Vec::new(), files: Vec::new() }
 }
 
 fn settings(provider: &str, model: &str) -> ThreadSettings {
@@ -367,10 +309,8 @@ fn is_v1(base_url: &str, port: u16) -> bool {
 }
 
 fn main() -> anyhow::Result<()> {
-    let usage = "usage: providers_smoke <eukhe> [scratch dir, default /tmp/ls-providers]";
-    let mut args = std::env::args_os().skip(1);
-    let daemon = PathBuf::from(args.next().context(usage)?);
-    let base = args.next().map_or_else(|| PathBuf::from("/tmp/ls-providers"), PathBuf::from);
+    let [daemon] = arguments("usage: providers_smoke <eukhe> [scratch dir, default /tmp/ls-providers]")?;
+    let base = std::env::args_os().nth(2).map_or_else(|| PathBuf::from("/tmp/ls-providers"), PathBuf::from);
     let root = base.join(format!("run-{}", std::process::id()));
     let real = root.join("real");
     let _credentials = real_model::install(&real.join("agent"))?;
@@ -396,89 +336,69 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn run(daemon: &Path, root: &Path, stub: Option<u16>) -> anyhow::Result<()> {
-    let agent = root.join("agent");
-    let work = root.join("work");
-    std::fs::create_dir_all(&work)?;
-    let models = agent.join("models.json");
+    let scratch = Scratch::open(daemon, root)?;
+    let models = scratch.agent.join("models.json");
     let original = Original {
         providers: if models.exists() { read_json(&models)? } else { ProvidersSnapshot::default() },
-        keys: auth_keys(&agent)?,
+        keys: auth_keys(&scratch.agent)?,
     };
-    std::env::set_var("LOCAL_STUDIO_DATA_DIR", root.join("data"));
-    std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent);
     std::env::set_var("LOCAL_STUDIO_CONTROLLER_URL", format!("http://127.0.0.1:{}", free_port()?));
-    let socket = root.join("d.sock");
     let config = StudioConfig {
-        socket_path: Some(socket.to_string_lossy().into_owned()),
-        session_dir: Some(agent.join("sessions").to_string_lossy().into_owned()),
-        data_dir: None,
-        launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
         controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_owned()),
-        optimizer_skill: None,
-        browser_executable: None,
+        ..scratch.config()
     };
-    let outcome = Harness::new(config).and_then(|mut harness| {
-        let outcome = drive(&mut harness, &agent, &work, stub, &original);
-        harness.studio.shutdown();
-        outcome
+    let outcome = Session::run(config, View::default(), |session| {
+        drive(session, &scratch.agent, &scratch.work, stub, &original).inspect_err(|_| session.view.print_transcripts())
     });
-    let stopped = stop_daemon(&socket);
-    outcome.and(stopped)
+    scratch.finish(outcome)
 }
 
 fn drive(
-    harness: &mut Harness,
+    session: &mut Session,
     agent: &Path,
     work: &Path,
     stub: Option<u16>,
     original: &Original,
 ) -> anyhow::Result<()> {
-    let studio = Arc::clone(&harness.studio);
-    harness.pump_until("daemon launched and connected", |view| matches!(view.connection, Some(Connection::Ready)))?;
-    studio.add_project(work.to_string_lossy().into_owned());
-    harness.pump_until("project added", |view| view.projects.len() == 1)?;
-    let project = harness.view.projects.pop().context("project id")?;
+    let project = session.add_project(work)?;
     let Some(port) = stub else {
-        built_in(harness, &project)?;
-        let request = harness.request();
-        harness.studio.load_usage(request, UsagePeriod::Day);
-        harness.pump_until("usage report loaded", |view| view.usage.is_some())?;
-        return real_model::check_usage(harness.view.usage.as_ref().context("usage")?);
+        built_in(session, &project)?;
+        return real_model::check_usage(&session.usage()?);
     };
-    discovery(harness, port)?;
-    add_and_chat(harness, agent, port, &project)?;
-    edit_and_keys(harness, agent, port)?;
-    local_fleet(harness, port, &project)?;
-    cleanup(harness, agent, original)
+    discovery(session, port)?;
+    add_and_chat(session, agent, port, &project)?;
+    edit_and_keys(session, agent, port)?;
+    local_fleet(session, port, &project)?;
+    cleanup(session, agent, original)
 }
 
-fn built_in(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
+fn built_in(session: &mut Session, project: &str) -> anyhow::Result<()> {
     let (provider, model) = (real_model::PROVIDER, real_model::MODEL);
-    harness.studio.load_models();
-    harness.pump_until("the real built-in provider is signed in and its model is configured", |view| {
+    session.studio.load_models();
+    session.pump("the real built-in provider is signed in and its model is configured", |view| {
         view.provider(provider).is_some_and(|status| {
             status.kind == ProviderKind::BuiltIn
                 && status.credential != ProviderCredential::Missing
                 && status.configured
         }) && view.has_model(provider, model)
     })?;
-    let thread = harness.start(
+    let thread = session.chat(
         "real-draft",
         project,
         "Reply with only the word pong.",
         real_model::thread_settings(WorktreeChoice::Local),
     )?;
-    harness.pump_until("a thread on the real built-in provider gets a streamed reply", |view| {
+    session.pump("a thread on the real built-in provider gets a streamed reply", |view| {
         !view.answer(&thread).trim().is_empty() && view.idle(&thread) && view.on_model(&thread, provider, model)
     })?;
-    println!("     {provider}/{model} replied: {}", harness.view.answer(&thread).trim());
+    println!("     {provider}/{model} replied: {}", session.view.answer(&thread).trim());
     Ok(())
 }
 
-fn discovery(harness: &mut Harness, port: u16) -> anyhow::Result<()> {
-    let studio = Arc::clone(&harness.studio);
+fn discovery(session: &mut Session, port: u16) -> anyhow::Result<()> {
+    let studio = Arc::clone(&session.studio);
     studio.load_providers();
-    harness.pump_until("built-in providers listed with key state", |view| {
+    session.pump("built-in providers listed with key state", |view| {
         view.provider("openai").is_some_and(|provider| {
             provider.kind == ProviderKind::BuiltIn
                 && provider.credential == ProviderCredential::Missing
@@ -504,7 +424,7 @@ fn discovery(harness: &mut Harness, port: u16) -> anyhow::Result<()> {
             "rejected the API key",
         ),
     ] {
-        let request = harness.request();
+        let request = session.request();
         studio.discover_provider_models(
             request.clone(),
             base_url,
@@ -512,10 +432,10 @@ fn discovery(harness: &mut Harness, port: u16) -> anyhow::Result<()> {
             key.map(str::to_owned),
             None,
         );
-        harness.failure(step, &request, expected)?;
+        session.failure(step, &request, expected)?;
     }
 
-    let request = harness.request();
+    let request = session.request();
     studio.discover_provider_models(
         request.clone(),
         format!("http://127.0.0.1:{port}/"),
@@ -523,9 +443,9 @@ fn discovery(harness: &mut Harness, port: u16) -> anyhow::Result<()> {
         Some(KEY.to_string()),
         None,
     );
-    harness.answer("discovery lists the endpoint's models", &request)?;
+    session.answer("discovery lists the endpoint's models", &request)?;
     let (_, base_url, models) =
-        harness.view.discovered.iter().find(|(id, _, _)| *id == request).context("discovered")?;
+        session.view.discovered.iter().find(|(id, _, _)| *id == request).context("discovered")?;
     ensure!(is_v1(base_url, port), "discovery did not settle on /v1: {base_url}");
     ensure!(models.iter().map(|model| model.id.as_str()).eq(["stub-1", "stub-2"]), "models {models:?}");
     ensure!(models.iter().all(|model| model.context_window == 32768), "context windows {models:?}");
@@ -533,9 +453,9 @@ fn discovery(harness: &mut Harness, port: u16) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn add_and_chat(harness: &mut Harness, agent: &Path, port: u16, project: &str) -> anyhow::Result<()> {
-    let studio = Arc::clone(&harness.studio);
-    let request = harness.request();
+fn add_and_chat(session: &mut Session, agent: &Path, port: u16, project: &str) -> anyhow::Result<()> {
+    let studio = Arc::clone(&session.studio);
+    let request = session.request();
     studio.add_custom_provider(
         request.clone(),
         CustomProvider {
@@ -550,8 +470,8 @@ fn add_and_chat(harness: &mut Harness, agent: &Path, port: u16, project: &str) -
             }]),
         },
     );
-    harness.answer("custom endpoint added with one chosen model", &request)?;
-    harness.pump_until("the endpoint's chosen model reaches the model picker", |view| {
+    session.answer("custom endpoint added with one chosen model", &request)?;
+    session.pump("the endpoint's chosen model reaches the model picker", |view| {
         view.has_model("stub-endpoint", "stub-1")
             && !view.has_model("stub-endpoint", "stub-2")
             && view.provider("stub-endpoint").is_some_and(|provider| {
@@ -563,28 +483,28 @@ fn add_and_chat(harness: &mut Harness, agent: &Path, port: u16, project: &str) -
     })?;
     check_files(agent, "stub-endpoint", 1)?;
 
-    let thread = harness.start("stub-draft", project, "ping", settings("stub-endpoint", "stub-1"))?;
-    harness.pump_until("a new thread on the endpoint gets the stub's streamed reply with the saved key", |view| {
+    let thread = session.chat("stub-draft", project, "ping", settings("stub-endpoint", "stub-1"))?;
+    session.pump("a new thread on the endpoint gets the stub's streamed reply with the saved key", |view| {
         view.answer(&thread).contains("Stub reply from stub-1 (key ok).") && view.idle(&thread)
     })?;
-    println!("     transcript: {}", harness.view.answer(&thread));
+    println!("     transcript: {}", session.view.answer(&thread));
 
-    let request = harness.request();
+    let request = session.request();
     studio.refresh_provider_models(request.clone(), "stub-endpoint".to_string());
-    harness.answer("refresh lists the endpoint's other model", &request)?;
-    harness.pump_until("the refreshed model reaches the picker", |view| {
+    session.answer("refresh lists the endpoint's other model", &request)?;
+    session.pump("the refreshed model reaches the picker", |view| {
         view.has_model("stub-endpoint", "stub-2")
             && view.provider("stub-endpoint").is_some_and(|provider| provider.model_count == 2)
     })?;
 
     studio.set_model(thread.clone(), "stub-endpoint".to_owned(), "stub-2".to_owned());
-    studio.send(harness.request(), thread.clone(), prompt("ping again"), Delivery::Default);
-    harness.pump_until("a thread opened before the model existed switches to it and gets the reply", |view| {
+    studio.send(session.request(), thread.clone(), prompt("ping again"), Delivery::Default);
+    session.pump("a thread opened before the model existed switches to it and gets the reply", |view| {
         view.answer(&thread).contains("Stub reply from stub-2 (key ok).")
             && view.on_model(&thread, "stub-endpoint", "stub-2")
     })?;
 
-    let request = harness.request();
+    let request = session.request();
     studio.add_custom_provider(
         request.clone(),
         CustomProvider {
@@ -595,8 +515,8 @@ fn add_and_chat(harness: &mut Harness, agent: &Path, port: u16, project: &str) -
             models: None,
         },
     );
-    harness.answer("a second endpoint added by discovery alone", &request)?;
-    harness.pump_until("every discovered model of the second endpoint reaches the picker", |view| {
+    session.answer("a second endpoint added by discovery alone", &request)?;
+    session.pump("every discovered model of the second endpoint reaches the picker", |view| {
         view.has_model("stub-two", "stub-1")
             && view.has_model("stub-two", "stub-2")
             && view.provider("stub-two").is_some_and(|provider| {
@@ -607,9 +527,9 @@ fn add_and_chat(harness: &mut Harness, agent: &Path, port: u16, project: &str) -
     Ok(())
 }
 
-fn edit_and_keys(harness: &mut Harness, agent: &Path, port: u16) -> anyhow::Result<()> {
-    let studio = Arc::clone(&harness.studio);
-    let request = harness.request();
+fn edit_and_keys(session: &mut Session, agent: &Path, port: u16) -> anyhow::Result<()> {
+    let studio = Arc::clone(&session.studio);
+    let request = session.request();
     studio.update_custom_provider(
         request.clone(),
         "stub-endpoint".to_string(),
@@ -625,8 +545,8 @@ fn edit_and_keys(harness: &mut Harness, agent: &Path, port: u16) -> anyhow::Resu
             }]),
         },
     );
-    harness.answer("endpoint renamed and narrowed to one model", &request)?;
-    harness.pump_until("rename and model choice reach the picker", |view| {
+    session.answer("endpoint renamed and narrowed to one model", &request)?;
+    session.pump("rename and model choice reach the picker", |view| {
         view.provider("stub-endpoint")
             .is_some_and(|provider| provider.name == "Stub Renamed" && provider.models.len() == 1)
             && view.has_model("stub-endpoint", "stub-1")
@@ -635,40 +555,40 @@ fn edit_and_keys(harness: &mut Harness, agent: &Path, port: u16) -> anyhow::Resu
     })?;
     ensure!(only_account_is_key(agent, "stub-endpoint")?, "Keep dropped the stored key");
 
-    let request = harness.request();
+    let request = session.request();
     studio.refresh_provider_models(request.clone(), "stub-endpoint".to_string());
-    harness.answer("refresh re-lists the endpoint's models", &request)?;
-    harness.pump_until("refreshed models reach the picker", |view| {
+    session.answer("refresh re-lists the endpoint's models", &request)?;
+    session.pump("refreshed models reach the picker", |view| {
         view.has_model("stub-endpoint", "stub-2")
             && view.provider("stub-endpoint").is_some_and(|provider| provider.models.len() == 2)
     })?;
 
-    let request = harness.request();
+    let request = session.request();
     studio.set_provider_key(request.clone(), "openai".to_string(), Some(OPENAI_KEY.to_string()));
-    harness.answer("built-in key saved", &request)?;
-    harness.pump_until("built-in shows a stored key and its models become available", |view| {
+    session.answer("built-in key saved", &request)?;
+    session.pump("built-in shows a stored key and its models become available", |view| {
         view.provider("openai")
             .is_some_and(|provider| provider.credential == ProviderCredential::StoredKey && provider.configured)
             && view.models.iter().any(|model| model.provider == "openai" && model.configured)
     })?;
     ensure!(mode(&agent.join("auth.json"))? == 0o600, "auth.json is not 0600");
-    let request = harness.request();
+    let request = session.request();
     studio.set_provider_key(request.clone(), "openai".to_string(), None);
-    harness.answer("built-in key removed", &request)?;
-    harness.pump_until("built-in back to missing", |view| {
+    session.answer("built-in key removed", &request)?;
+    session.pump("built-in back to missing", |view| {
         view.provider("openai").is_some_and(|provider| provider.credential == ProviderCredential::Missing)
     })?;
     ensure!(!auth_keys(agent)?.contains("openai"), "openai key left in auth.json");
     Ok(())
 }
 
-fn cleanup(harness: &mut Harness, agent: &Path, original: &Original) -> anyhow::Result<()> {
-    let studio = Arc::clone(&harness.studio);
+fn cleanup(session: &mut Session, agent: &Path, original: &Original) -> anyhow::Result<()> {
+    let studio = Arc::clone(&session.studio);
     for id in ["stub-endpoint", "stub-two"] {
-        let request = harness.request();
+        let request = session.request();
         studio.remove_custom_provider(request.clone(), id.to_string());
-        harness.answer(&format!("{id} removed"), &request)?;
-        harness.pump_until("the removed endpoint leaves the picker and the pane", move |view| {
+        session.answer(&format!("{id} removed"), &request)?;
+        session.pump("the removed endpoint leaves the picker and the pane", move |view| {
             !view.models.iter().any(|model| model.provider == id) && view.provider(id).is_none()
         })?;
     }
@@ -681,7 +601,7 @@ fn cleanup(harness: &mut Harness, agent: &Path, original: &Original) -> anyhow::
     );
     let keys = auth_keys(agent)?;
     ensure!(keys == original.keys, "auth.json providers changed: {keys:?} (was {:?})", original.keys);
-    ensure!(harness.view.errors.is_empty(), "models.json errors: {:?}", harness.view.errors);
+    ensure!(session.view.errors.is_empty(), "models.json errors: {:?}", session.view.errors);
     println!("ok   models.json and auth.json back to the providers they started with");
     Ok(())
 }
@@ -709,42 +629,42 @@ fn check_files(agent: &Path, id: &str, count: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn local_fleet(harness: &mut Harness, port: u16, project: &str) -> anyhow::Result<()> {
+fn local_fleet(session: &mut Session, port: u16, project: &str) -> anyhow::Result<()> {
     if !which("bun") {
         println!("skip Local fleet engines: bun is not installed");
         return Ok(());
     }
-    let studio = Arc::clone(&harness.studio);
-    let request = harness.request();
+    let studio = Arc::clone(&session.studio);
+    let request = session.request();
     studio.local_snapshot(request.clone());
-    harness.answer("Local controller started", &request)?;
-    let deadline = Instant::now() + STEP_TIMEOUT;
+    session.answer("Local controller started", &request)?;
+    let deadline = Instant::now() + View::STEP;
     let index = loop {
-        if let Some(index) = harness.view.engines.iter().position(|engine| engine.port == port) {
+        if let Some(index) = session.view.engines.iter().position(|engine| engine.port == port) {
             break index;
         }
         ensure!(Instant::now() < deadline, "the controller never listed the stub engine");
         studio.load_providers();
-        harness.settle(Duration::from_secs(2))?;
+        session.settle(Duration::from_secs(2))?;
     };
     println!("ok   the controller lists the stub as a fleet engine");
-    let engine = harness.view.engines.swap_remove(index);
+    let engine = session.view.engines.swap_remove(index);
     println!("     engine {} via {} models {:?}", engine.id, engine.base_url, engine.models);
     ensure!(!engine.added, "engine already added");
-    let request = harness.request();
+    let request = session.request();
     studio.use_local_engine(request.clone(), engine.id);
-    harness.answer("Use this engine", &request)?;
+    session.answer("Use this engine", &request)?;
     let provider = engine.provider;
-    harness.pump_until("engine provider reaches the picker", |view| {
+    session.pump("engine provider reaches the picker", |view| {
         view.has_model(&provider, "stub-1")
             && view.engines.iter().any(|engine| engine.provider == provider && engine.added)
     })?;
-    let thread = harness.start("engine-draft", project, "ping", settings(&provider, "stub-1"))?;
-    harness.pump_until("a thread on the fleet engine gets the stub's reply through the controller", move |view| {
+    let thread = session.chat("engine-draft", project, "ping", settings(&provider, "stub-1"))?;
+    session.pump("a thread on the fleet engine gets the stub's reply through the controller", move |view| {
         view.answer(&thread).contains("Stub reply from stub-1")
     })?;
-    let request = harness.request();
+    let request = session.request();
     studio.remove_custom_provider(request.clone(), provider);
-    harness.answer("engine provider removed", &request)?;
+    session.answer("engine provider removed", &request)?;
     Ok(())
 }

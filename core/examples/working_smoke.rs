@@ -1,25 +1,25 @@
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
 use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent};
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    Block, Connection, DaemonLaunch, Item, ItemKind, NotificationKind, PromptDraft, Studio, StudioConfig, ThreadInfo,
-    ThreadRow, ThreadStatus, ToolState, TranscriptOp, Update, UsagePeriod, UsageReport, Waker, WorktreeChoice,
+    Block, Item, ItemKind, NotificationKind, StudioConfig, ThreadInfo, ThreadRow, ThreadStatus, ToolState,
+    TranscriptOp, Update, WorktreeChoice,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-#[path = "support/daemon.rs"]
-mod daemon;
-#[path = "support/real_model.rs"]
-mod real_model;
+mod support;
 
-use daemon::{stop_daemon, Signal};
+use support::scratch::{arguments, Scratch};
+use support::session::Fold;
+use support::{daemon, live, real_model};
 
-const STEP_TIMEOUT: Duration = Duration::from_secs(120);
+type Session = support::session::Session<Watch>;
+
+const STEP: Duration = Duration::from_secs(120);
 const MARK: &str = "step-done";
 const QUIET: Duration = Duration::from_secs(3);
 const DIRECT_TIMEOUT_MS: u64 = 5_000;
@@ -60,8 +60,6 @@ impl std::fmt::Display for Vanish {
 
 #[derive(Default)]
 struct Watch {
-    connection: Option<Connection>,
-    projects: Vec<String>,
     threads: Vec<ThreadRow>,
     thread: Option<String>,
     working_seen: bool,
@@ -75,7 +73,6 @@ struct Watch {
     end_seen: Option<EndSeen>,
     done_notes: u32,
     failed_notes: u32,
-    usage: Option<UsageReport>,
 }
 
 impl Watch {
@@ -137,121 +134,95 @@ fn on_info(watch: &mut Watch, thread: &str, info: &ThreadInfo) {
     }
 }
 
-fn apply(watch: &mut Watch, update: Update) {
-    match update {
-        Update::Transcript { thread, op } if watch.thread.as_deref() == Some(thread.as_str()) => match op {
-            TranscriptOp::Reset { items } => {
-                if watch.progress != Progress::Answered
-                    && items.iter().fold(Progress::Started, advance) == Progress::Answered
-                {
-                    watch.end_seen.get_or_insert(EndSeen::Snapshot);
+impl Fold for Watch {
+    const STEP: Duration = STEP;
+
+    fn apply(&mut self, update: Update) -> anyhow::Result<()> {
+        match update {
+            Update::Transcript { thread, op } if self.thread.as_deref() == Some(thread.as_str()) => match op {
+                TranscriptOp::Reset { items } => {
+                    if self.progress != Progress::Answered
+                        && items.iter().fold(Progress::Started, advance) == Progress::Answered
+                    {
+                        self.end_seen.get_or_insert(EndSeen::Snapshot);
+                    }
+                    for item in &items {
+                        observe(self, item);
+                    }
                 }
-                for item in &items {
-                    observe(watch, item);
+                TranscriptOp::Insert { item, .. } | TranscriptOp::Update { item, .. } => observe(self, &item),
+            },
+            Update::Threads { threads } => {
+                self.threads = threads;
+                if self.working() {
+                    self.working_seen = true;
+                } else if self.working_seen && self.row().is_some() {
+                    self.finished = true;
                 }
             }
-            TranscriptOp::Insert { item, .. } | TranscriptOp::Update { item, .. } => observe(watch, &item),
-        },
-        Update::Usage { report, .. } => watch.usage = Some(report),
-        Update::Connection { state } => watch.connection = Some(state),
-        Update::Projects { projects } => watch.projects = projects.into_iter().map(|project| project.id).collect(),
-        Update::Threads { threads } => {
-            watch.threads = threads;
-            if watch.working() {
-                watch.working_seen = true;
-            } else if watch.working_seen && watch.row().is_some() {
-                watch.finished = true;
+            Update::Thread { thread, info } => on_info(self, &thread, &info),
+            Update::Notification { thread, kind, .. } if self.thread.as_deref() == Some(thread.as_str()) => {
+                match kind {
+                    NotificationKind::TurnDone => self.done_notes += 1,
+                    NotificationKind::Failed => self.failed_notes += 1,
+                    NotificationKind::ComputerInUse => {}
+                }
             }
+            Update::Transcript { .. }
+            | Update::ThreadStarted { .. }
+            | Update::Connection { .. }
+            | Update::Projects { .. }
+            | Update::Usage { .. }
+            | Update::Notice { .. }
+            | Update::ArchivedThreads { .. }
+            | Update::ThreadSearch { .. }
+            | Update::Queue { .. }
+            | Update::ComposerText { .. }
+            | Update::Suggestion { .. }
+            | Update::Models { .. }
+            | Update::DaemonDefault { .. }
+            | Update::Commands { .. }
+            | Update::Skills { .. }
+            | Update::Subagents { .. }
+            | Update::MessageImage { .. }
+            | Update::Notification { .. }
+            | Update::ComputerUse { .. }
+            | Update::ComputerBar { .. }
+            | Update::ComputerSwitch { .. }
+            | Update::BrowserUse { .. }
+            | Update::GitStatus { .. }
+            | Update::Branches { .. }
+            | Update::Diff { .. }
+            | Update::TurnUndone { .. }
+            | Update::TurnDiff { .. }
+            | Update::Files { .. }
+            | Update::FileContent { .. }
+            | Update::SearchResults { .. }
+            | Update::PullRequests { .. }
+            | Update::PullRequestDetail { .. }
+            | Update::Devices { .. }
+            | Update::TerminalOpened { .. }
+            | Update::TerminalFrame { .. }
+            | Update::TerminalText { .. }
+            | Update::TerminalExited { .. }
+            | Update::Local { .. }
+            | Update::LocalDashboard { .. }
+            | Update::Providers { .. }
+            | Update::ProviderModels { .. }
+            | Update::Settings { .. }
+            | Update::Keybindings { .. }
+            | Update::ProjectScripts { .. }
+            | Update::ProjectSettings { .. }
+            | Update::WorktreeSetup { .. }
+            | Update::Daemon { .. }
+            | Update::Kernel { .. }
+            | Update::Distills { .. }
+            | Update::Optimizer { .. }
+            | Update::Optimization { .. }
+            | Update::RequestDone { .. }
+            | Update::RequestFailed { .. } => {}
         }
-        Update::ThreadStarted { thread, .. } => watch.thread = Some(thread),
-        Update::Thread { thread, info } => on_info(watch, &thread, &info),
-        Update::Notice { level, text } => println!("     notice {level:?}: {text}"),
-        Update::Notification { thread, kind, .. } if watch.thread.as_deref() == Some(thread.as_str()) => match kind {
-            NotificationKind::TurnDone => watch.done_notes += 1,
-            NotificationKind::Failed => watch.failed_notes += 1,
-            NotificationKind::ComputerInUse => {}
-        },
-        Update::ArchivedThreads { .. }
-        | Update::ThreadSearch { .. }
-        | Update::Transcript { .. }
-        | Update::Queue { .. }
-        | Update::ComposerText { .. }
-        | Update::Suggestion { .. }
-        | Update::Models { .. }
-        | Update::DaemonDefault { .. }
-        | Update::Commands { .. }
-        | Update::Skills { .. }
-        | Update::Subagents { .. }
-        | Update::MessageImage { .. }
-        | Update::Notification { .. }
-        | Update::ComputerUse { .. }
-        | Update::ComputerBar { .. }
-        | Update::ComputerSwitch { .. }
-        | Update::BrowserUse { .. }
-        | Update::GitStatus { .. }
-        | Update::Branches { .. }
-        | Update::Diff { .. }
-        | Update::TurnUndone { .. }
-        | Update::TurnDiff { .. }
-        | Update::Files { .. }
-        | Update::FileContent { .. }
-        | Update::SearchResults { .. }
-        | Update::PullRequests { .. }
-        | Update::PullRequestDetail { .. }
-        | Update::Devices { .. }
-        | Update::TerminalOpened { .. }
-        | Update::TerminalFrame { .. }
-        | Update::TerminalText { .. }
-        | Update::TerminalExited { .. }
-        | Update::Local { .. }
-        | Update::LocalDashboard { .. }
-        | Update::Providers { .. }
-        | Update::ProviderModels { .. }
-        | Update::Settings { .. }
-        | Update::Keybindings { .. }
-        | Update::ProjectScripts { .. }
-        | Update::ProjectSettings { .. }
-        | Update::WorktreeSetup { .. }
-        | Update::Daemon { .. }
-        | Update::Kernel { .. }
-        | Update::Distills { .. }
-        | Update::Optimizer { .. }
-        | Update::Optimization { .. }
-        | Update::RequestDone { .. }
-        | Update::RequestFailed { .. } => {}
-    }
-}
-
-fn pump(
-    studio: &Studio,
-    signal: &Signal,
-    watch: &mut Watch,
-    step: &str,
-    done: impl Fn(&Watch) -> bool,
-) -> anyhow::Result<()> {
-    let deadline = Instant::now() + STEP_TIMEOUT;
-    loop {
-        for update in studio.tick() {
-            apply(watch, update);
-        }
-        if done(watch) {
-            println!("ok   {step}");
-            return Ok(());
-        }
-        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-            bail!("timed out waiting for: {step}");
-        };
-        signal.wait(left.min(Duration::from_millis(100)));
-    }
-}
-
-fn settle(studio: &Studio, signal: &Signal, watch: &mut Watch) {
-    let until = Instant::now() + QUIET;
-    while let Some(left) = until.checked_duration_since(Instant::now()) {
-        for update in studio.tick() {
-            apply(watch, update);
-        }
-        signal.wait(left.min(Duration::from_millis(100)));
+        Ok(())
     }
 }
 
@@ -271,37 +242,6 @@ fn one_finished_notification(watch: &Watch, turn: &str) -> anyhow::Result<()> {
 #[serde(rename_all = "camelCase")]
 struct Hello {
     supervisor_pid: Option<u32>,
-}
-
-#[derive(Deserialize)]
-struct Roster<'a> {
-    #[serde(borrow, default)]
-    roster: Vec<RosterEntry<'a>>,
-}
-
-#[derive(Deserialize)]
-struct RosterEntry<'a> {
-    #[serde(borrow)]
-    summary: Option<Summary<'a>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Summary<'a> {
-    #[serde(borrow)]
-    session_id: Option<&'a str>,
-    #[serde(borrow)]
-    active_session_id: Option<&'a str>,
-}
-
-impl<'a> Roster<'a> {
-    fn active_session(&self, thread: &str) -> Option<&'a str> {
-        self.roster
-            .iter()
-            .filter_map(|entry| entry.summary.as_ref())
-            .find(|summary| summary.session_id == Some(thread))
-            .and_then(|summary| summary.active_session_id)
-    }
 }
 
 #[derive(Deserialize)]
@@ -326,11 +266,7 @@ impl Observer {
             let supervisor = Hello::deserialize(client.hello())?
                 .supervisor_pid
                 .context("the daemon hello names no supervisor pid")?;
-            let data = client.request_ok(DaemonCommand::RosterSubscribe { id: None, rest: daemon::no_rest() }).await?;
-            let active = Roster::deserialize(&data)?
-                .active_session(thread)
-                .context("the roster names no active session for the thread")?
-                .to_owned();
+            let active = live::active(&client, thread).await?;
             ensure!(
                 client.upgrade_direct(&active).await?,
                 "the daemon gave no direct link to the thread's session worker"
@@ -370,20 +306,22 @@ impl Drop for Paused {
     }
 }
 
-fn end_during_resync(studio: &Studio, signal: &Signal, socket: &Path, project: String) -> anyhow::Result<()> {
-    let mut watch = Watch::default();
-    studio.start_thread(
-        "draft-resync".to_string(),
-        Some(project),
-        PromptDraft { text: SHORT_PROMPT.to_string(), images: Vec::new(), files: Vec::new() },
-        real_model::thread_settings(WorktreeChoice::Local),
-    );
-    pump(studio, signal, &mut watch, "second thread started", |watch| watch.thread.is_some())?;
-    studio.select_thread(watch.thread.clone());
-    let observer = Observer::open(socket, watch.thread.as_deref().context("thread id")?)?;
-    pump(studio, signal, &mut watch, "its run began", |watch| watch.began)?;
+fn follow(session: &mut Session, project: &str, draft: &str, prompt: &str) -> anyhow::Result<String> {
+    let thread = session.start(draft, project, prompt, real_model::thread_settings(WorktreeChoice::Local))?;
+    let mut watch = Watch { thread: Some(thread.clone()), ..Watch::default() };
+    std::mem::swap(&mut watch.threads, &mut session.view.threads);
+    watch.working_seen = watch.working();
+    session.view = watch;
+    session.studio.select_thread(Some(thread.clone()));
+    Ok(thread)
+}
+
+fn end_during_resync(session: &mut Session, socket: &Path, project: &str) -> anyhow::Result<()> {
+    let thread = follow(session, project, "draft-resync", SHORT_PROMPT)?;
+    let observer = Observer::open(socket, &thread)?;
+    session.pump("its run began", |watch| watch.began)?;
     let paused = Paused::pause(observer.supervisor)?;
-    let deadline = Instant::now() + STEP_TIMEOUT;
+    let deadline = Instant::now() + STEP;
     while observer.streaming()? {
         ensure!(
             Instant::now() <= deadline,
@@ -391,96 +329,59 @@ fn end_during_resync(studio: &Studio, signal: &Signal, socket: &Path, project: S
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    for update in studio.tick() {
-        apply(&mut watch, update);
-    }
+    session.drain()?;
     ensure!(
-        watch.done_notes + watch.failed_notes == 0 && watch.end_seen.is_none(),
+        session.view.done_notes + session.view.failed_notes == 0 && session.view.end_seen.is_none(),
         "the core learned of the run's end while the supervisor (pid {}) was paused",
         observer.supervisor
     );
     println!("ok   the run ended in its worker while the supervisor (pid {}) was paused", observer.supervisor);
     drop(paused);
-    pump(studio, signal, &mut watch, "the core heard of the end", |watch| {
+    session.pump("the core heard of the end", |watch| {
         watch.end_seen.is_some() || watch.done_notes + watch.failed_notes > 0
     })?;
-    settle(studio, signal, &mut watch);
-    ensure!(
-        watch.end_seen.is_some(),
-        "no transcript update showed the finished turn: the step did not land a resync at the run's end"
-    );
-    ensure!(
-        !matches!(watch.end_seen, Some(EndSeen::Events)),
-        "the run's events showed its end before any re-attach snapshot: the step did not land a resync at the run's end"
-    );
-    println!("ok   a re-attach snapshot showed the finished turn before any of its events did");
-    one_finished_notification(&watch, "run ended during a resync")
+    session.settle(QUIET)?;
+    match session.view.end_seen {
+        Some(EndSeen::Snapshot) => {
+            println!("ok   a re-attach snapshot showed the finished turn before any of its events did");
+        }
+        Some(EndSeen::Events) => bail!(
+            "the run's events showed its end before any re-attach snapshot: the step did not land a resync at the run's end"
+        ),
+        None => bail!(
+            "no transcript update showed the finished turn: the step did not land a resync at the run's end"
+        ),
+    }
+    one_finished_notification(&session.view, "run ended during a resync")
 }
 
 fn drive(config: StudioConfig, work: &Path, socket: &Path) -> anyhow::Result<()> {
-    let signal = Arc::new(Signal::default());
-    let studio = Studio::new(config, Arc::clone(&signal) as Arc<dyn Waker>)?;
-    let mut watch = Watch::default();
-    let outcome = (|| {
-        pump(&studio, &signal, &mut watch, "daemon connected", |watch| {
-            matches!(watch.connection, Some(Connection::Ready))
-        })?;
-        studio.add_project(work.to_string_lossy().into_owned());
-        pump(&studio, &signal, &mut watch, "project added", |watch| watch.projects.len() == 1)?;
-        let project = watch.projects.pop().context("project id")?;
-        studio.start_thread(
-            "draft-working".to_string(),
-            Some(project.clone()),
-            PromptDraft { text: PROMPT.to_string(), images: Vec::new(), files: Vec::new() },
-            real_model::thread_settings(WorktreeChoice::Local),
-        );
-        pump(&studio, &signal, &mut watch, "thread started", |watch| watch.thread.is_some())?;
-        studio.select_thread(Some(watch.thread.clone().context("thread id")?));
-        pump(&studio, &signal, &mut watch, "real turn with a tool step finished", |watch| watch.finished)?;
-        pump(&studio, &signal, &mut watch, "the tool succeeded and the model answered after it", |watch| {
-            watch.progress == Progress::Answered
-        })?;
+    Session::run(config, Watch::default(), |session| {
+        let project = session.add_project(work)?;
+        follow(session, &project, "draft-working", PROMPT)?;
+        session.pump("real turn with a tool step finished", |watch| watch.finished)?;
+        session
+            .pump("the tool succeeded and the model answered after it", |watch| watch.progress == Progress::Answered)?;
+        let watch = &session.view;
         ensure!(watch.busy_infos > 0, "the focused thread never reported busy while it worked");
         if let Some(problem) = watch.idle_while_working.first() {
             bail!("the working row would vanish mid-turn: {problem} ({} times)", watch.idle_while_working.len());
         }
         ensure!(watch.starts.len() == 1, "the elapsed time restarted mid-turn: starts {:?}", watch.starts);
         println!("ok   busy for the whole turn ({} updates), one start time", watch.busy_infos);
-        settle(&studio, &signal, &mut watch);
-        one_finished_notification(&watch, "plain run")?;
-        end_during_resync(&studio, &signal, socket, project)?;
-        studio.load_usage("usage-1".to_string(), UsagePeriod::Day);
-        pump(&studio, &signal, &mut watch, "usage report loaded", |watch| watch.usage.is_some())?;
-        real_model::check_usage(watch.usage.as_ref().context("usage")?)
-    })();
-    studio.shutdown();
-    outcome
+        session.settle(QUIET)?;
+        one_finished_notification(&session.view, "plain run")?;
+        end_during_resync(session, socket, &project)?;
+        real_model::check_usage(&session.usage()?)
+    })
 }
 
 fn main() -> anyhow::Result<()> {
-    let usage = "usage: working_smoke <eukhe> <scratch dir>";
-    let mut args = std::env::args_os().skip(1);
-    let daemon = PathBuf::from(args.next().context(usage)?);
-    let root = PathBuf::from(args.next().context(usage)?);
-    let agent_dir = root.join("agent");
-    let work = root.join("work");
-    std::fs::create_dir_all(&work)?;
-    let _credentials = real_model::install(&agent_dir)?;
-    std::env::set_var("LOCAL_STUDIO_DATA_DIR", root.join("data"));
-    std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent_dir);
-    let socket = root.join("d.sock");
-    let config = StudioConfig {
-        socket_path: Some(socket.to_string_lossy().into_owned()),
-        session_dir: Some(agent_dir.join("sessions").to_string_lossy().into_owned()),
-        data_dir: None,
-        controller_main: None,
-        optimizer_skill: None,
-        browser_executable: None,
-        launch: Some(DaemonLaunch { program: daemon.to_string_lossy().into_owned() }),
-    };
-    let outcome = drive(config, &work, &socket);
-    let stopped = stop_daemon(&socket);
-    outcome.and(stopped)?;
+    let [daemon, root] = arguments("usage: working_smoke <eukhe> <scratch dir>")?;
+    let scratch = Scratch::open(&daemon, &root)?;
+    let _credentials = real_model::install(&scratch.agent)?;
+    let outcome = drive(scratch.config(), &scratch.work, &scratch.socket);
+    scratch.finish(outcome)?;
     println!("PASS working smoke");
     Ok(())
 }

@@ -1200,9 +1200,9 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, skill
         (edit "Cargo.lock" $"tag=($tag)#" $"tag=($tag)9#")
         (edit "linux/Cargo.lock" $"tag=($tag)#" $"tag=($tag)9#")
     ]
-    let flipped = ($hashes | lines | each { |line| edit "eukhe.sha256" $line $"(if ($line | str substring 0..<1) == '0' { '1' } else { '0' })($line | str substring 1..)" })
-    let skill_line = ($skills | lines | get 1? | default "")
-    let skill_flipped = [(edit $SKILL_PINS $skill_line $"(if ($skill_line | str substring 0..<1) == '0' { '1' } else { '0' })($skill_line | str substring 1..)")]
+    let flip = { |file, line| edit $file $line $"(if ($line | str substring 0..<1) == '0' { '1' } else { '0' })($line | str substring 1..)" }
+    let flipped = ($hashes | lines | each { |line| do $flip "eukhe.sha256" $line })
+    let skill_flipped = [(do $flip $SKILL_PINS ($skills | lines | get 1? | default ""))]
     let unwrap = "\n#[must_use]\npub fn gate_plant(value: Option<u8>) -> u8 {\n    value.unwrap()\n}\n"
     let cloned = "\n#[must_use]\npub fn gate_plant(value: &str) -> String {\n    let text = value.to_owned();\n    text.clone()\n}\n"
     let shared = "\npub struct GatePlant {\n    pub text: std::sync::Arc<String>,\n}\n"
@@ -1343,10 +1343,13 @@ def apply [root: path, edits: list<record>] {
             continue
         }
         let old = if ($file | path exists) { open --raw $file | decode utf-8 } else { "" }
-        if ($change.find | is-not-empty) and not ($old | str contains $change.find) {
+        let new = if ($change.find | is-empty) {
+            $"($old)($change.put)"
+        } else if ($old | str contains $change.find) {
+            $old | str replace --all $change.find $change.put
+        } else {
             error make { msg: $"STALE selftest plant: ($change.path) no longer holds ($change.find)" }
         }
-        let new = if ($change.find | is-empty) { $"($old)($change.put)" } else { $old | str replace --all $change.find $change.put }
         $new | save -f $file
     }
 }

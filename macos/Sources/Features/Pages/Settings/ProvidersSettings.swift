@@ -17,10 +17,9 @@ struct ProvidersSettings: View {
     @State private var distilling: DistillSheetRequest?
     @State private var forgetting: DistillState?
 
-    init(store: StudioStore, expanded: Set<String> = [], sheet: EndpointSheetRequest? = nil) {
+    init(store: StudioStore, expanded: Set<String> = []) {
         self.store = store
         _expanded = State(initialValue: expanded)
-        _sheet = State(initialValue: sheet)
     }
 
     private var pages: PagesStore { store.pages }

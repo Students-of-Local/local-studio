@@ -1092,7 +1092,10 @@ fn stopped(config: StudioConfig, socket: &Path, gtk: &Path) -> anyhow::Result<()
         );
         let newest = newest.clone();
         let oldest = oldest.clone();
-        let text: String = "0123456789".repeat(TYPED / 10);
+        let mut text = String::with_capacity(TYPED);
+        for number in 1..=TYPED / 5 {
+            write!(text, "{number:04} ")?;
+        }
         let act = format!("Call the computer_act tool exactly once and no other tool, with the arguments {{\"window\": {{\"app\": \"{APP}\", \"title\": \"{TYPING_TITLE}\"}}, \"steps\": [{{\"type\": \"type\", \"text\": \"{text}\"}}], \"observe_after\": false}}. Copy the text exactly. Whatever it returns, do not retry; reply with only the word done.");
         session.watch.shown_screens.clear();
         session.watch.bars.clear();

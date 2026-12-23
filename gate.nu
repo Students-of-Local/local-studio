@@ -23,6 +23,7 @@ const RUNNER_AGENT = "com.github.actions-runner.local-studio"
 const RUNNER_GH_TOKENS = [GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN]
 const SKIPPABLE = [linux-clippy linux-build macos smokes anneal]
 const BUILDS = [clippy linux-clippy linux-build macos smokes]
+const ALONE = [smokes selftest]
 const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
 const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke search_smoke]
 const COMPUTER = "computer_smoke"
@@ -47,23 +48,23 @@ const LAWS = {
 
 def catalog []: nothing -> table {
     [
-        [name law modes paths];
-        [pin sound [fast push full] ""]
-        [version sound [fast push full] '^Cargo\.toml$|^controller/package\.json$']
-        [comments sound [fast push full] ""]
-        [workflows sound [fast push full] '^\.github/|^gate\.nu$']
-        [guide sound [fast push full] ""]
-        [cites sound [fast push full] ""]
-        [fmt sound [fast push full] '\.rs$|(^|/)(rustfmt|Cargo)\.toml$|^rust-toolchain\.toml$']
-        [clippy sound [fast push full] '^(core|kit|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^clippy\.toml$']
-        [anneal sound [fast push full] '^decide/']
-        [controller-typecheck sound [fast push full] '^controller/']
-        [controller-test sound [push full] '^controller/']
-        [linux-clippy sound [push full] $'($LINUX_PATHS)|^clippy\.toml$']
-        [linux-build sound [push full] $LINUX_PATHS]
-        [macos sound [push full] $"^\(macos|kit)/|($CORE_PATHS)"]
-        [smokes sound [push full] $"^controller/|($CORE_PATHS)"]
-        [selftest ran [push full] '^gate\.nu$|^\.githooks/']
+        [name law lane modes paths];
+        [pin sound read [fast push full] ""]
+        [version sound read [fast push full] '^Cargo\.toml$|^controller/package\.json$']
+        [comments sound read [fast push full] ""]
+        [workflows sound read [fast push full] '^\.github/|^gate\.nu$']
+        [guide sound read [fast push full] ""]
+        [cites sound read [fast push full] ""]
+        [fmt sound read [fast push full] '\.rs$|(^|/)(rustfmt|Cargo)\.toml$|^rust-toolchain\.toml$']
+        [clippy sound build [fast push full] '^(core|kit|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^clippy\.toml$']
+        [anneal sound anneal [fast push full] '^decide/']
+        [controller-typecheck sound controller [fast push full] '^controller/']
+        [controller-test sound controller [push full] '^controller/']
+        [linux-clippy sound build [push full] $'($LINUX_PATHS)|^clippy\.toml$']
+        [linux-build sound build [push full] $LINUX_PATHS]
+        [macos sound build [push full] $"^\(macos|kit)/|($CORE_PATHS)"]
+        [smokes sound smokes [push full] $"^controller/|($CORE_PATHS)"]
+        [selftest ran selftest [push full] '^gate\.nu$|^\.githooks/']
     ]
 }
 
@@ -743,12 +744,14 @@ def judge [mode: string, label: string, repo: path, rev: string, base: string, s
     let target = (target)
     let ctx = { mode: $mode, repo: $repo, rev: $rev, base: $base, id: $tree, history: (if $mode == "fast" { "HEAD" } else { $rev }), tree: (materialize $repo $slot $tree), target: $target, build: ($target | path join "gate"), added: (added $repo $base $tree) }
     let unread = if $HASHES in $changed { [smokes] } else { [] }
-    mut rejected = []
-    for entry in (catalog | where { |entry| $mode in $entry.modes }) {
-        if $scoped and ($entry.paths | is-not-empty) and not ($changed | any { |path| $path =~ $entry.paths }) {
+    let due = (catalog | where { |entry| $mode in $entry.modes } | where { |entry|
+        let needed = not $scoped or ($entry.paths | is-empty) or ($changed | any { |path| $path =~ $entry.paths })
+        if not $needed {
             print $"NOT NEEDED ($entry.name): no changed path matches ($entry.paths)"
-            continue
         }
+        $needed
+    })
+    let run = { |entry|
         let start = (date now)
         let builds = $entry.name in $BUILDS
         if $builds {
@@ -765,14 +768,18 @@ def judge [mode: string, label: string, repo: path, rev: string, base: string, s
             "skip" => {
                 let way = if $entry.name in $unread { $"--accept-skip ($entry.name) is refused: ($HASHES) changed, and a hash is judged only where it is read, by ($entry.name)" } else { $"run it where it can run, or pass --accept-skip ($entry.name)" }
                 print $"SKIPPED ($entry.name): ($result.note)\n  a skipped check rejects the tree; ($way)"
-                $rejected = ($rejected | append $"($entry.name):skipped")
+                $"($entry.name):skipped"
             }
             _ => {
                 print $"FAIL ($entry.name) \(($took) s; law ($entry.law): ($LAWS | get $entry.law))\n($result.note)"
-                $rejected = ($rejected | append $entry.name)
+                $entry.name
             }
         }
     }
+    let lanes = ($due | group-by lane | transpose lane checks)
+    let beside = ($lanes | where lane not-in $ALONE | par-each { |lane| $lane.checks | each $run })
+    let alone = ($lanes | where lane in $ALONE | each { |lane| $lane.checks | each $run })
+    let rejected = ($beside | append $alone | flatten)
     rm -f ($slot | path join "lock")
     if $mode == "full" {
         print $"NOT RUN (unwired $ctx.tree): no gate check runs them yet, so this verdict says nothing about them"

@@ -22,6 +22,8 @@ The gate has two halves. The first is two git hooks on the developer's own machi
 | `push` | The tree of the tip of each pushed ref, against its merge base with the remote ref or `main`. Commits below the tip are not judged one by one. | `fast`, and `controller-test`, `linux-clippy`, `linux-build`, `macos`, `smokes`, `selftest`, each only when a changed path matches its pattern. | pre-push |
 | `full` | `HEAD`, with every check regardless of what changed, against `9997e4c18`, the commit before the gate: comments are read in every line added since then, never in one push's range. | Everything, then prints what no check runs: `local_smoke`, the GUI smokes and snapshots, `linux/bundle.nu`, `release.nu` and the release workflow on a tree that has them, `computer_smoke` off Linux. With `--runner` it accepts the skip of the checks only the other OS can run, and no other. | By hand, before a release; `full --runner` by `gate.yml` on each pull request into `main` from a branch of this repository, each push to `main`, and by hand |
 
+Checks of different lanes (`gate.nu:catalog`) run side by side and print as they end; the checks of one lane run in the order `gate.nu` lists them. `smokes` and `selftest` (`gate.nu:ALONE`) start once every other lane has ended. The verdict lists every check that rejected, whatever its lane.
+
 ## Rows
 
 Each row is one of the gate's laws, or one part of `sound`. The plants are the entries of `gate.nu:plants`; the selftest drives the real hooks over each in a scratch clone and fails on a plant that survives, on one rejected by any other set of checks than the one it names, on one rejected without the message it names (MISJUDGED), and on a sound change that is rejected.

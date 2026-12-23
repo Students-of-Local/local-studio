@@ -25,7 +25,7 @@ const LOCKED = [build smokes]
 const ALONE = [smokes selftest]
 const WRONG = [SURVIVED BLOCKED MISJUDGED ERROR]
 const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
-const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke search_smoke]
+const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke search_smoke remote_smoke]
 const COMPUTER = "computer_smoke"
 const BYTECODE = { PYTHONDONTWRITEBYTECODE: "1" }
 const HASHES = "eukhe.sha256"
@@ -38,8 +38,8 @@ const PINS = { spec: [$SPEC], request: [$ANNEAL_REQUEST "decide/Cargo.toml"] }
 const ANNEAL_ROOTS = [owed becomes reports]
 const GLUE = '(?m)^#\[cfg\(not\(anneal\)\)\](?=\n(?:#\[derive\((?:Clone|Copy|Default)(?:, (?:Clone|Copy|Default))*\)\]\n)?pub struct Run\(|\nimpl Run \{)|^ *#\[cfg_attr\(not\(anneal\), (?:derive\((?:Clone|Copy|Default)(?:, (?:Clone|Copy|Default))*\)|default)\)\]$'
 const STOP_BOUND = 20
-const LINUX_PATHS = '^(linux|core|decide)/|^Cargo\.toml$|^rust-toolchain\.toml$'
-const CORE_PATHS = '^(core|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^eukhe\.(nu|sha256)$'
+const LINUX_PATHS = '^(linux|core|decide|remote)/|^Cargo\.toml$|^rust-toolchain\.toml$'
+const CORE_PATHS = '^(core|decide|remote|host)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^eukhe\.(nu|sha256)$'
 const LAWS = {
     exact: "what lands is exactly the tree that was judged"
     ran: "no check counts as passed unless it ran"
@@ -56,7 +56,7 @@ def catalog []: nothing -> table {
         [guide sound read [fast push full] ""]
         [cites sound read [fast push full] ""]
         [fmt sound read [fast push full] '\.rs$|(^|/)(rustfmt|Cargo)\.toml$|^rust-toolchain\.toml$']
-        [clippy sound build [fast push full] '^(core|kit|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^clippy\.toml$']
+        [clippy sound build [fast push full] '^(core|kit|decide|remote|host)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^clippy\.toml$']
         [anneal sound anneal [fast push full] '^decide/']
         [controller-typecheck sound controller [fast push full] '^controller/']
         [controller-test sound build [push full] '^controller/']
@@ -1330,7 +1330,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, skill
         { name: core-breaks-gtk, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit "core/src/workspace/api.rs" $preview "#[must_use]\npub fn terminal_preview(cols: u16, rows: u16, data: &[u8]) -> Option<TerminalFrame> {\n    terminal::preview(cols, rows, data)")] }
         { name: sidebar-order-flipped, mode: push, expect: [smokes], says: 'timed out waiting for: (both pinned in pin order|pinned reordered)|\norder_smoke\n', needs: [login], plant: [(edit "core/src/threads.rs" ".then_with(|| right_key.cmp(left_key))" ".then_with(|| left_key.cmp(right_key))")] }
         { name: deleted-while-indexing, mode: push, expect: [smokes], says: '\nsearch_smoke\n(?s:.*)a thread deleted while the index was being built is still found', needs: [login], plant: [(edit "core/src/studio.rs" "self.reindex_all = true;\n                self.index_rows(None, Some(batch));" "self.search.lock().land(batch);\n                self.reindex_all = true;")] }
-        { name: stale-search-answer, mode: push, expect: [smokes], says: '\nsearch_smoke\n(?s:.*)answers delivered for superseded queries', needs: [login], plant: [(edit "core/src/studio.rs" "if queue.asked != asked {" "if queue.asked < asked {")] }
+        { name: stale-search-answer, mode: push, expect: [smokes], says: '\nsearch_smoke\n(?s:.*)answers delivered for superseded queries', needs: [login], plant: [(edit "core/src/mailbox.rs" "viewer.asked == asked" "viewer.asked >= asked")] }
         { name: wrong-screenshot-loaded, mode: push, expect: [smokes], says: '\ncomputer_smoke\n(?s:.*)is not the screenshot that call.s thumbnail was made from', needs: [login linux computer], plant: [(edit "core/src/studio.rs" "AgentMessage::ToolResult(result) if result.tool_call_id == call =>" "AgentMessage::ToolResult(result) if result.tool_call_id != call =>")] }
         { name: version-out-of-sync, mode: fast, expect: [version], says: 'controller/package\.json holds version', plant: [(edit "controller/package.json" $"\"version\": \"($version)\"" $"\"version\": \"($version)9\"")] }
         { name: type-error-swift, mode: push, expect: [macos], needs: [macos], plant: [(edit "macos/Sources/Design/Clock.swift" "" "let gatePlant: Int = \"planted\"\n")] }

@@ -2,6 +2,10 @@ export def tag [repo: path]: nothing -> string {
     open ($repo | path join "Cargo.toml") | get workspace.dependencies.eukhe-client.tag
 }
 
+export def cargo-target [dir: path]: nothing -> path {
+    if ($env.CARGO_TARGET_DIR? | is-not-empty) { $env.CARGO_TARGET_DIR | path expand } else { $dir | path join "target" }
+}
+
 def platform []: nothing -> string {
     match [$nu.os-info.name $nu.os-info.arch] {
         ["macos" "aarch64"] => "darwin-arm64"

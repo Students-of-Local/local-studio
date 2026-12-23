@@ -1,5 +1,7 @@
 #!/usr/bin/env nu
 
+use ../eukhe.nu
+
 def real-zig [shim: path]: nothing -> string {
     let found = (which -a zig | where type == external | get path | where { |candidate| not ($candidate | str starts-with $shim) } | get 0?)
     if $found != null {
@@ -36,6 +38,5 @@ export def toolchain [target_root: path]: nothing -> string {
 
 def main [] {
     let repo = ($env.FILE_PWD | path dirname)
-    let target = if ($env.CARGO_TARGET_DIR? | is-not-empty) { $env.CARGO_TARGET_DIR | path expand } else { $repo | path join "target" }
-    print (toolchain $target)
+    print (toolchain (eukhe cargo-target $repo))
 }

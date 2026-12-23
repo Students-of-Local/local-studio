@@ -29,7 +29,7 @@ def compile-icon [package: path, resources: path] {
 
 def build-kit [repo: path, package: path, profile: string] {
     let cargo_profile = if $profile == "release" { ["--release"] } else { [] }
-    let target_root = (target-root $repo)
+    let target_root = (eukhe cargo-target $repo)
     $env.PATH = ($env.PATH | prepend (toolchain $target_root))
     ^cargo build --manifest-path ($repo | path join "Cargo.toml") -p local-studio-kit ...$cargo_profile
     let target = ($target_root | path join $profile)
@@ -43,10 +43,6 @@ def build-kit [repo: path, package: path, profile: string] {
     mv ($bindings | path join "local_studio_coreFFI.modulemap") ($generated | path join "local_studio_coreFFI" "module.modulemap")
     cp ($target | path join "liblocal_studio_kit.a") ($generated | path join "lib")
     rm -r -f $bindings
-}
-
-def target-root [repo: path]: nothing -> path {
-    if ($env.CARGO_TARGET_DIR? | is-not-empty) { $env.CARGO_TARGET_DIR | path expand } else { $repo | path join "target" }
 }
 
 def sign [identity: string, target: path] {
@@ -126,11 +122,11 @@ def main [
         cp $plist ($contents | path join "Info.plist")
         compile-icon $package ($contents | path join "Resources")
         bundle-controller $repo ($contents | path join "Resources" "controller")
-        skill-pins copy $repo ((target-root $repo) | path join "skills") ($contents | path join "Resources" "skills" "inference-optimisation")
+        skill-pins copy $repo ((eukhe cargo-target $repo) | path join "skills") ($contents | path join "Resources" "skills" "inference-optimisation")
         for resource in (glob ($package | path join "Resources" "*")) {
             cp $resource ($contents | path join "Resources")
         }
-        bundle-eukhe (eukhe binary $repo ((target-root $repo) | path join "eukhe") --release=($profile == "release")) $contents $identity
+        bundle-eukhe (eukhe binary $repo ((eukhe cargo-target $repo) | path join "eukhe") --release=($profile == "release")) $contents $identity
         sign $identity $app
         match $action {
             "build" => { print $app }

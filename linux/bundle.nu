@@ -6,7 +6,7 @@ use ../skill-pins.nu
 def main [--profile (-p): string = "debug"] {
     let linux = $env.FILE_PWD
     let repo = ($linux | path dirname)
-    let target_root = if ($env.CARGO_TARGET_DIR? | is-not-empty) { $env.CARGO_TARGET_DIR | path expand } else { $linux | path join "target" }
+    let target_root = (eukhe cargo-target $linux)
     let app = ($target_root | path join $profile "local-studio")
     if not ($app | path exists) {
         error make { msg: $"($app) is missing: run `cargo build` first" }

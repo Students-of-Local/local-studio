@@ -1,5 +1,6 @@
 #!/usr/bin/env nu
 
+use eukhe.nu
 use gate.nu [version-of]
 
 const WEB_SCENE = "25-browser-panel"
@@ -20,7 +21,7 @@ def require-version [shown: string, version: string, what: string] {
 
 def linux [repo: path, version: string, asset: path, epoch: string] {
     let package = ($repo | path join "linux")
-    let target = if ($env.CARGO_TARGET_DIR? | is-not-empty) { $env.CARGO_TARGET_DIR | path expand } else { $package | path join "target" }
+    let target = (eukhe cargo-target $package)
     ^cargo build --release --locked --manifest-path ($package | path join "Cargo.toml")
     ^nu ($package | path join "bundle.nu") --profile release
     let release = ($target | path join "release")

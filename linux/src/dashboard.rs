@@ -79,12 +79,14 @@ impl View {
         let optimize = adw::ButtonContent::builder().icon_name(icons::USAGE).label(crate::skills::OPTIMIZE).build();
         let optimize_button = parts::button(&optimize, false);
         crate::providers::clicked(&optimize_button, app, |app| app.local.open_optimize(app));
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        actions.append(&switch_button);
+        actions.append(&optimize_button);
+        actions.append(&stop_button);
+        let header = gtk::Box::new(gtk::Orientation::Vertical, 12);
         header.set_margin_top(34);
         header.append(&titles);
-        header.append(&switch_button);
-        header.append(&optimize_button);
-        header.append(&stop_button);
+        header.append(&actions);
         let error_label = label("", &["ls-dash-label"]);
         error_label.set_wrap(true);
         error_label.set_selectable(true);

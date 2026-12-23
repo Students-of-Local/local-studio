@@ -8,11 +8,18 @@ use gtk::{gdk, glib, graphene};
 
 use crate::app::App;
 use crate::fixtures;
+use crate::icons;
 use crate::usage_scenes;
 
 pub fn start(app: &Rc<App>, dir: PathBuf, filter: Option<String>, failed: Rc<Cell<bool>>) {
     if let Err(error) = std::fs::create_dir_all(&dir) {
         eprintln!("create {}: {error}", dir.display());
+        failed.set(true);
+        app.application.quit();
+        return;
+    }
+    if let Some(name) = icons::unshipped(&WidgetExt::display(&app.window)) {
+        eprintln!("FAIL icon {name} is not drawn from the bundled Lucide icons");
         failed.set(true);
         app.application.quit();
         return;

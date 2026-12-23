@@ -185,6 +185,7 @@ fn page(icon: &str, title: &str, body: &str, content: &impl IsA<gtk::Widget>) ->
     let image = gtk::Image::from_icon_name(icon);
     image.set_pixel_size(icons::HERO);
     image.add_css_class("dim-label");
+    image.add_css_class("ls-hero-icon");
     let heading = gtk::Label::new(Some(title));
     heading.add_css_class("title-2");
     let text = gtk::Label::new(Some(body));

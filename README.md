@@ -60,4 +60,4 @@ Needs Xcode 26+, Rust 1.98, and Nushell; the build fetches the pinned Eukhe rele
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The Linux app's icons are from [Lucide](https://lucide.dev), ISC ([linux/icons/LICENSE](linux/icons/LICENSE)).

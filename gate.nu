@@ -21,7 +21,7 @@ const RUNNER_UNIT = "actions-runner"
 const RUNNER_AGENT = "com.github.actions-runner.local-studio"
 const RUNNER_GH_TOKENS = [GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN]
 const SKIPPABLE = [linux-clippy linux-build macos smokes anneal]
-const BUILDS = [clippy linux-clippy linux-build macos smokes]
+const LOCKED = [build smokes]
 const ALONE = [smokes selftest]
 const WRONG = [SURVIVED BLOCKED MISJUDGED]
 const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
@@ -59,7 +59,7 @@ def catalog []: nothing -> table {
         [clippy sound build [fast push full] '^(core|kit|decide)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^clippy\.toml$']
         [anneal sound anneal [fast push full] '^decide/']
         [controller-typecheck sound controller [fast push full] '^controller/']
-        [controller-test sound controller [push full] '^controller/']
+        [controller-test sound build [push full] '^controller/']
         [linux-clippy sound build [push full] $'($LINUX_PATHS)|^clippy\.toml$']
         [linux-build sound build [push full] $LINUX_PATHS]
         [macos sound build [push full] $"^\(macos|kit)/|($CORE_PATHS)"]
@@ -750,12 +750,12 @@ def judge [mode: string, label: string, repo: path, rev: string, base: string, s
     })
     let run = { |entry|
         let start = (date now)
-        let builds = $entry.name in $BUILDS
-        if $builds {
+        let locked = $entry.lane in $LOCKED
+        if $locked {
             lock --wait (builder)
         }
-        let result = (try { check $entry.name (if $builds { $ctx | update tree (materialize $repo $ctx.build $tree) } else { $ctx }) } catch { |failure| { status: fail, note: $failure.msg } })
-        if $builds {
+        let result = (try { check $entry.name (if $locked { $ctx | update tree (materialize $repo $ctx.build $tree) } else { $ctx }) } catch { |failure| { status: fail, note: $failure.msg } })
+        if $locked {
             rm -f (builder | path join "lock")
         }
         let took = (((date now) - $start) / 1sec | math round)
@@ -1519,7 +1519,7 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
     }
     let chosen = ($all | where { |plant| ($only | is-empty) or $plant.name in $only } | enumerate)
     let results = (0..2 | each { |now|
-        $chosen | where { |row| (do $phase $row) == $now } | par-each --threads (if $now == 2 { 1 } else { sys cpu | length }) $prove
+        $chosen | where { |row| (do $phase $row) == $now } | par-each --threads ([(sys cpu | length) 2 1] | get $now) $prove
     } | flatten)
     rm -r -f $rooms
     if ($results | any { |row| $row.verdict in $WRONG }) {

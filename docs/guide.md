@@ -77,6 +77,8 @@ decisions in `spec/README.md` before you claim a law holds.
    One change per PR, rebased on main.
 6. Build the real binaries and use the app. Commit with a one-line message (pre-commit runs
    `nu gate.nu fast`).
+7. A change users can see also updates the user pages in `docs/users/` (start at
+   `docs/users/README.md`) in the same change.
 
 Never stop a process you did not start, write the owner's private models into the repo, alter
 controller inference (passthrough; never force eager, disable CUDA graphs or cap output on vLLM

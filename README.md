@@ -2,6 +2,8 @@
 
 Native Mac and Linux app for running many coding-agent threads at once on local and cloud models, built on [Eukhe](https://github.com/gildrb/eukhe).
 
+User documentation: [docs/users/README.md](docs/users/README.md).
+
 ## Install
 
 ```sh

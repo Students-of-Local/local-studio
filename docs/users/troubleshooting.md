@@ -56,7 +56,8 @@ back and names them.
 
 - It applies only to threads opened after you turned it on (Settings › General).
 - The app must be listed in `computer.apps` in Eukhe's global `settings.json`.
-- Linux needs X11 or XWayland; pure Wayland is refused.
+- Linux needs X11 or XWayland. On a pure Wayland session Eukhe refuses the tools, but Settings
+  does not warn you yet and the switch still turns on (planned).
 - macOS needs Screen Recording, Accessibility and Input Monitoring. The macOS path is not
   verified yet.
 
@@ -77,3 +78,41 @@ After a restart screenshots are not loaded until you press Load.
 Stale means the engine is slow or silent; unreachable means it does not answer. The page also
 says when an engine is up with no model loaded. Check the engine and the controller (port 18091,
 needs `bun`). See [docs/controller.md](../controller.md).
+
+## Optimize… is greyed out
+
+Its tooltip says why:
+
+- "This build carries no inference-optimisation skill.": the app was built without
+  `linux/bundle.nu` (a plain `cargo build`) or without `macos/build.nu`. Build it that way.
+- "The optimizer measures only engines on this machine.": the engine belongs to another
+  machine's controller.
+- "Load a model on this engine first."
+
+It also reads "Optimizing…" and stays disabled while a run on that engine is going.
+
+## Browser use is greyed out (Linux)
+
+The switch in Settings › General says why:
+
+- "No Chromium or Google Chrome was found on PATH.": install one, or set
+  `LOCAL_STUDIO_BROWSER` to its path, and restart the app.
+- "bun is not installed, so Local Studio cannot start the browser server.": install `bun`.
+- "The browser server is not installed: run bun install in its browser folder.": in the source
+  checkout the app was built from, run
+  `cd browser && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 bun install --frozen-lockfile`. The release
+  download does not ship it, so it always shows this.
+- "This Local Studio has no bundled eukhe binary to add the browser server with.": build with
+  `linux/bundle.nu`.
+
+macOS has no browser use switch yet.
+
+## The first browser step fails with `TimeoutError`
+
+The first browser calls of a fresh setup sometimes time out after about 30 s. Ask the agent to
+try again; later calls work.
+
+## A download does not match its hash
+
+`sha256sum -c` against the release's `SHA256SUMS` failed, or `gh attestation verify` refused the
+file. Do not run it. Download it again from the release page; if it still fails, report it.

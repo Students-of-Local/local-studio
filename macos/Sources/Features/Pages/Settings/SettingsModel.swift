@@ -23,63 +23,43 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
 
     var id: String { rawValue }
 
-    var title: String {
-        switch self {
-        case .project: "Project"
-        case .general: "General"
-        case .appearance: "Appearance"
-        case .keybindings: "Keybindings"
-        case .snapshots: "SnapShots"
-        case .providers: "Providers"
-        case .sourceControl: "Source Control"
-        case .storage: "Storage"
-        case .local: "Local"
-        case .connections: "Connections"
-        case .archive: "Archive"
+    private struct Entry {
+        let title: String
+        let symbol: String
+        let tile: NSColor
+        let summary: String
+
+        init(_ title: String, _ symbol: String, _ tile: NSColor, _ summary: String) {
+            self.title = title
+            self.symbol = symbol
+            self.tile = tile
+            self.summary = summary
         }
     }
 
-    var symbol: String {
+    private var entry: Entry {
         switch self {
-        case .project: "folder.fill"
-        case .general: "gearshape.fill"
-        case .appearance: "circle.lefthalf.filled"
-        case .keybindings: "keyboard.fill"
-        case .snapshots: "camera.fill"
-        case .providers: "key.horizontal.fill"
-        case .sourceControl: "arrow.triangle.branch"
-        case .storage: "internaldrive.fill"
-        case .local: "server.rack"
-        case .connections: "network"
-        case .archive: "archivebox.fill"
+        case .general: Entry("General", "gearshape.fill", .systemGray, "Defaults for new threads, how threads are organized, confirmations and diagnostics.")
+        case .appearance: Entry("Appearance", "circle.lefthalf.filled", .black, "Theme, interface and typography.")
+        case .keybindings: Entry("Keybindings", "keyboard.fill", .systemGray, "Keyboard shortcuts for every command.")
+        case .snapshots: Entry("SnapShots", "camera.fill", .systemGray, "Capture the window of another app and attach it to the composer.")
+        case .providers: Entry("Providers", "key.horizontal.fill", .systemBlue, "API keys, sign-in, custom endpoints and the models you can choose.")
+        case .local: Entry("Local", "server.rack", .systemPurple, "The Local controller on this Mac and the machines in your fleet.")
+        case .connections: Entry("Connections", "network", .systemBlue, "The Eukhe agent daemon that runs every thread.")
+        case .project: Entry("Project", "folder.fill", .systemGray, "Name, icon, checkout, defaults and scripts for each project.")
+        case .sourceControl: Entry("Source Control", "arrow.triangle.branch", .systemOrange, "Background Git sync and how commits and pull requests are written.")
+        case .storage: Entry("Storage", "internaldrive.fill", .systemGray, "Worktree cleanup and the data Local Studio keeps.")
+        case .archive: Entry("Archive", "archivebox.fill", .systemGray, "Archived threads, grouped by project.")
         }
     }
 
-    var tile: NSColor {
-        switch self {
-        case .appearance: .black
-        case .providers, .connections: .systemBlue
-        case .local: .systemPurple
-        case .sourceControl: .systemOrange
-        case .general, .keybindings, .snapshots, .project, .storage, .archive: .systemGray
-        }
-    }
+    var title: String { entry.title }
 
-    var summary: String {
-        switch self {
-        case .project: "Name, icon, checkout, defaults and scripts for each project."
-        case .general: "Defaults for new threads, how threads are organized, confirmations and diagnostics."
-        case .appearance: "Theme, interface and typography."
-        case .keybindings: "Keyboard shortcuts for every command."
-        case .snapshots: "Capture the window of another app and attach it to the composer."
-        case .providers: "API keys, sign-in, custom endpoints and the models you can choose."
-        case .sourceControl: "Background Git sync and how commits and pull requests are written."
-        case .storage: "Worktree cleanup and the data Local Studio keeps."
-        case .local: "The Local controller on this Mac and the machines in your fleet."
-        case .connections: "The Eukhe agent daemon that runs every thread."
-        case .archive: "Archived threads, grouped by project."
-        }
-    }
+    var symbol: String { entry.symbol }
+
+    var tile: NSColor { entry.tile }
+
+    var summary: String { entry.summary }
 }
 
 enum SettingsGroup: Hashable {
@@ -116,57 +96,56 @@ enum SettingsGroup: Hashable {
     case unsupported
     case archived
 
-    var title: String {
-        switch self {
-        case .projectDefaults: "Project Defaults"
-        case .organization: "Organization"
-        case .behavior: "Behavior"
-        case .keyboard: "Keyboard"
-        case .confirmations: "Confirmations"
-        case .textGeneration: "Text Generation"
-        case .about: "About"
-        case .diagnostics: "Diagnostics"
-        case .legacy: "Legacy"
-        case .computerUse: "Computer Use"
-        case .theme: "Theme"
-        case .interface: "Interface"
-        case .typography: "Typography"
-        case .shortcuts: "Shortcuts"
-        case .snapshotCapture: "Capture"
-        case .snapshotFeedback: "Feedback"
-        case .providerKeys: "API Keys"
-        case .customEndpoints: "Custom Endpoints"
-        case .localEngines: "Local Fleet"
-        case .providerList: "Models"
-        case .providerSignIn: "Signing In"
-        case .hiddenModels: "Hidden Models"
-        case .skillDistill: "Skill Distill"
-        case .git: "Git"
-        case .writing: "Commit and Pull Request Writing"
-        case .worktrees: "Worktree Cleanup"
-        case .data: "Data"
-        case .controller: "Controller"
-        case .fleet: "Fleet"
-        case .daemon: "Agent Daemon"
-        case .unsupported: "Remote Environments"
-        case .archived: "Archived Threads"
+    private struct Entry {
+        let title: String
+        let pane: SettingsPane
+
+        init(_ title: String, _ pane: SettingsPane) {
+            self.title = title
+            self.pane = pane
         }
     }
 
-    var pane: SettingsPane {
+    private var entry: Entry {
         switch self {
-        case .projectDefaults, .organization, .behavior, .keyboard, .confirmations, .textGeneration, .about, .diagnostics, .legacy, .computerUse: .general
-        case .theme, .interface, .typography: .appearance
-        case .shortcuts: .keybindings
-        case .snapshotCapture, .snapshotFeedback: .snapshots
-        case .providerKeys, .customEndpoints, .localEngines, .providerList, .providerSignIn, .hiddenModels, .skillDistill: .providers
-        case .git, .writing: .sourceControl
-        case .worktrees, .data: .storage
-        case .controller, .fleet: .local
-        case .daemon, .unsupported: .connections
-        case .archived: .archive
+        case .projectDefaults: Entry("Project Defaults", .general)
+        case .organization: Entry("Organization", .general)
+        case .behavior: Entry("Behavior", .general)
+        case .keyboard: Entry("Keyboard", .general)
+        case .confirmations: Entry("Confirmations", .general)
+        case .textGeneration: Entry("Text Generation", .general)
+        case .about: Entry("About", .general)
+        case .diagnostics: Entry("Diagnostics", .general)
+        case .legacy: Entry("Legacy", .general)
+        case .computerUse: Entry("Computer Use", .general)
+        case .theme: Entry("Theme", .appearance)
+        case .interface: Entry("Interface", .appearance)
+        case .typography: Entry("Typography", .appearance)
+        case .shortcuts: Entry("Shortcuts", .keybindings)
+        case .snapshotCapture: Entry("Capture", .snapshots)
+        case .snapshotFeedback: Entry("Feedback", .snapshots)
+        case .providerKeys: Entry("API Keys", .providers)
+        case .customEndpoints: Entry("Custom Endpoints", .providers)
+        case .localEngines: Entry("Local Fleet", .providers)
+        case .providerList: Entry("Models", .providers)
+        case .providerSignIn: Entry("Signing In", .providers)
+        case .hiddenModels: Entry("Hidden Models", .providers)
+        case .skillDistill: Entry("Skill Distill", .providers)
+        case .git: Entry("Git", .sourceControl)
+        case .writing: Entry("Commit and Pull Request Writing", .sourceControl)
+        case .worktrees: Entry("Worktree Cleanup", .storage)
+        case .data: Entry("Data", .storage)
+        case .controller: Entry("Controller", .local)
+        case .fleet: Entry("Fleet", .local)
+        case .daemon: Entry("Agent Daemon", .connections)
+        case .unsupported: Entry("Remote Environments", .connections)
+        case .archived: Entry("Archived Threads", .archive)
         }
     }
+
+    var title: String { entry.title }
+
+    var pane: SettingsPane { entry.pane }
 
     var settings: [SettingKey] {
         SettingKey.allCases.filter { $0.group == self }

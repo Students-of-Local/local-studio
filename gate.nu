@@ -1413,7 +1413,7 @@ def try-plant [hooks: path, clone: path, base: string, plant: record, accept: li
     [
         "#!/bin/sh"
         $"if [ \"$1\" = clippy ] && mkdir '($dir)/once' 2>/dev/null; then"
-        $"    \(cd '($clone)' && PATH='($env.PATH | str join (char esep))' '($other)' > '($dir)/out' 2>&1; : > '($dir)/done') > /dev/null 2>&1 < /dev/null &"
+        $"    \(cd '($clone)' && CARGO_TARGET_DIR='(target)' PATH='($env.PATH | str join (char esep))' '($other)' > '($dir)/out' 2>&1; : > '($dir)/done') > /dev/null 2>&1 < /dev/null &"
         $"    until [ -e '($dir)/done' ] || grep -q '^WAITING' '($dir)/out' 2>/dev/null; do sleep 1; done"
         "fi"
         $"exec '(which cargo | get path.0)' \"$@\""

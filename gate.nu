@@ -1046,7 +1046,7 @@ def "main runner install" [--name: string, --agent: path] {
     let archive = ($dir | path join $file)
     ^gh release download $release.tag_name --repo actions/runner --pattern $file --dir $dir --clobber
     let sum = (open --raw $archive | hash sha256)
-    if ($notes | is-empty) or $sum != $notes or $sum != $digest {
+    if $sum != $notes or $sum != $digest {
         rm -f $archive
         error make { msg: $"($file) hashes to ($sum), and actions/runner ($release.tag_name) publishes ($notes | default --empty 'no sha256') in its release notes and ($digest | default --empty 'no digest') as the asset's digest: nothing was installed" }
     }
@@ -1089,10 +1089,13 @@ def "main runner check" [] {
     }
     let runner = (open --raw $registered | decode utf-8 | str replace --regex '^\x{feff}' "" | from json)
     let repo = ($runner.gitHubUrl | str replace --regex '^https://github\.com/' "")
-    let runners = (try { gh-api $"repos/($repo)/actions/runners?per_page=100" | get runners } catch { |failure| $failure.msg })
-    let settings = (try { gh-api $"repos/($repo)/actions/permissions" | ignore; null } catch { |failure| $failure.msg })
-    let unread = ([$runners $settings] | where { |answer| ($answer | describe) == "string" } | get 0?)
-    let listed = if $unread == null { $runners | where name == $runner.agentName } else { [] }
+    let read = (try {
+        let runners = (gh-api $"repos/($repo)/actions/runners?per_page=100" | get runners)
+        gh-api $"repos/($repo)/actions/permissions" | ignore
+        { runners: $runners, unread: null }
+    } catch { |failure| { runners: [], unread: $failure.msg } })
+    let unread = $read.unread
+    let listed = ($read.runners | where name == $runner.agentName)
     let labels = ($listed | get labels.0? | default [] | get name? | default [] | sort)
     let listener = (ps --long | where { |run| ($run.command? | default "") starts-with ($dir | path join "bin" "Runner.Listener") })
     let environment = ($listener | get environment.0? | default [] | parse --regex '^(?<key>[^=]+)=(?<value>.*)$' | transpose --header-row --as-record)
@@ -1107,18 +1110,27 @@ def "main runner check" [] {
         if (do { ^launchctl print $"gui/(^id -u | str trim)/($RUNNER_AGENT)" } | complete | get exit_code) != 0 { $"the launchd agent ($RUNNER_AGENT) is not loaded" }
     }
     let problems = [
-        (if $unread != null { $"gh with the runner's login cannot read the repository's runners and settings, which the gate's first step reads: ($unread)\n  (runner-login $repo)" })
-        (if $unread == null and ($listed | is-empty) { $"($runner.agentName) is not a runner of the repository ($repo)" })
-        (if ($listed | is-not-empty) and $listed.0.status != "online" { $"($runner.agentName) is ($listed.0.status)" })
-        (if $unread == null and $labels != ($kind.labels | sort) { $"($runner.agentName) has labels ($labels | str join ', '), and the gate's jobs ask for ($kind.labels | str join ', ')" })
-        (if ($listener | is-empty) { $"no ($dir | path join 'bin' 'Runner.Listener') is running" })
-        $service
-        (if ($listener | is-not-empty) and ($unfound | is-not-empty) { $"the runner's PATH finds no ($unfound | str join ', ')" })
-        (if ($listener | is-not-empty) and not ($agent | path join "auth.json" | path exists) { $"the runner's LOCAL_STUDIO_SMOKE_AGENT \(($agent | default --empty 'unset')) holds no auth.json, so the smokes would skip" })
-        (if ($listener | is-not-empty) and ($environment.RUNNER_TOOL_CACHE? | is-empty) { "the runner has no RUNNER_TOOL_CACHE for the gate dir" })
-        (if ($environment | columns | any { |key| $key starts-with "EUKHE_" }) { "the runner's environment holds EUKHE_ variables" })
-        (if ($listener | is-not-empty) and ($environment.GH_CONFIG_DIR? | default "") != (runner-gh) { $"the runner's GH_CONFIG_DIR is ($environment.GH_CONFIG_DIR? | default 'unset'), not (runner-gh), so its jobs' gh reads another login; start.sh exports it" })
-        (if ($environment | columns | any { |key| $key in $RUNNER_GH_TOKENS }) { $"the runner's environment holds a gh token \(($environment | columns | where $it in $RUNNER_GH_TOKENS | str join ', ')), which gh prefers to the runner's login" })
+        ...(if $unread != null {
+            [$"gh with the runner's login cannot read the repository's runners and settings, which the gate's first step reads: ($unread)\n  (runner-login $repo)"]
+        } else {
+            [
+                (if ($listed | is-empty) { $"($runner.agentName) is not a runner of the repository ($repo)" } else if $listed.0.status != "online" { $"($runner.agentName) is ($listed.0.status)" })
+                (if $labels != ($kind.labels | sort) { $"($runner.agentName) has labels ($labels | str join ', '), and the gate's jobs ask for ($kind.labels | str join ', ')" })
+            ]
+        })
+        ...(if ($listener | is-empty) {
+            [$"no ($dir | path join 'bin' 'Runner.Listener') is running" $service]
+        } else {
+            [
+                $service
+                (if ($unfound | is-not-empty) { $"the runner's PATH finds no ($unfound | str join ', ')" })
+                (if not ($agent | path join "auth.json" | path exists) { $"the runner's LOCAL_STUDIO_SMOKE_AGENT \(($agent | default --empty 'unset')) holds no auth.json, so the smokes would skip" })
+                (if ($environment.RUNNER_TOOL_CACHE? | is-empty) { "the runner has no RUNNER_TOOL_CACHE for the gate dir" })
+                (if ($environment | columns | any { |key| $key starts-with "EUKHE_" }) { "the runner's environment holds EUKHE_ variables" })
+                (if ($environment.GH_CONFIG_DIR? | default "") != (runner-gh) { $"the runner's GH_CONFIG_DIR is ($environment.GH_CONFIG_DIR? | default 'unset'), not (runner-gh), so its jobs' gh reads another login; start.sh exports it" })
+                (if ($environment | columns | any { |key| $key in $RUNNER_GH_TOKENS }) { $"the runner's environment holds a gh token \(($environment | columns | where $it in $RUNNER_GH_TOKENS | str join ', ')), which gh prefers to the runner's login" })
+            ]
+        })
         (if $unread == null { login-administers $repo })
     ] | compact
     if ($problems | is-not-empty) {

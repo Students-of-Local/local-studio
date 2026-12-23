@@ -91,8 +91,7 @@ struct Watch {
     synced: bool,
     computer: HashMap<String, ComputerUse>,
     driven: Vec<String>,
-    in_use_notes: HashMap<String, usize>,
-    noticed_at: HashMap<String, Instant>,
+    in_use_notes: HashMap<String, Vec<Instant>>,
     violation: Option<Violation>,
     access: HashMap<String, ComputerAccess>,
     done: Vec<String>,
@@ -276,7 +275,7 @@ impl Watch {
     }
 
     fn notes(&self, thread: &str) -> usize {
-        self.in_use_notes.get(thread).copied().unwrap_or(0)
+        self.in_use_notes.get(thread).map_or(0, Vec::len)
     }
 }
 
@@ -324,8 +323,7 @@ fn apply(watch: &mut Watch, update: Update) {
         Update::ComputerBar { thread } => watch.bars.push(thread),
         Update::ComputerSwitch { on } => watch.switch = Some(on),
         Update::Notification { thread, kind: NotificationKind::ComputerInUse, .. } => {
-            *watch.in_use_notes.entry(thread.clone()).or_default() += 1;
-            watch.noticed_at.insert(thread, Instant::now());
+            watch.in_use_notes.entry(thread).or_default().push(Instant::now());
         }
         Update::Threads { .. }
         | Update::BrowserUse { .. }
@@ -1128,16 +1126,21 @@ fn stopped(config: StudioConfig, socket: &Path, gtk: &Path) -> anyhow::Result<()
         session
             .pump("the typing thread is shown again", |watch| watch.synced && running_card(&watch.items).is_some())?;
         session.pump("the typing run raised its computer-in-use notification", |watch| watch.notes(&thread) >= 2)?;
-        let noticed = session.watch.noticed_at.get(&thread).map(|at| at.saturating_duration_since(acting));
+        let noticed = session
+            .watch
+            .in_use_notes
+            .get(&thread)
+            .and_then(|notes| notes.last())
+            .map(|at| at.saturating_duration_since(acting));
         ensure!(
             noticed.is_some_and(|after| after >= NOTICE_AFTER),
             "the typing run's computer-in-use notification came {noticed:?} after its computer_act call was shown running, before the call had run 5 s"
         );
         ensure!(driving(&session.watch, &thread), "computer_act ended before its notification: nothing to stop");
         stop_typing(session, socket, &thread)?;
-        let notes = session.watch.in_use_notes.get(&thread).copied().unwrap_or(0);
+        let notes = session.watch.notes(&thread);
         ensure!(notes == 2, "two runs that used the computer raised {notes} computer-in-use notification(s), not 2");
-        let notes = session.watch.in_use_notes.get(&other).copied().unwrap_or(0);
+        let notes = session.watch.notes(&other);
         ensure!(notes == 1, "the second thread's run raised {notes} computer-in-use notification(s), not 1");
         Ok(())
     })

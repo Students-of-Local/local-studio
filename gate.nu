@@ -23,7 +23,7 @@ const RUNNER_GH_TOKENS = [GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTER
 const SKIPPABLE = [linux-clippy linux-build macos smokes anneal]
 const LOCKED = [build smokes]
 const ALONE = [smokes selftest]
-const WRONG = [SURVIVED BLOCKED MISJUDGED]
+const WRONG = [SURVIVED BLOCKED MISJUDGED ERROR]
 const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
 const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke search_smoke]
 const COMPUTER = "computer_smoke"
@@ -1487,14 +1487,16 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
         let start = (date now)
         mkdir $room
         ^git clone -q --shared --no-checkout $source $clone
-        let ran = (with-env ($extra | merge { LOCAL_STUDIO_GATE_DIR: $room, CARGO_TARGET_DIR: $target }) { try-plant $hooks $clone $base $plant $SKIPPABLE })
+        let ran = (try { with-env ($extra | merge { LOCAL_STUDIO_GATE_DIR: $room, CARGO_TARGET_DIR: $target }) { try-plant $hooks $clone $base $plant $SKIPPABLE } } catch { |failure| { stdout: "", stderr: $failure.msg, exit_code: null } })
         rm -r -f $room
         let took = (((date now) - $start) / 1sec | math round)
         let lines = ($ran.stdout | lines | where $it starts-with "GATE ")
         let rejectors = ($lines | parse --regex ': REJECTED (?<names>.*)$' | get names | each { |names| $names | split row " " } | flatten)
         let sound = ($ran.exit_code == 0 and ($lines | is-not-empty) and ($lines | all { |line| $line ends-with ": OK" }))
         let wanted = ($plant.expect | str join " ")
-        let verdict = if ($plant.expect | is-empty) {
+        let verdict = if $ran.exit_code == null {
+            "ERROR"
+        } else if ($plant.expect | is-empty) {
             if $sound { "accepted" } else { "BLOCKED" }
         } else if $ran.exit_code != 0 and ($rejectors | sort) == ($plant.expect | sort) {
             if $ran.stdout =~ ($plant.says? | default "") { "rejected" } else { "MISJUDGED" }
@@ -1504,6 +1506,7 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
         match $verdict {
             "accepted" => { print $"ACCEPTED ($plant.name) \(($law), ($plant.mode), ($took) s)" }
             "rejected" => { print $"REJECTED ($plant.name) by ($wanted) \(($law), ($plant.mode), ($took) s)" }
+            "ERROR" => { print $"ERROR ($plant.name): the plant could not be tried \(($law), ($plant.mode), ($took) s)\n($ran.stderr)" }
             "BLOCKED" => { print $"BLOCKED ($plant.name): a sound change was rejected \(($law), ($plant.mode), ($took) s)\n($ran.stdout)($ran.stderr)" }
             "MISJUDGED" => { print $"MISJUDGED ($plant.name): ($wanted) rejected it, but not for the planted break: the output never says ($plant.says) \(($law), ($plant.mode), ($took) s)\n($ran.stdout)($ran.stderr)" }
             _ => { print $"SURVIVED ($plant.name): must be rejected by exactly: ($wanted); was rejected by: ($rejectors | append (if ($rejectors | is-empty) { 'nothing' }) | str join ' ') \(($law), ($plant.mode), ($took) s)\n($ran.stdout)($ran.stderr)" }

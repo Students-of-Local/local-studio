@@ -238,7 +238,7 @@ A push that changes `eukhe.sha256` refuses the `smokes` skip; `full --runner` ac
 other OS's checks (`gate.nu:ELSEWHERE`). `smokes` runs `computer_smoke` first on Linux, then
 `gate.nu:SMOKES`, each on its own scratch dir, stopping the daemon and killing leftovers after.
 The gate dir is `~/.cache/local-studio-gate`; give each agent its own with
-`gate.nu:LOCAL_STUDIO_GATE_DIR`, since selftest deletes the selftest dir inside it.
+`gate.nu:LOCAL_STUDIO_GATE_DIR`, since selftest deletes `st` inside it.
 
 `gate.nu:check-guide` holds this page to the tree: a backticked span with a `/` is a path in the
 tree, `path:name` must name a word in that file, every gate mode, `--example` and `nu` script

@@ -103,7 +103,7 @@ struct ProvidersSettings: View {
                             }
                             ForEach(models, id: \.self) { model in
                                 ModelRow(
-                                    model: model, favorite: isFavorite(model), hidden: isHidden(model)
+                                    model: model, favorite: store.conversation.isFavorite(model), hidden: store.conversation.isHidden(model)
                                 ) { favorite in
                                     pages.setFavorite(provider: model.provider, model: model.id, favorite: favorite)
                                 } hide: { hidden in
@@ -223,20 +223,12 @@ struct ProvidersSettings: View {
         )
     }
 
-    private func isFavorite(_ model: ModelOption) -> Bool {
-        store.conversation.favorites.contains { $0.provider == model.provider && $0.model == model.id }
-    }
-
-    private func isHidden(_ model: ModelOption) -> Bool {
-        store.conversation.hiddenModels.contains { $0.provider == model.provider && $0.model == model.id }
-    }
-
     private func hiddenCount(_ provider: String) -> Int {
         store.conversation.hiddenModels.filter { $0.provider == provider }.count
     }
 
     private func displayName(_ key: ModelKey) -> String {
-        store.conversation.models.first { $0.provider == key.provider && $0.id == key.model }?.name ?? key.model
+        store.conversation.models.option(key)?.name ?? key.model
     }
 
     private func providerName(_ id: String) -> String {

@@ -160,8 +160,11 @@ pub fn open(app: &Rc<App>) {
     column.add_controller(motion);
 
     let weak = Rc::downgrade(app);
-    let run = Rc::new(move |popover: &gtk::Popover, entry: &Entry| {
-        popover.popdown();
+    let run_popover = popover.clone();
+    let run = Rc::new(move |index: i32| {
+        let entry = usize::try_from(index).ok().and_then(|index| visible.borrow().get(index).copied());
+        let Some(entry) = entry.and_then(|entry| entries.get(entry)) else { return };
+        run_popover.popdown();
         if let Some(app) = weak.upgrade() {
             let detailed = format!("win.{}", entry.action);
             let parsed = gio::Action::parse_detailed_name(&detailed).ok();
@@ -175,24 +178,9 @@ pub fn open(app: &Rc<App>) {
         }
     });
     let activate_list = list.clone();
-    let activate_visible = Rc::clone(&visible);
-    let activate_popover = popover.clone();
     let activate_run = Rc::clone(&run);
-    let activate_entries = Rc::clone(&entries);
-    search.connect_activate(move |_| {
-        let index = activate_list.selected_row().map_or(0, |row| row.index());
-        let entry = usize::try_from(index).ok().and_then(|index| activate_visible.borrow().get(index).copied());
-        if let Some(entry) = entry.and_then(|entry| activate_entries.get(entry)) {
-            activate_run(&activate_popover, entry);
-        }
-    });
-    let row_popover = popover.clone();
-    list.connect_row_activated(move |_, row| {
-        let entry = usize::try_from(row.index()).ok().and_then(|index| visible.borrow().get(index).copied());
-        if let Some(entry) = entry.and_then(|entry| entries.get(entry)) {
-            run(&row_popover, entry);
-        }
-    });
+    search.connect_activate(move |_| activate_run(activate_list.selected_row().map_or(0, |row| row.index())));
+    list.connect_row_activated(move |_, row| run(row.index()));
     popover.popup();
     search.grab_focus();
 }

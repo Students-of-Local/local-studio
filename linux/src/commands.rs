@@ -235,7 +235,7 @@ fn move_by(app: &Rc<App>, id: &str, delta: isize) {
     app.core.run(|studio| studio.reorder_pinned(order));
 }
 
-fn git(app: &Rc<App>, progress: &str, call: fn(&local_studio_core::Studio, String, String)) {
+pub fn git(app: &Rc<App>, progress: &str, call: fn(&local_studio_core::Studio, String, String)) {
     let Some(dir) = app.state.borrow().workspace_dir().map(str::to_owned) else { return };
     let request = app.core.request();
     app.toast(progress);

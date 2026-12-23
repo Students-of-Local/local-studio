@@ -246,10 +246,7 @@ impl Composer {
         });
         let weak = Weak::clone(&app);
         model.connect_selected_notify(move |dropdown| {
-            let Some(app) = weak.upgrade() else { return };
-            if app.syncing.get() {
-                return;
-            }
+            let Some(app) = crate::settings::live(&weak) else { return };
             let Some(choice) = usize::try_from(dropdown.selected())
                 .ok()
                 .and_then(|index| app.composer.model_keys.borrow().get(index).cloned())
@@ -472,9 +469,7 @@ impl Composer {
         self.working.set_visible(status.is_some());
         self.working.set_label(status.as_deref().unwrap_or_default());
 
-        while let Some(child) = self.queue.first_child() {
-            self.queue.remove(&child);
-        }
+        crate::picker::clear(&self.queue);
         let sending = state
             .pending
             .iter()
@@ -522,7 +517,7 @@ impl Composer {
         });
         for model in models {
             keys.push(Choice::Model(Some(ModelKey { provider: model.provider.clone(), model: model.id.clone() })));
-            names.push(if model.name.is_empty() { &model.id } else { &model.name });
+            names.push(crate::settings::model_name(model));
         }
         if let Some(active) = active.filter(|active| !keys.iter().any(|key| key.is(Some(active)))) {
             let name = info
@@ -573,10 +568,7 @@ fn thinking_picker(app: &Weak<App>) -> Picker {
     let weak = Weak::clone(app);
     let spec = Spec { tooltip: "Thinking", title: Some("Thinking"), width: 220, ..Spec::default() };
     Picker::new(&spec, move |level| {
-        let Some(app) = weak.upgrade() else { return };
-        if app.syncing.get() {
-            return;
-        }
+        let Some(app) = crate::settings::live(&weak) else { return };
         let level = level.to_string();
         let thread = app.state.borrow().selected.clone();
         match thread {

@@ -427,9 +427,7 @@ impl Inner {
     }
 
     fn build(self: &Rc<Self>, items: Vec<Row>) {
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
-        }
+        clear(&self.list);
         let mut built = Vec::with_capacity(items.len());
         if let Some(title) = self.title {
             self.list.append(&header(title, true));
@@ -530,6 +528,12 @@ impl Inner {
             }
         });
         button
+    }
+}
+
+pub fn clear(container: &gtk::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
     }
 }
 

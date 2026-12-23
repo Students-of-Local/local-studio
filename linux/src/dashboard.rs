@@ -29,6 +29,10 @@ fn serving(controller: &LocalController) -> impl Iterator<Item = &LocalEndpoint>
         .filter(|endpoint| endpoint.state == LocalEngineState::Loaded && !endpoint.controller_id.is_empty())
 }
 
+fn shown_dashboard<'a>(state: &'a State, controller: &LocalController) -> Option<&'a LocalDashboard> {
+    state.dashboard.as_ref().filter(|dashboard| dashboard.controller == controller.target)
+}
+
 enum Pending {
     Load { target: String },
     Unload { target: String, port: u16 },
@@ -232,7 +236,7 @@ fn figures(dashboard: Option<&LocalDashboard>) -> [Figure; 6] {
     let flight_hint = peak.into_iter().chain(waiting).reduce(|peak, waiting| format!("{peak}, {waiting}"));
     let in_flight = Figure::new(
         running.as_ref().map(ToString::to_string),
-        if running == Some(1) { "request" } else { "requests" },
+        format!("request{}", numbers::plural_suffix(running.map_or(0, u64::from))),
         flight_hint,
     );
     let kv_cache = Figure::new(
@@ -247,10 +251,10 @@ fn figures(dashboard: Option<&LocalDashboard>) -> [Figure; 6] {
 
 fn gpu_figure(dashboard: Option<&LocalDashboard>) -> Figure {
     let Some(dashboard) = dashboard else { return Figure::new(None, "cards", None) };
-    let count = dashboard.gpus.len();
+    let count = u64::try_from(dashboard.gpus.len()).unwrap_or(u64::MAX);
     Figure::new(
         Some(count.to_string()),
-        if count == 1 { "card" } else { "cards" },
+        format!("card{}", numbers::plural_suffix(count)),
         Some(if dashboard.gpu_name.is_empty() {
             "No NVIDIA GPU reported".to_string()
         } else {
@@ -405,18 +409,16 @@ impl LocalPage {
         content.append(&notice);
         content.append(&stack);
         let root = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&content).build();
-        let weak = Weak::clone(&app);
-        root.connect_map(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.local.watch(true);
+        let watch = |visible: bool| {
+            let weak = Weak::clone(&app);
+            move |_: &gtk::ScrolledWindow| {
+                if let Some(app) = weak.upgrade() {
+                    app.local.watch(visible);
+                }
             }
-        });
-        let weak = Weak::clone(&app);
-        root.connect_unmap(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.local.watch(false);
-            }
-        });
+        };
+        root.connect_map(watch(true));
+        root.connect_unmap(watch(false));
         Self {
             root,
             app,
@@ -524,11 +526,10 @@ impl LocalPage {
         let controllers = state.local.as_ref().map_or(&[][..], |snapshot| snapshot.controllers.as_slice());
         let current = self.current(controllers);
         self.render_bar(state, controllers, current);
-        let dashboard = current
-            .filter(|controller| controller.reachable && controller.has_controller)
-            .map(|controller| state.dashboard.as_ref().filter(|dashboard| dashboard.controller == controller.target));
-        self.since.set_visible(dashboard.is_some());
-        self.since.set_label(&parts::since_text(dashboard.flatten().map(|dashboard| &dashboard.tokens)));
+        let live = current.filter(|controller| controller.reachable && controller.has_controller);
+        let dashboard = live.and_then(|controller| shown_dashboard(state, controller));
+        self.since.set_visible(live.is_some());
+        self.since.set_label(&parts::since_text(dashboard.map(|dashboard| &dashboard.tokens)));
         match current {
             None => self.render_empty(state),
             Some(controller) if !controller.has_controller => {
@@ -549,11 +550,7 @@ impl LocalPage {
                 self.stack.set_visible_child_name("offline");
             }
         }
-        self.desired.replace(
-            current
-                .filter(|controller| controller.reachable && controller.has_controller)
-                .map(|controller| controller.target.clone()),
-        );
+        self.desired.replace(live.map(|controller| controller.target.clone()));
         self.watch(self.root.is_mapped());
     }
 
@@ -609,9 +606,7 @@ impl LocalPage {
     }
 
     fn rebuild_tabs(&self, keys: &[(String, String, LocalMachineStatus)]) {
-        while let Some(child) = self.tabs.first_child() {
-            self.tabs.remove(&child);
-        }
+        crate::picker::clear(&self.tabs);
         let mut buttons: Vec<(String, gtk::ToggleButton)> = Vec::with_capacity(keys.len());
         for (url, name, status) in keys {
             let content = gtk::Box::new(gtk::Orientation::Horizontal, 7);
@@ -659,10 +654,10 @@ impl LocalPage {
         let Some(controller) = self.shown(&state) else { return };
         let ready: Vec<&LocalRecipe> = controller.recipes.iter().filter(|recipe| recipe.fits).collect();
         let replacing = serving(controller).next().is_some();
-        let heading = if replacing {
-            format!("Switch the model on {}", controller.name)
+        let (heading, run_label) = if replacing {
+            (format!("Switch the model on {}", controller.name), "Switch")
         } else {
-            format!("Load a model on {}", controller.name)
+            (format!("Load a model on {}", controller.name), "Load")
         };
         let body = if ready.is_empty() {
             if controller.recipes.is_empty() {
@@ -688,7 +683,7 @@ impl LocalPage {
         };
         let dialog = adw::AlertDialog::new(Some(&heading), body.as_deref());
         dialog.add_response("cancel", "Cancel");
-        dialog.add_response("run", if replacing { "Switch" } else { "Load" });
+        dialog.add_response("run", run_label);
         dialog.set_response_appearance("run", adw::ResponseAppearance::Suggested);
         dialog.set_response_enabled("run", !ready.is_empty());
         dialog.set_default_response(Some("run"));
@@ -726,12 +721,7 @@ impl LocalPage {
         let Some(controller) = self.shown(&state) else { return };
         let Some(endpoint) = serving(controller).next() else { return };
         let model = endpoint.models.join(", ");
-        let running = state
-            .dashboard
-            .as_ref()
-            .filter(|dashboard| dashboard.controller == controller.target)
-            .and_then(|dashboard| dashboard.running)
-            .unwrap_or(0);
+        let running = shown_dashboard(&state, controller).and_then(|dashboard| dashboard.running).unwrap_or(0);
         let idle = format!("{} serves nothing until a model loads again.", controller.name);
         let message = if running > 0 {
             let (plural, verb) = if running == 1 { ("", "ends") } else { ("s", "end") };

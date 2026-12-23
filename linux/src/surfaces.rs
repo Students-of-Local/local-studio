@@ -331,6 +331,21 @@ impl PullsSurface {
     }
 }
 
+fn status_list(text: &str) -> (gtk::ScrolledWindow, gtk::ListBox, gtk::Label) {
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.set_margin_start(10);
+    list.set_margin_end(10);
+    let status = message(text);
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    column.append(&status);
+    column.append(&list);
+    let root =
+        gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&column).build();
+    (root, list, status)
+}
+
 pub struct AgentsSurface {
     pub root: gtk::ScrolledWindow,
     list: gtk::ListBox,
@@ -339,20 +354,7 @@ pub struct AgentsSurface {
 
 impl AgentsSurface {
     pub fn new() -> Self {
-        let list = gtk::ListBox::new();
-        list.add_css_class("boxed-list");
-        list.set_selection_mode(gtk::SelectionMode::None);
-        list.set_margin_start(10);
-        list.set_margin_end(10);
-        let status = message("No subagents in this thread yet.");
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        column.append(&status);
-        column.append(&list);
-        let root = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .child(&column)
-            .build();
+        let (root, list, status) = status_list("No subagents in this thread yet.");
         Self { root, list, status }
     }
 
@@ -439,20 +441,7 @@ pub struct DevicesSurface {
 
 impl DevicesSurface {
     pub fn new(app: &Weak<App>) -> Self {
-        let list = gtk::ListBox::new();
-        list.add_css_class("boxed-list");
-        list.set_selection_mode(gtk::SelectionMode::None);
-        list.set_margin_start(10);
-        list.set_margin_end(10);
-        let status = message("Looking for simulators and emulators…");
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        column.append(&status);
-        column.append(&list);
-        let root = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .child(&column)
-            .build();
+        let (root, list, status) = status_list("Looking for simulators and emulators…");
         Self { root, list, status, app: Weak::clone(app) }
     }
 

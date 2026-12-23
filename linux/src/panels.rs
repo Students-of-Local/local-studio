@@ -327,9 +327,7 @@ impl Panel {
     }
 
     fn render_strip(&self) {
-        while let Some(child) = self.strip.first_child() {
-            self.strip.remove(&child);
-        }
+        crate::picker::clear(&self.strip);
         let active = self.active.get();
         for kind in self.open.borrow().iter().copied() {
             let Some((_, title, icon, _)) = SURFACES.iter().find(|surface| surface.0 == kind) else { continue };

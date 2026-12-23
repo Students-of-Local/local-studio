@@ -185,9 +185,7 @@ impl EngineView {
         self.detail.set_label(&controller.detail);
         set_tone(&self.detail, controller);
         self.elsewhere.set(controller.elsewhere.as_ref());
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
-        }
+        crate::picker::clear(&self.list);
         for endpoint in &controller.endpoints {
             self.list.append(&row(endpoint));
         }

@@ -550,11 +550,8 @@ impl DiffView {
         };
         let path = Some(file.path.as_str());
         Sides {
-            old: Side {
-                lines: crate::highlight::lines(&lines(DiffLineKind::Removed), None, path, refresh()),
-                index: 0,
-            },
-            new: Side { lines: crate::highlight::lines(&lines(DiffLineKind::Added), None, path, refresh()), index: 0 },
+            old: Side { lines: crate::highlight::lines(&lines(DiffLineKind::Removed), path, refresh()), index: 0 },
+            new: Side { lines: crate::highlight::lines(&lines(DiffLineKind::Added), path, refresh()), index: 0 },
         }
     }
 
@@ -608,12 +605,17 @@ impl Side {
 }
 
 fn push_code(view: &gtk::TextView, prefix: &str, text: &str, segments: Option<&[CodeSegment]>, tag: Option<&str>) {
-    push(view, prefix, tag);
+    let buffer = view.buffer();
+    let start = buffer.char_count();
+    push(view, prefix, None);
     match segments {
-        Some(segments) => crate::highlight::insert(&view.buffer(), segments, tag),
-        None => push(view, text, tag),
+        Some(segments) => crate::highlight::insert(&buffer, segments),
+        None => push(view, text, None),
     }
-    push(view, "\n", tag);
+    push(view, "\n", None);
+    if let Some(tag) = tag {
+        buffer.apply_tag_by_name(tag, &buffer.iter_at_offset(start), &buffer.end_iter());
+    }
 }
 
 fn push_row(view: &gtk::TextView, prefix: &str, line: Option<&DiffLine>, side: &mut Side, tag: &str) {

@@ -104,14 +104,9 @@ pub fn segments(
     cached(code, code.len(), language, path, |store| &mut store.segments, local_studio_core::highlight, ready)
 }
 
-pub fn lines(
-    lines: &[String],
-    language: Option<&str>,
-    path: Option<&str>,
-    ready: impl FnOnce(Lines) + 'static,
-) -> Option<Lines> {
+pub fn lines(lines: &[String], path: Option<&str>, ready: impl FnOnce(Lines) + 'static) -> Option<Lines> {
     let bytes: usize = lines.iter().map(String::len).sum();
-    cached(lines, bytes, language, path, |store| &mut store.lines, local_studio_core::highlight_lines, ready)
+    cached(lines, bytes, None, path, |store| &mut store.lines, local_studio_core::highlight_lines, ready)
 }
 
 fn cached<S, T>(
@@ -202,21 +197,16 @@ pub fn recolor(syntax: &Syntax) {
     });
 }
 
-pub fn insert(buffer: &gtk::TextBuffer, segments: &[CodeSegment], extra: Option<&str>) {
+pub fn insert(buffer: &gtk::TextBuffer, segments: &[CodeSegment]) {
     for segment in segments {
-        let mut end = buffer.end_iter();
-        let name = tag_name(segment.kind);
-        match extra {
-            Some(extra) => buffer.insert_with_tags_by_name(&mut end, &segment.text, &[extra, name]),
-            None => buffer.insert_with_tags_by_name(&mut end, &segment.text, &[name]),
-        }
+        buffer.insert_with_tags_by_name(&mut buffer.end_iter(), &segment.text, &[tag_name(segment.kind)]);
     }
 }
 
 pub fn fill(buffer: &gtk::TextBuffer, segments: &[CodeSegment]) {
     ensure_tags(buffer);
     buffer.set_text("");
-    insert(buffer, segments, None);
+    insert(buffer, segments);
 }
 
 pub fn paint_plain(buffer: &gtk::TextBuffer, start: i32, end: i32) {

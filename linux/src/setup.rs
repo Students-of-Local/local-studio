@@ -72,9 +72,7 @@ impl SetupCard {
             (None, true) => "Worktree ready",
             (None, false) => "Setting up the worktree…",
         });
-        while let Some(child) = self.stages.first_child() {
-            self.stages.remove(&child);
-        }
+        crate::picker::clear(&self.stages);
         for stage in &setup.stages {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let (icon, class) = match stage.state {

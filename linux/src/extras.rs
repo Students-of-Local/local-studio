@@ -476,9 +476,7 @@ impl Extras {
     }
 
     pub fn render_chips(&self) {
-        while let Some(child) = self.chip_row.first_child() {
-            self.chip_row.remove(&child);
-        }
+        crate::picker::clear(&self.chip_row);
         for (index, image) in self.images.borrow().iter().enumerate() {
             let chip = gtk::Overlay::new();
             let picture = gtk::Picture::new();

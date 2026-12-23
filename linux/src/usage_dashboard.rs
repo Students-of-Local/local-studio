@@ -205,9 +205,7 @@ impl UsageView {
     }
 
     fn fill_table(&self, report: &UsageReport, metric: Metric) {
-        while let Some(child) = self.table.first_child() {
-            self.table.remove(&child);
-        }
+        crate::picker::clear(&self.table);
         self.table.append(&label("By model", &["dim-label", "ls-dash-label"]));
         if report.by_model.is_empty() {
             self.table.append(&label("No model answered in this period.", &["dim-label", "ls-dash-label"]));
@@ -347,9 +345,7 @@ impl LimitsView {
     }
 
     pub fn fill(&self, limits: &[UsageLimit], providers: &[ProviderStatus]) {
-        while let Some(child) = self.rows.first_child() {
-            self.rows.remove(&child);
-        }
+        crate::picker::clear(&self.rows);
         if limits.is_empty() {
             let empty = label(LIMITS_EMPTY, &["dim-label", "ls-dash-label"]);
             empty.set_wrap(true);

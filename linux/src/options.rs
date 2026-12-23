@@ -80,9 +80,7 @@ impl Options {
             self.compare.set_icon_name(icons::SPLIT);
             self.compare.remove_css_class("ls-compare-on");
         }
-        while let Some(child) = self.compare_list.first_child() {
-            self.compare_list.remove(&child);
-        }
+        crate::picker::clear(&self.compare_list);
         for model in candidates {
             let key = ModelKey { provider: model.provider.clone(), model: model.id.clone() };
             let check = gtk::CheckButton::with_label(&model.name);

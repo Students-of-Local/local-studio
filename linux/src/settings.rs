@@ -359,11 +359,12 @@ fn group(page: &adw::PreferencesPage, title: &str) -> adw::PreferencesGroup {
     group
 }
 
+pub fn live(app: &Weak<App>) -> Option<Rc<App>> {
+    app.upgrade().filter(|app| !app.syncing.get())
+}
+
 fn update(app: &Weak<App>, edit: impl FnOnce(&mut Settings)) {
-    let Some(app) = app.upgrade() else { return };
-    if app.syncing.get() {
-        return;
-    }
+    let Some(app) = live(app) else { return };
     change(&app, edit);
 }
 
@@ -1345,7 +1346,7 @@ fn local_page(app: &Weak<App>, fleet: &crate::fleet::Fleet) -> adw::PreferencesP
     page
 }
 
-fn model_name(model: &ModelOption) -> &str {
+pub fn model_name(model: &ModelOption) -> &str {
     if model.name.is_empty() {
         &model.id
     } else {

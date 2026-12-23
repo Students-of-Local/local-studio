@@ -91,7 +91,7 @@ fn install_threads(app: &Rc<App>) {
                     "Unpin Thread?",
                     "It moves back to the Active shelf.",
                     "Unpin",
-                    false,
+                    adw::ResponseAppearance::Suggested,
                     move |app| {
                         let id = id.clone();
                         app.core.run(|studio| studio.set_pinned(id, false));
@@ -99,19 +99,13 @@ fn install_threads(app: &Rc<App>) {
                 );
                 return;
             }
-            app.core.run(|studio| studio.set_pinned(id.clone(), !pinned));
-            undoable(app, if pinned { "Thread unpinned" } else { "Thread pinned" }, move |app| {
-                let id = id.clone();
-                app.core.run(|studio| studio.set_pinned(id, pinned));
-            });
+            let text = if pinned { "Thread unpinned" } else { "Thread pinned" };
+            set_undoable(app, id, text, local_studio_core::Studio::set_pinned, !pinned, pinned);
         }),
         ("thread-settle", |app, id| {
             let settled = app.shelf_of(&id) == Some(Shelf::Settled);
-            app.core.run(|studio| studio.set_settled(id.clone(), !settled));
-            undoable(app, if settled { "Thread un-settled" } else { "Thread settled" }, move |app| {
-                let id = id.clone();
-                app.core.run(|studio| studio.set_settled(id, settled));
-            });
+            let text = if settled { "Thread un-settled" } else { "Thread settled" };
+            set_undoable(app, id, text, local_studio_core::Studio::set_settled, !settled, settled);
         }),
         ("thread-wake", |app, id| app.core.run(|studio| studio.snooze(id, None))),
         ("thread-unread", |app, id| {
@@ -139,11 +133,7 @@ fn install_threads(app: &Rc<App>) {
     for (preset, name, _) in SNOOZES {
         add_string_action(app, name, move |app, id| {
             let until = snooze_until(preset);
-            app.core.run(|studio| studio.snooze(id.clone(), Some(until)));
-            undoable(app, "Thread snoozed", move |app| {
-                let id = id.clone();
-                app.core.run(|studio| studio.snooze(id, None));
-            });
+            set_undoable(app, id, "Thread snoozed", local_studio_core::Studio::snooze, Some(until), None);
         });
     }
     add_string_action(app, "project-filter", |app, project| {
@@ -157,7 +147,7 @@ fn install_threads(app: &Rc<App>) {
 fn install_global(app: &Rc<App>) {
     let extra: [(&str, AppAction); 5] = [
         ("git-commit", crate::commit::present),
-        ("git-push", |app| git_request(app, "Pushing…", local_studio_core::Studio::push)),
+        ("git-push", |app| crate::commands::git(app, "Pushing…", local_studio_core::Studio::push)),
         ("git-pr", create_pull_request),
         ("git-view-pr", view_pull_request),
         ("palette", crate::palette::open),
@@ -184,13 +174,6 @@ fn install_global(app: &Rc<App>) {
     }
 }
 
-fn git_request(app: &Rc<App>, progress: &str, call: fn(&local_studio_core::Studio, String, String)) {
-    let Some(dir) = app.state.borrow().workspace_dir().map(str::to_owned) else { return };
-    let request = app.core.request();
-    app.toast(progress);
-    app.core.run(|studio| call(studio, request, dir));
-}
-
 fn create_pull_request(app: &Rc<App>) {
     let state = app.state.borrow();
     let Some(dir) = state.workspace_dir().map(str::to_owned) else { return };
@@ -203,20 +186,32 @@ fn create_pull_request(app: &Rc<App>) {
     fields.append(&entry);
     fields.append(&draft);
     dialog.set_extra_child(Some(&fields));
-    dialog.add_responses(&[("cancel", "Cancel"), ("create", "Create")]);
-    dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
-    dialog.set_default_response(Some("create"));
-    dialog.set_close_response("cancel");
-    let weak = Rc::downgrade(app);
-    dialog.connect_response(Some("create"), move |_, _| {
-        let Some(app) = weak.upgrade() else { return };
-        let title = entry.text().trim().to_string();
-        if title.is_empty() {
-            return;
-        }
+    ask_text(app, &dialog, entry, "create", "Create", move |app, title| {
         let (request, dir, draft) = (app.core.request(), dir.clone(), draft.is_active());
         app.toast("Creating pull request…");
         app.core.run(|studio| studio.create_pull_request(request, dir, title, String::new(), draft));
+    });
+}
+
+fn ask_text(
+    app: &Rc<App>,
+    dialog: &adw::AlertDialog,
+    entry: gtk::Entry,
+    response: &str,
+    verb: &str,
+    accept: impl Fn(&Rc<App>, String) + 'static,
+) {
+    dialog.add_responses(&[("cancel", "Cancel"), (response, verb)]);
+    dialog.set_response_appearance(response, adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some(response));
+    dialog.set_close_response("cancel");
+    let weak = Rc::downgrade(app);
+    dialog.connect_response(Some(response), move |_, _| {
+        let Some(app) = weak.upgrade() else { return };
+        let title = entry.text().trim().to_string();
+        if !title.is_empty() {
+            accept(&app, title);
+        }
     });
     dialog.present(Some(&app.window));
 }
@@ -281,8 +276,9 @@ pub fn thread_menu(state: &State, id: &str) -> gio::Menu {
     }
     let auto = gio::Menu::new();
     let auto_settle = row.is_none_or(|row| row.auto_settle);
-    item(&auto, if auto_settle { "Enabled ✓" } else { "Enabled" }, "thread-auto-settle-on");
-    item(&auto, if auto_settle { "Disabled" } else { "Disabled ✓" }, "thread-auto-settle-off");
+    let (enabled, disabled) = if auto_settle { ("Enabled ✓", "Disabled") } else { ("Enabled", "Disabled ✓") };
+    item(&auto, enabled, "thread-auto-settle-on");
+    item(&auto, disabled, "thread-auto-settle-off");
     first.append_submenu(Some("Auto-settle"), &auto);
     menu.append_section(None, &first);
     let second = gio::Menu::new();
@@ -368,20 +364,10 @@ fn rename(app: &Rc<App>, id: String) {
     };
     let dialog = adw::AlertDialog::new(Some("Rename Thread"), None);
     dialog.set_extra_child(Some(&entry));
-    dialog.add_responses(&[("cancel", "Cancel"), ("rename", "Rename")]);
-    dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
-    dialog.set_default_response(Some("rename"));
-    dialog.set_close_response("cancel");
-    let weak = Rc::downgrade(app);
-    dialog.connect_response(Some("rename"), move |_, _| {
-        let Some(app) = weak.upgrade() else { return };
-        let title = entry.text().trim().to_string();
-        if !title.is_empty() {
-            let id = id.clone();
-            app.core.run(|studio| studio.rename_thread(id, title));
-        }
+    ask_text(app, &dialog, entry, "rename", "Rename", move |app, title| {
+        let id = id.clone();
+        app.core.run(|studio| studio.rename_thread(id, title));
     });
-    dialog.present(Some(&app.window));
 }
 
 fn archive(app: &Rc<App>, id: String) {
@@ -399,16 +385,27 @@ pub fn confirm_archive(app: &Rc<App>, id: String) {
         "Archive Thread?",
         "You can restore it from Settings → Archive.",
         "Archive",
-        false,
+        adw::ResponseAppearance::Suggested,
         move |app| archive_now(app, id.clone()),
     );
 }
 
 fn archive_now(app: &Rc<App>, id: String) {
-    app.core.run(|studio| studio.set_archived(id.clone(), true));
-    undoable(app, "Thread archived", move |app| {
+    set_undoable(app, id, "Thread archived", local_studio_core::Studio::set_archived, true, false);
+}
+
+fn set_undoable<T: Copy + 'static>(
+    app: &Rc<App>,
+    id: String,
+    text: &str,
+    set: fn(&local_studio_core::Studio, String, T),
+    value: T,
+    undo: T,
+) {
+    app.core.run(|studio| set(studio, id.clone(), value));
+    undoable(app, text, move |app| {
         let id = id.clone();
-        app.core.run(|studio| studio.set_archived(id, false));
+        app.core.run(|studio| set(studio, id, undo));
     });
 }
 
@@ -447,7 +444,7 @@ fn delete(app: &Rc<App>, id: String) {
         ("Delete Thread?", format!("“{title}” and its history will be deleted permanently."), "Delete")
     };
     drop(state);
-    confirm_action(app, heading, &body, verb, true, move |app| {
+    confirm_action(app, heading, &body, verb, adw::ResponseAppearance::Destructive, move |app| {
         let id = id.clone();
         app.core.run(|studio| studio.delete_thread(id));
     });
@@ -458,15 +455,12 @@ fn confirm_action(
     heading: &str,
     body: &str,
     verb: &str,
-    destructive: bool,
+    appearance: adw::ResponseAppearance,
     accept: impl Fn(&Rc<App>) + 'static,
 ) {
     let dialog = adw::AlertDialog::new(Some(heading), Some(&format::escape(body)));
     dialog.add_responses(&[("cancel", "Cancel"), ("accept", verb)]);
-    dialog.set_response_appearance(
-        "accept",
-        if destructive { adw::ResponseAppearance::Destructive } else { adw::ResponseAppearance::Suggested },
-    );
+    dialog.set_response_appearance("accept", appearance);
     dialog.set_close_response("cancel");
     let weak = Rc::downgrade(app);
     dialog.connect_response(Some("accept"), move |_, _| {

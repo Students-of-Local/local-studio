@@ -200,211 +200,115 @@ enum SettingKey: CaseIterable {
     case snapshotEnabled, snapshotShortcut, snapshotIncludeText, snapshotPermission
     case snapshotSound, snapshotFlash, snapshotAnimations
 
-    var group: SettingsGroup {
-        switch self {
-        case .defaultModel, .thinkingLevel, .newThreads, .startFromOrigin, .addProjectBase: .projectDefaults
-        case .workingSection, .autoSettleMerged, .autoSettleInactive, .inactiveDays: .organization
-        case .notifications, .inAppNotifications, .timeFormat, .responseStreaming, .hideWhitespace, .diffFileState, .diffLayout,
-             .proactivePanels, .skillsInSlash, .richText, .autocomplete, .collapseComposer, .sendShortcut, .followUp,
-             .continueThreads: .behavior
-        case .vimKeys: .keyboard
-        case .confirmUnpin, .confirmArchive, .confirmDelete, .quitShortcut: .confirmations
-        case .textGenerationModel: .textGeneration
-        case .version: .about
-        case .dataFolder, .pythonKernel: .diagnostics
-        case .contextMeter: .legacy
-        case .computerUse: .computerUse
-        case .colorScheme, .themes: .theme
-        case .contrast, .glassOpacity, .diffColors, .chatWidth, .openLinks: .interface
-        case .interfaceFont, .promptFont, .codeFont, .terminalFont, .terminalScrollback, .terminalCursorBlink, .fontSmoothing, .wordWrap: .typography
-        case .apiKeys: .providerKeys
-        case .customEndpoints: .customEndpoints
-        case .localEngines: .localEngines
-        case .providers, .favorites: .providerList
-        case .signIn: .providerSignIn
-        case .hiddenModels: .hiddenModels
-        case .distills: .skillDistill
-        case .autoPull, .fetchInterval, .mergeMethod: .git
-        case .writingStyle, .customInstructions, .followTemplates, .writerModel: .writing
-        case .cleanupAfter, .cleanupOnMerge, .cleanupOnDelete, .cleanupUnchanged: .worktrees
-        case .dataLocation: .data
-        case .controllerURL, .fleetKey, .startController: .controller
-        case .machines, .registry, .localUsage: .fleet
-        case .daemonStatus: .daemon
-        case .remoteEnvironments: .unsupported
-        case .archivedThreads: .archived
-        case .snapshotEnabled, .snapshotShortcut, .snapshotIncludeText, .snapshotPermission: .snapshotCapture
-        case .snapshotSound, .snapshotFlash, .snapshotAnimations: .snapshotFeedback
+    private struct Entry {
+        let group: SettingsGroup
+        let title: String
+        let keywords: String
+
+        init(_ group: SettingsGroup, _ title: String, _ keywords: String) {
+            self.group = group
+            self.title = title
+            self.keywords = keywords
         }
     }
 
-    var title: String {
+    private var entry: Entry {
         switch self {
-        case .defaultModel: "Default model"
-        case .thinkingLevel: "Thinking level"
-        case .newThreads: "New threads"
-        case .startFromOrigin: "Start new worktrees from origin"
-        case .addProjectBase: "Add project starts in"
-        case .workingSection: "Working section"
-        case .autoSettleMerged: "Auto-settle merged threads"
-        case .autoSettleInactive: "Auto-settle inactive threads"
-        case .inactiveDays: "Days of inactivity"
-        case .notifications: "Thread notifications"
-        case .inAppNotifications: "In-app notifications"
-        case .timeFormat: "Time format"
-        case .responseStreaming: "Response streaming"
-        case .hideWhitespace: "Hide whitespace changes"
-        case .diffFileState: "Default diff file state"
-        case .diffLayout: "Diff layout"
-        case .proactivePanels: "Proactive panels"
-        case .skillsInSlash: "Show skills in slash menu"
-        case .richText: "Rich text composer"
-        case .autocomplete: "Autocomplete"
-        case .collapseComposer: "Collapse composer on scroll"
-        case .sendShortcut: "Send shortcut"
-        case .followUp: "Follow-up behavior"
-        case .continueThreads: "Continue threads after restarts"
-        case .vimKeys: "Vim keys"
-        case .confirmUnpin: "Confirm before unpinning"
-        case .confirmArchive: "Confirm before archiving"
-        case .confirmDelete: "Confirm before deleting"
-        case .quitShortcut: "Quit shortcut"
-        case .textGenerationModel: "Text generation model"
-        case .version: "Version"
-        case .dataFolder: "Data folder"
-        case .pythonKernel: "Python kernel"
-        case .contextMeter: "Context window indicator"
-        case .computerUse: "Computer use for new threads"
-        case .colorScheme: "Appearance"
-        case .themes: "Themes"
-        case .contrast: "Contrast"
-        case .glassOpacity: "Glass opacity"
-        case .diffColors: "Diff colors"
-        case .chatWidth: "Chat width"
-        case .openLinks: "Open links in"
-        case .interfaceFont: "Interface font"
-        case .promptFont: "Prompt font"
-        case .codeFont: "Code font"
-        case .terminalFont: "Terminal font"
-        case .terminalScrollback: "Terminal scrollback"
-        case .terminalCursorBlink: "Blink the terminal cursor"
-        case .fontSmoothing: "Font smoothing"
-        case .wordWrap: "Word wrap"
-        case .apiKeys: "Provider API keys"
-        case .customEndpoints: "Custom endpoints"
-        case .localEngines: "Local fleet engines"
-        case .providers: "Provider models"
-        case .favorites: "Favorite models"
-        case .signIn: "Sign in to a provider"
-        case .hiddenModels: "Hidden models"
-        case .distills: "Distilled skills"
-        case .autoPull: "Automatically pull"
-        case .fetchInterval: "Git fetch interval"
-        case .mergeMethod: "Default merge method"
-        case .writingStyle: "Writing style"
-        case .customInstructions: "Custom instructions"
-        case .followTemplates: "Follow pull request templates"
-        case .writerModel: "Source control writer model"
-        case .cleanupAfter: "Remove worktrees after"
-        case .cleanupOnMerge: "Remove when the pull request merges"
-        case .cleanupOnDelete: "Remove when the thread is deleted"
-        case .cleanupUnchanged: "Remove worktrees without changes"
-        case .dataLocation: "Data folder"
-        case .controllerURL: "Controller URL"
-        case .fleetKey: "Fleet key"
-        case .startController: "Start controller automatically"
-        case .machines: "Machines"
-        case .registry: "Registry"
-        case .localUsage: "Local usage"
-        case .daemonStatus: "Eukhe daemon"
-        case .remoteEnvironments: "Remote environments"
-        case .archivedThreads: "Archived threads"
-        case .snapshotEnabled: "Enable SnapShots"
-        case .snapshotShortcut: "Capture shortcut"
-        case .snapshotIncludeText: "Include app text"
-        case .snapshotPermission: "Screen Recording access"
-        case .snapshotSound: "Play a sound"
-        case .snapshotFlash: "Flash the captured window"
-        case .snapshotAnimations: "Animations"
+        case .defaultModel: Entry(.projectDefaults, "Default model", "provider llm")
+        case .thinkingLevel: Entry(.projectDefaults, "Thinking level", "effort reasoning")
+        case .newThreads: Entry(.projectDefaults, "New threads", "worktree local checkout")
+        case .startFromOrigin: Entry(.projectDefaults, "Start new worktrees from origin", "branch remote")
+        case .addProjectBase: Entry(.projectDefaults, "Add project starts in", "folder directory")
+        case .workingSection: Entry(.organization, "Working section", "shelf running sidebar")
+        case .autoSettleMerged: Entry(.organization, "Auto-settle merged threads", "settle shelf")
+        case .autoSettleInactive: Entry(.organization, "Auto-settle inactive threads", "settle shelf")
+        case .inactiveDays: Entry(.organization, "Days of inactivity", "settle shelf")
+        case .notifications: Entry(.behavior, "Thread notifications", "sound alert desktop")
+        case .inAppNotifications: Entry(.behavior, "In-app notifications", "toast banner")
+        case .timeFormat: Entry(.behavior, "Time format", "clock 12 24 hour")
+        case .responseStreaming: Entry(.behavior, "Response streaming", "token paragraph turn")
+        case .hideWhitespace: Entry(.behavior, "Hide whitespace changes", "diff split stacked collapsed expanded")
+        case .diffFileState: Entry(.behavior, "Default diff file state", "diff split stacked collapsed expanded")
+        case .diffLayout: Entry(.behavior, "Diff layout", "diff split stacked collapsed expanded")
+        case .proactivePanels: Entry(.behavior, "Proactive panels", "right panel")
+        case .skillsInSlash: Entry(.behavior, "Show skills in slash menu", "commands")
+        case .richText: Entry(.behavior, "Rich text composer", "markdown editor")
+        case .autocomplete: Entry(.behavior, "Autocomplete", "ghost text suggestion complete word tab")
+        case .collapseComposer: Entry(.behavior, "Collapse composer on scroll", "scroll")
+        case .sendShortcut: Entry(.behavior, "Send shortcut", "enter return keyboard")
+        case .followUp: Entry(.behavior, "Follow-up behavior", "queue steer")
+        case .continueThreads: Entry(.behavior, "Continue threads after restarts", "resume restart")
+        case .vimKeys: Entry(.keyboard, "Vim keys", "vim modal normal insert hjkl keyboard navigation composer lists")
+        case .confirmUnpin: Entry(.confirmations, "Confirm before unpinning", "dialog prompt")
+        case .confirmArchive: Entry(.confirmations, "Confirm before archiving", "dialog prompt")
+        case .confirmDelete: Entry(.confirmations, "Confirm before deleting", "dialog prompt")
+        case .quitShortcut: Entry(.confirmations, "Quit shortcut", "cmd q hold")
+        case .textGenerationModel: Entry(.textGeneration, "Text generation model", "titles commit messages")
+        case .version: Entry(.about, "Version", "about update")
+        case .dataFolder: Entry(.diagnostics, "Data folder", "logs finder reveal storage")
+        case .pythonKernel: Entry(.diagnostics, "Python kernel", "python ipython runtime install fetch eukhe")
+        case .contextMeter: Entry(.legacy, "Context window indicator", "legacy tokens")
+        case .computerUse: Entry(.computerUse, "Computer use for new threads", "screen desktop apps control observe act")
+        case .colorScheme: Entry(.theme, "Appearance", "dark light system mode")
+        case .themes: Entry(.theme, "Themes", "theme palette colors import vs code editor")
+        case .contrast: Entry(.interface, "Contrast", "accessibility")
+        case .glassOpacity: Entry(.interface, "Glass opacity", "translucent transparency floating")
+        case .diffColors: Entry(.interface, "Diff colors", "colorblind red green blue orange")
+        case .chatWidth: Entry(.interface, "Chat width", "wide full column")
+        case .openLinks: Entry(.interface, "Open links in", "browser")
+        case .interfaceFont: Entry(.typography, "Interface font", "typeface size monospace")
+        case .promptFont: Entry(.typography, "Prompt font", "typeface size monospace")
+        case .codeFont: Entry(.typography, "Code font", "typeface size monospace")
+        case .terminalFont: Entry(.typography, "Terminal font", "typeface size monospace")
+        case .terminalScrollback: Entry(.typography, "Terminal scrollback", "history lines buffer")
+        case .terminalCursorBlink: Entry(.typography, "Blink the terminal cursor", "caret animation")
+        case .fontSmoothing: Entry(.typography, "Font smoothing", "antialias")
+        case .wordWrap: Entry(.typography, "Word wrap", "wrap lines")
+        case .apiKeys: Entry(.providerKeys, "Provider API keys", "auth api key secret token openai anthropic google gemini openrouter groq mistral xai deepseek together fireworks")
+        case .customEndpoints: Entry(.customEndpoints, "Custom endpoints", "openai compatible responses anthropic base url endpoint server ollama lm studio llama.cpp vllm add provider")
+        case .localEngines: Entry(.localEngines, "Local fleet engines", "engine controller fleet gpu use")
+        case .providers: Entry(.providerList, "Provider models", "auth configured catalog")
+        case .favorites: Entry(.providerList, "Favorite models", "models star")
+        case .signIn: Entry(.providerSignIn, "Sign in to a provider", "login auth eukhe")
+        case .hiddenModels: Entry(.hiddenModels, "Hidden models", "hide unhide picker models")
+        case .distills: Entry(.skillDistill, "Distilled skills", "distill skill teacher student capable judge evidence")
+        case .autoPull: Entry(.git, "Automatically pull", "fast-forward")
+        case .fetchInterval: Entry(.git, "Git fetch interval", "background refresh")
+        case .mergeMethod: Entry(.git, "Default merge method", "squash rebase")
+        case .writingStyle: Entry(.writing, "Writing style", "conventional commits")
+        case .customInstructions: Entry(.writing, "Custom instructions", "commit message")
+        case .followTemplates: Entry(.writing, "Follow pull request templates", "pr template")
+        case .writerModel: Entry(.writing, "Source control writer model", "commit model")
+        case .cleanupAfter: Entry(.worktrees, "Remove worktrees after", "worktree retention delete")
+        case .cleanupOnMerge: Entry(.worktrees, "Remove when the pull request merges", "worktree retention delete")
+        case .cleanupOnDelete: Entry(.worktrees, "Remove when the thread is deleted", "worktree retention delete")
+        case .cleanupUnchanged: Entry(.worktrees, "Remove worktrees without changes", "worktree retention delete")
+        case .dataLocation: Entry(.data, "Data folder", "logs finder reveal storage")
+        case .controllerURL: Entry(.controller, "Controller URL", "fleet server")
+        case .fleetKey: Entry(.controller, "Fleet key", "token bearer secret")
+        case .startController: Entry(.controller, "Start controller automatically", "bun launch")
+        case .machines: Entry(.fleet, "Machines", "gpu fleet tailnet endpoints")
+        case .registry: Entry(.fleet, "Registry", "models recipes download")
+        case .localUsage: Entry(.fleet, "Local usage", "tokens requests")
+        case .daemonStatus: Entry(.daemon, "Eukhe daemon", "socket connection")
+        case .remoteEnvironments: Entry(.unsupported, "Remote environments", "ssh pairing connections")
+        case .archivedThreads: Entry(.archived, "Archived threads", "unarchive restore")
+        case .snapshotEnabled: Entry(.snapshotCapture, "Enable SnapShots", "screenshot capture window screen recording")
+        case .snapshotShortcut: Entry(.snapshotCapture, "Capture shortcut", "screenshot capture window screen recording")
+        case .snapshotIncludeText: Entry(.snapshotCapture, "Include app text", "accessibility text context")
+        case .snapshotPermission: Entry(.snapshotCapture, "Screen Recording access", "screenshot capture window screen recording")
+        case .snapshotSound: Entry(.snapshotFeedback, "Play a sound", "screenshot feedback")
+        case .snapshotFlash: Entry(.snapshotFeedback, "Flash the captured window", "screenshot feedback")
+        case .snapshotAnimations: Entry(.snapshotFeedback, "Animations", "screenshot feedback")
         }
     }
 
-    var keywords: String {
-        switch self {
-        case .defaultModel: "provider llm"
-        case .thinkingLevel: "effort reasoning"
-        case .newThreads: "worktree local checkout"
-        case .startFromOrigin: "branch remote"
-        case .addProjectBase: "folder directory"
-        case .workingSection: "shelf running sidebar"
-        case .autoSettleMerged, .autoSettleInactive, .inactiveDays: "settle shelf"
-        case .notifications: "sound alert desktop"
-        case .inAppNotifications: "toast banner"
-        case .timeFormat: "clock 12 24 hour"
-        case .responseStreaming: "token paragraph turn"
-        case .hideWhitespace, .diffFileState, .diffLayout: "diff split stacked collapsed expanded"
-        case .proactivePanels: "right panel"
-        case .skillsInSlash: "commands"
-        case .richText: "markdown editor"
-        case .autocomplete: "ghost text suggestion complete word tab"
-        case .collapseComposer: "scroll"
-        case .sendShortcut: "enter return keyboard"
-        case .followUp: "queue steer"
-        case .continueThreads: "resume restart"
-        case .vimKeys: "vim modal normal insert hjkl keyboard navigation composer lists"
-        case .confirmUnpin, .confirmArchive, .confirmDelete: "dialog prompt"
-        case .quitShortcut: "cmd q hold"
-        case .textGenerationModel: "titles commit messages"
-        case .version: "about update"
-        case .dataFolder, .dataLocation: "logs finder reveal storage"
-        case .pythonKernel: "python ipython runtime install fetch eukhe"
-        case .contextMeter: "legacy tokens"
-        case .computerUse: "screen desktop apps control observe act"
-        case .colorScheme: "dark light system mode"
-        case .themes: "theme palette colors import vs code editor"
-        case .contrast: "accessibility"
-        case .glassOpacity: "translucent transparency floating"
-        case .diffColors: "colorblind red green blue orange"
-        case .chatWidth: "wide full column"
-        case .openLinks: "browser"
-        case .interfaceFont, .promptFont, .codeFont, .terminalFont: "typeface size monospace"
-        case .terminalScrollback: "history lines buffer"
-        case .terminalCursorBlink: "caret animation"
-        case .fontSmoothing: "antialias"
-        case .wordWrap: "wrap lines"
-        case .apiKeys: "auth api key secret token openai anthropic google gemini openrouter groq mistral xai deepseek together fireworks"
-        case .customEndpoints: "openai compatible responses anthropic base url endpoint server ollama lm studio llama.cpp vllm add provider"
-        case .localEngines: "engine controller fleet gpu use"
-        case .providers: "auth configured catalog"
-        case .favorites: "models star"
-        case .signIn: "login auth eukhe"
-        case .hiddenModels: "hide unhide picker models"
-        case .distills: "distill skill teacher student capable judge evidence"
-        case .autoPull: "fast-forward"
-        case .fetchInterval: "background refresh"
-        case .mergeMethod: "squash rebase"
-        case .writingStyle: "conventional commits"
-        case .customInstructions: "commit message"
-        case .followTemplates: "pr template"
-        case .writerModel: "commit model"
-        case .cleanupAfter, .cleanupOnMerge, .cleanupOnDelete, .cleanupUnchanged: "worktree retention delete"
-        case .controllerURL: "fleet server"
-        case .fleetKey: "token bearer secret"
-        case .startController: "bun launch"
-        case .machines: "gpu fleet tailnet endpoints"
-        case .registry: "models recipes download"
-        case .localUsage: "tokens requests"
-        case .daemonStatus: "socket connection"
-        case .remoteEnvironments: "ssh pairing connections"
-        case .archivedThreads: "unarchive restore"
-        case .snapshotEnabled, .snapshotShortcut, .snapshotPermission: "screenshot capture window screen recording"
-        case .snapshotIncludeText: "accessibility text context"
-        case .snapshotSound, .snapshotFlash, .snapshotAnimations: "screenshot feedback"
-        }
-    }
+    var group: SettingsGroup { entry.group }
+
+    var title: String { entry.title }
 
     func matches(_ query: String) -> Bool {
-        query.isEmpty || title.localizedCaseInsensitiveContains(query) || keywords.localizedCaseInsensitiveContains(query)
+        query.isEmpty || title.localizedCaseInsensitiveContains(query) || entry.keywords.localizedCaseInsensitiveContains(query)
             || group.title.localizedCaseInsensitiveContains(query)
     }
 }

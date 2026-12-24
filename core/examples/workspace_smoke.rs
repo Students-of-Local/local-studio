@@ -1255,8 +1255,30 @@ fn settings_providers_usage(harness: &mut Harness, project: &str) -> anyhow::Res
     usage_consistent(&report)?;
 
     let request = harness.request();
-    harness.studio.load_diff(request.clone(), project.to_owned(), DiffScope::LatestTurn { thread });
-    harness.answer("latest-turn diff after a turn", &request)
+    harness.studio.load_diff(request.clone(), project.to_owned(), DiffScope::LatestTurn { thread: thread.clone() });
+    harness.answer("latest-turn diff after a turn", &request)?;
+
+    harness.studio.fork_thread(thread.clone());
+    harness.started(&format!("fork:{thread}"))?;
+    let forked = harness.usage()?;
+    ensure!(
+        forked.sessions == report.sessions + 1,
+        "usage counts {} threads after a fork, {} before it",
+        forked.sessions,
+        report.sessions
+    );
+    ensure!(
+        forked.requests == report.requests
+            && forked.total_tokens == report.total_tokens
+            && (forked.cost_usd - report.cost_usd).abs() < 1e-9,
+        "a fork counts its copied past again: {} requests, {} tokens before it, {} and {} after",
+        report.requests,
+        report.total_tokens,
+        forked.requests,
+        forked.total_tokens
+    );
+    println!("ok   a fork adds a session and no spend to usage");
+    Ok(())
 }
 
 fn usage_consistent(report: &UsageReport) -> anyhow::Result<()> {

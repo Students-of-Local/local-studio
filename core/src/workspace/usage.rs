@@ -226,6 +226,8 @@ enum EntryKind {
 #[derive(Deserialize)]
 struct EntryValue<'a> {
     #[serde(default)]
+    id: Loose<u64>,
+    #[serde(default)]
     kind: Loose<EntryKind>,
     #[serde(borrow, default)]
     model: Loose<Vec<Loose<Assistant<'a>>>>,
@@ -277,6 +279,7 @@ struct Cost {
 }
 
 struct Call {
+    entry: Option<u64>,
     at: i64,
     model: Arc<(String, String)>,
     spend: Spend,
@@ -333,7 +336,7 @@ impl Transcript {
                 requests: 1,
             };
             let model = self.shared_model(&assistant.provider, &assistant.model);
-            self.calls.push(Call { at: assistant.timestamp, model, spend });
+            self.calls.push(Call { entry: value.id.value(), at: assistant.timestamp, model, spend });
         }
     }
 
@@ -375,9 +378,7 @@ impl Ledger {
             let transcript = row.path.get().and_then(|dir| self.transcripts.get(Path::new(dir)));
             let calls = transcript.map_or(&[][..], |transcript| transcript.calls.as_slice());
             tally.touched = false;
-            for call in calls {
-                tally.add(if call.at > 0 { call.at } else { fallback }, &call.model.0, &call.model.1, call.spend);
-            }
+            tally.add_calls(calls, fallback);
             let (provider, model) = row_model(row);
             let own = calls.is_empty().then_some(&row.usage);
             for spend in own.into_iter().chain([&row.deleted_descendant_usage]).filter_map(row_spend) {
@@ -405,6 +406,7 @@ struct Tally<'a> {
     total: Spend,
     sessions: u64,
     touched: bool,
+    counted: HashSet<(u64, i64, u64, u64)>,
     by_model: BTreeMap<(&'a str, &'a str), Spend>,
     days: BTreeMap<i64, Spend>,
     first_day: Option<i64>,
@@ -422,9 +424,24 @@ impl<'a> Tally<'a> {
             total: Spend::default(),
             sessions: 0,
             touched: false,
+            counted: HashSet::new(),
             by_model: BTreeMap::new(),
             days: BTreeMap::new(),
             first_day: None,
+        }
+    }
+
+    fn add_calls(&mut self, calls: &'a [Call], fallback: i64) {
+        for call in calls {
+            let at = if call.at > 0 { call.at } else { fallback };
+            let copied = call
+                .entry
+                .is_some_and(|entry| !self.counted.insert((entry, call.at, call.spend.read, call.spend.written)));
+            if copied {
+                self.touched |= at >= self.start;
+            } else {
+                self.add(at, &call.model.0, &call.model.1, call.spend);
+            }
         }
     }
 

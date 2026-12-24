@@ -6,8 +6,8 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use local_studio_core::{
     browser_use_reason, BrowserUse, ChatWidth, ColorScheme, DiffColors, DiffLayout, FollowUpBehavior, KernelState,
-    Keybinding, LinkTarget, MergeMethod, ModelOption, NewThreadWorkspace, NotificationMode, QuitConfirmation,
-    ResponseStreaming, SendShortcut, Settings, ThreadRow, TimeFormat, WritingStyle,
+    Keybinding, LinkTarget, MergeMethod, ModelOption, NewThreadWorkspace, NotificationMode, ResponseStreaming,
+    SendShortcut, Settings, ThreadRow, TimeFormat, WritingStyle,
 };
 
 use crate::app::App;
@@ -869,19 +869,6 @@ fn general_page(
         |settings, value| {
             settings.confirm_delete = value;
         },
-    );
-    choice(
-        &confirmations,
-        app,
-        "Quit shortcut",
-        "",
-        &[
-            ("Quit immediately", QuitConfirmation::Direct),
-            ("Hold to quit", QuitConfirmation::Hold),
-            ("Press twice to quit", QuitConfirmation::DoubleClick),
-        ],
-        |settings| settings.quit_confirmation,
-        |settings, value| settings.quit_confirmation = value,
     );
 
     let generation = group(&page, "Text generation");

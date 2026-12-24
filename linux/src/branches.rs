@@ -157,15 +157,6 @@ impl BranchBar {
         if !is_git || !self.worktree(state) {
             return WorktreeChoice::Local;
         }
-        let default =
-            project.and_then(|project| state.git.get(project)).and_then(|status| status.default_branch.as_deref());
-        let base = default.map(|default| {
-            if state.settings.new_worktrees_start_from_origin && !default.starts_with("origin/") {
-                format!("origin/{default}")
-            } else {
-                default.to_owned()
-            }
-        });
         match &*self.pick.borrow() {
             Pick::Branch(branch) => match &branch.worktree {
                 Some(path) => WorktreeChoice::Existing { path: path.clone() },
@@ -175,11 +166,11 @@ impl BranchBar {
                 }
                 None => WorktreeChoice::NewWorktree { branch: branch.name.clone(), base: None },
             },
-            Pick::Create(name) => WorktreeChoice::NewWorktree { branch: name.clone(), base },
+            Pick::Create(name) => WorktreeChoice::NewWorktree { branch: name.clone(), base: None },
             Pick::Fresh => {
                 let stamp = glib::DateTime::now_local().ok().and_then(|now| now.format("%Y%m%d-%H%M%S").ok());
                 let branch = format!("local-studio/{}", stamp.as_deref().unwrap_or(draft));
-                WorktreeChoice::NewWorktree { branch, base }
+                WorktreeChoice::NewWorktree { branch, base: None }
             }
         }
     }

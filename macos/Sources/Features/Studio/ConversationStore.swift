@@ -613,13 +613,13 @@ final class ConversationStore {
     func send(_ text: String, project: String?, steer: Bool) {
         let draft = ComposerDraft()
         draft.text = text
-        send(draft, project: project, delivery: steer ? .steer : .queue, settings: nil, defaultBranch: nil)
+        send(draft, project: project, delivery: steer ? .steer : .queue, settings: nil)
     }
 
-    func submit(project: String?, alternate: Bool, settings: Settings?, defaultBranch: String? = nil) {
+    func submit(project: String?, alternate: Bool, settings: Settings?) {
         let draft = composer(project: project)
         let opposite: Delivery = settings?.followUpBehavior == .steer ? .queue : .steer
-        send(draft, project: project, delivery: alternate ? opposite : .default, settings: settings, defaultBranch: defaultBranch)
+        send(draft, project: project, delivery: alternate ? opposite : .default, settings: settings)
     }
 
     func steerQueuedMessage() -> Bool {
@@ -797,7 +797,7 @@ final class ConversationStore {
         return currentModel(settings: settings)?.thinkingLevels ?? []
     }
 
-    private func send(_ draft: ComposerDraft, project: String?, delivery: Delivery, settings: Settings?, defaultBranch: String?) {
+    private func send(_ draft: ComposerDraft, project: String?, delivery: Delivery, settings: Settings?) {
         let text = draft.promptText
         guard !text.isEmpty || !draft.images.isEmpty else { return }
         let prompt = PromptDraft(text: text, images: draft.images.map(\.attachment), files: draft.files)
@@ -822,7 +822,7 @@ final class ConversationStore {
                 provider: model?.provider,
                 model: model?.id,
                 thinkingLevel: thinkingLevel(settings: settings),
-                worktree: newThread.worktreeChoice(settings: settings, defaultBranch: defaultBranch)
+                worktree: newThread.worktreeChoice(settings: settings)
             )
             let fanOut = newThread.fanOutModels(available: models)
             if let tier = serviceTier(settings: settings) {
@@ -1224,7 +1224,7 @@ final class NewThreadOptions {
         worktree ?? (settings?.newThreadWorkspace == .worktree)
     }
 
-    func worktreeChoice(settings: Settings?, defaultBranch: String?) -> WorktreeChoice {
+    func worktreeChoice(settings: Settings?) -> WorktreeChoice {
         if let existingWorktree {
             return .existing(path: existingWorktree)
         }
@@ -1233,8 +1233,7 @@ final class NewThreadOptions {
             return .default
         }
         guard usesWorktree(settings) else { return .local }
-        let origin = (settings?.newWorktreesStartFromOrigin ?? true) ? defaultBranch.map { "origin/" + $0 } : nil
-        return .newWorktree(branch: name.isEmpty ? Self.generatedBranch() : name, base: base ?? origin)
+        return .newWorktree(branch: name.isEmpty ? Self.generatedBranch() : name, base: base)
     }
 
     func isFanOut(_ model: ModelOption) -> Bool {

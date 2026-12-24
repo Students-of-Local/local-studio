@@ -158,8 +158,7 @@ struct ComposerView: View {
     private func submit(alternate: Bool) {
         let draft = store.conversation.composer(project: project)
         guard canSend(draft) else { return }
-        let defaultBranch = project.flatMap { store.workspace.gitStatus[$0]?.defaultBranch }
-        store.conversation.submit(project: project, alternate: alternate, settings: store.pages.settings, defaultBranch: defaultBranch)
+        store.conversation.submit(project: project, alternate: alternate, settings: store.pages.settings)
         trigger = nil
         recall = nil
     }

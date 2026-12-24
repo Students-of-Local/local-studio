@@ -804,7 +804,7 @@ struct BaseBranchButton: View {
 
     var body: some View {
         let options = store.conversation.newThread
-        let base = options.base ?? defaultBase
+        let base = options.base ?? "default"
         let loaded = store.conversation.branchRequest.flatMap { store.workspace.branches[$0] }
         let rows = Self.rows(loaded ?? [], selected: base) { options.base = $0 }
         let empty = loaded == nil ? "Loading branches…" : "No matching branches."
@@ -829,9 +829,5 @@ struct BaseBranchButton: View {
                 checked: branch.name == selected
             ) { choose(branch.name) }
         }
-    }
-
-    private var defaultBase: String {
-        store.workspace.gitStatus[project]?.branch ?? "current branch"
     }
 }

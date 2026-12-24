@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum DiffScope {
     WorkingTree,
+    Uncommitted,
     Branch { base: Option<String> },
     LatestTurn { thread: String },
     Turn { thread: String, turn: u64 },

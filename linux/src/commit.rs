@@ -84,7 +84,7 @@ pub fn present(app: &Rc<App>) {
     let dir = app.state.borrow().workspace_dir().map(str::to_owned);
     if let Some(dir) = dir {
         let request = app.ask(Target::CommitFiles);
-        app.core.run(|studio| studio.load_diff(request, dir, DiffScope::WorkingTree));
+        app.core.run(|studio| studio.load_diff(request, dir, DiffScope::Uncommitted));
     }
     dialog.present(Some(&app.window));
 }

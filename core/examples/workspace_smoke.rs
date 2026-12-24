@@ -944,6 +944,21 @@ fn diffs_and_worktree(harness: &mut Harness, project: &str) -> anyhow::Result<()
     );
     ensure!(!files.iter().any(|file| file.path == "ignored.txt"), "ignored file excluded");
 
+    let source = Path::new(project).join("src/main.rs");
+    let text = std::fs::read_to_string(&source)?;
+    std::fs::write(&source, text.replace("    println!", "        println!"))?;
+    for (step, scope, listed) in [
+        ("working-tree diff leaves out a whitespace-only change", DiffScope::WorkingTree, false),
+        ("uncommitted diff lists a whitespace-only change", DiffScope::Uncommitted, true),
+    ] {
+        let request = harness.request();
+        harness.studio.load_diff(request.clone(), project.to_owned(), scope);
+        harness.answer(step, &request)?;
+        let files = harness.view.diffs.last().map_or(&[][..], |(_, files)| files.as_slice());
+        ensure!(files.iter().any(|file| file.path == "src/main.rs") == listed, "{step}");
+    }
+    std::fs::write(&source, text)?;
+
     let request = harness.request();
     harness.studio.load_diff(request.clone(), project.to_owned(), DiffScope::Branch { base: Some("main".to_string()) });
     harness.answer("branch diff against main", &request)?;

@@ -384,6 +384,7 @@ impl Workspace {
                 let root = Path::new(&project);
                 match scope {
                     DiffScope::WorkingTree => git::diff_against(root, None, None, whitespace).await,
+                    DiffScope::Uncommitted => git::diff_against(root, None, None, false).await,
                     DiffScope::Branch { base } => {
                         let base = git::merge_base(root, base.as_deref()).await?;
                         git::diff_against(root, Some(&base), None, whitespace).await

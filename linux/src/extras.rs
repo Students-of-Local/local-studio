@@ -12,6 +12,7 @@ use crate::format;
 use crate::icons;
 
 const MENU_LIMIT: usize = 8;
+const LOADING_COMMANDS: &str = "Loading commands…";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -62,9 +63,9 @@ pub struct Extras {
     chip_row: gtk::Box,
     items: RefCell<Vec<Suggestion>>,
     trigger: RefCell<Option<Trigger>>,
-    commands: RefCell<Vec<SlashCommand>>,
+    commands: RefCell<Option<Vec<SlashCommand>>>,
     commands_key: RefCell<Option<String>>,
-    skills: RefCell<Vec<SkillEntry>>,
+    skills: RefCell<Option<Vec<SkillEntry>>>,
     skills_key: RefCell<Option<String>>,
     pulls: RefCell<Vec<PullRequest>>,
     pulls_key: RefCell<Option<String>>,
@@ -113,9 +114,9 @@ impl Extras {
             chip_row,
             items: RefCell::new(Vec::new()),
             trigger: RefCell::new(None),
-            commands: RefCell::new(Vec::new()),
+            commands: RefCell::new(None),
             commands_key: RefCell::new(None),
-            skills: RefCell::new(Vec::new()),
+            skills: RefCell::new(None),
             skills_key: RefCell::new(None),
             pulls: RefCell::new(Vec::new()),
             pulls_key: RefCell::new(None),
@@ -188,14 +189,16 @@ impl Extras {
         match trigger.kind {
             Kind::Command => {
                 if stale(&self.commands_key, key) {
-                    let request = app.ask(Target::Commands);
+                    self.commands.replace(None);
+                    let request = app.ask_newest(Target::Commands);
                     app.core.run(|studio| studio.list_commands(request, project));
                 }
                 self.show_commands(query);
             }
             Kind::Skill => {
                 if stale(&self.skills_key, key) {
-                    let request = app.core.request();
+                    self.skills.replace(None);
+                    let request = app.ask_newest(Target::Skills);
                     app.core.run(|studio| studio.list_skills(request, project));
                 }
                 self.show_skills(query);
@@ -262,10 +265,10 @@ impl Extras {
     #[expect(clippy::disallowed_methods, reason = "folds case for a search match")]
     fn show_skills(&self, query: &str) {
         let query = query.to_lowercase();
-        let items: Vec<Suggestion> = self
-            .skills
-            .borrow()
+        let skills = self.skills.borrow();
+        let items: Vec<Suggestion> = skills
             .iter()
+            .flatten()
             .filter(|skill| skill.name.to_lowercase().contains(&query))
             .take(MENU_LIMIT)
             .map(|skill| Suggestion {
@@ -277,17 +280,25 @@ impl Extras {
                 context: None,
             })
             .collect();
-        self.show(items, "No matching skill.");
+        self.show(items, if skills.is_some() { "No matching skill." } else { "Loading skills…" });
     }
 
     pub fn skills_loaded(&self, skills: Vec<SkillEntry>) {
-        self.skills.replace(skills);
+        self.skills.replace(Some(skills));
         self.refresh(Kind::Skill, Self::show_skills);
     }
 
+    pub fn skills_failed(&self) {
+        self.skills_key.replace(None);
+    }
+
     pub fn commands_loaded(&self, commands: Vec<SlashCommand>) {
-        self.commands.replace(commands);
+        self.commands.replace(Some(commands));
         self.refresh(Kind::Command, Self::show_commands);
+    }
+
+    pub fn commands_failed(&self) {
+        self.commands_key.replace(None);
     }
 
     fn refresh(&self, kind: Kind, show: impl FnOnce(&Self, &str)) {
@@ -331,28 +342,32 @@ impl Extras {
         });
         let commands = self.commands.borrow();
         let matching =
-            commands.iter().filter(|command| command.name.to_lowercase().contains(&query)).map(|command| Suggestion {
-                title: format!("/{}", command.name),
-                detail: command.description.clone(),
-                badge: match command.kind {
-                    local_studio_core::CommandKind::Template => Cow::Borrowed("Template"),
-                    local_studio_core::CommandKind::Skill => Cow::Borrowed("Skill"),
-                    local_studio_core::CommandKind::Command => Cow::Owned(command.source.clone()),
-                },
-                accept: Accept::Insert(format!("/{} ", command.name)),
-                file: None,
-                context: None,
+            commands.iter().flatten().filter(|command| command.name.to_lowercase().contains(&query)).map(|command| {
+                Suggestion {
+                    title: format!("/{}", command.name),
+                    detail: command.description.clone(),
+                    badge: match command.kind {
+                        local_studio_core::CommandKind::Template => Cow::Borrowed("Template"),
+                        local_studio_core::CommandKind::Skill => Cow::Borrowed("Skill"),
+                        local_studio_core::CommandKind::Command => Cow::Owned(command.source.clone()),
+                    },
+                    accept: Accept::Insert(format!("/{} ", command.name)),
+                    file: None,
+                    context: None,
+                }
             });
-        let items = model.into_iter().chain(matching).take(MENU_LIMIT).collect();
-        self.show(items, "No matching command.");
+        let items: Vec<Suggestion> = model.into_iter().chain(matching).take(MENU_LIMIT).collect();
+        let waiting = commands.is_none() && !items.is_empty();
+        self.show(items, if commands.is_some() { "No matching command." } else { LOADING_COMMANDS });
+        if waiting {
+            self.list.append(&note(LOADING_COMMANDS));
+        }
     }
 
     fn show(&self, items: Vec<Suggestion>, empty: &str) {
         self.list.remove_all();
         if items.is_empty() {
-            let row = adw::ActionRow::builder().title(empty).activatable(false).build();
-            row.add_css_class("dim-label");
-            self.list.append(&row);
+            self.list.append(&note(empty));
         }
         for item in &items {
             let row = adw::ActionRow::builder()
@@ -553,10 +568,16 @@ impl Extras {
     }
 
     pub fn show_fixture_commands(&self, commands: Vec<SlashCommand>, query: &str) {
-        self.commands.replace(commands);
+        self.commands.replace(Some(commands));
         self.trigger.replace(Some(Trigger { kind: Kind::Command, start: 0, query: query.to_string() }));
         self.show_commands(query);
     }
+}
+
+fn note(text: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder().title(text).activatable(false).build();
+    row.add_css_class("dim-label");
+    row
 }
 
 fn stale(seen: &RefCell<Option<String>>, key: &str) -> bool {

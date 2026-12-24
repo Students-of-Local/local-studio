@@ -51,6 +51,7 @@ pub enum Target {
     DiffBases,
     GotoFile,
     HashPulls,
+    Skills,
     CommitFiles,
     TerminalCopy,
     TerminalChat,
@@ -440,7 +441,11 @@ impl App {
                     self.refresh_showing(Surface::Agents);
                 }
             }
-            Update::Skills { request: _, skills } => self.composer.extras.skills_loaded(skills),
+            Update::Skills { request, skills } => {
+                if self.take_request(&request) == Some(Target::Skills) {
+                    self.composer.extras.skills_loaded(skills);
+                }
+            }
             Update::MessageImage { request: _, mime_type: _, data } => crate::images::show(self, &data),
             Update::Queue { thread, queued } => {
                 let mut state = self.state.borrow_mut();
@@ -476,8 +481,9 @@ impl App {
                 dirty.settings = true;
             }
             Update::Commands { request, commands } => {
-                self.take_request(&request);
-                self.composer.extras.commands_loaded(commands);
+                if self.take_request(&request) == Some(Target::Commands) {
+                    self.composer.extras.commands_loaded(commands);
+                }
             }
             Update::Branches { request, branches, total } => match self.take_request(&request) {
                 Some(Target::Branches) => self.branches.loaded(&branches, total),
@@ -723,7 +729,12 @@ impl App {
                     return;
                 }
                 match self.take_request(&request) {
-                    Some(Target::Mentions | Target::Commands) => {}
+                    Some(Target::Mentions) => {}
+                    Some(Target::Commands) => self.composer.extras.commands_failed(),
+                    Some(Target::Skills) => {
+                        self.composer.extras.skills_failed();
+                        self.toast(&message);
+                    }
                     Some(Target::PanelPulls | Target::PanelPull) => self.panel.pulls.failed(&message),
                     Some(Target::PagePulls | Target::PagePull) => self.pulls.failed(&message),
                     Some(Target::Files | Target::Preview) => self.panel.files.failed(&message),

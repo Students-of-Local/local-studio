@@ -1026,6 +1026,23 @@ fn wire(value: impl Serialize) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| error.to_string())
 }
 
+async fn read_resources(client: &DaemonClient, active: &str) -> Result<Resources, String> {
+    let command =
+        DaemonCommand::GetResourceSnapshot { id: None, active_session_id: active.to_owned(), rest: daemon::no_rest() };
+    call(client, command).await.map(|data| Resources::parse(&data))
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "eukhe-types takes session configs, images and queue mutations as untyped JSON"
+)]
+async fn folder_resources(client: &DaemonClient, config: Value) -> Result<Resources, String> {
+    let active = daemon::open_unsaved(client, config).await?;
+    let listed = read_resources(client, &active).await;
+    call(client, DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() }).await?;
+    listed
+}
+
 struct Live {
     active: String,
     seen: u64,
@@ -1533,12 +1550,16 @@ impl Actor {
                 self.push_models();
             }
             Command::ListCommands { request, project } => {
-                let commands = self.project_resources(project.as_deref()).await.map(|resources| resources.commands());
-                self.mailbox.answer(request, commands, |request, commands| Update::Commands { request, commands });
+                self.list_resources(request, project.as_deref(), |request, resources| Update::Commands {
+                    request,
+                    commands: resources.commands(),
+                });
             }
             Command::ListSkills { request, project } => {
-                let skills = self.project_resources(project.as_deref()).await.map(|resources| resources.skills());
-                self.mailbox.answer(request, skills, |request, skills| Update::Skills { request, skills });
+                self.list_resources(request, project.as_deref(), |request, resources| Update::Skills {
+                    request,
+                    skills: resources.skills(),
+                });
             }
             Command::ListArchived { request } => {
                 let threads = self.rows(true);
@@ -2017,7 +2038,7 @@ impl Actor {
         reason = "eukhe-client answers every daemon command as untyped JSON; callers read it into a reply struct"
     )]
     async fn call(&self, command: DaemonCommand) -> Result<Value, String> {
-        self.client()?.request_ok(command).await.map_err(|error| format!("{error:#}"))
+        call(self.client()?, command).await
     }
 
     fn report<T>(&self, result: Result<T, String>) {
@@ -2968,7 +2989,8 @@ impl Actor {
         if let Some(active) = self.utility.clone() {
             return Ok(active);
         }
-        if let Some(active) = self.roster.values().find_map(|row| row.active_session_id.clone()) {
+        let mut saved = self.roster.values().filter(|row| row.session_file.is_some());
+        if let Some(active) = saved.find_map(|row| row.active_session_id.clone()) {
             return Ok(active);
         }
         let config = wire(self.session_config(&self.home, &NO_EXTRAS))?;
@@ -3036,22 +3058,27 @@ impl Actor {
         fresh_session(self.client()?, wire(self.session_config(&self.home, &NO_EXTRAS))?).await
     }
 
-    async fn project_resources(&mut self, project: Option<&str>) -> Result<Resources, String> {
+    fn list_resources(&self, request: String, project: Option<&str>, update: fn(String, &Resources) -> Update) {
         let project = project.and_then(|project| self.store.project_id(project));
-        let in_project = project.as_ref().and_then(|project| {
+        let attached = project.as_deref().and_then(|project| {
             self.threads.iter().find_map(|(id, thread)| {
                 let live = thread.live.as_ref()?;
-                (self.project_of(id, &live.state.cwd) == Some(project.as_str())).then(|| live.active.clone())
+                (self.project_of(id, &live.state.cwd) == Some(project)).then(|| live.active.clone())
             })
         });
-        let active = match in_project {
-            Some(active) => active,
-            None => self.utility_session().await?,
-        };
-        let data = self
-            .call(DaemonCommand::GetResourceSnapshot { id: None, active_session_id: active, rest: daemon::no_rest() })
-            .await?;
-        Ok(Resources::parse(&data))
+        let config = wire(self.session_config(project.as_deref().unwrap_or(&self.home), &NO_EXTRAS));
+        let client = self.client().cloned();
+        let mailbox = Arc::clone(&self.mailbox);
+        tokio::spawn(async move {
+            let listed = async {
+                let client = client?;
+                match attached {
+                    Some(active) => read_resources(&client, &active).await,
+                    None => folder_resources(&client, config?).await,
+                }
+            };
+            mailbox.answer(request, listed.await, |request, resources| update(request, &resources));
+        });
     }
 
     async fn set_service_tier(&mut self, id: &str, tier: Option<&str>) -> Result<(), String> {

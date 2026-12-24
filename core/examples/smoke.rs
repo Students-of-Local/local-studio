@@ -753,7 +753,7 @@ fn curate(harness: &mut Harness, ids: &mut Ids) -> anyhow::Result<()> {
 }
 
 fn round_four(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
-    for round in [round_four_resources, round_four_settings, round_four_sessions] {
+    for round in [round_four_resources, other_project, round_four_settings, round_four_sessions] {
         round(harness, ids)?;
     }
     Ok(())
@@ -856,6 +856,20 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
         .context("the image message has no entry")?;
     studio.load_message_image("image-1".to_owned(), first.to_owned(), entry, 0);
     harness.pump("full image loaded on demand", |view| view.image.as_ref() == Some(&png))
+}
+
+fn other_project(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
+    let folder = Path::new(&ids.project).with_file_name("other");
+    let prompts = folder.join(".eukhe").join("prompts");
+    std::fs::create_dir_all(&prompts)?;
+    std::fs::write(prompts.join("other-template.md"), "---\ndescription: Another project's template\n---\nOther $1")?;
+    let other = harness.add_project(&folder)?;
+    harness.studio.list_commands("commands-2".to_owned(), Some(other.clone()));
+    harness.pump("a project with no open thread lists its own template", |view| {
+        view.commands.as_ref().is_some_and(|commands| commands.iter().any(|command| command.name == "other-template"))
+    })?;
+    harness.studio.remove_project(other);
+    Ok(())
 }
 
 fn round_four_settings(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {

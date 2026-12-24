@@ -335,8 +335,12 @@ pub(crate) fn project_record(project: &StoredProject) -> Project {
         name: project.name.clone(),
         path: project.path.clone(),
         icon: project.icon.clone(),
-        is_git: git_dir(Path::new(&project.path)).is_some(),
+        is_git: is_git(&project.path),
     }
+}
+
+pub(crate) fn is_git(folder: &str) -> bool {
+    git_dir(Path::new(folder)).is_some()
 }
 
 pub(crate) fn git_head(cwd: &str) -> GitHead {

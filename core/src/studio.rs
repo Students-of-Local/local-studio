@@ -2316,11 +2316,10 @@ impl Actor {
             WorktreeChoice::Default => {
                 let place = self.workspace.effective_settings(project.as_deref()).new_thread_workspace;
                 match (place, project) {
-                    (NewThreadWorkspace::Worktree, Some(project)) => {
+                    (NewThreadWorkspace::Worktree, Some(project)) if threads::is_git(&project) => {
                         Place::NewWorktree { project, branch: format!("local-studio/{}", now_ms()), base: None }
                     }
-                    (NewThreadWorkspace::Worktree, None) => return Err("A new worktree needs a project.".to_owned()),
-                    (NewThreadWorkspace::Local, project) => folder(project),
+                    (NewThreadWorkspace::Worktree | NewThreadWorkspace::Local, project) => folder(project),
                 }
             }
         })

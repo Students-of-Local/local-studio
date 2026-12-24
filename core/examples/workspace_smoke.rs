@@ -513,6 +513,7 @@ fn first_run(harness: &mut Harness, repo: &Path, port: u16, fixtures: &Path) -> 
     for step in [thread_links_and_forge, text_generation_and_cleanup] {
         step(harness, &project, fixtures)?;
     }
+    worktree_default_without_git(harness, &repo.with_file_name("plain"))?;
     local(harness, port)
 }
 
@@ -1328,6 +1329,28 @@ fn usage_consistent(report: &UsageReport) -> anyhow::Result<()> {
     );
     println!("ok   usage lifetime totals and per-day arrays agree");
     Ok(())
+}
+
+fn worktree_default_without_git(harness: &mut Harness, folder: &Path) -> anyhow::Result<()> {
+    let mut settings = harness.view.settings.take().context("settings")?;
+    settings.new_thread_workspace = NewThreadWorkspace::Worktree;
+    harness.studio.update_settings(settings);
+    harness.pump("new threads default to a new worktree", |view| {
+        view.settings.as_ref().is_some_and(|settings| settings.new_thread_workspace == NewThreadWorkspace::Worktree)
+    })?;
+    std::fs::create_dir_all(folder)?;
+    let plain = harness.add_project(folder)?;
+    let thread = harness.start(
+        "plain-draft",
+        &plain,
+        "Reply with only the word local.",
+        thread_settings(WorktreeChoice::Default),
+    )?;
+    harness.pump("the thread is listed in its project's folder, with no worktree", |view| {
+        view.threads
+            .iter()
+            .any(|row| row.id == thread && row.project.as_deref() == Some(plain.as_str()) && row.worktree.is_none())
+    })
 }
 
 fn local(harness: &mut Harness, port: u16) -> anyhow::Result<()> {

@@ -25,6 +25,8 @@ const SCOPES: [(Scope, &str); 4] = [
     (Scope::SincePrompt, "Since last prompt"),
 ];
 
+const TOP: &str = "top";
+
 fn scope_at(index: u32) -> Scope {
     usize::try_from(index).ok().and_then(|index| SCOPES.get(index)).map_or(Scope::WorkingTree, |(scope, _)| *scope)
 }
@@ -183,7 +185,9 @@ impl DiffView {
         };
         diff.install_tags(DiffColors::RedGreen);
         for view in [&diff.stacked, &diff.left, &diff.right] {
-            crate::highlight::ensure_tags(&view.buffer());
+            let buffer = view.buffer();
+            crate::highlight::ensure_tags(&buffer);
+            buffer.create_mark(Some(TOP), &buffer.start_iter(), true);
         }
         diff.connect(app);
         diff
@@ -360,13 +364,17 @@ impl DiffView {
     }
 
     pub fn apply_settings(&self, settings: &Settings) {
+        let split = settings.diff_layout == DiffLayout::Split;
+        let turned = self.split.is_active() != split;
         self.syncing.set(true);
-        self.split.set_active(settings.diff_layout == DiffLayout::Split);
+        self.split.set_active(split);
         self.whitespace.set_active(settings.hide_whitespace);
         self.wrap.set_active(settings.word_wrap);
         self.syncing.set(false);
         self.install_tags(settings.diff_colors);
-        self.render();
+        if turned {
+            self.render();
+        }
     }
 
     fn load_bases(app: &Rc<App>) {
@@ -503,6 +511,9 @@ impl DiffView {
         self.syncing.set(false);
         self.message.replace(files.is_empty().then_some(Cow::Borrowed("No net changes in this selection.")));
         self.files.replace(files);
+        if !again {
+            self.headers.borrow_mut().clear();
+        }
         self.render();
     }
 
@@ -528,8 +539,31 @@ impl DiffView {
         self.render();
     }
 
+    fn top(&self) -> Option<(String, i32)> {
+        let (view, _) = self.layout();
+        let (first, _) = view.line_at_y(view.visible_rect().y());
+        let headers = self.headers.borrow();
+        let (header, path) = headers.iter().rev().find(|(header, _)| *header <= first.line())?;
+        Some((path.clone(), first.line() - header))
+    }
+
+    fn scroll_to(&self, path: &str, below: i32) {
+        let headers = self.headers.borrow();
+        let mut rest = headers.iter().skip_while(|(_, known)| known != path);
+        let Some((header, _)) = rest.next() else { return };
+        let (view, _) = self.layout();
+        let buffer = view.buffer();
+        let end = rest.next().map_or(buffer.line_count() - 1, |(next, _)| *next);
+        let line = (header + below).min(end - 1);
+        if let (Some(iter), Some(mark)) = (buffer.iter_at_line(line).filter(|_| line > 0), buffer.mark(TOP)) {
+            buffer.move_mark(&mark, &iter);
+            view.scroll_to_mark(&mark, 0.0, true, 0.0, 0.0);
+        }
+    }
+
     fn render(&self) {
         self.drawn.set(self.drawn.get() + 1);
+        let top = self.top();
         let split = self.split.is_active();
         let (main, page) = self.layout();
         self.stack.set_visible_child_name(page);
@@ -598,6 +632,9 @@ impl DiffView {
             }
             self.colour(main, &file.path, old);
             self.colour(if split { &self.right } else { main }, &file.path, new);
+        }
+        if let Some((path, below)) = top {
+            self.scroll_to(&path, below);
         }
     }
 

@@ -45,13 +45,14 @@ impl GitWatcher {
         Self { watcher: Mutex::new(watcher), folders }
     }
 
-    pub(crate) async fn set_projects(&self, projects: Vec<String>) {
+    pub(crate) async fn set_projects(&self, projects: Vec<String>) -> Vec<String> {
         let wanted: BTreeSet<String> = projects.into_iter().collect();
         let current: BTreeSet<String> =
             self.folders.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
         for project in current.difference(&wanted) {
             self.unwatch(project);
         }
+        let mut added = Vec::new();
         for project in wanted.difference(&current) {
             let Some((git_dir, common)) = git::watch_dirs(Path::new(project)).await else { continue };
             let separate = common != git_dir;
@@ -61,7 +62,9 @@ impl GitWatcher {
                 targets.push((common, RecursiveMode::NonRecursive));
             }
             self.watch(project, targets);
+            added.push(project.clone());
         }
+        added
     }
 
     fn watch(&self, project: &str, targets: Vec<(PathBuf, RecursiveMode)>) {

@@ -339,6 +339,14 @@ const GENERATED_MARK: &str = "smokegen";
 
 const PR_TEMPLATE: &str = "## Summary\n\n## Testing\n";
 
+const HOLD_WATCH: &str = r#"#!/bin/sh
+case "$*" in *"--absolute-git-dir --git-common-dir")
+  if mv "$FAKE_GH_DIR/hold-watch" "$FAKE_GH_DIR/held-watch" 2>/dev/null; then
+    while [ -e "$FAKE_GH_DIR/held-watch" ]; do sleep 0.1; done
+  fi ;;
+esac
+"#;
+
 const FAKE_GH: &str = r#"#!/bin/sh
 case "$1 $2" in
   "pr view")
@@ -470,6 +478,8 @@ fn install_fake_gh(root: &Path) -> anyhow::Result<PathBuf> {
     )?;
     write_executable(&bin.join("gh"), FAKE_GH)?;
     let path = std::env::var_os("PATH").unwrap_or_default();
+    let git = std::env::split_paths(&path).map(|dir| dir.join("git")).find(|git| git.is_file()).context("no git")?;
+    write_executable(&bin.join("git"), &format!("{HOLD_WATCH}exec '{}' \"$@\"\n", git.display()))?;
     let joined = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))?;
     std::env::set_var("PATH", joined);
     std::env::set_var("FAKE_GH_DIR", &fixtures);
@@ -517,6 +527,7 @@ fn first_run(harness: &mut Harness, repo: &Path, port: u16, fixtures: &Path) -> 
     }
     forge(harness, &project, fixtures)?;
     missing_upstream(harness, fixtures)?;
+    late_watch(harness, fixtures)?;
     worktree_history(harness, fixtures)?;
     devices(harness)?;
     for step in [settings_providers_usage, project_scripts_and_settings, worktree_setup, worktree_status] {
@@ -962,6 +973,31 @@ fn late_status(harness: &mut Harness, fixtures: &Path, clone: &Path) -> anyhow::
     ensure!(newest(&harness.view), "the old status read replaced the newer one: {:?}", harness.view.status(&path));
     println!("ok   the old status read, finished last, changes nothing");
     Ok(())
+}
+
+fn late_watch(harness: &mut Harness, fixtures: &Path) -> anyhow::Result<()> {
+    let repo = fixtures.join("late-watch");
+    git_each(
+        fixtures,
+        &[
+            &["init", "--quiet", "-b", "before", "late-watch"],
+            &["-C", "late-watch", "config", "user.name", "Local Studio Smoke"],
+            &["-C", "late-watch", "config", "user.email", "smoke@localhost"],
+            &["-C", "late-watch", "commit", "--quiet", "--allow-empty", "-m", "First"],
+        ],
+    )?;
+    std::fs::write(fixtures.join("hold-watch"), "")?;
+    let project = harness.add_project(&repo)?;
+    let held = fixtures.join("held-watch");
+    harness.take("the watch on a new project waits for git", View::STEP, |_| held.exists().then_some(()))?;
+    let on = |view: &View, branch: &str| {
+        view.status(&project).is_some_and(|status| status.branch.as_deref() == Some(branch))
+    };
+    harness.studio.git_status(project.clone());
+    harness.pump("status read before the watch started", |view| on(view, "before"))?;
+    git(&repo, &["checkout", "--quiet", "-b", "after"])?;
+    std::fs::remove_file(&held)?;
+    harness.pump("a checkout made before the watch started is shown", |view| on(view, "after"))
 }
 
 fn worktree_history(harness: &mut Harness, fixtures: &Path) -> anyhow::Result<()> {

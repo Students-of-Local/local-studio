@@ -175,11 +175,18 @@ impl Workspace {
     }
 
     pub(crate) fn watch_projects(&self, projects: Vec<String>) {
-        projects.clone_into(&mut self.inner.projects.lock().unwrap_or_else(PoisonError::into_inner));
+        *self.inner.projects.lock().unwrap_or_else(PoisonError::into_inner) = projects;
         let workspace = self.clone();
         self.inner.runtime.spawn(async move {
             let _guard = workspace.inner.watch_lock.lock().await;
-            workspace.inner.watcher.set_projects(projects).await;
+            let projects = workspace.inner.projects.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            for project in workspace.inner.watcher.set_projects(projects).await {
+                let asked =
+                    workspace.inner.status_shown.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&project);
+                if asked {
+                    workspace.git_status(project);
+                }
+            }
         });
     }
 
@@ -257,6 +264,7 @@ impl Workspace {
 
     async fn read_status(&self, project: &str) -> Result<(), String> {
         let read = self.inner.status_reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.status_shown.lock().unwrap_or_else(PoisonError::into_inner).entry(project.to_string()).or_default();
         let _ = git::settle(Path::new(project)).await;
         let mut status = git::status(Path::new(project)).await?;
         if let (Some(branch), Some(_)) = (&status.branch, &status.upstream) {

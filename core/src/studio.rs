@@ -2717,7 +2717,7 @@ impl Actor {
         let active = self.ensure_open(id).await?;
         let command = DaemonCommand::NavigateTree {
             id: None,
-            active_session_id: active,
+            active_session_id: active.clone(),
             target_id: entry,
             summarize: None,
             custom_instructions: None,
@@ -2726,7 +2726,12 @@ impl Actor {
             rest: daemon::no_rest(),
         };
         let reply: NavigateReply = read(&self.call(command).await?);
-        self.reload_messages(id).await;
+        if reply.editor_text.is_some() && matches!(self.step(id, Seen::Ended), Report::Finished) {
+            self.report_end(id, false);
+        }
+        if let Err(error) = self.attach(id, &active).await {
+            self.mailbox.notice(NoticeLevel::Error, error);
+        }
         if let Some(text) = reply.editor_text {
             self.mailbox.push(Update::ComposerText { thread: id.to_owned(), text });
         }
@@ -2838,34 +2843,6 @@ impl Actor {
         Messages::deserialize(data)
             .map(|reply| reply.messages)
             .map_err(|error| format!("Unreadable transcript: {error}"))
-    }
-
-    async fn reload_messages(&mut self, id: &str) {
-        let Some(active) = self.live_active(id) else { return };
-        let messages = match self.messages(active).await {
-            Ok(messages) => messages,
-            Err(error) => {
-                self.mailbox.notice(NoticeLevel::Error, error);
-                return;
-            }
-        };
-        self.reload_state(id).await;
-        if let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) {
-            live.transcript.reset(&messages, live.state.busy);
-            live.transcript.take_settled();
-        }
-        self.fetch_entries(id, false).await;
-        let mut batch = Vec::new();
-        if self.mailbox.watched(id) {
-            if let Some(live) = self.threads.get(id).and_then(|thread| thread.live.as_ref()) {
-                batch.push(Update::Transcript {
-                    thread: id.to_string(),
-                    op: snapshot(self.settings.borrow().response_streaming, live),
-                });
-            }
-        }
-        batch.extend(self.computer_use(id));
-        self.mailbox.push_all(batch);
     }
 
     async fn reload_context(&mut self, id: &str) {
@@ -3204,6 +3181,7 @@ impl Actor {
     }
 
     fn settle_run(&mut self, id: &str) -> bool {
+        let listed = self.roster_for(id).is_some_and(|row| row.running);
         let Some(thread) = self.threads.get_mut(id) else { return false };
         let Some(live) = thread.live.as_ref() else { return false };
         let left = pending_left(thread.sent.at);
@@ -3219,7 +3197,7 @@ impl Actor {
         let waiting = matches!(seen, Seen::SnapshotWaiting);
         match thread.step(seen) {
             Report::Finished => {
-                thread.run_started_at = None;
+                thread.run_started_at = thread.run_started_at.filter(|_| listed);
                 self.dirty = true;
                 true
             }
@@ -3240,7 +3218,7 @@ impl Actor {
             }
             Report::Nothing => {
                 match thread.run.phase() {
-                    Phase::Idle => thread.run_started_at = None,
+                    Phase::Idle => thread.run_started_at = thread.run_started_at.filter(|_| listed),
                     Phase::Sent if waiting => self.later(
                         left.unwrap_or(START_GRACE),
                         Command::Verify { thread: id.to_string(), attempt: 0, relink: false },

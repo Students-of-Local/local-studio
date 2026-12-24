@@ -67,7 +67,7 @@ pub(crate) async fn status(project: &Path) -> Result<GitStatus, String> {
     let porcelain = git(project, &["status", "--porcelain=v2", "--branch", "--untracked-files=normal"], QUICK).await?;
     let mut branch = None;
     let mut upstream = None;
-    let mut ahead = 0;
+    let mut ahead = None;
     let mut behind = 0;
     let mut changed: u32 = 0;
     for line in porcelain.lines() {
@@ -76,17 +76,20 @@ pub(crate) async fn status(project: &Path) -> Result<GitStatus, String> {
         } else if let Some(value) = line.strip_prefix("# branch.upstream ") {
             upstream = Some(value.to_string());
         } else if let Some((plus, minus)) = line.strip_prefix("# branch.ab ").and_then(|value| value.split_once(' ')) {
-            ahead = plus.trim_start_matches('+').parse().unwrap_or(0);
+            ahead = plus.trim_start_matches('+').parse().ok();
             behind = minus.trim_start_matches('-').parse().unwrap_or(0);
         } else if !line.starts_with('#') {
             changed = changed.saturating_add(1);
         }
     }
+    if upstream.is_some() && ahead.is_none() {
+        ahead = unpushed(project, &[]).await;
+    }
     let has_remote = any_remote(project).await;
     Ok(GitStatus {
         branch,
         upstream,
-        ahead,
+        ahead: ahead.unwrap_or(0),
         behind,
         dirty: changed > 0,
         default_branch: default_branch(project).await,
@@ -95,6 +98,19 @@ pub(crate) async fn status(project: &Path) -> Result<GitStatus, String> {
         changed_files: changed,
         has_remote,
     })
+}
+
+async fn unpushed(project: &Path, known: &[&str]) -> Option<u32> {
+    let mut args = vec!["rev-list", "--count", "HEAD", "--not", "--remotes"];
+    args.extend(known);
+    git(project, &args, QUICK).await.ok()?.trim().parse().ok()
+}
+
+pub(crate) async fn unpushed_since_merge(project: &Path, merged_head: &str) -> Option<u32> {
+    if git(project, &["rev-parse", "--verify", "--quiet", "@{upstream}"], QUICK).await.is_ok() {
+        return None;
+    }
+    unpushed(project, &[merged_head]).await
 }
 
 pub(crate) async fn default_branch(project: &Path) -> Option<String> {
@@ -442,7 +458,7 @@ pub(crate) async fn push(project: &Path) -> Result<String, String> {
     Ok(format!("Pushed {branch} to {remote}/{branch}"))
 }
 
-pub(crate) const PR_FIELDS: &str = "number,title,url,state,headRefName,baseRefName,statusCheckRollup";
+pub(crate) const PR_FIELDS: &str = "number,title,url,state,headRefName,headRefOid,baseRefName,statusCheckRollup";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -456,6 +472,8 @@ pub(crate) struct GhPull {
     state: String,
     #[serde(default)]
     head_ref_name: String,
+    #[serde(default)]
+    head_ref_oid: String,
     #[serde(default)]
     base_ref_name: String,
     #[serde(default)]
@@ -550,8 +568,10 @@ pub(crate) async fn list_pull_requests(project: &Path) -> Result<Vec<PullRequest
     pull_list(project, &["--state", "all", "--limit", "50"]).await
 }
 
-pub(crate) async fn branch_pull_request(project: &Path, branch: &str) -> Option<PullRequest> {
-    gh::<GhPull>(project, &["pr", "view", branch, "--json", PR_FIELDS], QUICK).await.ok().map(GhPull::into_pull)
+pub(crate) async fn branch_pull_request(project: &Path, branch: &str) -> Option<(PullRequest, String)> {
+    let mut found: GhPull = gh(project, &["pr", "view", branch, "--json", PR_FIELDS], QUICK).await.ok()?;
+    let head = std::mem::take(&mut found.head_ref_oid);
+    Some((found.into_pull(), head))
 }
 
 fn last_url(out: &str) -> Option<&str> {

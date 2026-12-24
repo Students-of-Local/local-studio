@@ -55,7 +55,7 @@ use crate::studio::Command;
 const PULL_REQUEST_TTL: Duration = Duration::from_secs(60);
 const DASHBOARD_EVERY: Duration = Duration::from_secs(3);
 
-type CachedPullRequest = (Instant, Option<PullRequest>);
+type CachedPullRequest = (Instant, Option<(PullRequest, String)>);
 
 struct Inner {
     runtime: Handle,
@@ -252,13 +252,18 @@ impl Workspace {
     async fn status_update(&self, project: &str) -> Result<Update, String> {
         let mut status = git::status(Path::new(project)).await?;
         if let (Some(branch), Some(_)) = (&status.branch, &status.upstream) {
-            status.pull_request = self.pull_request_for(project, branch).await;
+            if let Some((pull, head)) = self.pull_request_for(project, branch).await {
+                if status.ahead > 0 && pull.state.eq_ignore_ascii_case("MERGED") {
+                    status.ahead = git::unpushed_since_merge(Path::new(project), &head).await.unwrap_or(status.ahead);
+                }
+                status.pull_request = Some(pull);
+            }
         }
         self.refresh_links_for(project, PULL_REQUEST_TTL);
         Ok(Update::GitStatus { project: project.to_string(), status })
     }
 
-    async fn pull_request_for(&self, project: &str, branch: &str) -> Option<PullRequest> {
+    async fn pull_request_for(&self, project: &str, branch: &str) -> Option<(PullRequest, String)> {
         if let Some((_, cached)) = self
             .inner
             .pull_requests

@@ -334,7 +334,7 @@ const PR_TEMPLATE: &str = "## Summary\n\n## Testing\n";
 
 const FAKE_GH: &str = r#"#!/bin/sh
 case "$1 $2" in
-  "pr view") cat "$FAKE_GH_DIR/pr-view.json" ;;
+  "pr view") view="$FAKE_GH_DIR/pr-view-$3.json"; [ -f "$view" ] || view="$FAKE_GH_DIR/pr-view.json"; cat "$view" ;;
   "pr diff") cat "$FAKE_GH_DIR/pr-diff.patch" ;;
   "pr list") case "$*" in *"--head watched"*) cat "$FAKE_GH_DIR/pr-list.json" ;; *) echo "[]" ;; esac ;;
   "pr checkout") git checkout --quiet -B "pr-$3" ;;
@@ -505,6 +505,7 @@ fn first_run(harness: &mut Harness, repo: &Path, port: u16, fixtures: &Path) -> 
         step(harness, &project)?;
     }
     forge(harness, &project, fixtures)?;
+    missing_upstream(harness, fixtures)?;
     devices(harness)?;
     for step in [settings_providers_usage, project_scripts_and_settings, worktree_setup, worktree_status] {
         step(harness, &project)?;
@@ -826,6 +827,48 @@ fn forge(harness: &mut Harness, project: &str, fixtures: &Path) -> anyhow::Resul
         "timeline order"
     );
     Ok(())
+}
+
+fn missing_upstream(harness: &mut Harness, fixtures: &Path) -> anyhow::Result<()> {
+    let (remote, clone) = (fixtures.join("empty.git"), fixtures.join("fresh"));
+    git_each(
+        fixtures,
+        &[
+            &["init", "--quiet", "--bare", "-b", "fresh", "empty.git"],
+            &["clone", "--quiet", "empty.git", "fresh"],
+            &["-C", "fresh", "config", "user.name", "Local Studio Smoke"],
+            &["-C", "fresh", "config", "user.email", "smoke@localhost"],
+            &["-C", "fresh", "commit", "--quiet", "--allow-empty", "-m", "First"],
+        ],
+    )?;
+    let path = clone.to_string_lossy().into_owned();
+    let ahead = |view: &View, count: u32| {
+        view.status(&path).is_some_and(|status| status.upstream.is_some() && status.ahead == count)
+    };
+    let push = |harness: &mut Harness| {
+        let request = harness.request();
+        harness.studio.push(request.clone(), path.clone());
+        harness.answer("branch pushed", &request)?;
+        harness.pump("a pushed branch is not ahead", |view| ahead(view, 0))
+    };
+    let delete_on_remote = || {
+        git(&remote, &["update-ref", "-d", "refs/heads/fresh"])?;
+        git(&clone, &["fetch", "--quiet", "--prune"])
+    };
+    harness.studio.git_status(path.clone());
+    harness.pump("the first commit in a clone of an empty repository is ahead", |view| ahead(view, 1))?;
+    push(harness)?;
+    delete_on_remote()?;
+    harness.studio.git_status(path.clone());
+    harness.pump("a branch deleted on the remote is ahead by the commits no remote has", |view| ahead(view, 1))?;
+    let head = git(&clone, &["rev-parse", "HEAD"])?;
+    let merged = format!(r#"{{"number":8,"state":"MERGED","headRefName":"fresh","headRefOid":"{}"}}"#, head.trim());
+    std::fs::write(fixtures.join("pr-view-fresh.json"), merged)?;
+    push(harness)?;
+    delete_on_remote()?;
+    git(&clone, &["commit", "--quiet", "--allow-empty", "-m", "Second"])?;
+    harness.studio.git_status(path.clone());
+    harness.pump("only the commit made after the merge is ahead", |view| ahead(view, 1))
 }
 
 fn devices(harness: &mut Harness) -> anyhow::Result<()> {

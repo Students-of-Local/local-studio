@@ -79,6 +79,8 @@ pub struct Sidebar {
     anchor: RefCell<Option<String>>,
     renaming: RefCell<Option<String>>,
     hints: Cell<bool>,
+    pressed: Cell<Press>,
+    clicked: RefCell<Option<String>>,
 }
 
 impl Sidebar {
@@ -158,6 +160,19 @@ impl Sidebar {
         list.add_css_class("ls-list");
         list.set_focusable(true);
         install_list_keys(&app, &list, &search);
+        let presses = gtk::GestureClick::builder().button(1).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let weak = Weak::clone(&app);
+        presses.connect_pressed(move |gesture, _, x, y| {
+            let (Some(app), Some(list)) = (weak.upgrade(), gesture.widget()) else { return };
+            let press = Press { at: gesture.current_event_time(), x, y };
+            let before = app.sidebar.pressed.replace(press);
+            let Some(thread) = app.sidebar.clicked.take() else { return };
+            if press.doubles(before, &list.settings()) {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                rename(&app, &thread);
+            }
+        });
+        list.add_controller(presses);
         let weak = Weak::clone(&app);
         list.connect_activate(move |list, position| {
             let Some(app) = weak.upgrade() else { return };
@@ -275,6 +290,8 @@ impl Sidebar {
             anchor: RefCell::new(None),
             renaming: RefCell::new(None),
             hints: Cell::new(false),
+            pressed: Cell::new(Press::default()),
+            clicked: RefCell::new(None),
         }
     }
 
@@ -446,23 +463,12 @@ impl Sidebar {
     pub fn render(&self, state: &State) {
         let entries = self.entries_for(state);
         let mut current = self.entries.borrow_mut();
-        let prefix = current.iter().zip(&entries).take_while(|(old, new)| old == new).count();
-        let old_rest = current.get(prefix..).unwrap_or_default();
-        let new_rest = entries.get(prefix..).unwrap_or_default();
-        let suffix = old_rest.iter().rev().zip(new_rest.iter().rev()).take_while(|(old, new)| old == new).count();
-        let removed = old_rest.len() - suffix;
-        let added: Vec<glib::BoxedAnyObject> = new_rest
-            .get(..new_rest.len() - suffix)
-            .unwrap_or_default()
-            .iter()
-            .map(|entry| glib::BoxedAnyObject::new(entry.clone()))
-            .collect();
-        if removed > 0 || !added.is_empty() {
-            self.store.splice(
-                u32::try_from(prefix).unwrap_or(u32::MAX),
-                u32::try_from(removed).unwrap_or(u32::MAX),
-                &added,
-            );
+        let edited = edited_row(&current).zip(edited_row(&entries)).filter(|((_, old), (_, new))| old == new);
+        if let Some(((old, _), (new, _))) = edited {
+            self.replace_rows(old + 1, tail(&current, old + 1), tail(&entries, new + 1));
+            self.replace_rows(0, current.get(..old).unwrap_or_default(), entries.get(..new).unwrap_or_default());
+        } else {
+            self.replace_rows(0, &current, &entries);
         }
         *current = entries;
         drop(current);
@@ -480,6 +486,22 @@ impl Sidebar {
         self.bulk.set_visible(!marked.is_empty());
         self.bulk_label.set_label(&format!("{} selected", marked.len()));
         self.bulk_unpin.set_visible(marked.iter().any(|id| state.row(id).is_some_and(|row| row.pinned)));
+    }
+
+    fn replace_rows(&self, start: usize, old: &[Entry], new: &[Entry]) {
+        let prefix = old.iter().zip(new).take_while(|(old, new)| old == new).count();
+        let (old, new) = (tail(old, prefix), tail(new, prefix));
+        let suffix = old.iter().rev().zip(new.iter().rev()).take_while(|(old, new)| old == new).count();
+        let removed = old.len() - suffix;
+        let added: Vec<glib::BoxedAnyObject> =
+            new.iter().take(new.len() - suffix).map(|entry| glib::BoxedAnyObject::new(entry.clone())).collect();
+        if removed > 0 || !added.is_empty() {
+            self.store.splice(
+                u32::try_from(start + prefix).unwrap_or(u32::MAX),
+                u32::try_from(removed).unwrap_or(u32::MAX),
+                &added,
+            );
+        }
     }
 
     fn entries_for(&self, state: &State) -> Vec<Entry> {
@@ -647,22 +669,14 @@ fn install_row_controllers(app: &Weak<App>, item: &gtk::ListItem, holder: &adw::
     holder.add_controller(menu);
     let click = gtk::GestureClick::builder().button(1).build();
     let (weak, item_ref) = (Weak::clone(app), item.downgrade());
-    click.connect_released(move |gesture, presses, _, _| {
+    click.connect_released(move |gesture, _, _, _| {
         let (Some(app), Some(item)) = (weak.upgrade(), item_ref.upgrade()) else { return };
         let Some(entry) = entry_of(&item) else { return };
         if entry.card().is_some_and(|card| card.renaming) {
             return;
         }
-        if presses == 2 {
-            if let Some(card) = entry.card() {
-                app.sidebar.start_rename(&card.row.id);
-                app.render(Dirty { sidebar: true, ..Dirty::default() });
-            }
-            return;
-        }
-        if presses == 1 {
-            activate(&app, &entry, gesture.current_event_state());
-        }
+        app.sidebar.clicked.replace(entry.card().map(|card| card.row.id.clone()));
+        activate(&app, &entry, gesture.current_event_state());
     });
     holder.add_controller(click);
     install_row_dnd(app, item, holder);
@@ -755,6 +769,27 @@ fn shelve(studio: &local_studio_core::Studio, thread: String, shelf: Shelf, on: 
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Press {
+    at: u32,
+    x: f64,
+    y: f64,
+}
+
+impl Press {
+    fn doubles(self, before: Self, settings: &gtk::Settings) -> bool {
+        let distance = f64::from(settings.gtk_double_click_distance());
+        i64::from(self.at.wrapping_sub(before.at)) <= i64::from(settings.gtk_double_click_time())
+            && (self.x - before.x).abs() <= distance
+            && (self.y - before.y).abs() <= distance
+    }
+}
+
+fn rename(app: &Rc<App>, thread: &str) {
+    app.sidebar.start_rename(thread);
+    app.render(Dirty { sidebar: true, ..Dirty::default() });
+}
+
 fn activate(app: &Rc<App>, entry: &Entry, modifiers: gdk::ModifierType) {
     match entry {
         Entry::Thread(card) => {
@@ -824,6 +859,17 @@ fn with_entry<R>(item: &gtk::ListItem, read: impl FnOnce(&Entry) -> R) -> Option
     let object = item.item().and_downcast::<glib::BoxedAnyObject>()?;
     let entry = object.borrow::<Entry>();
     Some(read(&entry))
+}
+
+fn tail(entries: &[Entry], start: usize) -> &[Entry] {
+    entries.get(start..).unwrap_or_default()
+}
+
+fn edited_row(entries: &[Entry]) -> Option<(usize, &str)> {
+    entries
+        .iter()
+        .enumerate()
+        .find_map(|(index, entry)| entry.card().filter(|card| card.renaming).map(|card| (index, card.row.id.as_str())))
 }
 
 fn entry_thread(entry: &Entry) -> Option<&str> {

@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -106,9 +106,12 @@ fn install_keys(app: &Rc<App>) {
     let focus = gtk::EventControllerFocus::new();
     let weak = Rc::downgrade(app);
     focus.connect_leave(move |_| {
-        if let Some(app) = weak.upgrade() {
-            show_hints(&app, false);
-        }
+        let weak = Weak::clone(&weak);
+        glib::idle_add_local_once(move || {
+            if let Some(app) = weak.upgrade() {
+                show_hints(&app, false);
+            }
+        });
     });
     app.window.add_controller(focus);
 }

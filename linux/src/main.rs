@@ -160,6 +160,7 @@ fn main() -> glib::ExitCode {
             gio::ApplicationFlags::NON_UNIQUE
         }
     };
+    icons::register();
     let application = adw::Application::builder().application_id("dev.localstudio.LocalStudio").flags(flags).build();
     let failed = Rc::new(Cell::new(false));
     let holder: Rc<RefCell<Option<Rc<App>>>> = Rc::default();

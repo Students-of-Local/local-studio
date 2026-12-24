@@ -107,10 +107,13 @@ image.dim-label, image.ls-meta { color: inherit; }
 
 const RESOURCES: &str = "/dev/localstudio/LocalStudio/icons";
 
-pub fn install(display: &gdk::Display) {
+pub fn register() {
     if let Err(error) = gtk::gio::resources_register_include!("icons.gresource") {
         eprintln!("icons: {error}");
     }
+}
+
+pub fn install(display: &gdk::Display) {
     let base = gtk::CssProvider::new();
     base.load_from_string(CSS);
     gtk::style_context_add_provider_for_display(display, &base, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 3);

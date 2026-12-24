@@ -27,6 +27,7 @@ const ALONE = [smokes selftest]
 const WRONG = [SURVIVED BLOCKED MISJUDGED ERROR]
 const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
 const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke search_smoke remote_smoke]
+const LINUX_SMOKES = [update_smoke]
 const COMPUTER = "computer_smoke"
 export const WEB_SCENE = "25-browser-panel"
 const HASHES = "eukhe.sha256"
@@ -594,11 +595,12 @@ def sweep [scratch: path]: nothing -> record {
 
 def unwired [tree: path]: nothing -> string {
     [
-        ...(glob ($tree | path join "core" "examples" "*smoke.rs") | path parse | get stem | where $it not-in ($SMOKES | append $COMPUTER) | sort)
+        ...(glob ($tree | path join "core" "examples" "*smoke.rs") | path parse | get stem | where $it not-in [...$SMOKES ...$LINUX_SMOKES $COMPUTER] | sort)
         $"the GUI smokes \(`local-studio --smoke`, `--smoke-kernel`, `--smoke-providers`, every `--snapshot` scene but ($WEB_SCENE); `LocalStudio +smoke`, `+smoke-*`, `+snapshot`)"
         "linux/bundle.nu"
         (if ($tree | path join "release.nu" | path exists) { "release.nu and the release workflow" })
         (if (computer $tree) and $nu.os-info.name != "linux" { $"($COMPUTER) \(it runs only on Linux, in the linux/ dev shell)" })
+        (if $nu.os-info.name != "linux" { $"($LINUX_SMOKES | str join ', ') \(only on Linux)" })
     ] | compact | str join ", "
 }
 
@@ -660,7 +662,7 @@ def check-smokes [ctx: record]: nothing -> record {
     }
     let binary = (eukhe binary $ctx.tree ($ctx.target | path join "eukhe"))
     mut notes = []
-    for name in ((if $desktop { [$COMPUTER] } else { [] }) | append $SMOKES) {
+    for name in [...(if $desktop { [$COMPUTER] } else { [] }) ...$SMOKES ...(if $nu.os-info.name == "linux" { $LINUX_SMOKES } else { [] })] {
         let ran = (run-smoke $ctx $binary $name [])
         if $ran.status != pass {
             return $ran

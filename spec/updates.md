@@ -56,5 +56,4 @@ Only a copy that runs from a release folder looks for updates
   question before it are read, not checked: the smoke starts the core, not the GUI.
 - Local models across the restart: read, not checked. It needs a machine with a GPU and Docker.
 - The menu entry and its icon: read, not checked.
-- `update_smoke` is not in `gate.nu`'s `SMOKES`, so no gate check runs it.
 - macOS: the app does not update itself. It needs a signed build first (`release.md`).

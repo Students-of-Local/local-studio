@@ -231,9 +231,9 @@ rejected).
   `git rebase --continue`, land again. Never push with `--no-verify`.
 - `nu gate.nu smoke <name>`: a tool, not a judge: one smoke on the working copy (§8).
 - `nu gate.nu full`: every check on `HEAD`, comments since `gate.nu:SINCE`; then names what no
-  check runs (`gate.nu:unwired`): the core smokes not in `gate.nu:SMOKES`, the GUI smokes and
+  check runs (`gate.nu:unwired`): the core smokes no list there names, the GUI smokes and
   every snapshot scene but one, `linux/bundle.nu`, `release.nu` and the release workflow,
-  `computer_smoke` off Linux.
+  `computer_smoke` and `update_smoke` off Linux.
 - `nu gate.nu selftest [plant ...] [--at <rev>]`: plants each break of `gate.nu:plants` in a
   scratch clone, side by side but for the real-model ones; each must be rejected by exactly its
   checks, for its own reason (else MISJUDGED). A check with no plant stops it; a plant that cannot
@@ -245,7 +245,8 @@ A check that cannot run prints `SKIPPED` and rejects unless named:
 A push accepts the other OS's builds by itself (`gate.nu:ELSEWHERE`).
 A push that changes `eukhe.sha256` refuses the `smokes` skip; `full --runner` accepts only the
 other OS's checks (`gate.nu:ELSEWHERE`). `smokes` runs `computer_smoke` first on Linux, then
-`gate.nu:SMOKES`, each on its own scratch dir, stopping the daemon and killing leftovers after.
+`gate.nu:SMOKES`, then on Linux `gate.nu:LINUX_SMOKES`, each on its own scratch dir, stopping the
+daemon and killing leftovers after.
 The gate dir is `~/.cache/local-studio-gate`; give each agent its own with
 `gate.nu:LOCAL_STUDIO_GATE_DIR`, since selftest deletes `st` inside it.
 

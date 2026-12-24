@@ -341,11 +341,15 @@ impl Timeline {
     pub fn apply(&self, op: TranscriptOp) {
         match op {
             TranscriptOp::Reset { items } => {
-                *self.items.borrow_mut() = items;
-                self.refold(true);
-                self.recolor();
-                self.follow.set(true);
-                self.scroll_to_end();
+                let old = self.items.replace(items);
+                let folded = self.refold();
+                self.replace_rows(&old);
+                if folded {
+                    self.filter.changed(gtk::FilterChange::Different);
+                }
+                if self.follow.get() {
+                    self.scroll_to_end();
+                }
             }
             TranscriptOp::Insert { index, item } => {
                 let summary = matches!(item.kind, ItemKind::TurnSummary { .. });
@@ -356,8 +360,8 @@ impl Timeline {
                     position
                 };
                 self.store.insert(u32::try_from(position).unwrap_or(u32::MAX), &glib::BoxedAnyObject::new(item));
-                if summary {
-                    self.refold(false);
+                if summary && self.refold() {
+                    self.filter.changed(gtk::FilterChange::Different);
                 }
                 if self.follow.get() {
                     self.scroll_to_end();
@@ -391,12 +395,28 @@ impl Timeline {
             .is_some_and(|item| matches!(item.kind, ItemKind::TurnSummary { .. }));
         if summary {
             self.follow.set(false);
-            self.refold(false);
+            if self.refold() {
+                self.filter.changed(gtk::FilterChange::Different);
+            }
         }
         self.refresh_item(Some(id));
     }
 
-    fn refold(&self, quiet: bool) {
+    fn replace_rows(&self, old: &[Item]) {
+        let items = self.items.borrow();
+        for (position, (old, item)) in (0..).zip(old.iter().zip(items.iter())) {
+            if old != item {
+                self.store.splice(position, 1, &[glib::BoxedAnyObject::new(item.clone())]);
+            }
+        }
+        let kept = old.len().min(items.len());
+        let added: Vec<glib::BoxedAnyObject> =
+            items.iter().skip(kept).map(|item| glib::BoxedAnyObject::new(item.clone())).collect();
+        let position = u32::try_from(kept).unwrap_or(u32::MAX);
+        self.store.splice(position, self.store.n_items().saturating_sub(position), &added);
+    }
+
+    fn refold(&self) -> bool {
         let items = self.items.borrow();
         let expanded = self.expanded.borrow();
         let mut hidden = HashSet::new();
@@ -417,12 +437,9 @@ impl Timeline {
         }
         drop(items);
         drop(expanded);
-        if *self.hidden.borrow() != hidden {
-            *self.hidden.borrow_mut() = hidden;
-            if !quiet {
-                self.filter.changed(gtk::FilterChange::Different);
-            }
-        }
+        let changed = *self.hidden.borrow() != hidden;
+        self.hidden.replace(hidden);
+        changed
     }
 }
 

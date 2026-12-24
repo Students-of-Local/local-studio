@@ -506,7 +506,7 @@ fn first_run(harness: &mut Harness, repo: &Path, port: u16, fixtures: &Path) -> 
     }
     forge(harness, &project, fixtures)?;
     devices(harness)?;
-    for step in [settings_providers_usage, project_scripts_and_settings, worktree_setup] {
+    for step in [settings_providers_usage, project_scripts_and_settings, worktree_setup, worktree_status] {
         step(harness, &project)?;
     }
     for step in [thread_links_and_forge, text_generation_and_cleanup] {
@@ -632,6 +632,23 @@ fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     scripts.retain(|script| script.id != "slow");
     harness.studio.set_project_scripts(project.to_owned(), scripts);
     Ok(())
+}
+
+fn worktree_status(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
+    let thread = harness.start(
+        "status-draft",
+        project,
+        "Use the bash tool to run exactly `echo made > made.txt`, then reply with only the word done.",
+        thread_settings(WorktreeChoice::NewWorktree { branch: "smoke/status".to_owned(), base: None }),
+    )?;
+    harness.pump("the status of the thread's own worktree counts the file its bash step wrote", |view| {
+        view.threads
+            .iter()
+            .find(|row| row.id == thread)
+            .and_then(|row| row.worktree.as_deref())
+            .and_then(|worktree| view.status(worktree))
+            .is_some_and(|status| status.branch.as_deref() == Some("smoke/status") && status.changed_files == 1)
+    })
 }
 
 fn thread_links_and_forge(harness: &mut Harness, project: &str, fixtures: &Path) -> anyhow::Result<()> {

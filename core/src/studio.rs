@@ -1776,6 +1776,9 @@ impl Actor {
             self.save();
             self.dirty = true;
         }
+        if self.live_active(id).is_some() {
+            self.refresh_status(id);
+        }
         self.emit_focus(id, Some(viewer));
         self.reopen_focused(id).await;
     }
@@ -2162,6 +2165,7 @@ impl Actor {
         let entries = entries_command(&attach.active_session_id);
         let access = access_command(&attach.active_session_id);
         self.by_active.insert(attach.active_session_id, id.to_owned());
+        self.refresh_status(id);
         self.note_user_at(id, last_user_at);
         for turn in settled {
             self.workspace.record_turn_files(id.to_string(), turn.turn, turn.files);
@@ -2484,6 +2488,18 @@ impl Actor {
     fn project_of(&self, id: &str, cwd: &str) -> Option<&str> {
         let project = self.store.threads.get(id).and_then(|flags| flags.project.as_deref());
         threads::project_for(cwd, project, &self.store.projects)
+    }
+
+    fn refresh_status(&self, id: &str) {
+        let Some(cwd) = self.threads.get(id).and_then(|thread| thread.cwd.as_deref()) else { return };
+        let worktree = threads::git_head(cwd).worktree;
+        let folders: HashSet<&str> = match &worktree {
+            Some(worktree) => HashSet::from([worktree.as_str()]),
+            None => self.thread_project(id).into_iter().chain([cwd]).collect(),
+        };
+        for folder in folders.into_iter().filter(|folder| Path::new(folder).is_dir()) {
+            self.workspace.git_status(folder.to_owned());
+        }
     }
 
     async fn expand(&mut self, id: &str, active: &str, message: &str) -> String {
@@ -3909,6 +3925,7 @@ impl Actor {
         }
         self.note_text(id);
         self.emit_info(id);
+        self.refresh_status(id);
         self.release(id).await;
     }
 

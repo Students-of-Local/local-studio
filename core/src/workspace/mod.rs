@@ -181,15 +181,6 @@ impl Workspace {
         if files.is_empty() {
             return;
         }
-        let touched: Vec<String> = self
-            .inner
-            .projects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|project| files.iter().any(|file| Path::new(file).starts_with(project)))
-            .cloned()
-            .collect();
         self.inner
             .turn_files
             .lock()
@@ -197,9 +188,6 @@ impl Workspace {
             .entry(thread)
             .or_default()
             .insert(turn, files);
-        for project in touched {
-            self.git_status(project);
-        }
     }
 
     pub(crate) async fn create_worktree_path(

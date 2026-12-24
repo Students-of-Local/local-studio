@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use eukhe_types::acceptance::AcceptanceState;
 use eukhe_types::daemon::DaemonCommand;
 
-use super::{now_ms, Actor, ChosenModel, NewSession, SessionExtras};
+use super::{now_ms, Actor, ChosenModel, NewSession, SessionExtras, StateFile};
 use crate::daemon;
 use crate::distill::{self, Capability, DistillRequest, DistillRun, Progress};
 use crate::model::{Delivery, ModelKey, NoticeLevel, PromptDraft, Update};
@@ -14,17 +14,22 @@ const DISTILL_DIR: &str = "distill";
 const OPTIMIZE_DIR: &str = "optimize";
 
 pub(super) enum SkillRole {
-    Teacher { distill: String },
-    Student { distill: String },
+    Teacher { distill: String, round: u8 },
+    Student { distill: String, round: u8, task: u8 },
     Optimizer { dir: PathBuf },
+}
+
+impl SkillRole {
+    fn distill(&self) -> Option<&str> {
+        match self {
+            Self::Teacher { distill, .. } | Self::Student { distill, .. } => Some(distill),
+            Self::Optimizer { .. } => None,
+        }
+    }
 }
 
 fn prompt(text: String) -> PromptDraft {
     PromptDraft { text, images: Vec::new(), files: Vec::new() }
-}
-
-fn chosen(key: &ModelKey) -> ChosenModel {
-    ChosenModel { provider: Some(key.provider.clone()), model: Some(key.model.clone()), thinking: None }
 }
 
 impl Actor {
@@ -34,13 +39,9 @@ impl Actor {
     }
 
     pub(super) fn settle_stored_distills(&mut self) {
-        let mut changed = false;
         for run in self.store.distills.iter_mut().filter(|run| run.running()) {
             run.progress = Progress::Failed { message: "Local Studio quit during the run.".to_owned() };
-            changed = true;
-        }
-        if changed {
-            self.save();
+            self.state_file = StateFile::Behind;
         }
     }
 
@@ -60,7 +61,7 @@ impl Actor {
         request: &str,
         project: &str,
         cwd: &Path,
-        model: ChosenModel,
+        model: Option<ModelKey>,
         extras: SessionExtras,
         text: String,
     ) -> Result<String, String> {
@@ -72,7 +73,7 @@ impl Actor {
                 project: Some(project.to_owned()),
                 fan_out: None,
                 prompt: &text,
-                chosen: model,
+                chosen: ChosenModel { model, thinking: None },
                 extras,
             })
             .await?;
@@ -81,10 +82,8 @@ impl Actor {
     }
 
     pub(super) async fn distill_skill(&mut self, request: String, distill: DistillRequest) {
-        match self.begin_distill(&request, distill).await {
-            Ok(id) => self.mailbox.push(Update::RequestDone { request, message: id }),
-            Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
-        }
+        let id = self.begin_distill(&request, distill).await;
+        self.mailbox.answer(request, id, |request, message| Update::RequestDone { request, message });
         self.push_distills();
     }
 
@@ -98,21 +97,21 @@ impl Actor {
         let id = distill::slug(&task, now_ms());
         let dir = Path::new(&project).join(&id);
         let brief = distill::teacher_brief(&task, &student);
-        let model = chosen(&teacher);
+        let model = Some(teacher.clone());
+        let started = self.start_skill_thread(request, &project, &dir, model, SessionExtras::default(), brief).await;
         self.store.distills.push(DistillRun {
             id: id.clone(),
             student,
             teacher,
             task,
-            dir: dir.clone(),
+            dir,
             skill: None,
-            teacher_thread: None,
+            teacher_thread: started.as_ref().ok().cloned(),
             student_threads: Vec::new(),
             plan: Vec::new(),
             progress: Progress::Writing { round: 1 },
             judged_at: None,
         });
-        let started = self.start_skill_thread(request, &project, &dir, model, SessionExtras::default(), brief).await;
         let thread = match started {
             Ok(thread) => thread,
             Err(message) => {
@@ -120,10 +119,7 @@ impl Actor {
                 return Err(message);
             }
         };
-        if let Some(run) = self.distill_mut(&id) {
-            run.teacher_thread = Some(thread.clone());
-        }
-        self.skill_roles.insert(thread, SkillRole::Teacher { distill: id.clone() });
+        self.skill_roles.insert(thread, SkillRole::Teacher { distill: id.clone(), round: 1 });
         self.save();
         Ok(id)
     }
@@ -133,17 +129,11 @@ impl Actor {
     }
 
     fn finish(&mut self, id: &str, progress: Progress) {
-        let judged = matches!(progress, Progress::Judged { .. });
         if let Some(run) = self.distill_mut(id) {
+            run.judged_at = matches!(progress, Progress::Judged { .. }).then(now_ms);
             run.progress = progress;
-            if judged {
-                run.judged_at = Some(now_ms());
-            }
         }
-        self.skill_roles.retain(|_, role| match role {
-            SkillRole::Teacher { distill } | SkillRole::Student { distill } => distill != id,
-            SkillRole::Optimizer { .. } => true,
-        });
+        self.skill_roles.retain(|_, role| role.distill() != Some(id));
         self.save();
         self.push_distills();
     }
@@ -152,9 +142,7 @@ impl Actor {
         let threads: Vec<String> = self
             .skill_roles
             .iter()
-            .filter(|(_, role)| {
-                matches!(role, SkillRole::Teacher { distill } | SkillRole::Student { distill } if distill == id)
-            })
+            .filter(|(_, role)| role.distill() == Some(id))
             .map(|(thread, _)| thread.clone())
             .collect();
         for thread in &threads {
@@ -186,8 +174,10 @@ impl Actor {
     pub(super) async fn skill_run_ended(&mut self, thread: &str, failed: bool) {
         let Some(role) = self.skill_roles.remove(thread) else { return };
         match role {
-            SkillRole::Teacher { distill } => self.teacher_ended(&distill, failed).await,
-            SkillRole::Student { distill } => self.student_ended(&distill, thread, failed).await,
+            SkillRole::Teacher { distill, round } => self.teacher_ended(&distill, round, failed).await,
+            SkillRole::Student { distill, round, task } => {
+                self.student_ended(&distill, thread, round, task, failed).await;
+            }
             SkillRole::Optimizer { dir } => {
                 let outcome = if failed {
                     OptimizeOutcome::Failed { message: "The optimizer run failed.".to_owned() }
@@ -199,24 +189,16 @@ impl Actor {
         }
     }
 
-    async fn teacher_ended(&mut self, id: &str, failed: bool) {
+    async fn teacher_ended(&mut self, id: &str, round: u8, failed: bool) {
         if failed {
             self.finish(id, Progress::Failed { message: "The teacher's run failed.".to_owned() });
             return;
         }
-        let Some(run) = self.store.distills.iter().find(|run| run.id == id) else { return };
-        let round = match run.progress {
-            Progress::Writing { round } => round,
-            Progress::Trying { .. } | Progress::Judged { .. } | Progress::Failed { .. } | Progress::Cancelled => {
-                return;
-            }
-        };
+        let Some(run) = self.distill_mut(id) else { return };
         match distill::read_written(&run.dir) {
             Ok((skill, plan)) => {
-                if let Some(run) = self.distill_mut(id) {
-                    run.skill = Some(skill);
-                    run.plan = plan;
-                }
+                run.skill = Some(skill);
+                run.plan = plan;
                 self.try_task(id, round, 0, Vec::new()).await;
             }
             Err(error) => {
@@ -226,26 +208,24 @@ impl Actor {
     }
 
     async fn try_task(&mut self, id: &str, round: u8, task: u8, tries: Vec<AcceptanceState>) {
-        let Some(run) = self.store.distills.iter().find(|run| run.id == id) else { return };
+        let Some(run) = self.distill_mut(id) else { return };
         let Some(spec) = run.plan.get(usize::from(task)) else { return };
         let extras = SessionExtras {
             skills: vec![run.skill_dir().to_string_lossy().into_owned()],
             acceptance: Some(distill::seed(spec, &run.teacher)),
         };
         let cwd = run.dir.join(format!("try-{round}-{}", task + 1));
-        let model = chosen(&run.student);
+        let model = Some(run.student.clone());
         let text = spec.prompt.clone();
+        run.progress = Progress::Trying { round, task, tries };
         let project = self.distill_root().to_string_lossy().into_owned();
-        if let Some(run) = self.distill_mut(id) {
-            run.progress = Progress::Trying { round, task, tries };
-        }
         self.push_distills();
         match self.start_skill_thread(id, &project, &cwd, model, extras, text).await {
             Ok(thread) => {
                 if let Some(run) = self.distill_mut(id) {
                     run.student_threads.push(thread.clone());
                 }
-                self.skill_roles.insert(thread, SkillRole::Student { distill: id.to_owned() });
+                self.skill_roles.insert(thread, SkillRole::Student { distill: id.to_owned(), round, task });
                 self.save();
                 self.push_distills();
             }
@@ -253,11 +233,7 @@ impl Actor {
         }
     }
 
-    async fn student_ended(&mut self, id: &str, thread: &str, failed: bool) {
-        let Some(run) = self.store.distills.iter().find(|run| run.id == id) else { return };
-        let Progress::Trying { round, task, .. } = run.progress else { return };
-        let tasks = run.plan.len();
-        let teacher_thread = run.teacher_thread.clone();
+    async fn student_ended(&mut self, id: &str, thread: &str, round: u8, task: u8, failed: bool) {
         if failed {
             self.finish(id, Progress::Failed { message: "The student's run failed.".to_owned() });
             return;
@@ -271,22 +247,21 @@ impl Actor {
         };
         let capable = Capability::judged(&state).capable();
         let evidence = (!capable).then(|| distill::evidence(&state));
-        let Some(Progress::Trying { tries, .. }) = self.distill_mut(id).map(|run| &mut run.progress) else { return };
+        let Some(run) = self.distill_mut(id) else { return };
+        let Progress::Trying { tries, .. } = &mut run.progress else { return };
         let mut tries = std::mem::take(tries);
         tries.push(state);
-        if capable && usize::from(task) + 1 < tasks {
+        if capable && usize::from(task) + 1 < run.plan.len() {
             self.try_task(id, round, task + 1, tries).await;
             return;
         }
-        let retry = evidence.zip(teacher_thread.filter(|_| round < distill::MAX_ROUNDS));
+        let retry = evidence.zip(run.teacher_thread.clone().filter(|_| round < distill::MAX_ROUNDS));
         let Some((evidence, teacher)) = retry else {
             self.finish(id, Progress::Judged { tries });
             return;
         };
-        if let Some(run) = self.distill_mut(id) {
-            run.progress = Progress::Writing { round: round + 1 };
-        }
-        self.skill_roles.insert(teacher.clone(), SkillRole::Teacher { distill: id.to_owned() });
+        run.progress = Progress::Writing { round: round + 1 };
+        self.skill_roles.insert(teacher.clone(), SkillRole::Teacher { distill: id.to_owned(), round: round + 1 });
         self.save();
         self.push_distills();
         let brief = prompt(distill::retry_brief(&evidence));
@@ -304,10 +279,8 @@ impl Actor {
     }
 
     pub(super) async fn optimize_inference(&mut self, request: String, target: OptimizeTarget) {
-        match self.begin_optimize(&request, &target).await {
-            Ok(thread) => self.mailbox.push(Update::RequestDone { request, message: thread }),
-            Err(message) => self.mailbox.push(Update::RequestFailed { request, message }),
-        }
+        let thread = self.begin_optimize(&request, &target).await;
+        self.mailbox.answer(request, thread, |request, message| Update::RequestDone { request, message });
     }
 
     async fn begin_optimize(&mut self, request: &str, target: &OptimizeTarget) -> Result<String, String> {
@@ -345,7 +318,7 @@ impl Actor {
         let bytes = serde_json::to_vec_pretty(&config).map_err(|error| error.to_string())?;
         std::fs::write(dir.join("config.json"), bytes).map_err(|error| format!("write config.json: {error}"))?;
         let brief = optimize::brief(&config, target.goal);
-        let driver = target.driver.as_ref().map_or(ChosenModel { provider: None, model: None, thinking: None }, chosen);
+        let driver = target.driver.clone();
         let extras = SessionExtras { skills: vec![skill.to_string_lossy().into_owned()], acceptance: None };
         let thread = self.start_skill_thread(request, &project, &dir, driver, extras, brief).await?;
         self.skill_roles.insert(thread.clone(), SkillRole::Optimizer { dir });

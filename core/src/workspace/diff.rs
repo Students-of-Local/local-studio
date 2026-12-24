@@ -162,14 +162,11 @@ fn split_header(header: &str) -> (Option<String>, Option<String>) {
         let second = unquote(rest.trim_start());
         return (first.strip_prefix("a/").map(str::to_string), second.strip_prefix("b/").map(str::to_string));
     }
-    let Some(rest) = header.strip_prefix("a/") else { return (None, None) };
-    let half = rest.len() / 2;
-    let same = rest
-        .get(..half)
-        .zip(rest.get(half + 3..))
-        .filter(|(old, new)| old == new && rest.get(half..half + 3) == Some(" b/"));
-    same.or_else(|| rest.split_once(" b/"))
-        .map_or((None, None), |(old, new)| (Some(old.to_string()), Some(new.to_string())))
+    header
+        .strip_prefix("a/")
+        .and_then(|rest| rest.split_once(" b/"))
+        .map(|(old, new)| (old.to_string(), new.to_string()))
+        .unzip()
 }
 
 fn take_quoted(text: &str) -> (String, &str) {

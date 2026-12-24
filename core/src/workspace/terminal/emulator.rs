@@ -10,7 +10,7 @@ use libghostty_vt::paste;
 use libghostty_vt::render::{CellIterator, CursorVisualStyle, Dirty, RowIteration, RowIterator, Snapshot};
 use libghostty_vt::screen::{CellContentTag, CellWide, Screen};
 use libghostty_vt::selection::gesture::{DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent};
-use libghostty_vt::selection::{FormatOptions, SelectLineOptions, SelectWordOptions, Selection};
+use libghostty_vt::selection::{FormatOptions, SelectLineOptions, Selection};
 use libghostty_vt::style::{PaletteIndex, RgbColor, Style, StyleColor, Underline};
 use libghostty_vt::terminal::{
     ConformanceLevel, DeviceAttributeFeature, DeviceAttributes, DeviceType, Mode, Point, PointCoordinate,
@@ -57,17 +57,6 @@ struct Effects {
     replies: RefCell<Vec<u8>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Sent {
-    cols: u16,
-    rows: u16,
-    cursor: TerminalCursor,
-    total: u64,
-    offset: u64,
-    has_selection: bool,
-    mouse_tracking: bool,
-}
-
 #[derive(Clone, Copy, Default)]
 struct Buttons {
     left: bool,
@@ -109,7 +98,7 @@ pub(super) struct Emulator {
     selecting: bool,
     has_selection: bool,
     full: bool,
-    sent: Option<Sent>,
+    sent: Option<TerminalFrame>,
     graphemes: Vec<char>,
 }
 
@@ -182,8 +171,8 @@ impl Emulator {
         Ok(())
     }
 
-    pub(super) fn frame(&mut self, force: bool) -> Result<Option<TerminalFrame>, Error> {
-        let mut full = std::mem::take(&mut self.full) || force;
+    pub(super) fn frame(&mut self) -> Result<Option<TerminalFrame>, Error> {
+        let mut full = std::mem::take(&mut self.full);
         let scrollbar = self.vt.scrollbar()?;
         let mouse_tracking = self.vt.is_mouse_tracking()?;
         let title = self.effects.title.take().then(|| self.vt.title().map(str::to_owned)).transpose()?;
@@ -207,20 +196,7 @@ impl Emulator {
             }
         }
         snapshot.set_dirty(Dirty::Clean)?;
-        let sent = Sent {
-            cols,
-            rows,
-            cursor,
-            total: scrollbar.total,
-            offset: scrollbar.offset,
-            has_selection: self.has_selection,
-            mouse_tracking,
-        };
-        if !full && dirty.is_empty() && title.is_none() && !bell && self.sent == Some(sent) {
-            return Ok(None);
-        }
-        self.sent = Some(sent);
-        Ok(Some(TerminalFrame {
+        let frame = TerminalFrame {
             cols,
             rows,
             full,
@@ -232,7 +208,12 @@ impl Emulator {
             bell,
             has_selection: self.has_selection,
             mouse_tracking,
-        }))
+        };
+        if self.sent.as_ref() == Some(&frame) {
+            return Ok(None);
+        }
+        self.sent = Some(TerminalFrame { full: false, dirty: Vec::new(), title: None, bell: false, ..frame });
+        Ok(Some(frame))
     }
 
     pub(super) fn key(&mut self, input: &TerminalKey) -> Result<Vec<u8>, Error> {
@@ -312,9 +293,6 @@ impl Emulator {
     }
 
     pub(super) fn scroll(&mut self, input: &TerminalScroll) -> Result<Vec<u8>, Error> {
-        if input.lines == 0 {
-            return Ok(Vec::new());
-        }
         let mods = mods(input.mods);
         let count = input.lines.unsigned_abs().min(MAX_WHEEL_LINES);
         let (button, key) =
@@ -350,14 +328,6 @@ impl Emulator {
         let selection = match request {
             TerminalSelect::All => self.vt.select_all()?,
             TerminalSelect::Clear => None,
-            TerminalSelect::Range { start, end } => {
-                let start = self.vt.grid_ref(self.viewport(start))?;
-                let end = self.vt.grid_ref(self.viewport(end))?;
-                Some(Selection::new(start, end, false))
-            }
-            TerminalSelect::Word { at } => {
-                self.vt.select_word(SelectWordOptions::new(self.vt.grid_ref(self.viewport(at))?))?
-            }
             TerminalSelect::Line { at } => {
                 self.vt.select_line(SelectLineOptions::new(self.vt.grid_ref(self.viewport(at))?))?
             }
@@ -500,7 +470,7 @@ impl Emulator {
 pub(crate) fn preview(cols: u16, rows: u16, data: &[u8]) -> Option<TerminalFrame> {
     let mut emulator = Emulator::new(TerminalSize { cols, rows, cell_width: 8, cell_height: 16 }, 0).ok()?;
     emulator.feed(data);
-    emulator.frame(true).ok().flatten()
+    emulator.frame().ok().flatten()
 }
 
 fn clamp(size: TerminalSize) -> TerminalSize {
@@ -564,15 +534,14 @@ fn cursor(snapshot: &Snapshot<'static, '_>) -> Result<TerminalCursor, Error> {
         CursorVisualStyle::BlockHollow => TerminalCursorShape::BlockHollow,
         _ => TerminalCursorShape::Block,
     };
-    let tail = viewport.is_some_and(|cursor| cursor.at_wide_tail);
-    Ok(TerminalCursor {
-        column: viewport.map_or(0, |cursor| cursor.x.saturating_sub(u16::from(cursor.at_wide_tail))),
-        row: viewport.map_or(0, |cursor| cursor.y),
-        visible: viewport.is_some() && snapshot.cursor_visible()?,
-        shape,
-        blinking: snapshot.cursor_blinking()?,
-        wide: tail,
-    })
+    let (column, row, visible, wide) = match viewport {
+        Some(at) => {
+            let column = at.x.saturating_sub(u16::from(at.at_wide_tail));
+            (column, at.y, snapshot.cursor_visible()?, at.at_wide_tail)
+        }
+        None => (0, 0, false, false),
+    };
+    Ok(TerminalCursor { column, row, visible, shape, blinking: snapshot.cursor_blinking()?, wide })
 }
 
 fn row_record(

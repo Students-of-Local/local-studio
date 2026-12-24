@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use super::model::{Device, DevicePlatform};
 use super::process::{self, run_ok};
-use super::wire::{Entries, Lax};
+use super::wire::Lax;
 use crate::session::Loose;
 
 const QUICK: Duration = Duration::from_secs(20);
@@ -41,7 +41,7 @@ fn runtime_name(key: &str) -> String {
 #[derive(Deserialize, Default)]
 struct SimulatorList {
     #[serde(default)]
-    devices: Lax<Entries<Lax<Vec<Lax<Simulator>>>>>,
+    devices: Lax<BTreeMap<String, Lax<Vec<Lax<Simulator>>>>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -59,8 +59,9 @@ struct Simulator {
 
 fn parse_simulators(json: &str) -> Vec<Device> {
     let Ok(list) = serde_json::from_str::<SimulatorList>(json) else { return Vec::new() };
-    let Entries(runtimes) = list.devices.0;
-    let mut devices: Vec<Device> = runtimes
+    let mut devices: Vec<Device> = list
+        .devices
+        .0
         .into_iter()
         .map(|(key, Lax(simulators))| (runtime_name(&key), simulators))
         .filter(|(runtime, _)| runtime.starts_with("iOS"))

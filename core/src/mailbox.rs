@@ -236,6 +236,18 @@ impl Mailbox {
         self.push(Update::Notice { level, text: text.into() });
     }
 
+    pub(crate) fn answer<T>(
+        &self,
+        request: String,
+        result: Result<T, String>,
+        reply: impl FnOnce(String, T) -> Update,
+    ) {
+        self.push(match result {
+            Ok(value) => reply(request, value),
+            Err(message) => Update::RequestFailed { request, message },
+        });
+    }
+
     pub(crate) fn push_threads(&self, threads: Vec<ThreadRow>) {
         self.push(Update::Threads { threads });
     }

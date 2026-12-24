@@ -2,11 +2,11 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 
 use eukhe_client::daemon_client::DaemonClient;
-use eukhe_types::daemon::{DaemonCommand, DaemonSessionLifecycle, PromptInput};
+use eukhe_types::daemon::{DaemonCommand, PromptInput};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::daemon::no_rest;
+use crate::daemon::{no_rest, open_unsaved};
 
 const WRITER_PROMPT: &str = "You write short text from what the user gives you: commit messages, pull request titles and descriptions, thread titles. Everything you need is in the message. Use no tools and read no files. Reply with only the text asked for, in the form asked for.";
 
@@ -28,13 +28,6 @@ struct Config<'a> {
     provider: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<&'a str>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Created<'a> {
-    #[serde(borrow)]
-    active_session_id: Cow<'a, str>,
 }
 
 #[derive(Deserialize)]
@@ -68,26 +61,7 @@ impl TextGen {
             model,
         };
         let config = serde_json::to_value(config).map_err(|error| error.to_string())?;
-        let created = client
-            .request_ok(DaemonCommand::Create {
-                id: None,
-                session_path: None,
-                continue_recent: None,
-                no_session: Some(true),
-                name: None,
-                config: Some(config),
-                runtime_metadata: None,
-                lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
-                env: None,
-                launch_env: None,
-                rest: no_rest(),
-            })
-            .await
-            .map_err(|error| format!("{error:#}"))?;
-        let active = Created::deserialize(&created)
-            .map_err(|_error| "The daemon opened a session without an id.".to_owned())?
-            .active_session_id
-            .into_owned();
+        let active = open_unsaved(&client, config).await?;
         let answer = ask(&client, &active, prompt).await;
         let killed =
             client.request_ok(DaemonCommand::Kill { id: None, active_session_id: active, rest: no_rest() }).await;

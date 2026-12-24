@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -45,6 +44,10 @@ fn clean_reply(reply: &str) -> &str {
     unfenced.trim().trim_matches(|character| character == '"' || character == '`').trim()
 }
 
+fn first_filled(texts: [&str; 4]) -> String {
+    texts.into_iter().find(|text| !text.is_empty()).unwrap_or_default().to_string()
+}
+
 impl Workspace {
     async fn write_text(&self, settings: &Settings, prompt: String) -> Option<String> {
         let (provider, model) = writer_model(settings)?;
@@ -68,18 +71,12 @@ impl Workspace {
         self.write_text(&settings, prompt).await
     }
 
-    pub(crate) async fn pull_request_text<'a>(
-        &self,
-        project: &Path,
-        title: &'a str,
-        body: &'a str,
-    ) -> (Cow<'a, str>, Cow<'a, str>) {
+    pub(crate) async fn pull_request_text(&self, project: &Path, title: &str, body: &str) -> (String, String) {
         let settings = self.current_settings();
         let template = settings.follow_pr_templates.then(|| git::pull_request_template(project)).flatten();
         let (summary, last_subject) = git::branch_summary(project).await;
-        let mut title = Cow::Borrowed(title.trim());
-        let mut body = Cow::Borrowed(body.trim());
-        if title.is_empty() || body.is_empty() {
+        let (title, body) = (title.trim(), body.trim());
+        let reply = if title.is_empty() || body.is_empty() {
             let mut prompt = format!(
                 "Write a pull request for the branch below.\n{}\nReply with the title on the first line, then a blank line, then the description in Markdown.\n",
                 style_rules(&settings, &[])
@@ -88,22 +85,16 @@ impl Workspace {
                 let _ = write!(prompt, "\nFill in this pull request template for the description:\n{template}\n");
             }
             let _ = write!(prompt, "\nCommits and changes:\n{summary}");
-            if let Some(reply) = self.write_text(&settings, prompt).await {
-                let (generated_title, generated_body) = reply.split_once('\n').unwrap_or((reply.as_str(), ""));
-                if title.is_empty() {
-                    title = generated_title.trim().trim_start_matches('#').trim().to_string().into();
-                }
-                if body.is_empty() {
-                    body = generated_body.trim().to_string().into();
-                }
-            }
-        }
-        if title.is_empty() {
-            title = last_subject.map_or(Cow::Borrowed("Update"), Cow::Owned);
-        }
-        if body.is_empty() {
-            body = template.unwrap_or(summary).into();
-        }
-        (title, body)
+            self.write_text(&settings, prompt).await.unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let (written_title, written_body) = reply.split_once('\n').unwrap_or((reply.as_str(), ""));
+        let written_title = written_title.trim().trim_start_matches('#').trim();
+        let template = template.as_deref().unwrap_or_default();
+        (
+            first_filled([title, written_title, &last_subject, "Update"]),
+            first_filled([body, written_body.trim(), template, &summary]),
+        )
     }
 }

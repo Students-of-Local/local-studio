@@ -25,7 +25,7 @@ mod writer;
 pub use self::api::terminal_preview;
 pub(crate) use self::diff::parse as parse_diff;
 pub use self::providers::endpoint_presets;
-pub(crate) use self::setup::PreparedWorktree;
+pub use self::time::now_ms;
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch as channel};
 
@@ -45,23 +46,21 @@ use self::projects::ProjectFile;
 use self::setup::Setups;
 use self::terminal::{Launch, Message, Terminals};
 use self::watch::GitWatcher;
-use crate::daemon::DaemonQuery;
+use crate::daemon::{agent_dir, DaemonQuery};
 use crate::mailbox::Mailbox;
 use crate::model::{NoticeLevel, Update};
 use crate::oneshot::TextGen;
+use crate::studio::Command;
 
 const PULL_REQUEST_TTL: Duration = Duration::from_secs(60);
 const DASHBOARD_EVERY: Duration = Duration::from_secs(3);
-
-type ProjectAdder = Arc<dyn Fn(String) + Send + Sync>;
-
-type ModelsReloader = Arc<dyn Fn(Option<(String, String)>) + Send + Sync>;
 
 type CachedPullRequest = (Instant, Option<PullRequest>);
 
 struct Inner {
     runtime: Handle,
     mailbox: Arc<Mailbox>,
+    commands: mpsc::UnboundedSender<Command>,
     data_dir: PathBuf,
     agent_dir: Option<PathBuf>,
     daemon: DaemonQuery,
@@ -79,13 +78,11 @@ struct Inner {
     pull_requests: Mutex<HashMap<String, HashMap<String, CachedPullRequest>>>,
     providers: Mutex<providers::ProviderState>,
     providers_lock: tokio::sync::Mutex<()>,
-    models_reloader: Mutex<Option<ModelsReloader>>,
     stopped: AtomicBool,
     project_file: Mutex<ProjectFile>,
     setups: Setups,
     links: Links,
     protected: Mutex<Vec<PathBuf>>,
-    project_adder: Mutex<Option<ProjectAdder>>,
     text: TextGen,
     usage: Arc<Mutex<usage::Ledger>>,
     kernel: kernel::Kernel,
@@ -100,12 +97,13 @@ impl Workspace {
     pub(crate) fn new(
         runtime: Handle,
         mailbox: Arc<Mailbox>,
+        commands: mpsc::UnboundedSender<Command>,
         data_dir: PathBuf,
-        agent_dir: Option<PathBuf>,
         daemon: DaemonQuery,
         controller_main: Option<PathBuf>,
         text: TextGen,
     ) -> Self {
+        let agent_dir = agent_dir();
         let (loaded, settings_error) = settings::load_json::<Settings>(&data_dir.join("settings.json"));
         let (overrides, keybindings_error) =
             settings::load_json::<BTreeMap<String, Option<String>>>(&data_dir.join("keybindings.json"));
@@ -127,6 +125,7 @@ impl Workspace {
             devices: Devices::default(),
             runtime,
             mailbox,
+            commands,
             data_dir,
             agent_dir,
             daemon,
@@ -141,13 +140,11 @@ impl Workspace {
             pull_requests: Mutex::new(HashMap::new()),
             providers: Mutex::new(providers::ProviderState::default()),
             providers_lock: tokio::sync::Mutex::new(()),
-            models_reloader: Mutex::new(None),
             stopped: AtomicBool::new(false),
             project_file: Mutex::new(project_file),
             setups: Setups::default(),
             links: Links::default(),
             protected: Mutex::new(Vec::new()),
-            project_adder: Mutex::new(None),
             text,
             usage: Arc::default(),
             kernel: kernel::Kernel::default(),
@@ -366,11 +363,10 @@ impl Workspace {
     fn turn_paths(&self, project: &str, thread: &str, turn: Option<u64>) -> Vec<String> {
         let root = Path::new(project).canonicalize().unwrap_or_else(|_| PathBuf::from(project));
         let turns = self.inner.turn_files.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(by_turn) = turns.get(thread) else { return Vec::new() };
-        let files = match turn {
+        let files = turns.get(thread).and_then(|by_turn| match turn {
             Some(turn) => by_turn.get(&turn),
             None => by_turn.values().next_back(),
-        };
+        });
         files
             .into_iter()
             .flatten()
@@ -486,7 +482,7 @@ impl Workspace {
             async move {
                 let path = git::clone_project(&url, Path::new(&parent_dir)).await?;
                 let path = path.to_string_lossy().into_owned();
-                workspace.add_project_path(path.clone());
+                workspace.inner.commands.send(Command::AddProject { path: path.clone() }).ok();
                 Ok(path)
             },
             |request, message| vec![Update::RequestDone { request, message }],
@@ -740,11 +736,22 @@ impl Workspace {
         });
     }
 
+    async fn save<T: Serialize + Send + 'static>(&self, file: &str, value: T) {
+        let path = self.inner.data_dir.join(file);
+        let result = tokio::task::spawn_blocking(move || settings::save_json(&path, &value))
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result);
+        if let Err(message) = result {
+            self.error(message);
+        }
+    }
+
     pub(crate) fn set_keybinding(&self, command: String, shortcut: Option<&str>) {
-        if !settings::is_known_command(&command) {
+        let Some(default) = settings::default_shortcut(&command) else {
             self.error(format!("Unknown command {command}."));
             return;
-        }
+        };
         let shortcut = match shortcut.map(settings::normalize_shortcut).transpose() {
             Ok(shortcut) => shortcut,
             Err(message) => {
@@ -754,11 +761,7 @@ impl Workspace {
         };
         let overrides = {
             let mut overrides = self.inner.keybindings.lock().unwrap_or_else(PoisonError::into_inner);
-            let default = settings::keybindings(&BTreeMap::new())
-                .into_iter()
-                .find(|binding| binding.command == command)
-                .and_then(|binding| binding.default_shortcut);
-            if shortcut == default {
+            if shortcut.as_deref() == Some(default) {
                 overrides.remove(&command);
             } else {
                 overrides.insert(command, shortcut);
@@ -769,14 +772,7 @@ impl Workspace {
         let workspace = self.clone();
         self.inner.runtime.spawn(async move {
             let _guard = workspace.inner.save_lock.lock().await;
-            let path = workspace.inner.data_dir.join("keybindings.json");
-            let result = tokio::task::spawn_blocking(move || settings::save_json(&path, &overrides))
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result);
-            if let Err(message) = result {
-                workspace.error(message);
-            }
+            workspace.save("keybindings.json", overrides).await;
         });
     }
 }

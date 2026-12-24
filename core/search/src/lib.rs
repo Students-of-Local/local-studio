@@ -17,25 +17,19 @@ const INSIDE_FROM: u16 = 2;
 const TYPOS_FROM: u16 = 4;
 const COMPACT_ABOVE: usize = 1024;
 const MATCH_CACHE: usize = 64;
+const TITLE_WEIGHT: u32 = 4;
+const PROJECT_WEIGHT: u32 = 2;
+const TEXT_WEIGHT: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
     Title = 1,
-    Project = 2,
-    Text = 4,
+    Text = 2,
 }
 
 impl Field {
     const fn bit(self) -> u8 {
         self as u8
-    }
-
-    const fn weight(self) -> u32 {
-        match self {
-            Self::Title => 4,
-            Self::Project => 2,
-            Self::Text => 1,
-        }
     }
 }
 
@@ -61,13 +55,16 @@ impl Fields {
         Self(self.0 | field.bit())
     }
 
-    fn weight(self) -> u32 {
-        [Field::Title, Field::Project, Field::Text]
-            .into_iter()
-            .filter(|field| self.0 & field.bit() != 0)
-            .map(Field::weight)
-            .max()
-            .unwrap_or(0)
+    const fn has(self, field: Field) -> bool {
+        self.0 & field.bit() != 0
+    }
+
+    const fn weight(self) -> u32 {
+        if self.has(Field::Title) {
+            TITLE_WEIGHT
+        } else {
+            TEXT_WEIGHT
+        }
     }
 }
 
@@ -124,7 +121,6 @@ struct Doc {
     text: Arc<str>,
     recency: i64,
     words: Box<[(Word, Fields)]>,
-    mark: u64,
 }
 
 struct Group {
@@ -156,7 +152,6 @@ pub struct Index {
     postings: Vec<Vec<Posting>>,
     groups: HashMap<Arc<str>, Group>,
     tallies: Vec<Tally>,
-    mark: u64,
     matches: Vec<Matches>,
 }
 
@@ -206,10 +201,6 @@ impl Stale {
 }
 
 impl Index {
-    pub fn begin(&mut self) {
-        self.mark = self.mark.wrapping_add(1);
-    }
-
     pub fn reserve(&mut self, docs: usize) {
         self.docs.reserve(docs);
         self.by_thread.reserve(docs);
@@ -219,7 +210,6 @@ impl Index {
     pub fn sync(&mut self, entry: &Entry<'_>) -> bool {
         let Some(&slot) = self.by_thread.get(entry.thread) else { return false };
         let Some(doc) = self.docs.get_mut(slot.at()).and_then(Option::as_mut) else { return false };
-        doc.mark = self.mark;
         doc.recency = entry.recency;
         let current = *doc.title == *entry.title && (Arc::ptr_eq(&doc.text, entry.text) || *doc.text == **entry.text);
         let moved = doc.project.as_deref() != entry.project.map(|(id, _)| id);
@@ -276,20 +266,18 @@ impl Index {
                 ids.sort_unstable_by_key(|&(word, _)| word.0);
                 ids.into_boxed_slice()
             },
-            mark: self.mark,
         }));
     }
 
-    pub fn sweep(&mut self) {
-        let mark = self.mark;
+    pub fn retain(&mut self, known: impl Fn(&str) -> bool) {
         let gone: Vec<Arc<str>> =
-            self.docs.iter().flatten().filter(|doc| doc.mark != mark).map(|doc| Arc::clone(&doc.thread)).collect();
+            self.docs.iter().flatten().filter(|doc| !known(&doc.thread)).map(|doc| Arc::clone(&doc.thread)).collect();
         for thread in gone {
             self.remove(&thread);
         }
     }
 
-    pub fn remove(&mut self, thread: &str) {
+    fn remove(&mut self, thread: &str) {
         let Some(slot) = self.by_thread.remove(thread) else { return };
         drop(self.docs.get_mut(slot.at()).and_then(Option::take));
         if self.docs.len() > COMPACT_ABOVE && self.by_thread.len() * 2 < self.docs.len() {
@@ -336,31 +324,23 @@ impl Index {
                 terms.push(word);
             }
         }
-        if terms.is_empty() || limit == 0 {
-            return Vec::new();
-        }
         let matched: Vec<Matches> = terms.iter().map(|term| self.matching(term)).collect();
-        let grouped: Vec<Vec<(Arc<str>, Fit)>> = terms.iter().map(|term| self.grouping(term)).collect();
         self.tallies.resize(self.docs.len(), Tally::default());
-        let mut order: Vec<usize> = (0..terms.len()).collect();
-        order.sort_by_cached_key(|&at| {
-            matched.get(at).map_or(0, |found| {
-                found.words.iter().map(|(word, _)| self.postings.get(word.at()).map_or(0, Vec::len)).sum::<usize>()
-            })
+        let mut order: Vec<_> =
+            matched.iter().zip(&terms).map(|(found, term)| (found, grouping(&self.groups, term))).collect();
+        order.sort_by_cached_key(|(found, _)| {
+            found.words.iter().map(|(word, _)| self.postings.get(word.at()).map_or(0, Vec::len)).sum::<usize>()
         });
         let mut touched: Vec<Slot> = Vec::new();
-        for (round, at) in order.into_iter().enumerate() {
-            let Ok(round) = u8::try_from(round) else { break };
-            let (Some(found), Some(groups)) = (matched.get(at), grouped.get(at)) else { continue };
+        for (round, (found, groups)) in (0..).zip(order) {
             for &(word, fit) in &found.words {
                 for posting in self.postings.get(word.at()).map_or(&[][..], Vec::as_slice) {
                     let weighted = fit.score() * posting.weight;
                     credit(&mut self.tallies, &mut touched, posting.slot, round, weighted);
                 }
             }
-            for (id, fit) in groups {
-                let Some(group) = self.groups.get(id) else { continue };
-                let weighted = fit.score() * Field::Project.weight();
+            for (id, group, fit) in groups {
+                let weighted = fit.score() * PROJECT_WEIGHT;
                 for &slot in &group.slots {
                     let member = self
                         .docs
@@ -374,7 +354,7 @@ impl Index {
                 }
             }
             for slot in &touched {
-                if let Some(tally) = self.tallies.get_mut(slot.at()).filter(|tally| tally.terms == round + 1) {
+                if let Some(tally) = self.tallies.get_mut(slot.at()) {
                     tally.total += std::mem::take(&mut tally.best);
                 }
             }
@@ -430,20 +410,20 @@ impl Index {
     }
 
     fn keep(&mut self, used: Vec<Matches>) {
-        let older = std::mem::replace(&mut self.matches, used);
-        self.matches.extend(older);
+        let previous = std::mem::replace(&mut self.matches, used);
+        self.matches.extend(previous);
         self.matches.truncate(MATCH_CACHE);
     }
+}
 
-    fn grouping(&self, term: &str) -> Vec<(Arc<str>, Fit)> {
-        self.groups
-            .iter()
-            .filter_map(|(id, group)| {
-                let best = fits(term, &group.words).into_iter().map(|(_, fit)| fit).max()?;
-                Some((Arc::clone(id), best))
-            })
-            .collect()
-    }
+fn grouping<'a>(groups: &'a HashMap<Arc<str>, Group>, term: &str) -> Vec<(&'a Arc<str>, &'a Group, Fit)> {
+    groups
+        .iter()
+        .filter_map(|(id, group)| {
+            let best = fits(term, &group.words).into_iter().map(|(_, fit)| fit).max()?;
+            Some((id, group, best))
+        })
+        .collect()
 }
 
 fn post(postings: &mut [Vec<Posting>], word: Word, slot: Slot, fields: Fields) {
@@ -503,10 +483,7 @@ fn fold(text: &str) -> Cow<'_, str> {
 }
 
 fn tokens(folded: &str) -> impl Iterator<Item = &str> {
-    let ascii = folded.is_ascii();
-    folded.split(move |c: char| if ascii { !c.is_ascii_alphanumeric() } else { !c.is_alphanumeric() }).filter(
-        move |word| !word.is_empty() && (word.len() <= WORD_CHARS || (!ascii && word.chars().count() <= WORD_CHARS)),
-    )
+    folded.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty() && word.chars().count() <= WORD_CHARS)
 }
 
 #[must_use]
@@ -535,7 +512,7 @@ fn snippet_for(doc: &Doc, vocabulary: &[Arc<str>], wanted: &[&[(Word, Fit)]]) ->
             .binary_search_by_key(&word.0, |&(id, _)| id.0)
             .ok()
             .and_then(|at| doc.words.get(at))
-            .is_some_and(|&(_, fields)| fields.0 & Field::Text.bit() != 0)
+            .is_some_and(|&(_, fields)| fields.has(Field::Text))
     };
     let found = wanted.iter().find_map(|words| {
         words

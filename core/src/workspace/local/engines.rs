@@ -125,7 +125,7 @@ impl Engines {
                     .own_key(id)
                     .or_else(|| entry.api_key())
                     .and_then(|raw| self.secret(raw))
-                    .filter(|key| !key.is_empty() && key != NO_KEY);
+                    .filter(|key| key != NO_KEY);
                 Some(Target {
                     key: format!("{id} {base}"),
                     id: id.to_string(),
@@ -235,18 +235,15 @@ impl Engines {
                 }));
             }
         }
-        let deadline = tokio::time::Instant::now() + PROBE_WAIT;
-        for handle in handles {
-            if tokio::time::timeout_at(deadline, handle).await.is_err() {
-                break;
+        let settled = async {
+            for handle in handles {
+                let _ = handle.await;
             }
-        }
+        };
+        let _ = tokio::time::timeout(PROBE_WAIT, settled).await;
     }
 
     async fn addresses(&self, host: &str) -> Vec<IpAddr> {
-        if let Ok(ip) = host.parse::<IpAddr>() {
-            return vec![ip];
-        }
         let now = now_ms();
         let cached = self
             .resolved
@@ -270,7 +267,7 @@ impl Engines {
 
     async fn owner(&self, target: &Target, controllers: &[LocalController]) -> Option<usize> {
         if is_loopback(&target.url) {
-            return controllers.iter().position(|controller| controller.has_controller && controller.local);
+            return controllers.iter().position(|controller| controller.local);
         }
         let host = bare_host(&target.url);
         let ips = self.addresses(host).await;

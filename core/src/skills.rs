@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::path::Path;
 
 use eukhe_types::slash_commands::parse_slash_command;
@@ -97,8 +97,6 @@ struct SourceInfo {
 #[serde(rename_all = "lowercase")]
 enum Origin {
     Package,
-    #[serde(other)]
-    Other,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -107,14 +105,12 @@ enum Scope {
     User,
     Project,
     Temporary,
-    #[serde(other)]
-    Other,
 }
 
 impl SourceInfo {
     fn source(&self) -> SkillSource {
         match (self.origin.value(), self.scope.value()) {
-            (Some(Origin::Package), _) | (_, Some(Scope::Other) | None) => SkillSource::System,
+            (Some(Origin::Package), _) | (_, None) => SkillSource::System,
             (_, Some(Scope::User)) => SkillSource::Personal,
             (_, Some(Scope::Project)) => SkillSource::Repo,
             (_, Some(Scope::Temporary)) => SkillSource::App,
@@ -187,30 +183,18 @@ impl Resources {
 
     pub(crate) fn expand(&self, text: &str) -> String {
         if let Some((name, args)) = parse_slash_command(text) {
-            let mut out = String::new();
-            if matches!(AppCommand::parse(&name), Some(AppCommand::Guide)) && write_guide(&mut out) {
-                return with_args(out, &args);
-            }
-            if let Some(skill_name) = name.strip_prefix("skill:") {
-                if self
-                    .skills
+            let expanded = if matches!(AppCommand::parse(&name), Some(AppCommand::Guide)) {
+                Some(with_args(guide_block(), &args))
+            } else if let Some(skill) = name.strip_prefix("skill:") {
+                self.skill_block(skill).map(|block| with_args(block, &args))
+            } else {
+                self.templates
                     .iter()
-                    .find(|skill| skill.name == skill_name)
-                    .is_some_and(|skill| write_skill(&mut out, skill))
-                {
-                    return with_args(out, &args);
-                }
-                return text.to_owned();
-            }
-            return self
-                .templates
-                .iter()
-                .find(|template| template.name == name)
-                .and_then(|template| std::fs::read_to_string(&template.file_path).ok())
-                .map_or_else(
-                    || text.to_owned(),
-                    |content| substitute_args(&strip_frontmatter(&content), &words(&args)),
-                );
+                    .find(|template| template.name == name)
+                    .and_then(|template| std::fs::read_to_string(&template.file_path).ok())
+                    .map(|content| substitute_args(&strip_frontmatter(&content), &words(&args)))
+            };
+            return expanded.unwrap_or_else(|| text.to_owned());
         }
         let mut out = String::new();
         let mut used: Vec<&str> = Vec::new();
@@ -219,16 +203,21 @@ impl Resources {
             if used.contains(&name) {
                 continue;
             }
-            if self.skills.iter().find(|skill| skill.name == name).is_some_and(|skill| write_skill(&mut out, skill)) {
+            if let Some(block) = self.skill_block(name) {
                 used.push(name);
+                out.push_str(&block);
                 out.push_str("\n\n");
             }
         }
-        if out.is_empty() {
-            return text.to_owned();
-        }
         out.push_str(text);
         out
+    }
+
+    fn skill_block(&self, name: &str) -> Option<String> {
+        let skill = self.skills.iter().find(|skill| skill.name == name)?;
+        let content = std::fs::read_to_string(&skill.file_path).ok()?;
+        let base = Path::new(&skill.file_path).parent().unwrap_or_else(|| Path::new(""));
+        Some(block(&skill.name, &skill.file_path, &base.display(), &strip_frontmatter(&content)))
     }
 }
 
@@ -240,29 +229,15 @@ fn with_args(mut block: String, args: &str) -> String {
     block
 }
 
-fn write_block(out: &mut String, name: &str, location: &str, base: &dyn fmt::Display, body: &str) -> bool {
-    write!(
-        out,
+fn block(name: &str, location: &str, base: &dyn fmt::Display, body: &str) -> String {
+    format!(
         "<skill name=\"{name}\" location=\"{location}\">\nReferences are relative to {base}.\n\n{}\n</skill>",
         body.trim()
     )
-    .is_ok()
 }
 
-fn write_guide(out: &mut String) -> bool {
-    write_block(
-        out,
-        AppCommand::Guide.name(),
-        "docs/guide.md",
-        &"the root of the Local Studio repository",
-        crate::GUIDE,
-    )
-}
-
-fn write_skill(out: &mut String, skill: &Resource) -> bool {
-    let Ok(content) = std::fs::read_to_string(&skill.file_path) else { return false };
-    let base = Path::new(&skill.file_path).parent().unwrap_or_else(|| Path::new(""));
-    write_block(out, &skill.name, &skill.file_path, &base.display(), &strip_frontmatter(&content))
+fn guide_block() -> String {
+    block(AppCommand::Guide.name(), "docs/guide.md", &"the root of the Local Studio repository", crate::GUIDE)
 }
 
 fn source_label(source: SkillSource) -> &'static str {

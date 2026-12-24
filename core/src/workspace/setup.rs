@@ -18,12 +18,6 @@ const PUSH_INTERVAL: Duration = Duration::from_millis(250);
 const KILL_GRACE: Duration = Duration::from_secs(2);
 const LAST_OUTPUT: Duration = Duration::from_secs(1);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PreparedWorktree {
-    Worktree(PathBuf),
-    Local,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Ready,
@@ -105,9 +99,7 @@ impl Progress {
 
     fn skip_from(&mut self, index: usize) {
         for stage in self.stages.iter_mut().skip(index) {
-            if matches!(stage.state, SetupStageState::Pending | SetupStageState::Running) {
-                stage.state = SetupStageState::Skipped;
-            }
+            stage.state = SetupStageState::Skipped;
         }
     }
 
@@ -150,11 +142,6 @@ impl Progress {
     }
 }
 
-enum ScriptEnd {
-    Exited(Option<i32>),
-    Interrupted(Outcome),
-}
-
 fn forward_lines<R: AsyncRead + Unpin + Send + 'static>(reader: Option<R>, lines: mpsc::UnboundedSender<String>) {
     if let Some(reader) = reader {
         tokio::spawn(async move {
@@ -189,7 +176,7 @@ async fn run_script(
     project: &Path,
     worktree: &Path,
     signal: &mut watch::Receiver<Outcome>,
-) -> Result<ScriptEnd, String> {
+) -> Result<Outcome, String> {
     let mut command = tokio::process::Command::new(shell());
     command
         .args(["-lc", &script.command])
@@ -221,20 +208,24 @@ async fn run_script(
                     }
                 };
                 let _ = tokio::time::timeout(LAST_OUTPUT, rest).await;
-                break ScriptEnd::Exited(status.ok().and_then(|status| status.code()));
+                let code = status.ok().and_then(|status| status.code());
+                break if code == Some(0) {
+                    Ok(Outcome::Ready)
+                } else {
+                    let status = code.map_or_else(|| "a signal".to_string(), |code| format!("status {code}"));
+                    Err(format!("{} exited with {status}.", script.name))
+                };
             }
             changed = signal.changed() => {
-                let current = changed.map_or(Outcome::Cancelled, |()| *signal.borrow());
-                if current != Outcome::Ready {
-                    stop_script(pid);
-                    let _ = child.wait().await;
-                    break ScriptEnd::Interrupted(current);
-                }
+                let outcome = changed.map_or(Outcome::Cancelled, |()| *signal.borrow());
+                stop_script(pid);
+                let _ = child.wait().await;
+                break Ok(outcome);
             }
         }
     };
     setups.untrack(&progress.draft);
-    Ok(end)
+    end
 }
 
 impl Workspace {
@@ -258,16 +249,12 @@ impl Workspace {
         project: &Path,
         branch: &str,
         base: Option<&str>,
-    ) -> Result<PreparedWorktree, String> {
+    ) -> Result<PathBuf, String> {
         let project_key = project.to_string_lossy();
-        let (scripts, from_origin): (Vec<ProjectScript>, Option<bool>) = self.read_project(&project_key, |entry| {
-            entry.map_or((Vec::new(), None), |entry| {
-                let scripts = entry.scripts.iter().filter(|script| script.run_on_worktree_setup).cloned().collect();
-                (scripts, entry.settings.new_worktrees_start_from_origin)
-            })
+        let scripts: Vec<ProjectScript> = self.read_project(&project_key, |entry| {
+            entry.scripts.iter().filter(|script| script.run_on_worktree_setup).cloned().collect()
         });
-        let from_origin =
-            from_origin.unwrap_or_else(|| self.setting(|settings| settings.new_worktrees_start_from_origin));
+        let from_origin = self.effective_settings(Some(&project_key)).new_worktrees_start_from_origin;
         let mut names = Vec::with_capacity(scripts.len() + 1);
         names.push("Create worktree".to_string());
         names.extend(scripts.iter().map(|script| script.name.clone()));
@@ -291,12 +278,12 @@ impl Workspace {
             progress.skip_from(1);
             self.inner.setups.finish(draft);
             progress.push(true, early.notice());
-            return early.prepared(worktree);
+            return early.prepared(project, worktree);
         }
         if scripts.is_empty() {
             progress.push(true, None);
             self.inner.setups.finish(draft);
-            return Ok(PreparedWorktree::Worktree(worktree));
+            return Ok(worktree);
         }
         let (ready, outcome) = oneshot::channel();
         let run = SetupRun {
@@ -309,7 +296,7 @@ impl Workspace {
             worktree: worktree.clone(),
         };
         self.inner.runtime.spawn(run.run(ready));
-        outcome.await.unwrap_or(Outcome::Ready).prepared(worktree)
+        outcome.await.unwrap_or(Outcome::Ready).prepared(project, worktree)
     }
 }
 
@@ -320,10 +307,10 @@ impl Outcome {
         matches!(self, Self::Cancelled).then(|| CANCELLED.to_string())
     }
 
-    fn prepared(self, worktree: PathBuf) -> Result<PreparedWorktree, String> {
+    fn prepared(self, project: &Path, worktree: PathBuf) -> Result<PathBuf, String> {
         match self {
-            Self::Ready => Ok(PreparedWorktree::Worktree(worktree)),
-            Self::Local => Ok(PreparedWorktree::Local),
+            Self::Ready => Ok(worktree),
+            Self::Local => Ok(project.to_path_buf()),
             Self::Cancelled => Err(CANCELLED.to_string()),
         }
     }
@@ -354,13 +341,8 @@ impl SetupRun {
                 run_script(setups, &mut self.progress, index, script, &self.project, &self.worktree, &mut self.signal)
                     .await;
             match end {
-                Ok(ScriptEnd::Exited(Some(0))) => self.progress.set(index, SetupStageState::Done),
-                Ok(ScriptEnd::Exited(code)) => {
-                    self.progress.set(index, SetupStageState::Failed);
-                    let status = code.map_or_else(|| "a signal".to_string(), |code| format!("status {code}"));
-                    error = Some(format!("{} exited with {status}.", script.name));
-                }
-                Ok(ScriptEnd::Interrupted(outcome)) => {
+                Ok(Outcome::Ready) => self.progress.set(index, SetupStageState::Done),
+                Ok(outcome @ (Outcome::Cancelled | Outcome::Local)) => {
                     self.progress.set(index, SetupStageState::Skipped);
                     self.progress.skip_from(index + 1);
                     if let Some(ready) = ready.take() {
@@ -375,12 +357,10 @@ impl SetupRun {
                 }
                 Err(failure) => {
                     self.progress.set(index, SetupStageState::Failed);
+                    self.progress.skip_from(index + 1);
                     error = Some(failure);
+                    break;
                 }
-            }
-            if error.is_some() {
-                self.progress.skip_from(index + 1);
-                break;
             }
             if Some(offset) == self.last_waiting {
                 send_ready(ready.take());

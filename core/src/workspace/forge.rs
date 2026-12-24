@@ -2,13 +2,14 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::time::Duration;
 
+use eukhe_types::incident::timestamp_to_ms;
 use serde::Deserialize;
 
 use super::diff;
 use super::git::{GhPull, PR_FIELDS};
 use super::model::{PrCheck, PrComment, PrEvent, PullRequestDetail};
 use super::process::run_ok;
-use super::time::parse_rfc3339_ms;
+use crate::transcript::truncate;
 
 const SLOW: Duration = Duration::from_secs(60);
 const DETAIL_FIELDS: &str = "body,author,createdAt,comments,reviews,commits,mergedAt,mergedBy,closedAt";
@@ -143,7 +144,7 @@ fn login(actor: Option<&Actor<'_>>) -> Option<String> {
 }
 
 fn time(value: Option<&Cow<'_, str>>) -> Option<i64> {
-    value.and_then(|text| parse_rfc3339_ms(text))
+    value.and_then(|text| timestamp_to_ms(text))
 }
 
 #[expect(clippy::disallowed_methods, reason = "a GitHub state word folded for display")]
@@ -153,12 +154,7 @@ fn lower(value: Option<&Cow<'_, str>>) -> String {
 
 fn summary(body: &str) -> String {
     let line = body.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
-    if line.chars().count() <= EVENT_TEXT_CHARS {
-        return line.to_string();
-    }
-    let mut cut: String = line.chars().take(EVENT_TEXT_CHARS).collect();
-    cut.push('…');
-    cut
+    truncate(line, EVENT_TEXT_CHARS)
 }
 
 fn check(value: &Check<'_>) -> PrCheck {

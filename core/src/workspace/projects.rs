@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::git::slug;
 use super::model::{ProjectScript, ProjectSettings, Settings};
 use super::terminal::Launch;
-use super::{files, settings, trimmed, ProjectAdder, Workspace};
+use super::{files, trimmed, Workspace};
 use crate::model::{NoticeLevel, Update};
 use crate::session::{Loose, Text};
 
@@ -213,28 +213,19 @@ pub(crate) fn merge_imported(mut merged: Vec<ProjectScript>, imported: Vec<Proje
 }
 
 impl Workspace {
-    pub(crate) fn project_entry(&self, project: &str) -> ProjectEntry {
-        self.read_project(project, |entry| entry.cloned().unwrap_or_default())
-    }
-
-    pub(super) fn read_project<T>(&self, project: &str, read: impl FnOnce(Option<&ProjectEntry>) -> T) -> T {
-        read(self.inner.project_file.lock().unwrap_or_else(PoisonError::into_inner).projects.get(project))
+    pub(super) fn read_project<T>(&self, project: &str, read: impl FnOnce(&ProjectEntry) -> T) -> T {
+        let file = self.inner.project_file.lock().unwrap_or_else(PoisonError::into_inner);
+        read(file.projects.get(project).unwrap_or(&ProjectEntry::default()))
     }
 
     pub(crate) fn effective_settings(&self, project: Option<&str>) -> Settings {
         let global = self.current_settings();
         let Some(project) = project else { return global };
-        self.read_project(project, |entry| {
-            effective(global, entry.map_or(&ProjectSettings::default(), |entry| &entry.settings))
-        })
-    }
-
-    pub(crate) fn set_project_adder(&self, adder: ProjectAdder) {
-        *self.inner.project_adder.lock().unwrap_or_else(PoisonError::into_inner) = Some(adder);
+        self.read_project(project, |entry| effective(global, &entry.settings))
     }
 
     fn push_project(&self, project: String) {
-        let entry = self.project_entry(&project);
+        let entry = self.read_project(&project, ProjectEntry::clone);
         let effective = effective(self.current_settings(), &entry.settings);
         self.push(Update::ProjectScripts { project: project.clone(), scripts: entry.scripts });
         self.push(Update::ProjectSettings { project, effective, settings: entry.settings });
@@ -270,14 +261,7 @@ impl Workspace {
         let workspace = self.clone();
         self.inner.runtime.spawn(async move {
             let _guard = workspace.inner.save_lock.lock().await;
-            let path = workspace.inner.data_dir.join("project-workspace.json");
-            let result = tokio::task::spawn_blocking(move || settings::save_json(&path, &snapshot))
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result);
-            if let Err(message) = result {
-                workspace.error(message);
-            }
+            workspace.save("project-workspace.json", snapshot).await;
         });
     }
 
@@ -304,8 +288,8 @@ impl Workspace {
                 let imported =
                     tokio::task::spawn_blocking(move || import(&root)).await.map_err(|error| error.to_string())??;
                 let count = imported.len();
-                let existing = workspace.read_project(&project, |entry| entry.map(|entry| entry.scripts.clone()));
-                let merged = merge_imported(existing.unwrap_or_default(), imported);
+                let existing = workspace.read_project(&project, |entry| entry.scripts.clone());
+                let merged = merge_imported(existing, imported);
                 workspace.edit_project(project, move |entry| entry.scripts = merged);
                 Ok(format!("Imported {count} script(s) from {PROJECT_FILE}."))
             },
@@ -319,7 +303,7 @@ impl Workspace {
         self.inner.runtime.spawn_blocking(move || {
             let inner = &workspace.inner;
             let found = workspace.read_project(&project, |entry| {
-                entry?.scripts.iter().find(|candidate| candidate.id == script).map(|found| found.command.clone())
+                entry.scripts.iter().find(|candidate| candidate.id == script).map(|found| found.command.clone())
             });
             let Some(command) = found else {
                 workspace.push(Update::RequestFailed { request, message: format!("Unknown project script {script}.") });
@@ -340,14 +324,5 @@ impl Workspace {
                 },
             );
         });
-    }
-
-    pub(crate) fn add_project_path(&self, path: String) {
-        let adder = self.inner.project_adder.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        if let Some(adder) = adder {
-            adder(path);
-        } else {
-            self.inner.mailbox.notice(NoticeLevel::Warning, "Add the cloned folder as a project manually.");
-        }
     }
 }

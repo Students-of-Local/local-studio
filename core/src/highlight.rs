@@ -219,25 +219,9 @@ fn usable(syntax: &SyntaxReference) -> Option<&SyntaxReference> {
     (syntax.name != "Plain Text").then_some(syntax)
 }
 
-enum Fence<'a> {
-    Missing,
-    Plain,
-    Syntax(&'a SyntaxReference),
-}
-
-fn by_language<'a>(set: &'a SyntaxSet, language: &str) -> Fence<'a> {
-    let token = fence_token(language);
-    if token.is_empty() {
-        return Fence::Missing;
-    }
-    if plain_language(&token) {
-        return Fence::Plain;
-    }
-    let alias = LANGUAGE_ALIASES.iter().find(|(name, _)| *name == token).map_or(token.as_str(), |(_, target)| target);
-    set.find_syntax_by_token(alias)
-        .or_else(|| set.find_syntax_by_token(&token))
-        .and_then(usable)
-        .map_or(Fence::Missing, Fence::Syntax)
+fn by_language<'a>(set: &'a SyntaxSet, token: &str) -> Option<&'a SyntaxReference> {
+    let alias = LANGUAGE_ALIASES.iter().find(|(name, _)| *name == token).map_or(token, |(_, target)| target);
+    set.find_syntax_by_token(alias).or_else(|| set.find_syntax_by_token(token)).and_then(usable)
 }
 
 fn by_path<'a>(set: &'a SyntaxSet, path: &str) -> Option<&'a SyntaxReference> {
@@ -258,12 +242,14 @@ fn resolve<'a>(
     path: Option<&str>,
     first_line: &str,
 ) -> Option<&'a SyntaxReference> {
-    match language.map_or(Fence::Missing, |language| by_language(set, language)) {
-        Fence::Plain => return None,
-        Fence::Syntax(syntax) => return Some(syntax),
-        Fence::Missing => {}
+    let token = language.map(fence_token).filter(|token| !token.is_empty());
+    if token.as_deref().is_some_and(plain_language) {
+        return None;
     }
-    path.and_then(|path| by_path(set, path)).or_else(|| set.find_syntax_by_first_line(first_line).and_then(usable))
+    token
+        .and_then(|token| by_language(set, &token))
+        .or_else(|| path.and_then(|path| by_path(set, path)))
+        .or_else(|| set.find_syntax_by_first_line(first_line).and_then(usable))
 }
 
 fn push(segments: &mut Vec<CodeSegment>, text: &str, kind: SyntaxKind) {

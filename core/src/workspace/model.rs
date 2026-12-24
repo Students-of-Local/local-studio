@@ -1159,8 +1159,6 @@ pub struct TerminalPoint {
 pub enum TerminalSelect {
     All,
     Clear,
-    Range { start: TerminalPoint, end: TerminalPoint },
-    Word { at: TerminalPoint },
     Line { at: TerminalPoint },
 }
 

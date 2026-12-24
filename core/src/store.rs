@@ -169,7 +169,7 @@ pub(crate) fn data_dir(explicit: Option<&str>) -> Result<PathBuf, String> {
     if let Some(value) = std::env::var_os("LOCAL_STUDIO_DATA_DIR").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(value));
     }
-    let home = home_dir().ok_or_else(|| "HOME is not set".to_string())?;
+    let home = eukhe_types::platform::home_dir().ok_or_else(|| "HOME is not set".to_string())?;
     if cfg!(target_os = "macos") {
         return Ok(home.join("Library").join("Application Support").join("Local Studio"));
     }
@@ -177,8 +177,4 @@ pub(crate) fn data_dir(explicit: Option<&str>) -> Result<PathBuf, String> {
         .filter(|value| !value.is_empty())
         .map_or_else(|| home.join(".local").join("share"), PathBuf::from);
     Ok(base.join("local-studio"))
-}
-
-pub(crate) fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").filter(|value| !value.is_empty()).map(PathBuf::from)
 }

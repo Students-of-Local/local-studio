@@ -94,26 +94,13 @@ const DEFAULT_KEYBINDINGS: &[(&str, &str, Option<&str>)] = &[
 ];
 
 fn push_title_case(out: &mut String, segment: &str) {
-    let mut spaced = String::with_capacity(segment.len() * 2);
-    let mut previous: Option<char> = None;
-    for character in segment.chars() {
-        if character.is_uppercase()
-            && previous.is_some_and(|previous| previous.is_lowercase() || previous.is_ascii_digit())
-        {
-            spaced.push(' ');
-        }
-        spaced.push(character);
-        previous = Some(character);
-    }
-    for (index, word) in spaced.split(['-', '_', ' ']).filter(|word| !word.is_empty()).enumerate() {
-        if index > 0 {
+    let mut chars = segment.chars();
+    out.extend(chars.next().into_iter().flat_map(char::to_uppercase));
+    for character in chars {
+        if character.is_uppercase() {
             out.push(' ');
         }
-        let mut chars = word.chars();
-        if let Some(first) = chars.next() {
-            out.extend(first.to_uppercase());
-            out.push_str(chars.as_str());
-        }
+        out.push(character);
     }
 }
 
@@ -141,17 +128,17 @@ pub(crate) fn command_title(command: &str) -> String {
         return (*title).to_string();
     }
     let mut title = String::with_capacity(command.len() * 2);
-    for (index, segment) in command.split('.').enumerate() {
-        if index > 0 {
-            title.push_str(": ");
-        }
+    let mut separator = "";
+    for segment in command.split('.') {
+        title.push_str(separator);
+        separator = ": ";
         push_title_case(&mut title, segment);
     }
     title
 }
 
-pub(crate) fn is_known_command(command: &str) -> bool {
-    DEFAULT_KEYBINDINGS.iter().any(|(known, _, _)| *known == command)
+pub(crate) fn default_shortcut(command: &str) -> Option<&'static str> {
+    DEFAULT_KEYBINDINGS.iter().find(|(known, _, _)| *known == command).map(|(_, shortcut, _)| *shortcut)
 }
 
 pub(crate) fn keybindings(overrides: &BTreeMap<String, Option<String>>) -> Vec<Keybinding> {

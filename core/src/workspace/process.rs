@@ -4,7 +4,6 @@ use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 pub(crate) struct Output {
@@ -73,7 +72,7 @@ pub(crate) fn own_group(command: &mut std::process::Command) {
 }
 
 pub(crate) fn set_search_path(command: &mut std::process::Command) {
-    if let Some(path) = joined_path() {
+    if let Ok(path) = std::env::join_paths(SEARCH_PATH.iter()) {
         command.env("PATH", path);
     }
 }
@@ -108,25 +107,11 @@ static SEARCH_PATH: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
     paths
 });
 
-pub(crate) fn search_path() -> &'static [PathBuf] {
-    &SEARCH_PATH
-}
-
 pub(crate) fn which(program: &str) -> Option<PathBuf> {
-    search_path().iter().map(|dir| dir.join(program)).find(|candidate| candidate.is_file())
+    SEARCH_PATH.iter().map(|dir| dir.join(program)).find(|candidate| candidate.is_file())
 }
 
-pub(crate) fn joined_path() -> Option<std::ffi::OsString> {
-    std::env::join_paths(search_path()).ok()
-}
-
-pub(crate) async fn run<I, S>(
-    program: &str,
-    args: I,
-    cwd: &Path,
-    timeout: Duration,
-    stdin: Option<&[u8]>,
-) -> Result<Output, String>
+pub(crate) async fn run<I, S>(program: &str, args: I, cwd: &Path, timeout: Duration) -> Result<Output, String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -142,16 +127,12 @@ where
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("NO_COLOR", "1")
-        .stdin(stdin.map_or_else(Stdio::null, |_input| Stdio::piped()))
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     set_search_path(command.as_std_mut());
-    let mut child = command.spawn().map_err(|error| format!("could not run {program}: {error}"))?;
-    if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
-        pipe.write_all(input).await.map_err(|error| format!("could not write to {program}: {error}"))?;
-        drop(pipe);
-    }
+    let child = command.spawn().map_err(|error| format!("could not run {program}: {error}"))?;
     let output = tokio::time::timeout(timeout, child.wait_with_output())
         .await
         .map_err(|_elapsed| format!("{program} timed out after {}s", timeout.as_secs()))?
@@ -168,7 +149,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let output = run(program, args, cwd, timeout, None).await?;
+    let output = run(program, args, cwd, timeout).await?;
     if output.success() {
         Ok(output.stdout)
     } else {

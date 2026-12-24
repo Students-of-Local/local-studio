@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -11,12 +11,11 @@ use super::git;
 
 const QUIET: Duration = Duration::from_millis(300);
 
-type Routes = Arc<Mutex<HashMap<PathBuf, BTreeSet<String>>>>;
+type Folders = Arc<Mutex<BTreeMap<String, Vec<PathBuf>>>>;
 
 pub(crate) struct GitWatcher {
     watcher: Mutex<Option<RecommendedWatcher>>,
-    routes: Routes,
-    watched: Mutex<HashMap<String, Vec<(PathBuf, RecursiveMode)>>>,
+    folders: Folders,
 }
 
 fn relevant(path: &Path) -> bool {
@@ -30,31 +29,26 @@ fn relevant(path: &Path) -> bool {
 
 impl GitWatcher {
     pub(crate) fn new(changed: mpsc::UnboundedSender<String>) -> Self {
-        let routes: Routes = Arc::default();
-        let lookup = Arc::clone(&routes);
+        let folders = Folders::default();
+        let lookup = Arc::clone(&folders);
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             let Ok(event) = event else { return };
-            let routes = lookup.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut projects = BTreeSet::new();
-            for path in event.paths.iter().filter(|path| relevant(path)) {
-                for (root, owners) in routes.iter() {
-                    if path.starts_with(root) {
-                        projects.extend(owners.iter().cloned());
-                    }
+            let paths: Vec<&PathBuf> = event.paths.iter().filter(|path| relevant(path)).collect();
+            let folders = lookup.lock().unwrap_or_else(PoisonError::into_inner);
+            for (project, roots) in folders.iter() {
+                if roots.iter().any(|root| paths.iter().any(|path| path.starts_with(root))) {
+                    let _ = changed.send(project.clone());
                 }
-            }
-            for project in projects {
-                let _ = changed.send(project);
             }
         })
         .ok();
-        Self { watcher: Mutex::new(watcher), routes, watched: Mutex::new(HashMap::new()) }
+        Self { watcher: Mutex::new(watcher), folders }
     }
 
     pub(crate) async fn set_projects(&self, projects: Vec<String>) {
         let wanted: BTreeSet<String> = projects.into_iter().collect();
         let current: BTreeSet<String> =
-            self.watched.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
+            self.folders.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
         for project in current.difference(&wanted) {
             self.unwatch(project);
         }
@@ -73,52 +67,35 @@ impl GitWatcher {
     fn watch(&self, project: &str, targets: Vec<(PathBuf, RecursiveMode)>) {
         let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(watcher) = watcher.as_mut() else { return };
-        let mut added = Vec::new();
+        self.route(project, targets.iter().map(|(path, _)| path.clone()).collect());
+        let mut roots = Vec::with_capacity(targets.len());
         for (path, mode) in targets {
-            self.routes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(path.clone())
-                .or_default()
-                .insert(project.to_string());
             if watcher.watch(&path, mode).is_ok() {
-                added.push((path, mode));
-            } else {
-                self.drop_route(&path, project);
+                roots.push(path);
             }
         }
-        self.watched.lock().unwrap_or_else(PoisonError::into_inner).insert(project.to_string(), added);
+        self.route(project, roots);
+    }
+
+    fn route(&self, project: &str, roots: Vec<PathBuf>) {
+        self.folders.lock().unwrap_or_else(PoisonError::into_inner).insert(project.to_string(), roots);
     }
 
     fn unwatch(&self, project: &str) {
-        let Some(targets) = self.watched.lock().unwrap_or_else(PoisonError::into_inner).remove(project) else { return };
+        let mut folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut roots = folders.remove(project).unwrap_or_default();
+        roots.retain(|root| !folders.values().any(|others| others.contains(root)));
+        drop(folders);
         let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
-        for (path, _) in targets {
-            if !self.drop_route(&path, project) {
-                continue;
-            }
-            if let Some(watcher) = watcher.as_mut() {
-                let _ = watcher.unwatch(&path);
-            }
+        let Some(watcher) = watcher.as_mut() else { return };
+        for root in roots {
+            let _ = watcher.unwatch(&root);
         }
-    }
-
-    fn drop_route(&self, path: &Path, project: &str) -> bool {
-        let mut routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
-        let empty = routes.get_mut(path).is_some_and(|owners| {
-            owners.remove(project);
-            owners.is_empty()
-        });
-        if empty {
-            routes.remove(path);
-        }
-        empty
     }
 
     pub(crate) fn stop(&self) {
         self.watcher.lock().unwrap_or_else(PoisonError::into_inner).take();
-        self.routes.lock().unwrap_or_else(PoisonError::into_inner).clear();
-        self.watched.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.folders.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 }
 

@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use eukhe_types::daemon::DaemonCommand;
-use serde::Deserialize;
+use eukhe_types::incident::timestamp_to_ms;
+use serde::{Deserialize, Deserializer};
 
 use super::history::{self, DayTokens, HEATMAP_DAYS};
 use super::model::{UsageBucket, UsageByModel, UsageLimit, UsagePeriod, UsageReport};
-use super::time::{days_since_epoch, parse_rfc3339_ms, DAY_MS};
+use super::time::{days_since_epoch, DAY_MS};
 use crate::daemon::{no_rest, DaemonQuery};
 use crate::session::{Loose, Text};
 
@@ -28,10 +29,13 @@ fn window(period: UsagePeriod, now: i64) -> (i64, i64, usize) {
     ((days_since_epoch(now) - days + 1) * DAY_MS, DAY_MS, usize::try_from(days).unwrap_or(1))
 }
 
-#[derive(Deserialize, Default)]
-struct SavedList<'a> {
-    #[serde(borrow, default)]
-    sessions: Loose<Vec<Loose<Row<'a>>>>,
+#[derive(Deserialize)]
+struct Sessions<T> {
+    sessions: Vec<Loose<T>>,
+}
+
+fn sessions<'a, T: Deserialize<'a>>(answer: impl Deserializer<'a>) -> Vec<Loose<T>> {
+    Sessions::deserialize(answer).map(|list| list.sessions).unwrap_or_default()
 }
 
 #[derive(Deserialize)]
@@ -69,28 +73,6 @@ struct RowModel<'a> {
     provider: Text<'a>,
     #[serde(borrow, default)]
     model_id: Text<'a>,
-    #[serde(borrow, default)]
-    id: Text<'a>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum LiveList<'a> {
-    Bare(#[serde(borrow)] Vec<Loose<LiveEntry<'a>>>),
-    Wrapped {
-        #[serde(borrow, default)]
-        sessions: Loose<Vec<Loose<LiveEntry<'a>>>>,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum LiveEntry<'a> {
-    Wrapped {
-        #[serde(borrow)]
-        summary: Loose<QuotaState<'a>>,
-    },
-    Plain(#[serde(borrow)] Loose<QuotaState<'a>>),
 }
 
 #[derive(Deserialize)]
@@ -137,9 +119,8 @@ pub(crate) async fn load(
         })
         .await?;
     let mut report = tokio::task::spawn_blocking(move || {
-        let list = SavedList::deserialize(&data).unwrap_or_default();
-        let rows = list.sessions.get().map_or(&[][..], Vec::as_slice);
-        ledger.lock().unwrap_or_else(PoisonError::into_inner).report(rows, period, now_ms)
+        let rows: Vec<Loose<Row<'_>>> = sessions(&data);
+        ledger.lock().unwrap_or_else(PoisonError::into_inner).report(&rows, period, now_ms)
     })
     .await
     .map_err(|error| format!("Computing usage failed: {error}"))?;
@@ -152,34 +133,23 @@ pub(crate) async fn load(
             include_client_owned: Some(true),
             rest: no_rest(),
         })
-        .await
-        .ok();
-    let live = live
-        .as_ref()
-        .and_then(|live| LiveList::deserialize(live).ok())
-        .unwrap_or(LiveList::Wrapped { sessions: Loose::Absent });
-    let summaries = match &live {
-        LiveList::Bare(rows) => rows.as_slice(),
-        LiveList::Wrapped { sessions } => sessions.get().map_or(&[][..], Vec::as_slice),
-    };
-    report.limits = limits(summaries);
+        .await;
+    report.limits = live.map(|live| limits(&sessions(&live))).unwrap_or_default();
     Ok(report)
 }
 
-fn limits(summaries: &[Loose<LiveEntry<'_>>]) -> Vec<UsageLimit> {
+fn limits(summaries: &[Loose<QuotaState<'_>>]) -> Vec<UsageLimit> {
     let mut parked: BTreeMap<&str, Option<i64>> = BTreeMap::new();
-    for entry in summaries.iter().filter_map(Loose::get) {
-        let (LiveEntry::Wrapped { summary } | LiveEntry::Plain(summary)) = entry;
-        let Some(summary) = summary.get() else { continue };
-        let park = summary.quota_park.get();
-        if park.is_none() && summary.is_quota_parked.value() != Some(true) {
+    for summary in summaries.iter().filter_map(Loose::get) {
+        if summary.is_quota_parked.value() != Some(true) {
             continue;
         }
+        let park = summary.quota_park.get();
         let provider = park
             .map(|park| &park.provider)
             .filter(|provider| provider.present())
             .map_or_else(|| summary.model.get().and_then(|model| model.provider.get()), Text::get);
-        let resets_at = park.and_then(|park| park.resume_at.get()).and_then(parse_rfc3339_ms);
+        let resets_at = park.and_then(|park| park.resume_at.get()).and_then(timestamp_to_ms);
         let entry = parked.entry(provider.unwrap_or("unknown")).or_insert(None);
         *entry = (*entry).max(resets_at);
     }
@@ -307,14 +277,14 @@ struct Cost {
 
 struct Call {
     at: i64,
-    model: usize,
+    model: Arc<(String, String)>,
     spend: Spend,
 }
 
 #[derive(Default)]
 struct Transcript {
     offset: u64,
-    models: Vec<(String, String)>,
+    models: Vec<Arc<(String, String)>>,
     calls: Vec<Call>,
 }
 
@@ -361,15 +331,17 @@ impl Transcript {
                 cost: usage.cost.total,
                 requests: 1,
             };
-            let model = self.model_index(&assistant.provider, &assistant.model);
+            let model = self.shared_model(&assistant.provider, &assistant.model);
             self.calls.push(Call { at: assistant.timestamp, model, spend });
         }
     }
 
-    fn model_index(&mut self, provider: &str, model: &str) -> usize {
-        self.models.iter().position(|(known, id)| known == provider && id == model).unwrap_or_else(|| {
-            self.models.push((provider.to_string(), model.to_string()));
-            self.models.len() - 1
+    fn shared_model(&mut self, provider: &str, model: &str) -> Arc<(String, String)> {
+        let known = self.models.iter().find(|known| known.0 == provider && known.1 == model).map(Arc::clone);
+        known.unwrap_or_else(|| {
+            let added = Arc::new((provider.to_string(), model.to_string()));
+            self.models.push(Arc::clone(&added));
+            added
         })
     }
 }
@@ -380,45 +352,33 @@ pub(crate) struct Ledger {
 }
 
 impl Ledger {
-    fn refresh<'r>(&mut self, rows: &'r [Loose<Row<'_>>]) -> Vec<Option<&'r Path>> {
-        let storages: Vec<Option<&Path>> = rows
-            .iter()
-            .map(|row| {
-                let dir = Path::new(row.get()?.path.get()?);
-                dir.join(TRANSCRIPT).is_file().then_some(dir)
-            })
-            .collect();
-        let live: HashSet<&Path> = storages.iter().copied().flatten().collect();
+    fn refresh(&mut self, rows: &[Loose<Row<'_>>]) {
+        let live: HashSet<&Path> = rows.iter().filter_map(|row| row.get()?.path.get()).map(Path::new).collect();
         self.transcripts.retain(|dir, _| live.contains(dir.as_path()));
-        for dir in storages.iter().copied().flatten() {
+        for dir in live {
             let transcript = self.transcripts.entry(dir.to_path_buf()).or_default();
             if transcript.refresh(&dir.join(TRANSCRIPT)).is_err() {
                 *transcript = Transcript::default();
             }
         }
-        storages
     }
 
     fn report(&mut self, rows: &[Loose<Row<'_>>], period: UsagePeriod, now: i64) -> UsageReport {
-        let storages = self.refresh(rows);
+        self.refresh(rows);
         let mut tally = Tally::new(period, now);
-        for (row, storage) in rows.iter().zip(&storages) {
-            let Some(row) = row.get() else { continue };
-            let modified = row.modified.get().and_then(parse_rfc3339_ms);
-            let created = row.created.get().and_then(parse_rfc3339_ms);
+        for row in rows.iter().filter_map(Loose::get) {
+            let modified = row.modified.get().and_then(timestamp_to_ms);
+            let created = row.created.get().and_then(timestamp_to_ms);
             tally.first_day = tally.first_day.into_iter().chain(created.or(modified).map(days_since_epoch)).min();
             let fallback = modified.unwrap_or(now);
-            let transcript =
-                storage.and_then(|dir| self.transcripts.get(dir)).filter(|transcript| !transcript.calls.is_empty());
+            let transcript = row.path.get().and_then(|dir| self.transcripts.get(Path::new(dir)));
+            let calls = transcript.map_or(&[][..], |transcript| transcript.calls.as_slice());
             tally.touched = false;
-            if let Some(transcript) = transcript {
-                for call in &transcript.calls {
-                    let Some((provider, model)) = transcript.models.get(call.model) else { continue };
-                    tally.add(if call.at > 0 { call.at } else { fallback }, provider, model, call.spend);
-                }
+            for call in calls {
+                tally.add(if call.at > 0 { call.at } else { fallback }, &call.model.0, &call.model.1, call.spend);
             }
             let (provider, model) = row_model(row);
-            let own = transcript.is_none().then_some(&row.usage);
+            let own = calls.is_empty().then_some(&row.usage);
             for spend in own.into_iter().chain([&row.deleted_descendant_usage]).filter_map(row_spend) {
                 tally.add(fallback, provider, model, spend);
             }
@@ -433,9 +393,7 @@ impl Ledger {
 fn row_model<'r>(row: &'r Row<'_>) -> (&'r str, &'r str) {
     let model = row.model.get();
     let provider = model.and_then(|model| model.provider.get()).unwrap_or("unknown");
-    let id = model
-        .and_then(|model| if model.model_id.present() { model.model_id.get() } else { model.id.get() })
-        .unwrap_or("unknown");
+    let id = model.and_then(|model| model.model_id.get()).unwrap_or("unknown");
     (provider, id)
 }
 
@@ -493,7 +451,7 @@ impl<'a> Tally<'a> {
         let mut lifetime_cost_usd = 0.0;
         for (day, spend) in &self.days {
             lifetime_cost_usd += spend.cost;
-            if let Some(cost) = history::heatmap_slot(*day, today).and_then(|slot| daily_cost_usd.get_mut(slot)) {
+            if let Some(cost) = history::heatmap_slot(&mut daily_cost_usd, *day, today) {
                 *cost += spend.cost;
             }
         }

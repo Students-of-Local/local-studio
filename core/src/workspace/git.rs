@@ -34,7 +34,7 @@ async fn git(project: &Path, args: &[&str], timeout: Duration) -> Result<String,
 }
 
 async fn git_output(project: &Path, args: &[&str], timeout: Duration) -> Result<process::Output, String> {
-    run("git", git_args(project, args), project, timeout, None).await
+    run("git", git_args(project, args), project, timeout).await
 }
 
 pub(crate) async fn is_repo(project: &Path) -> bool {
@@ -77,7 +77,7 @@ pub(crate) async fn status(project: &Path) -> Result<GitStatus, String> {
         } else if let Some((plus, minus)) = line.strip_prefix("# branch.ab ").and_then(|value| value.split_once(' ')) {
             ahead = plus.strip_prefix('+').and_then(|count| count.parse().ok()).unwrap_or(0);
             behind = minus.strip_prefix('-').and_then(|count| count.parse().ok()).unwrap_or(0);
-        } else if !line.starts_with('#') && !line.is_empty() {
+        } else if !line.starts_with('#') {
             changed = changed.saturating_add(1);
         }
     }
@@ -139,16 +139,14 @@ pub(crate) async fn branches(project: &Path, query: &str, limit: u32) -> Result<
             _ => continue,
         };
         #[expect(clippy::disallowed_methods, reason = "a case-insensitive search key")]
-        let hit = needle.is_empty() || name.to_lowercase().contains(&needle);
+        let hit = name.to_lowercase().contains(&needle);
         if hit {
             found.push(Branch { name: name.to_string(), remote: is_remote, current, worktree });
         }
     }
     found.sort_by_key(|branch| (branch.remote, !branch.current));
     let total = u32::try_from(found.len()).unwrap_or(u32::MAX);
-    if limit > 0 {
-        found.truncate(limit as usize);
-    }
+    found.truncate(limit as usize);
     Ok((found, total))
 }
 
@@ -392,7 +390,7 @@ pub(crate) async fn commit(project: &Path, message: Option<&str>, style: Writing
     if staged.success() {
         return Err("Nothing to commit.".to_string());
     }
-    let message: Cow<'_, str> = match message.map(str::trim).filter(|text| !text.is_empty()) {
+    let message: Cow<'_, str> = match message.map(str::trim) {
         Some(message) => message.into(),
         None => generated_message(project, style).await?.into(),
     };
@@ -538,7 +536,6 @@ pub(crate) async fn list_pull_requests(project: &Path) -> Result<Vec<PullRequest
 }
 
 pub(crate) async fn branch_pull_request(project: &Path, branch: &str) -> Option<PullRequest> {
-    process::which("gh")?;
     gh::<GhPull>(project, &["pr", "view", branch, "--json", PR_FIELDS], QUICK).await.ok().map(GhPull::into_pull)
 }
 
@@ -582,7 +579,7 @@ pub(crate) async fn fetch(project: &Path, auto_pull: bool) -> bool {
 }
 
 fn fast_forwardable(status: &GitStatus) -> bool {
-    status.upstream.is_some() && status.behind > 0 && status.ahead == 0 && !status.dirty
+    status.behind > 0 && status.ahead == 0 && !status.dirty
 }
 
 pub(crate) async fn pull(project: &Path) -> Result<String, String> {
@@ -732,8 +729,7 @@ pub(crate) async fn clone_project(url: &str, parent: &Path) -> Result<PathBuf, S
         return Err(format!("{} already exists.", destination.display()));
     }
     let destination_text = destination.to_string_lossy().into_owned();
-    let shorthand =
-        !url.contains("://") && !url.contains('@') && !Path::new(url).exists() && url.matches('/').count() == 1;
+    let shorthand = url.matches('/').count() == 1 && !url.contains('@') && !Path::new(url).exists();
     let github = shorthand || url.contains("github.com");
     let (program, args): (&str, &[&str]) = if github && process::which("gh").is_some() {
         ("gh", &["repo", "clone", url, destination_text.as_str()])
@@ -811,7 +807,7 @@ pub(crate) async fn recent_subjects(project: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub(crate) async fn branch_summary(project: &Path) -> (String, Option<String>) {
+pub(crate) async fn branch_summary(project: &Path) -> (String, String) {
     let (log, stat) = match merge_base(project, None).await {
         Ok(base) => {
             let range = format!("{base}..HEAD");
@@ -822,10 +818,10 @@ pub(crate) async fn branch_summary(project: &Path) -> (String, Option<String>) {
         }
         Err(_) => (git(project, &["log", "-20", "--format=- %s%n%b"], QUICK).await.unwrap_or_default(), String::new()),
     };
-    let last = git(project, &["log", "-1", "--format=%s"], QUICK).await.ok().map(|line| line.trim().to_string());
+    let last = git(project, &["log", "-1", "--format=%s"], QUICK).await.unwrap_or_default();
     let mut summary = format!("{}\n\n{}", log.trim(), stat.trim());
     clip(&mut summary, CONTEXT_CHARS);
-    (summary, last.filter(|line| !line.is_empty()))
+    (summary, last.trim().to_string())
 }
 
 pub(crate) fn pull_request_template(project: &Path) -> Option<String> {

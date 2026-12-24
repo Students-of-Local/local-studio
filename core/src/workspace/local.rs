@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use eukhe_types::incident::timestamp_to_ms;
 use reqwest::{Method, StatusCode, Url};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
@@ -21,8 +22,8 @@ use super::model::{
     LocalSnapshot, LocalTailnet, LocalUsage, RegistryModel, RegistryVariant, Settings, TailnetDevice, UsageDay,
 };
 use super::process;
-use super::time::{day_key, monday_of, now_ms, parse_rfc3339_ms, DAY_MS};
-use super::wire::{Entries, Field, Lax};
+use super::time::{day_key, monday_of, now_ms, DAY_MS};
+use super::wire::Lax;
 use crate::session::Loose;
 
 const DEFAULT_URL: &str = "http://127.0.0.1:18091";
@@ -52,7 +53,7 @@ fn whole(value: &Loose<u64>) -> Option<u32> {
 }
 
 fn time_of(value: &Loose<String>) -> Option<i64> {
-    value.get().and_then(|text| parse_rfc3339_ms(text))
+    value.get().and_then(|text| timestamp_to_ms(text))
 }
 
 #[derive(Deserialize, Default)]
@@ -67,7 +68,7 @@ struct Snapshot {
     #[serde(default)]
     auto: Loose<String>,
     #[serde(default)]
-    hardware: Field<WireHardware>,
+    hardware: Loose<WireHardware>,
     #[serde(default)]
     endpoints: Lax<Vec<Lax<WireEndpoint>>>,
     #[serde(default)]
@@ -143,8 +144,6 @@ enum WireState {
     Loaded,
     Empty,
     Unreachable,
-    #[serde(other)]
-    Other,
 }
 
 #[derive(Deserialize, Default)]
@@ -240,7 +239,7 @@ struct Registry {
     #[serde(default)]
     models: Lax<Vec<Lax<WireRegistryModel>>>,
     #[serde(default)]
-    downloads: Lax<Entries<Lax<String>>>,
+    downloads: Lax<BTreeMap<String, Lax<String>>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -558,30 +557,27 @@ fn hardware(value: &WireHardware) -> LocalHardware {
 
 fn endpoint(value: &WireEndpoint, host: &str, memory: &Memory, now: i64) -> LocalEndpoint {
     let port = port_of(&value.port);
-    let mut state = match value.state.value() {
+    let state = match value.state.value() {
         Some(WireState::Loaded) => LocalEngineState::Loaded,
         Some(WireState::Empty) => LocalEngineState::Empty,
-        Some(WireState::Other) | None if value.live.0 => LocalEngineState::Loaded,
-        Some(WireState::Unreachable | WireState::Other) | None => LocalEngineState::Unreachable,
+        None if value.live.0 => LocalEngineState::Loaded,
+        Some(WireState::Unreachable) | None => LocalEngineState::Unreachable,
     };
-    let mut error = value.error.get().cloned();
-    match memory {
-        Memory::Fresh => {}
-        Memory::Silent { at, error: why } => {
-            if now - at > SILENT_LIMIT_MS {
-                state = LocalEngineState::Unreachable;
-            }
-            error = Some(why.clone());
+    let error = value.error.get().cloned();
+    let (state, unconfirmed, error) = match memory {
+        Memory::Fresh => (state, value.failures.0 > 0, error),
+        Memory::Silent { at, error } => {
+            let state = if now - at > SILENT_LIMIT_MS { LocalEngineState::Unreachable } else { state };
+            (state, true, Some(error.clone()))
         }
-        Memory::Gone => state = LocalEngineState::Unreachable,
-    }
-    let outdated =
-        state == LocalEngineState::Loaded && (small(&value.failures) > 0 || !matches!(memory, Memory::Fresh));
+        Memory::Gone => (LocalEngineState::Unreachable, true, error),
+    };
+    let outdated = unconfirmed && state == LocalEngineState::Loaded;
     LocalEndpoint {
         id: value.id.0.clone(),
         controller_id: value.controller_id.0.clone(),
         port,
-        pid: value.pid.value().and_then(|pid| u32::try_from(pid).ok()),
+        pid: whole(&value.pid),
         models: texts(&value.models),
         state,
         stale: outdated,
@@ -726,13 +722,7 @@ fn registry(controller: &str, all: bool, value: Registry) -> LocalRegistry {
                     .collect(),
             })
             .collect(),
-        downloads: value
-            .downloads
-            .0
-             .0
-            .into_iter()
-            .map(|(recipe, Lax(state))| LocalDownload { recipe, state })
-            .collect(),
+        downloads: value.downloads.0.into_iter().map(|(recipe, Lax(state))| LocalDownload { recipe, state }).collect(),
     }
 }
 

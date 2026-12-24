@@ -52,7 +52,8 @@ struct Counts {
 struct Shown {
     before: String,
     typed: String,
-    words: Vec<String>,
+    word: String,
+    next: Option<String>,
 }
 
 struct Engine {
@@ -120,35 +121,30 @@ fn run(path: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, rec
         engine
     });
     while let Ok(first) = receiver.recv() {
-        let mut batch = vec![first];
-        batch.extend(receiver.try_iter());
-        let newest: HashMap<&str, usize> = batch
-            .iter()
-            .enumerate()
-            .filter_map(|(index, ask)| match ask {
-                Ask::Suggest { composer, .. } => Some((composer.as_str(), index)),
-                Ask::Accept { .. } | Ask::Learn { .. } => None,
-            })
-            .collect();
+        let mut batch: Vec<Ask> = Vec::new();
+        for ask in std::iter::once(first).chain(receiver.try_iter()) {
+            if let Ask::Suggest { composer, .. } = &ask {
+                batch.retain(|older| !matches!(older, Ask::Suggest { composer: id, .. } if id == composer));
+            }
+            batch.push(ask);
+        }
         let on = settings.borrow().autocomplete;
         let mut answers = Vec::new();
-        for (index, ask) in batch.iter().enumerate() {
+        for ask in batch {
             match ask {
                 Ask::Suggest { composer, before, after } => {
-                    if newest.get(composer.as_str()) == Some(&index) {
-                        let suggestion =
-                            engine.as_mut().filter(|_| on).and_then(|engine| engine.suggest(composer, before, after));
-                        answers.push((composer.clone(), suggestion));
-                    }
+                    let suggestion =
+                        engine.as_mut().filter(|_| on).and_then(|engine| engine.suggest(&composer, &before, &after));
+                    answers.push((composer, suggestion));
                 }
                 Ask::Accept { composer } => {
                     if let Some(engine) = engine.as_mut().filter(|_| on) {
-                        engine.accept(composer);
+                        engine.accept(&composer);
                     }
                 }
                 Ask::Learn { prompt } => {
                     if let Some(engine) = engine.as_mut() {
-                        engine.learn(prompt);
+                        engine.learn(&prompt);
                     }
                 }
             }
@@ -364,13 +360,13 @@ impl Engine {
 
     fn suggest(&mut self, composer: &str, before: &str, after: &str) -> Option<Suggestion> {
         self.judge(composer, before);
-        self.complete(before, after).map(|(suggestion, typed, words)| {
-            self.shown.insert(composer.to_owned(), Shown { before: before.to_owned(), typed, words });
+        self.complete(before, after).map(|(suggestion, shown)| {
+            self.shown.insert(composer.to_owned(), shown);
             suggestion
         })
     }
 
-    fn complete(&self, before: &str, after: &str) -> Option<(Suggestion, String, Vec<String>)> {
+    fn complete(&self, before: &str, after: &str) -> Option<(Suggestion, Shown)> {
         let (head, typed) = before.split_at(before.trim_end_matches(word_char).len());
         let opener = head.split_at(head.trim_end_matches(|character: char| !character.is_whitespace()).len()).1;
         if !after.is_empty()
@@ -387,17 +383,18 @@ impl Engine {
         let key = fold(typed);
         let word = self.counts.complete(&context, &key)?;
         shift(&mut context, word);
-        let mut words = vec![word.to_owned()];
+        let next = self.counts.follow(&context);
         let mut text = word.strip_prefix(key.as_str()).unwrap_or_default().to_owned();
-        if let Some(next) = self.counts.follow(&context) {
+        if let Some(next) = next {
             text.push(' ');
             text.push_str(next);
-            words.push(next.to_owned());
         }
         if typed.chars().all(char::is_uppercase) {
             text = shout(&text);
         }
-        Some((Suggestion { before: before.to_owned(), text }, key, words))
+        let shown =
+            Shown { before: before.to_owned(), typed: key, word: word.to_owned(), next: next.map(str::to_owned) };
+        Some((Suggestion { before: before.to_owned(), text }, shown))
     }
 
     fn judge(&mut self, composer: &str, before: &str) {
@@ -407,18 +404,17 @@ impl Engine {
         let letters = typed.split_at(end).0;
         let mut current = shown.typed;
         current.push_str(&fold(letters));
-        let Some(word) = shown.words.first() else { return };
         let finished = end < typed.len();
-        let refused = if finished { current != *word } else { !word.starts_with(&current) };
+        let refused = if finished { current != shown.word } else { !shown.word.starts_with(&current) };
         if refused {
-            bump(&mut self.counts.refused, word);
+            bump(&mut self.counts.refused, &shown.word);
             self.dirty = true;
         }
     }
 
     fn accept(&mut self, composer: &str) {
         let Some(shown) = self.shown.get(composer) else { return };
-        for word in &shown.words {
+        for word in std::iter::once(&shown.word).chain(&shown.next) {
             self.dirty |= self.counts.refused.remove(word).is_some();
         }
     }

@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use eukhe_client::saved_sessions::strip_signal_reply_rules;
 use eukhe_types::daemon::agent_roster::RuntimeKind;
+use eukhe_types::incident::timestamp_to_ms;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 
-use crate::model::{Project, Shelf, Subagent, ThreadRow, ThreadStatus};
+use crate::model::{ModelRef, Project, Shelf, Subagent, ThreadRow, ThreadStatus};
 use crate::session::{Loose, Text, WireModel};
 use crate::store::{StoredProject, ThreadFlags};
 use crate::workspace::model::PullRequest;
@@ -109,7 +110,7 @@ struct Saved<'a> {
     #[serde(borrow, default)]
     all_messages_text: Text<'a>,
     #[serde(borrow, default)]
-    model: WireModel<'a>,
+    model: Loose<WireModel<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -173,7 +174,7 @@ struct Summary<'a> {
     #[serde(borrow, default)]
     current_tool: Loose<CurrentTool<'a>>,
     #[serde(borrow, default)]
-    model: WireModel<'a>,
+    model: Loose<WireModel<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -197,10 +198,6 @@ impl Summary<'_> {
             || self.rlm_depth.value().unwrap_or(0) > 0
             || self.parent_session_path.filled().is_some()
     }
-
-    fn title(&self) -> Option<String> {
-        nonblank(self.session_name.filled()).or_else(|| first_line(self.first_message.filled()))
-    }
 }
 
 impl Entry<'_> {
@@ -209,16 +206,16 @@ impl Entry<'_> {
     }
 }
 
-fn nonblank(name: Option<&str>) -> Option<String> {
-    name.filter(|name| !name.trim().is_empty()).map(str::to_owned)
+fn title(name: &Text<'_>, first_message: &Text<'_>) -> Option<String> {
+    [name.get(), first_message.get().map(strip_signal_reply_rules)]
+        .into_iter()
+        .flatten()
+        .find(|text| !text.trim().is_empty())
+        .map(str::to_owned)
 }
 
-fn first_line(first: Option<&str>) -> Option<String> {
-    first.map(strip_signal_reply_rules).filter(|first| !first.trim().is_empty()).map(str::to_owned)
-}
-
-fn provider_and_id(model: &WireModel<'_>) -> (Option<String>, Option<String>) {
-    let (provider, id) = model.model_ref().map(|model| (model.provider, model.id)).unzip();
+fn provider_and_id(model: &Loose<WireModel<'_>>) -> (Option<String>, Option<String>) {
+    let (provider, id) = model.get().map(ModelRef::from).map(|model| (model.provider, model.id)).unzip();
     (provider.filter(|provider| !provider.is_empty()), id)
 }
 
@@ -234,8 +231,8 @@ pub(crate) fn saved_rows<'a>(data: impl Deserializer<'a>) -> Vec<SavedRow> {
                 id: row.id.to_owned(),
                 path: row.path.to_owned(),
                 cwd: row.cwd.get().unwrap_or_default().to_owned(),
-                title: nonblank(row.name.get()).or_else(|| first_line(row.first_message.get())),
-                created: row.created.get().and_then(parse_rfc3339),
+                title: title(&row.name, &row.first_message),
+                created: row.created.get().and_then(timestamp_to_ms),
                 provider,
                 model,
                 text: Arc::from(row.all_messages_text.get().unwrap_or_default()),
@@ -253,13 +250,13 @@ pub(crate) fn roster_row<'a>(entry: impl Deserializer<'a>) -> Option<RosterRow> 
         active_session_id: summary.active_session_id.filled().map(str::to_owned),
         session_file: summary.session_file.filled().map(str::to_owned),
         cwd: summary.cwd.filled().unwrap_or_default().to_owned(),
-        title: summary.title(),
+        title: title(&summary.session_name, &summary.first_message),
         provider,
         model,
         note: summary.note.filled().map(str::to_owned),
         running: entry.running(),
         failed: entry.status_label.get() == Some("failed"),
-        updated_at: summary.last_activity_at.filled().or_else(|| summary.modified.filled()).and_then(parse_rfc3339),
+        updated_at: summary.last_activity_at.filled().or_else(|| summary.modified.filled()).and_then(timestamp_to_ms),
         monitoring: summary.has_registered_cron_job.value().unwrap_or(false)
             || summary.activity.filled() == Some("monitoring"),
         worker: summary
@@ -292,13 +289,13 @@ pub(crate) fn child_row<'a>(agent_id: &str, entry: impl Deserializer<'a>) -> Opt
                 .unwrap_or(entry.status.get().unwrap_or_default())
                 .to_owned(),
             running: entry.running(),
-            started_at: summary.created.filled().and_then(parse_rfc3339),
+            started_at: summary.created.filled().and_then(timestamp_to_ms),
             duration_ms: None,
             tokens: tokens(|usage| usage.input_tokens.value())
                 .saturating_add(tokens(|usage| usage.output_tokens.value())),
             current_tool: summary.current_tool.get().and_then(|tool| tool.name.get()).map(str::to_owned),
             note: summary.note.filled().map(str::to_owned),
-            model: summary.model.model_ref().map(|model| model.id),
+            model: summary.model.get().map(|model| ModelRef::from(model).id),
             answer: None,
         },
     })
@@ -382,7 +379,6 @@ pub(crate) fn row(
     .filter(|at| *at <= now);
     let merged_at = (prefs.auto_settle_merged
         && !flags.auto_settle_disabled
-        && !busy
         && flags.unsettled_at.is_none()
         && facts.pull_request.as_ref().is_some_and(|pull| pull.state.eq_ignore_ascii_case("merged")))
     .then_some(facts.activity_at);
@@ -391,10 +387,13 @@ pub(crate) fn row(
         .pin_order
         .map(|order| (Shelf::Pinned, facts.activity_at, -order))
         .or_else(|| snoozed.map(|until| (Shelf::Snoozed, facts.activity_at, -until)))
-        .or_else(|| settled_at.filter(|_| !busy).map(|at| (Shelf::Settled, at, at)))
         .or_else(|| {
-            (prefs.working_section && busy)
-                .then(|| (Shelf::Working, facts.activity_at, facts.run_started_at.unwrap_or(facts.activity_at)))
+            if busy {
+                let started = facts.run_started_at.unwrap_or(facts.activity_at);
+                prefs.working_section.then_some((Shelf::Working, facts.activity_at, started))
+            } else {
+                settled_at.map(|at| (Shelf::Settled, at, at))
+            }
         })
         .unwrap_or((Shelf::Active, facts.activity_at, facts.activity_at));
     let project = project_for(&facts.cwd, flags.project.as_deref(), projects).map(str::to_owned);
@@ -428,62 +427,8 @@ pub(crate) fn row(
 }
 
 pub(crate) fn arrange(mut rows: Vec<(ThreadRow, i64)>) -> Vec<ThreadRow> {
-    let rank = |shelf: Shelf| match shelf {
-        Shelf::Pinned => 0,
-        Shelf::Active => 1,
-        Shelf::Working => 2,
-        Shelf::Snoozed => 3,
-        Shelf::Settled => 4,
-    };
     rows.sort_by(|(left, left_key), (right, right_key)| {
-        rank(left.shelf)
-            .cmp(&rank(right.shelf))
-            .then_with(|| right_key.cmp(left_key))
-            .then_with(|| left.id.cmp(&right.id))
+        left.shelf.cmp(&right.shelf).then_with(|| right_key.cmp(left_key)).then_with(|| left.id.cmp(&right.id))
     });
     rows.into_iter().map(|(row, _)| row).collect()
-}
-
-fn number(part: Option<&str>) -> Option<i64> {
-    part?.parse().ok()
-}
-
-pub(crate) fn parse_rfc3339(text: &str) -> Option<i64> {
-    let text = text.trim();
-    let (date, time) = text.split_once(['T', 't', ' '])?;
-    let mut date_parts = date.splitn(3, '-');
-    let year = number(date_parts.next())?;
-    let month = number(date_parts.next())?;
-    let day = number(date_parts.next())?;
-    let (clock, offset_ms) = if let Some(clock) = time.strip_suffix(['Z', 'z']) {
-        (clock, 0)
-    } else {
-        let split = time.rfind(['+', '-'])?;
-        let (clock, offset) = time.split_at(split);
-        let sign = if offset.starts_with('-') { -1 } else { 1 };
-        let (hours, minutes) = offset.get(1..)?.split_once(':')?;
-        let minutes = hours.parse::<i64>().ok()? * 60 + minutes.parse::<i64>().ok()?;
-        (clock, sign * minutes * 60_000)
-    };
-    let mut clock_parts = clock.splitn(3, ':');
-    let hour = number(clock_parts.next())?;
-    let minute = number(clock_parts.next())?;
-    let seconds = clock_parts.next()?;
-    let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
-    let second: i64 = whole.parse().ok()?;
-    let digits = fraction.get(..fraction.len().min(3))?;
-    let scale = [0_i64, 100, 10, 1].get(digits.len()).copied()?;
-    let millis = if digits.is_empty() { 0 } else { digits.parse::<i64>().ok()? * scale };
-    let days = days_from_civil(year, month, day);
-    Some(((days * 24 + hour) * 60 + minute) * 60_000 + second * 1000 + millis - offset_ms)
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = year - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let month_index = (month + 9) % 12;
-    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
 }

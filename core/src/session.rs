@@ -65,52 +65,31 @@ impl<T: Copy> Loose<T> {
     }
 }
 
-#[derive(Default, Deserialize)]
-#[serde(untagged)]
-pub(crate) enum WireModel<'a> {
-    Full {
-        #[serde(borrow)]
-        provider: Cow<'a, str>,
-        #[serde(borrow, default)]
-        id: Text<'a>,
-        #[serde(borrow, default, rename = "modelId")]
-        model_id: Text<'a>,
-        #[serde(borrow, default)]
-        name: Text<'a>,
-        #[serde(default)]
-        reasoning: Loose<bool>,
-    },
-    Id(#[serde(borrow)] Cow<'a, str>),
-    Other(IgnoredAny),
-    #[default]
-    #[serde(skip)]
-    Absent,
+#[derive(Deserialize)]
+pub(crate) struct WireModel<'a> {
+    #[serde(borrow)]
+    provider: Cow<'a, str>,
+    #[serde(borrow, alias = "modelId")]
+    id: Cow<'a, str>,
+    #[serde(borrow, default)]
+    name: Text<'a>,
+    #[serde(default)]
+    reasoning: Loose<bool>,
 }
 
-impl WireModel<'_> {
-    pub(crate) fn model_ref(&self) -> Option<ModelRef> {
-        match self {
-            Self::Full { provider, id, model_id, name, reasoning } => Some(ModelRef {
-                provider: provider.as_ref().to_owned(),
-                id: if id.present() { id.get() } else { model_id.get() }?.to_owned(),
-                name: name.get().map(str::to_owned),
-                reasoning: reasoning.value().unwrap_or(false),
-            }),
-            Self::Id(id) => {
-                Some(ModelRef { provider: String::new(), id: id.as_ref().to_owned(), name: None, reasoning: false })
-            }
-            Self::Other(_) | Self::Absent => None,
+impl From<&WireModel<'_>> for ModelRef {
+    fn from(model: &WireModel<'_>) -> Self {
+        Self {
+            provider: model.provider.as_ref().to_owned(),
+            id: model.id.as_ref().to_owned(),
+            name: model.name.get().map(str::to_owned),
+            reasoning: model.reasoning.value().unwrap_or(false),
         }
-    }
-
-    fn present(&self) -> bool {
-        !matches!(self, Self::Absent)
     }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct LiveState {
-    pub(crate) session_id: String,
     pub(crate) session_file: Option<String>,
     pub(crate) name: Option<String>,
     pub(crate) cwd: String,
@@ -165,15 +144,13 @@ impl From<&Context> for ContextUsage {
 #[serde(rename_all = "camelCase")]
 struct State<'a> {
     #[serde(borrow, default)]
-    session_id: Text<'a>,
-    #[serde(borrow, default)]
     session_file: Text<'a>,
     #[serde(borrow, default)]
     session_name: Text<'a>,
     #[serde(borrow, default)]
     cwd: Text<'a>,
     #[serde(borrow, default)]
-    model: WireModel<'a>,
+    model: Loose<WireModel<'a>>,
     #[serde(borrow, default)]
     thinking_level: Text<'a>,
     #[serde(borrow, default)]
@@ -238,7 +215,7 @@ impl Queue {
     }
 }
 
-fn assign<T>(slot: &mut T, value: Option<T>) {
+pub(crate) fn assign<T>(slot: &mut T, value: Option<T>) {
     if let Some(value) = value {
         *slot = value;
     }
@@ -250,11 +227,10 @@ impl LiveState {
         let name = state.session_name.get().filter(|name| !name.trim().is_empty()).map(str::to_owned);
         let context = state.context_usage.get().map(ContextUsage::from);
         let service_tier = state.service_tier.filled().map(str::to_owned);
-        assign(&mut self.session_id, state.session_id.get().map(str::to_owned));
         assign(&mut self.session_file, state.session_file.get().map(|file| Some(file.to_owned())));
         assign(&mut self.name, state.session_name.present().then_some(name));
         assign(&mut self.cwd, state.cwd.get().map(str::to_owned));
-        assign(&mut self.model, state.model.present().then(|| state.model.model_ref()));
+        assign(&mut self.model, state.model.present().then(|| state.model.get().map(ModelRef::from)));
         assign(&mut self.thinking_level, state.thinking_level.get().map(str::to_owned));
         assign(&mut self.thinking_levels, state.available_thinking_levels.get().map(Vec::as_slice).map(texts));
         self.busy = state.is_streaming.value().unwrap_or(self.busy);
@@ -371,7 +347,7 @@ pub(crate) fn model_options<'a>(
 }
 
 pub(crate) fn model_ref<'a>(value: impl Deserializer<'a>) -> Option<ModelRef> {
-    WireModel::deserialize(value).ok()?.model_ref()
+    WireModel::deserialize(value).ok().as_ref().map(ModelRef::from)
 }
 
 fn replace<T: PartialEq>(slot: &mut T, value: T) -> bool {

@@ -145,9 +145,7 @@ async fn eukhe(program: &Path, args: &[&OsStr]) -> Result<(), String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Some(path) = process::joined_path() {
-        command.env("PATH", path);
-    }
+    process::set_search_path(command.as_std_mut());
     let output = tokio::time::timeout(EUKHE_TIMEOUT, command.output())
         .await
         .map_err(|_elapsed| format!("{} did not answer within {} s.", program.display(), EUKHE_TIMEOUT.as_secs()))?

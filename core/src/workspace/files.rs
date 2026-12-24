@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 use ignore::WalkBuilder;
 
 use super::model::{FileContent, FileEntry, SearchHit};
+use crate::transcript::truncate;
 
 pub(crate) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_WALK_ENTRIES: usize = 100_000;
 const SEARCH_BUDGET: Duration = Duration::from_secs(10);
 const PREVIEW_CHARS: usize = 200;
-const DEFAULT_LIMIT: usize = 50;
 
 pub(crate) fn root(project: &str) -> Result<PathBuf, String> {
     let root = Path::new(project).canonicalize().map_err(|error| format!("Project folder is unavailable: {error}"))?;
@@ -255,17 +255,9 @@ fn fuzzy_score(query: &[char], needle: &str, path: &str) -> Option<i64> {
     Some(score * 16 - i64::try_from(path.len()).unwrap_or(i64::MAX))
 }
 
-fn hit_limit(limit: u32) -> usize {
-    if limit == 0 {
-        DEFAULT_LIMIT
-    } else {
-        limit as usize
-    }
-}
-
 pub(crate) fn search_files(project: &str, query: &str, limit: u32) -> Result<Vec<SearchHit>, String> {
     let root = root(project)?;
-    let limit = hit_limit(limit);
+    let limit = limit as usize;
     let query: Vec<char> = query.chars().filter(|character| !character.is_whitespace()).collect();
     let needle = lowered(&query.iter().collect::<String>());
     let mut best: BinaryHeap<Reverse<(i64, Reverse<String>, bool)>> = BinaryHeap::new();
@@ -285,12 +277,10 @@ pub(crate) fn search_files(project: &str, query: &str, limit: u32) -> Result<Vec
             best.pop();
         }
     }
-    let mut hits: Vec<(i64, String, bool)> =
-        best.into_iter().map(|Reverse((score, Reverse(relative), directory))| (score, relative, directory)).collect();
-    hits.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
-    Ok(hits
+    Ok(best
+        .into_sorted_vec()
         .into_iter()
-        .map(|(_, relative, directory)| SearchHit {
+        .map(|Reverse((_, Reverse(relative), directory))| SearchHit {
             preview: relative.rsplit_once('/').map_or("", |(parent, _)| parent).to_string(),
             relative: if directory { format!("{relative}/") } else { relative },
             line: None,
@@ -298,19 +288,9 @@ pub(crate) fn search_files(project: &str, query: &str, limit: u32) -> Result<Vec
         .collect())
 }
 
-fn preview(line: &str) -> String {
-    let trimmed = line.trim();
-    if trimmed.chars().count() <= PREVIEW_CHARS {
-        return trimmed.to_string();
-    }
-    let mut cut: String = trimmed.chars().take(PREVIEW_CHARS).collect();
-    cut.push('…');
-    cut
-}
-
 pub(crate) fn search_text(project: &str, query: &str, limit: u32) -> Result<Vec<SearchHit>, String> {
     let root = root(project)?;
-    let limit = hit_limit(limit);
+    let limit = limit as usize;
     if query.is_empty() {
         return Ok(Vec::new());
     }
@@ -342,7 +322,7 @@ pub(crate) fn search_text(project: &str, query: &str, limit: u32) -> Result<Vec<
             hits.push(SearchHit {
                 relative: relative.clone(),
                 line: Some(u32::try_from(index + 1).unwrap_or(u32::MAX)),
-                preview: preview(line),
+                preview: truncate(line.trim(), PREVIEW_CHARS),
             });
         }
     }

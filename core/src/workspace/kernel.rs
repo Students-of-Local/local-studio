@@ -160,9 +160,7 @@ async fn check(program: &Path) -> Result<Check, String> {
 fn command(program: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).env("NO_COLOR", "1").kill_on_drop(true);
-    if let Some(path) = process::joined_path() {
-        command.env("PATH", path);
-    }
+    process::set_search_path(command.as_std_mut());
     command
 }
 

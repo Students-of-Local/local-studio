@@ -21,9 +21,10 @@ use super::model::{
     CustomProvider, EndpointPreset, LocalController, LocalEngine, LocalEngineState, ProviderApi, ProviderCredential,
     ProviderKey, ProviderKind, ProviderModel, ProviderStatus,
 };
-use super::{trimmed, ModelsReloader, Workspace};
+use super::{trimmed, Workspace};
 use crate::model::{ModelOption, Update};
 use crate::session::{Loose, Text};
+use crate::studio::Command;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -322,7 +323,7 @@ fn statuses(state: &ProviderState, files: &Files) -> Vec<ProviderStatus> {
                 id: built_in.id.to_string(),
                 name: built_in.name.to_string(),
                 kind: ProviderKind::BuiltIn,
-                configured: configured || credential != ProviderCredential::Missing,
+                configured: credential != ProviderCredential::Missing,
                 credential,
                 model_count,
                 env_var: Some(built_in.env.to_string()),
@@ -420,7 +421,7 @@ fn engine_provider(controller: &LocalController, port: u16) -> String {
 fn engines(fleet: &[LocalController], providers: &Object) -> Vec<LocalEngine> {
     fleet
         .iter()
-        .filter(|controller| controller.reachable && controller.has_controller)
+        .filter(|controller| controller.reachable)
         .flat_map(|controller| {
             controller
                 .endpoints
@@ -762,7 +763,7 @@ fn excerpt(body: &str, key: Option<&str>) -> String {
         out.push_str(word);
         separator = " ";
     }
-    if let Some(key) = key.filter(|key| !key.is_empty()) {
+    if let Some(key) = key {
         out = out.replace(key, "•••");
     }
     if let Some((cut, _)) = out.char_indices().nth(EXCERPT) {
@@ -844,18 +845,6 @@ fn chosen_key(key: &ProviderKey) -> Option<&str> {
 }
 
 impl Workspace {
-    pub(crate) fn set_models_reloader(&self, reloader: ModelsReloader) {
-        *self.inner.models_reloader.lock().unwrap_or_else(PoisonError::into_inner) = Some(reloader);
-    }
-
-    fn reload_models(&self, request: String, message: String) {
-        let reloader = self.inner.models_reloader.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        match reloader {
-            Some(reloader) => reloader(Some((request, message))),
-            None => self.push(Update::RequestDone { request, message }),
-        }
-    }
-
     fn agent(&self) -> Result<PathBuf, String> {
         self.inner
             .agent_dir
@@ -869,7 +858,7 @@ impl Workspace {
     {
         let workspace = self.clone();
         self.answer(request, work, move |request, message| {
-            workspace.reload_models(request, message);
+            workspace.inner.commands.send(Command::LoadModels { answer: Some((request, message)) }).ok();
             Vec::new()
         });
     }

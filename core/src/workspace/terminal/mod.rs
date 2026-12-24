@@ -181,29 +181,24 @@ impl Session {
             return;
         };
         let mut pending = true;
-        let mut last: Option<Instant> = None;
+        let mut due = Instant::now();
         loop {
-            let wait = if pending {
-                last.map_or(Duration::ZERO, |last| (last + FRAME).saturating_duration_since(Instant::now()))
-            } else {
-                Duration::MAX
-            };
+            let wait = if pending { due.saturating_duration_since(Instant::now()) } else { Duration::MAX };
             let received = inbox.recv_timeout(wait);
             if let Err(RecvTimeoutError::Disconnected) = received {
                 break;
             }
             let outcome = received.ok().and_then(|message| self.or_notice(self.handle(&mut emulator, message)));
-            pending |= matches!(outcome, Some(Outcome::Changed | Outcome::Exited(_)));
-            let exited = if let Some(Outcome::Exited(code)) = outcome { Some(code) } else { None };
-            let due = last.is_none_or(|last| last.elapsed() >= FRAME);
-            if pending && (due || exited.is_some()) {
-                if let Some(frame) = self.or_notice(emulator.frame(false)).flatten() {
+            pending |= matches!(outcome, Some(Outcome::Changed));
+            let exited = matches!(outcome, Some(Outcome::Exited(_)));
+            if exited || (pending && Instant::now() >= due) {
+                if let Some(frame) = self.or_notice(emulator.frame()).flatten() {
                     self.mailbox.push_frame(&self.id, frame);
                 }
                 pending = false;
-                last = Some(Instant::now());
+                due = Instant::now() + FRAME;
             }
-            if let Some(code) = exited {
+            if let Some(Outcome::Exited(code)) = outcome {
                 self.mailbox.push(Update::TerminalExited { terminal: self.id.clone(), code });
             }
         }
@@ -248,9 +243,11 @@ impl Session {
     }
 
     fn answer(&self, request: String, text: Result<String, libghostty_vt::Error>) {
-        self.mailbox.push(match text {
-            Ok(text) => Update::TerminalText { request, terminal: self.id.clone(), text },
-            Err(error) => Update::RequestFailed { request, message: error.to_string() },
+        let text = text.map_err(|error| error.to_string());
+        self.mailbox.answer(request, text, |request, text| Update::TerminalText {
+            request,
+            terminal: self.id.clone(),
+            text,
         });
     }
 

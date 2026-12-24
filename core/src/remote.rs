@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
 use crate::model::Update;
-use crate::studio::now_ms;
+use crate::workspace::now_ms;
 
 mod session;
 mod view;

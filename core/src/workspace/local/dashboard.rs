@@ -1,13 +1,14 @@
 use std::time::{Duration, Instant};
 
+use eukhe_types::calendar::parse_date_days;
 use reqwest::Method;
 use serde::Deserialize;
 
-use super::{port_of, small, texts, time_of, whole, Endpoint, Field, Lax, Local};
+use super::{port_of, small, texts, time_of, whole, Endpoint, Lax, Local};
 use crate::session::Loose;
 use crate::workspace::history::{self, DayTokens};
 use crate::workspace::model::{LocalDashboard, LocalEngineTelemetry, LocalGpuTelemetry, Settings, TokenHistory};
-use crate::workspace::time::{days_since_epoch, now_ms, parse_rfc3339_ms};
+use crate::workspace::time::now_ms;
 
 const HISTORY_EVERY: Duration = Duration::from_secs(60);
 const TELEMETRY_TIMEOUT: Duration = Duration::from_secs(8);
@@ -16,12 +17,13 @@ const MIB: u64 = 1024 * 1024;
 pub(crate) struct DashboardWatch {
     controller: String,
     endpoint: Option<Endpoint>,
-    history: Option<(Instant, History)>,
+    history: History,
+    history_at: Option<Instant>,
 }
 
 impl DashboardWatch {
     pub(crate) fn new(controller: String) -> Self {
-        Self { controller, endpoint: None, history: None }
+        Self { controller, endpoint: None, history: History::default(), history_at: None }
     }
 }
 
@@ -41,7 +43,7 @@ struct Telemetry {
     #[serde(default)]
     generated_at: Loose<String>,
     #[serde(default)]
-    history: Field<History>,
+    history: Loose<History>,
 }
 
 #[derive(Deserialize, Default)]
@@ -161,18 +163,15 @@ fn gpu(value: &WireGpu) -> LocalGpuTelemetry {
     }
 }
 
-fn day_number(day: &str) -> Option<i64> {
-    parse_rfc3339_ms(&format!("{day}T00:00:00Z")).map(days_since_epoch)
-}
-
 fn token_history(days: &[Lax<Day>], now: i64) -> TokenHistory {
     let days = days.iter().filter_map(|Lax(day)| {
-        day_number(&day.date.0).map(|number| DayTokens { day: number, read: day.prompt.0, written: day.generation.0 })
+        let date = parse_date_days(&day.date.0)?;
+        Some(DayTokens { day: date, read: day.prompt.0, written: day.generation.0 })
     });
     history::token_history(days, None, now)
 }
 
-fn dashboard(controller: &str, live: &Telemetry, history: Option<&History>, now: i64) -> LocalDashboard {
+fn dashboard(controller: &str, live: &Telemetry, history: &History, now: i64) -> LocalDashboard {
     let current = &live.live.0;
     let peaks = &live.peaks.0;
     let gpus: Vec<LocalGpuTelemetry> = live.gpus.0.iter().map(|Lax(value)| gpu(value)).collect();
@@ -195,8 +194,7 @@ fn dashboard(controller: &str, live: &Telemetry, history: Option<&History>, now:
     };
     let running = whole(&current.running);
     let decode_tps = current.decode_tps.value();
-    let decode = history.map(|history| &history.decode.0);
-    let step = decode.and_then(|decode| decode.step_seconds.value()).map_or(0, |seconds| seconds * 1000);
+    let decode = &history.decode.0;
     LocalDashboard {
         controller: controller.to_string(),
         error: None,
@@ -228,12 +226,10 @@ fn dashboard(controller: &str, live: &Telemetry, history: Option<&History>, now:
         gpus,
         memory_used_bytes,
         memory_total_bytes,
-        decode_series: decode
-            .map(|decode| decode.values.0.iter().filter_map(Loose::value).collect())
-            .unwrap_or_default(),
-        decode_series_start_ms: decode.and_then(|decode| time_of(&decode.start)).unwrap_or(0),
-        decode_series_step_ms: step,
-        tokens: token_history(history.map_or(&[], |history| history.days.0.as_slice()), now),
+        decode_series: decode.values.0.iter().filter_map(Loose::value).collect(),
+        decode_series_start_ms: time_of(&decode.start).unwrap_or(0),
+        decode_series_step_ms: decode.step_seconds.value().map_or(0, |seconds| seconds * 1000),
+        tokens: token_history(&history.days.0, now),
         generated_at_ms: time_of(&live.generated_at).unwrap_or(now),
     }
 }
@@ -241,9 +237,7 @@ fn dashboard(controller: &str, live: &Telemetry, history: Option<&History>, now:
 impl Local {
     pub(crate) async fn dashboard(&self, settings: &Settings, watch: &mut DashboardWatch) -> LocalDashboard {
         match self.telemetry(settings, watch).await {
-            Ok(live) => {
-                dashboard(&watch.controller, &live, watch.history.as_ref().map(|(_, history)| history), now_ms())
-            }
+            Ok(live) => dashboard(&watch.controller, &live, &watch.history, now_ms()),
             Err(error) => {
                 let error = if error.contains("/api/telemetry") {
                     "This machine runs an older Local controller without live figures. Update it to see them."
@@ -263,14 +257,13 @@ impl Local {
             let root = self.ensure(settings).await?;
             self.target(&root, &watch.controller).await?.into_owned()
         };
-        let stale = watch.history.as_ref().is_none_or(|(at, _)| at.elapsed() >= HISTORY_EVERY);
+        let stale = watch.history_at.is_none_or(|at| at.elapsed() >= HISTORY_EVERY);
         let path = if stale { "/api/telemetry?history=1" } else { "/api/telemetry" };
         let mut value: Telemetry = self.request(&endpoint, Method::GET, path, None, TELEMETRY_TIMEOUT).await?;
         watch.endpoint = Some(endpoint);
-        if let Field::Present(history) = std::mem::take(&mut value.history) {
-            if stale {
-                watch.history = Some((Instant::now(), history));
-            }
+        if let Some(history) = std::mem::take(&mut value.history).into_value() {
+            watch.history = history;
+            watch.history_at = Some(Instant::now());
         }
         Ok(value)
     }

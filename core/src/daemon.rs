@@ -7,12 +7,13 @@ use anyhow::{anyhow, Context};
 use eukhe_client::daemon_build::{relation, Build, Relation};
 use eukhe_client::daemon_client::{is_connect_failure, DaemonClient, DaemonClientEvent};
 use eukhe_client::launcher::{ProcessLauncher, SocketTakeover};
-use eukhe_types::daemon::DaemonCommand;
+use eukhe_types::daemon::{DaemonCommand, DaemonSessionLifecycle};
+use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
 use crate::mailbox::Mailbox;
-use crate::model::NoticeLevel;
+use crate::model::{DaemonMismatch, NoticeLevel};
 use crate::studio::DaemonLaunch;
 
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
@@ -93,7 +94,7 @@ pub(crate) fn bundled_version(launch: Option<&DaemonLaunch>) -> Option<String> {
     (output.status.success() && !version.is_empty()).then(|| version.to_string())
 }
 
-pub(crate) fn mismatch(bundled: &str, daemon: Build<'_>) -> Option<String> {
+pub(crate) fn mismatch(bundled: &str, daemon: Build<'_>) -> Option<DaemonMismatch> {
     if daemon.version == bundled {
         return None;
     }
@@ -103,7 +104,41 @@ pub(crate) fn mismatch(bundled: &str, daemon: Build<'_>) -> Option<String> {
         Relation::Newer => "is newer than",
         Relation::Same | Relation::Other => "is another build than",
     };
-    Some(format!("Eukhe daemon {} {how} this app's {bundled}", daemon.version))
+    Some(DaemonMismatch {
+        daemon_version: daemon.version.to_owned(),
+        app_version: bundled.to_owned(),
+        message: format!("Eukhe daemon {} {how} this app's {bundled}", daemon.version),
+        busy_sessions: 0,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Created {
+    active_session_id: String,
+}
+
+#[expect(clippy::disallowed_types, reason = "eukhe-types takes a session config as untyped JSON")]
+pub(crate) async fn open_unsaved(client: &DaemonClient, config: serde_json::Value) -> Result<String, String> {
+    let created = client
+        .request_ok(DaemonCommand::Create {
+            id: None,
+            session_path: None,
+            continue_recent: None,
+            no_session: Some(true),
+            name: None,
+            config: Some(config),
+            runtime_metadata: None,
+            lifecycle: Some(DaemonSessionLifecycle::ClientOwned),
+            env: None,
+            launch_env: None,
+            rest: no_rest(),
+        })
+        .await
+        .map_err(|error| format!("{error:#}"))?;
+    Created::deserialize(created)
+        .map(|created| created.active_session_id)
+        .map_err(|_error| "The daemon opened a session without an id.".to_owned())
 }
 
 struct Takeover<'a>(&'a Mailbox);

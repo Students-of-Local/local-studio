@@ -26,6 +26,7 @@ pub const GUIDE: &str = include_str!("../../docs/guide.md");
 pub use autocomplete::ghost_text;
 pub use browser::{browser_use_reason, BrowserUse};
 pub use distill::{Confirmed, DistillPhase, DistillRequest, DistillState};
+pub use eukhe_types::calendar::{civil_from_days, parse_date_days};
 pub use highlight::{highlight, highlight_lines, CodeSegment, SyntaxKind};
 pub use model::{
     Block, CommandKind, ComputerAccess, ComputerUse, Connection, ContextUsage, DaemonMismatch, Delivery, FileChange,
@@ -39,7 +40,7 @@ pub use remote::{Pairing, RemoteDevice, RemoteState, RemoteTunnel};
 pub use scratch::{check_scratch_agent, stored_keys_empty};
 pub use studio::{DaemonLaunch, Studio, StudioConfig, StudioError, Waker};
 pub use workspace::model::*;
-pub use workspace::{endpoint_presets, terminal_preview};
+pub use workspace::{endpoint_presets, now_ms, terminal_preview};
 
 #[cfg(feature = "ffi")]
 uniffi::setup_scaffolding!("local_studio_core");

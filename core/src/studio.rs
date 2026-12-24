@@ -2747,7 +2747,6 @@ impl Actor {
                     .and_then(|thread| thread.cwd.as_deref())
                     .or_else(|| self.saved.get(id).map(|row| row.cwd.as_str()))
                     .and_then(|cwd| threads::git_head(cwd).worktree);
-                self.workspace.thread_deleted(worktree);
                 self.threads.remove(id);
                 self.saved.remove(id);
                 self.roster.retain(|_, row| row.session_id != id);
@@ -2755,6 +2754,9 @@ impl Actor {
                 self.save();
                 self.mailbox.unfocus(id);
                 self.dirty = true;
+                let rows = self.rows(false);
+                self.protect_worktrees(&rows);
+                self.workspace.thread_deleted(worktree);
             }
             Err(error) => self.mailbox.notice(NoticeLevel::Error, error),
         }
@@ -3980,6 +3982,19 @@ impl Actor {
         self.release(id).await;
     }
 
+    fn protect_worktrees(&mut self, rows: &[ThreadRow]) {
+        if self.saved_list != SavedList::Read {
+            return;
+        }
+        let mut protected: Vec<String> = rows.iter().filter_map(|row| row.worktree.clone()).collect();
+        protected.sort();
+        protected.dedup();
+        if self.protected.as_ref() != Some(&protected) {
+            self.workspace.protect_worktrees(&protected);
+            self.protected = Some(protected);
+        }
+    }
+
     fn rows(&mut self, archived: bool) -> Vec<ThreadRow> {
         let now = now_ms();
         let prefs = {
@@ -4085,15 +4100,7 @@ impl Actor {
         }
         self.dirty = false;
         let rows = self.rows(false);
-        if self.saved_list == SavedList::Read {
-            let mut protected: Vec<String> = rows.iter().filter_map(|row| row.worktree.clone()).collect();
-            protected.sort();
-            protected.dedup();
-            if self.protected.as_ref() != Some(&protected) {
-                self.workspace.protect_worktrees(&protected);
-                self.protected = Some(protected);
-            }
-        }
+        self.protect_worktrees(&rows);
         if self.last_rows.as_ref() != Some(&rows) {
             let previous = self.last_rows.replace(rows.clone());
             self.index_rows(Some(previous.as_deref().unwrap_or_default()), None);

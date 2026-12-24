@@ -513,6 +513,7 @@ fn first_run(harness: &mut Harness, repo: &Path, port: u16, fixtures: &Path) -> 
     for step in [thread_links_and_forge, text_generation_and_cleanup] {
         step(harness, &project, fixtures)?;
     }
+    cleanup_on_delete(harness)?;
     worktree_default_without_git(harness, &repo.with_file_name("plain"))?;
     local(harness, port)
 }
@@ -746,6 +747,38 @@ fn text_generation_and_cleanup(harness: &mut Harness, project: &str, fixtures: &
     let message = harness.view.done.pop().map(|(_, message)| message).unwrap_or_default();
     ensure!(message.contains("smoke-worktree"), "the unchanged smoke/worktree is removed: {message}");
     ensure!(!message.contains("smoke-setup"), "worktrees of open threads are protected: {message}");
+    Ok(())
+}
+
+fn cleanup_on_delete(harness: &mut Harness) -> anyhow::Result<()> {
+    let mut settings = harness.view.settings.take().context("settings")?;
+    settings.worktree_cleanup_on_delete = true;
+    harness.studio.update_settings(settings);
+    harness.pump("worktree cleanup on delete saved", |view| {
+        view.settings.as_ref().is_some_and(|settings| settings.worktree_cleanup_on_delete)
+    })?;
+    let mut delete = |name: &str| -> anyhow::Result<PathBuf> {
+        let (thread, worktree) = harness
+            .view
+            .threads
+            .iter()
+            .find_map(|row| {
+                let worktree = Path::new(row.worktree.as_deref()?);
+                worktree.ends_with(name).then(|| (row.id.clone(), worktree.to_owned()))
+            })
+            .with_context(|| format!("no open thread in {name}"))?;
+        harness.studio.delete_thread(thread.clone());
+        harness
+            .pump(&format!("the thread in {name} deleted"), |view| view.threads.iter().all(|row| row.id != thread))?;
+        Ok(worktree)
+    };
+    let changed = delete("smoke-status")?;
+    let clean = delete("smoke-setup")?;
+    harness.take("the deleted thread's clean worktree removed", View::STEP, |_| (!clean.exists()).then_some(()))?;
+    harness.take("the deleted thread's changed worktree reported as kept", View::STEP, |harness| {
+        harness.notices.iter().any(|text| text.contains("Worktree kept") && text.contains("smoke-status")).then_some(())
+    })?;
+    ensure!(changed.join("made.txt").is_file(), "{} lost its uncommitted file", changed.display());
     Ok(())
 }
 

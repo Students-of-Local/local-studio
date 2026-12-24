@@ -11,13 +11,13 @@ use tokio::task::JoinSet;
 use tokio::time::{interval_at, sleep_until, timeout, Instant, MissedTickBehavior};
 
 use crate::channel::{Identity, Key};
-use crate::disk::{Disk, Pending, SavedHost, SavedInbox, SavedThread};
+use crate::disk::{Disk, Parts, Pending, SavedHost, SavedInbox, SavedThread};
 use crate::link::{key_text, parse_key, Access, PairingLink};
 use crate::socket::{dial, Incoming, Outgoing, SocketError};
 use crate::wire::{
-    mark, Action, Agent, AlertKind, Answer, Delivery, Device, Down, Git, Greeting, Have, Hello, HostState, Item,
-    ItemKind, Level, Load, Model, Page, Project, Prompt, Query, Queued, Refusal, Row, RowEdit, Shelf, Start, Status,
-    Thread, Up, PROTOCOL,
+    mark, pack, Action, Agent, AlertKind, Answer, Delivery, Device, Down, Git, Greeting, Have, Hello, HostState, Item,
+    ItemKind, Level, Load, Model, Page, Part, Project, Prompt, Query, Queued, Refusal, Row, RowEdit, Shelf, Start,
+    Status, Thread, Up, PROTOCOL,
 };
 
 const STAGGER: Duration = Duration::from_millis(200);
@@ -34,6 +34,8 @@ const LINGER_FOR: Duration = Duration::from_secs(10);
 const SAVE_AFTER: Duration = Duration::from_secs(3);
 const STALE_MS: i64 = 10_000;
 const AHEAD: usize = 8;
+const PIECE: usize = 32 * 1024;
+const UNCONFIRMED: usize = 128 * 1024;
 const NOT_CONNECTED: &str = "Not connected to the host, so nothing was done.";
 const NO_ROOM: &str = "No connected computer has this project and this model.";
 
@@ -490,6 +492,35 @@ fn order(pending: &Pending) -> Up {
     }
 }
 
+fn hand(pending: &mut Pending, link: &Link) -> bool {
+    if pending.parts.is_none() {
+        let order = order(pending);
+        let bytes = pack(&order);
+        if waits(&pending.action) == Waits::Briefly || bytes.len() <= PIECE {
+            return link.up.send(order).is_ok();
+        }
+        pending.parts = Some(Parts { bytes, held: 0, sent: Some(0) });
+    }
+    let Some(Parts { bytes, held, sent }) = &mut pending.parts else { return false };
+    let part = |at: usize, piece: &[u8]| {
+        link.up
+            .send(Up::Part { part: Part { id: pending.id.clone(), at, size: bytes.len(), bytes: piece.to_vec() } })
+            .is_ok()
+    };
+    let Some(sent) = sent else {
+        part(0, &[]);
+        return false;
+    };
+    while sent.saturating_sub(*held) < UNCONFIRMED {
+        let Some(piece) = bytes.get(*sent..).and_then(|rest| rest.chunks(PIECE).next()) else { break };
+        if !part(*sent, piece) {
+            break;
+        }
+        *sent += piece.len();
+    }
+    *sent == bytes.len()
+}
+
 fn target(action: &Action) -> Option<&str> {
     match action {
         Action::Send { thread, .. }
@@ -810,6 +841,7 @@ impl Engine {
                 self.outbox.retain(|pending| pending.id != request);
                 self.save_outbox();
                 self.show_thread();
+                self.deliver();
             }
             Command::Ask { request, host, query } => {
                 let Some(key) = parse_key(&host) else { return };
@@ -919,8 +951,8 @@ impl Engine {
     }
 
     fn save_outbox(&self) {
-        let kept: Vec<Pending> =
-            self.outbox.iter().filter(|pending| waits(&pending.action) == Waits::OnDisk).cloned().collect();
+        let kept: Vec<&Pending> =
+            self.outbox.iter().filter(|pending| waits(&pending.action) == Waits::OnDisk).collect();
         self.report("the unsent messages", self.disk.save_outbox(&kept));
     }
 
@@ -984,17 +1016,13 @@ impl Engine {
             return;
         };
         let waits = waits(&action);
-        let mut pending = Pending { id: request, host, at: now_ms(), action, error: None, sent: false };
-        match (&known.link, &known.state) {
-            (Some(link), _) => pending.sent = link.up.send(order(&pending)).is_ok(),
-            (None, LinkState::Connecting | LinkState::Online { .. }) => {}
-            (None, _) if waits == Waits::Briefly => {
-                self.changes.push(Change::Failed { request: pending.id, message: NOT_CONNECTED.to_owned() });
-                return;
-            }
-            (None, _) => {}
+        let near = known.link.is_some() || matches!(known.state, LinkState::Connecting | LinkState::Online { .. });
+        if waits == Waits::Briefly && !near {
+            self.changes.push(Change::Failed { request, message: NOT_CONNECTED.to_owned() });
+            return;
         }
-        self.outbox.push(pending);
+        self.outbox.push(Pending { id: request, host, at: now_ms(), action, error: None, sent: false, parts: None });
+        self.deliver();
         if waits == Waits::OnDisk {
             self.save_outbox();
             self.show_thread();
@@ -1035,9 +1063,10 @@ impl Engine {
         let mut pending = self.outbox.remove(at);
         pending.id = fresh_id();
         pending.error = None;
-        let link = self.hosts.iter().find(|host| host.saved.key == pending.host).and_then(|host| host.link.as_ref());
-        pending.sent = link.is_some_and(|link| link.up.send(order(&pending)).is_ok());
+        pending.sent = false;
+        pending.parts = None;
         self.outbox.push(pending);
+        self.deliver();
         self.save_outbox();
         self.show_thread();
     }
@@ -1165,17 +1194,43 @@ impl Engine {
         if self.foreground && self.open.as_ref().is_some_and(|open| open.host == key) {
             self.watch();
         }
-        if let Some(host) = self.hosts.iter().find(|host| host.key == key) {
-            let owed = |pending: &&mut Pending| pending.host == host.saved.key && pending.error.is_none();
-            for (pending, link) in self.outbox.iter_mut().filter(owed).zip(std::iter::repeat(host.link.as_ref())) {
-                pending.sent = link.is_some_and(|link| link.up.send(order(pending)).is_ok());
+        let host = key_text(&key);
+        for pending in self.outbox.iter_mut().filter(|pending| pending.host == host) {
+            pending.sent = false;
+            if let Some(parts) = &mut pending.parts {
+                parts.sent = None;
             }
         }
+        self.deliver();
         for (request, (_, query)) in self.asks.iter().filter(|(_, (host, _))| *host == key) {
             self.up(key, Up::Ask { id: request.clone(), query: query.clone() });
         }
         self.show_hosts();
         self.fetch(key);
+    }
+
+    fn deliver(&mut self) {
+        for host in &self.hosts {
+            let Some(link) = &host.link else { continue };
+            let owed =
+                |pending: &&mut Pending| pending.host == host.saved.key && pending.error.is_none() && !pending.sent;
+            let mut uploading = false;
+            for pending in self.outbox.iter_mut().filter(owed) {
+                if !uploading || waits(&pending.action) == Waits::Briefly {
+                    pending.sent = hand(pending, link);
+                    uploading |= !pending.sent;
+                }
+            }
+        }
+    }
+
+    fn held(&mut self, id: &str, bytes: usize) {
+        let pending = self.outbox.iter_mut().find(|pending| pending.id == id);
+        if let Some(parts) = pending.and_then(|pending| pending.parts.as_mut()) {
+            parts.held = bytes;
+            parts.sent.get_or_insert(bytes);
+        }
+        self.deliver();
     }
 
     fn fetch(&mut self, key: Key) {
@@ -1347,8 +1402,15 @@ impl Engine {
                 self.changes.push(Change::Alert { host: key_text(&key), thread, kind, title, body });
             }
             Down::Notice { level, text } => self.changes.push(Change::Notice { level, text }),
-            Down::Done { id, thread } => self.done(key, id, thread),
-            Down::Failed { id, message } => self.failed(id, message),
+            Down::Done { id, thread } => {
+                self.done(key, id, thread);
+                self.deliver();
+            }
+            Down::Failed { id, message } => {
+                self.failed(id, message);
+                self.deliver();
+            }
+            Down::Held { id, bytes } => self.held(&id, bytes),
             Down::Answer { id, answer } => {
                 if self.asks.remove(&id).is_some() {
                     self.changes.push(Change::Answer { request: id, answer });

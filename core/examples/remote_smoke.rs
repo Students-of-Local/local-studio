@@ -1,7 +1,9 @@
 use std::fmt::Write as _;
-use std::net::TcpListener;
+use std::io::{Cursor, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, ensure, Context};
@@ -10,8 +12,8 @@ use local_studio_core::{
     Waker as HostWaker, WorktreeChoice,
 };
 use local_studio_remote::wire::{
-    Action, Answer, Changes, Delivery, Device, Down, Greeting, Hello, Item, ItemKind, Platform, Prompt, Query, Row,
-    Start, Status, ToolState, Up, Workspace, PAGE, PROTOCOL,
+    Action, Answer, Changes, Delivery, Device, Down, Greeting, Hello, Item, ItemKind, Picture, Platform, Prompt, Query,
+    Row, Start, Status, ToolState, Up, Workspace, PAGE, PROTOCOL,
 };
 use local_studio_remote::{
     dial, key_text, new_identity, Change, Identity, InboxSection, LinkState, PairingLink, Phone, Shown, Waker,
@@ -30,6 +32,9 @@ const SLOW: &str = "Use the bash tool to run exactly this command once: `sleep 8
 const DESK: &str = "Reply with only the word desk.";
 const OFFLINE: &str = "Reply with only the word offline.";
 const TWICE: &str = "Reply with only the word twice.";
+const PHOTO: &str = "Reply with only the word photo.";
+const PHOTO_SIDE: u32 = 380;
+const CROWDED: usize = 60_000;
 const OLD: &str = "01900000-0000-7000-8000-000000000001";
 const OLD_TURNS: u32 = 120;
 const BURIED_AT: u32 = 10;
@@ -73,6 +78,7 @@ struct Pocket {
     items: Vec<Item>,
     place: Option<u64>,
     started: Vec<(String, String)>,
+    done: Vec<String>,
     answers: Vec<(String, Answer)>,
     failures: Vec<String>,
 }
@@ -136,7 +142,8 @@ impl Pocket {
             Change::Answer { request, answer } => self.answers.push((request, answer)),
             Change::Unsent { message, .. } | Change::Failed { message, .. } => self.failures.push(message),
             Change::Notice { level, text } => println!("     phone notice {level:?}: {text}"),
-            Change::Alert { .. } | Change::Draft { .. } | Change::Done { .. } | Change::Resting => {}
+            Change::Done { request } => self.done.push(request),
+            Change::Alert { .. } | Change::Draft { .. } | Change::Resting => {}
         }
     }
 }
@@ -361,6 +368,117 @@ fn copies(link: &PairingLink, identity: &[u8], thread: &str, count: usize) -> an
     })
 }
 
+struct Relay {
+    route: String,
+    slow: Arc<AtomicBool>,
+    passed: Arc<AtomicUsize>,
+    open: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+impl Relay {
+    fn to(host: String) -> anyhow::Result<Self> {
+        let near = TcpListener::bind("127.0.0.1:0")?;
+        let relay = Self {
+            route: format!("ws://{}/", near.local_addr()?),
+            slow: Arc::default(),
+            passed: Arc::default(),
+            open: Arc::default(),
+        };
+        let (slow, passed, open) = (Arc::clone(&relay.slow), Arc::clone(&relay.passed), Arc::clone(&relay.open));
+        std::thread::spawn(move || {
+            for phone in near.incoming().flatten() {
+                let Ok(host) = TcpStream::connect(&host) else { continue };
+                let (Ok(phone_back), Ok(host_back), Ok(kept)) =
+                    (phone.try_clone(), host.try_clone(), phone.try_clone())
+                else {
+                    continue;
+                };
+                open.lock().unwrap_or_else(PoisonError::into_inner).push(kept);
+                let (slow, passed) = (Arc::clone(&slow), Arc::clone(&passed));
+                std::thread::spawn(move || {
+                    carry(phone, host, |count| {
+                        passed.fetch_add(count, Ordering::Relaxed);
+                        if slow.load(Ordering::Relaxed) {
+                            let millis = count * 1000 / CROWDED;
+                            std::thread::sleep(Duration::from_millis(u64::try_from(millis).unwrap_or(0)));
+                        }
+                    });
+                });
+                std::thread::spawn(move || carry(host_back, phone_back, |_| ()));
+            }
+        });
+        Ok(relay)
+    }
+
+    fn cut(&self) {
+        for stream in self.open.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
+            stream.shutdown(Shutdown::Both).ok();
+        }
+    }
+}
+
+fn carry(mut from: TcpStream, mut to: TcpStream, passed: impl Fn(usize)) {
+    let mut buffer = [0; 4096];
+    while let Ok(count @ 1..) = from.read(&mut buffer) {
+        if buffer.get(..count).is_none_or(|bytes| to.write_all(bytes).is_err()) {
+            break;
+        }
+        passed(count);
+    }
+    from.shutdown(Shutdown::Both).ok();
+    to.shutdown(Shutdown::Both).ok();
+}
+
+fn noise() -> anyhow::Result<Vec<u8>> {
+    let mut state = 1_u32;
+    let noise = image::RgbImage::from_fn(PHOTO_SIDE, PHOTO_SIDE, |_, _| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [_, red, green, blue] = state.to_le_bytes();
+        image::Rgb([red, green, blue])
+    });
+    let mut bytes = Cursor::new(Vec::new());
+    noise.write_to(&mut bytes, image::ImageFormat::Png)?;
+    Ok(bytes.into_inner())
+}
+
+fn upload(pair: &mut Pair, scratch: &Path, host: &str, thread: &str) -> anyhow::Result<()> {
+    pair.desk.pairing = None;
+    pair.studio.pair_device("courier".to_owned());
+    pair.until("a pairing link for a phone on a slow network", LINK, |desk, _| desk.pairing.is_some())?;
+    let link: PairingLink = pair.desk.pairing.as_deref().context("no pairing link")?.parse()?;
+    let port = link.routes.first().and_then(|route| route.trim_end_matches('/').rsplit_once(':')).context("no port")?.1;
+    let relay = Relay::to(format!("127.0.0.1:{port}"))?;
+    pair.phone = phone(&scratch.join("courier"), &new_identity()?, &pair.signal)?;
+    pair.pocket = Pocket::default();
+    pair.phone.pair(PairingLink { routes: vec![relay.route.clone()], ..link }.to_string());
+    pair.until("it pairs through the slow network", LINK, |_, pocket| pocket.paired && pocket.online())?;
+    pair.phone.open(host.to_owned(), thread.to_owned());
+    pair.until("and shows the thread", LINK, live)?;
+
+    let photo = noise()?;
+    let size = photo.len();
+    relay.slow.store(true, Ordering::Relaxed);
+    let before = relay.passed.load(Ordering::Relaxed);
+    let passed = || relay.passed.load(Ordering::Relaxed) - before;
+    let picture = Picture { mime_type: "image/png".to_owned(), data: photo };
+    let message = Prompt { text: PHOTO.to_owned(), images: vec![picture] };
+    pair.phone.send(host.to_owned(), thread.to_owned(), message, Delivery::Default);
+    pair.until("a photo is on its way", LINK, |_, _| passed() > size / 8)?;
+    let stop = pair.phone.act(host.to_owned(), Action::Stop { thread: thread.to_owned() });
+    pair.until("a Stop passes the photo", Duration::from_secs(4), |_, pocket| pocket.done.contains(&stop))?;
+    ensure!(pair.pocket.users(PHOTO) == 0, "the photo arrived before the Stop, so nothing was passed");
+    pair.until("most of the photo has left the phone", LINK, |_, _| passed() > size * 3 / 5)?;
+    relay.cut();
+    pair.until("the link is cut in the middle of the photo", LINK, |_, pocket| !pocket.online())?;
+    pair.until("the phone is back", LINK, |_, pocket| pocket.online())?;
+    pair.until("the photo arrives and is answered", STEP, |_, pocket| pocket.replied("photo"))?;
+    let (shown, passed) = (pair.pocket.users(PHOTO), passed());
+    ensure!(shown == 1, "the photo is in the thread {shown} times");
+    ensure!(passed < size * 5 / 4, "{passed} bytes were sent for a photo of {size}: it started over after the cut");
+    println!("ok   a photo of {size} bytes took {passed} bytes over a link cut once");
+    Ok(())
+}
+
 fn live(_: &Desk, pocket: &Pocket) -> bool {
     pocket.shown.as_ref().is_some_and(|shown| shown.live)
 }
@@ -565,7 +683,7 @@ fn drive(eukhe: &Path, scratch: &Path) -> anyhow::Result<()> {
     std::thread::sleep(Duration::from_millis(1500));
     pair.phone = phone(&scratch.join("phone"), &identity, &signal)?;
     pair.pocket = Pocket::default();
-    pair.phone.open(host, slow.clone());
+    pair.phone.open(host.clone(), slow.clone());
     pair.until("a restarted app shows the thread from its cache", Duration::from_secs(2), |_, pocket| {
         pocket.items.len() == shown_before.len() && pocket.rows().any(|row| row.id == slow)
     })?;
@@ -601,6 +719,7 @@ fn drive(eukhe: &Path, scratch: &Path) -> anyhow::Result<()> {
     pair.until("a removed phone is cut off and told why", LINK, |desk, pocket| {
         desk.devices.is_empty() && matches!(pocket.link, Some(LinkState::Refused { .. }))
     })?;
+    upload(&mut pair, scratch, &host, &slow)?;
     pair.studio.load_usage("usage".to_owned(), UsagePeriod::Day);
     pair.until("usage loaded", STEP, |desk, _| desk.usage.is_some())?;
     println!("     reconnect after a cut took {} ms", back.as_millis());

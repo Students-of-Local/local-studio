@@ -140,7 +140,7 @@ bundled controller. `Studio` calls include `start_thread`, `start_threads` (fan-
 - Updates (`spec/updates.md` UPD1, UPD2): `core/src/updates.rs` looks for a newer release, checks
   who signed it and swaps the app folder (`Studio::install_update`); the core reports
   `Update::Release`. Linux draws it in `linux/src/updates.rs`; macOS does not update itself.
-- Remote access (`spec/remote.md` REM1 to REM9): `core/src/remote.rs` listens on port 18092 for
+- Remote access (`spec/remote.md` REM1 to REM10): `core/src/remote.rs` listens on port 18092 for
   paired phones while the user has it on; `core/src/remote/session.rs` is one phone's session,
   `core/src/remote/view.rs` what it is sent. `core/src/mailbox.rs:Mailbox` gives the GUI and each
   phone its own queue and open thread. The crate `remote/` holds the wire types, the encrypted
@@ -271,7 +271,7 @@ anthropic/claude-haiku-5-5 at thinking low, and end with a usage report of real 
 - `--example workspace_smoke`: files (WSP1), git (WSP2), PR links, Local numbers, usage.
 - `--example working_smoke`: RUN1, RUN5. `--example durable_smoke`: DUR1.
   `--example order_smoke`: ORD1, ORD2. `--example stuck_smoke`: RUN2-4.
-  `--example search_smoke`: SRCH1-3. `--example remote_smoke`: REM1-9, a phone and a host in one
+  `--example search_smoke`: SRCH1-3. `--example remote_smoke`: REM1-10, a phone and a host in one
   process on a real thread.
 - `providers_smoke` (PRV1-3) starts its sibling `provider_stub`, so build the examples
   (`cargo build -p local-studio-core --examples`) and run it from `<target>/debug/examples/`.

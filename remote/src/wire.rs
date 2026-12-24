@@ -1,9 +1,11 @@
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u16 = 1;
+pub const PROTOCOL: u16 = 2;
 pub const DEFAULT_PORT: u16 = 18_092;
 pub const PAGE: usize = 60;
 pub const PAGE_BYTES: usize = 1024 * 1024;
+pub const LARGEST: usize = 64 * 1024 * 1024;
 
 macro_rules! wire {
     ($(#[$meta:meta])* enum $name:ident { $($body:tt)* }) => {
@@ -56,12 +58,22 @@ pub struct Have {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Part {
+    pub id: String,
+    pub at: usize,
+    pub size: usize,
+    #[serde(with = "serde_bytes")]
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Up {
     Open { thread: Option<String>, have: Option<Have> },
     Older { thread: String },
     Around { thread: String, snippet: String, query: String },
     Latest { thread: String, have: Option<Have> },
     Do { id: String, action: Action },
+    Part { part: Part },
     Did { id: String },
     Ask { id: String, query: Query },
     Ping,
@@ -90,6 +102,7 @@ pub enum Down {
     Notice { level: Level, text: String },
     Done { id: String, thread: Option<String> },
     Failed { id: String, message: String },
+    Held { id: String, bytes: usize },
     Answer { id: String, answer: Answer },
     Pong,
 }
@@ -396,8 +409,18 @@ wire! { struct Machine {
 } }
 
 #[must_use]
+pub fn pack<T: Serialize>(value: &T) -> Vec<u8> {
+    rmp_serde::to_vec_named(value).unwrap_or_default()
+}
+
+#[must_use]
+pub fn unpack<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    rmp_serde::from_slice(bytes).ok()
+}
+
+#[must_use]
 pub fn size<T: Serialize>(value: &T) -> usize {
-    rmp_serde::to_vec_named(value).map_or(0, |bytes| bytes.len())
+    pack(value).len()
 }
 
 #[must_use]

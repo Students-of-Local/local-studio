@@ -47,6 +47,15 @@ pub(crate) struct Pending {
     pub(crate) error: Option<String>,
     #[serde(skip)]
     pub(crate) sent: bool,
+    #[serde(skip)]
+    pub(crate) parts: Option<Parts>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Parts {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) held: usize,
+    pub(crate) sent: Option<usize>,
 }
 
 pub(crate) struct Disk {
@@ -96,7 +105,7 @@ impl Disk {
         read(&self.root.join("outbox")).unwrap_or_default()
     }
 
-    pub(crate) fn save_outbox(&self, pending: &[Pending]) -> io::Result<()> {
+    pub(crate) fn save_outbox(&self, pending: &[&Pending]) -> io::Result<()> {
         write(&self.root.join("outbox"), Keep::Always, &pending)
     }
 

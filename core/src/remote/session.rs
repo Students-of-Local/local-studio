@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use local_studio_remote::wire::{
-    Action, Answer, Changes, Delivery as WireDelivery, Down, ImageSource, Level, Load, Picture, Prompt, Query, Start,
-    Up, Workspace as Place,
+    unpack, Action, Answer, Changes, Delivery as WireDelivery, Down, ImageSource, Level, Load, Part, Picture, Prompt,
+    Query, Start, Up, Workspace as Place, LARGEST,
 };
 use local_studio_remote::{Incoming, Outgoing, SocketError};
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,9 @@ const HITS: u32 = 40;
 const SILENT_FOR: Duration = Duration::from_secs(30);
 const INTERRUPTED: &str =
     "Local Studio stopped before it could confirm this, so it may already be done. Look before you try again.";
+const TOO_LARGE: &str = "This message is too large to send from a phone. Send fewer or smaller photos.";
 const NOT_OPEN: &str = "Open the thread first.";
+const UNREADABLE: &str = "The host could not read this message. Update both apps and send it again.";
 const NOT_SEEN: &str = "The connection was lost before this reached the host. Look at the thread before you try again.";
 
 #[derive(Clone)]
@@ -142,6 +144,7 @@ pub(super) struct Session {
     ledger: Ledger,
     view: View,
     told: Option<Told>,
+    upload: Option<(String, Vec<u8>)>,
     pages: (mpsc::UnboundedSender<Down>, mpsc::UnboundedReceiver<Down>),
     projects: HashSet<String>,
     folders: HashMap<String, String>,
@@ -172,6 +175,7 @@ impl Session {
             ledger: Ledger::open(ledger),
             view: View::default(),
             told: None,
+            upload: None,
             pages: mpsc::unbounded_channel(),
             projects: HashSet::new(),
             folders: HashMap::new(),
@@ -326,6 +330,7 @@ impl Session {
                 Some(outcome) => downs.extend(told(id, outcome.clone())),
                 None => downs.push(Down::Failed { id, message: NOT_SEEN.to_owned() }),
             },
+            Up::Part { part } => self.part(part, downs),
             Up::Do { id, action } => {
                 if let Some(outcome) = self.ledger.outcome(&id) {
                     downs.extend(told(id, outcome.clone()));
@@ -337,6 +342,28 @@ impl Session {
                     self.settle(id, Outcome::Failed { message }, downs);
                 }
             }
+        }
+    }
+
+    fn part(&mut self, part: Part, downs: &mut Vec<Down>) {
+        let Part { id, at, size, bytes } = part;
+        if let Some(outcome) = self.ledger.outcome(&id) {
+            downs.extend(told(id, outcome.clone()));
+            return;
+        }
+        let mut held = self.upload.take().filter(|(known, _)| *known == id).map(|(_, held)| held).unwrap_or_default();
+        if held.len() == at {
+            held.extend(bytes);
+        }
+        if size > LARGEST {
+            downs.push(Down::Failed { id, message: TOO_LARGE.to_owned() });
+        } else if held.len() < size {
+            downs.push(Down::Held { id: id.clone(), bytes: held.len() });
+            self.upload = Some((id, held));
+        } else if let Some(whole @ Up::Do { .. }) = unpack(&held) {
+            self.up(whole, downs);
+        } else {
+            downs.push(Down::Failed { id, message: UNREADABLE.to_owned() });
         }
     }
 

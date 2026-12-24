@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use snow::{Builder, HandshakeState, StatelessTransportState};
 
-use crate::wire::{Greeting, Hello};
+use crate::wire::{Greeting, Hello, LARGEST};
 
 const PATTERN: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 const PROLOGUE: &[u8] = b"local-studio remote 1";
@@ -14,7 +14,6 @@ pub(crate) const MESSAGE: usize = 65_535;
 const TAG: usize = 16;
 const PART: usize = 16 * 1024;
 const COMPRESS_FROM: usize = 512;
-const LARGEST: usize = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum ChannelError {

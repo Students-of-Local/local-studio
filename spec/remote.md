@@ -27,7 +27,10 @@ through a Cloudflare Tunnel the user runs. No server of ours is involved.
   sent, changes to the list or the model while the app runs, and everything that acts on the
   moment (Stop, Undo, Push) only while the link is up.
 - A message crosses the wire in parts of 16 KiB and each part that arrives shows the link is alive,
-  so a photo or a long thread takes the time it needs, and a dead link is still noticed in 22 s.
+  so a long thread takes the time it needs, and a dead link is still noticed in 22 s.
+- What a phone sends that is larger than 32 KiB, such as a photo, goes in pieces the host confirms
+  (`remote/src/phone.rs:hand`), with at most 128 KiB unconfirmed. After a cut the phone asks how much
+  the host holds and goes on from there. Actions that act on the moment do not wait for it.
 
 ## Rows
 
@@ -40,6 +43,7 @@ through a Cloudflare Tunnel the user runs. No server of ours is involved.
 | REM7 | Scanning a link that leads nowhere does not lose a host that is already paired. | L2 | `remote_smoke.rs:drive` pairs the connected phone again with the host's key and a dead address; it must get `PairFailed` and stay online with its one host. |
 | REM8 | A thread that was never opened on the phone can be read there without a connection. | L1 | `remote_smoke.rs:drive` writes a saved thread on the host, never opens it, and once the phone rests opens it on the phone, which must show its last answer from the phone's own copy. Fails a build that saves only opened threads. |
 | REM9 | A search result on the phone opens at the message it was found in. | L1 | `remote_smoke.rs:drive` searches for a word 110 turns back in that thread and opens the result; the item at `Change::Place` must be the message with the word. Fails a build that opens the end of the thread. |
+| REM10 | On a slow connection a photo holds up no Stop, and after a cut its upload goes on where it was. | L2 | `remote_smoke.rs:upload` sends a real photo of about 430 KB over a relay that passes 60 KB/s. A Stop pressed meanwhile must be confirmed within 4 s and before the photo is there; the link is then cut with three fifths sent, and the photo must arrive once, with less than a quarter of it sent twice. Fails a build that sends the photo as one message, and one that starts over. |
 | REM5 | Opening a thread on the phone never opens it on the desktop. | L1 | `remote_smoke.rs:Pair::pump` records every transcript update the desktop gets for a thread it did not open; `drive` requires none while the phone has its own thread open. |
 | REM6 | A phone removed on the host is cut off at once and told so. | L5 | `remote_smoke.rs:drive` calls `remove_device` and requires `LinkState::Refused` on the phone within 20 s and no device on the host. |
 
@@ -56,8 +60,6 @@ through a Cloudflare Tunnel the user runs. No server of ours is involved.
 - L1: the phone saves the last page of the 8 newest threads (`phone.rs:AHEAD`) while it is open.
   Reading a thread the host has not loaded starts its Eukhe worker, which Eukhe stops again when
   it has been idle for a while.
-- L2: a slow link, where a photo takes longer than any single time limit. The smoke's link is a
-  fast one. Tried by hand (2026-12-23): a 1.6 MB photo arrived in 45.7 s with no reconnect.
 - Every route but a direct one. A Cloudflare quick tunnel was tried by hand (2026-12-23): 20
   questions took 142 ms at the median and 190 ms at worst, and a tunnel gone silent was noticed in
   6 s. Tailscale, Cloudflare Access and a real phone were not.

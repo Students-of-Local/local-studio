@@ -57,7 +57,13 @@ fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
     rmp_serde::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-fn write<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    Always,
+    AsCopy,
+}
+
+fn write<T: Serialize>(path: &Path, keep: Keep, value: &T) -> io::Result<()> {
     let bytes = rmp_serde::to_vec_named(value).map_err(io::Error::other)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -65,7 +71,9 @@ fn write<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let temporary = path.with_extension("tmp");
     let mut file = std::fs::File::create(&temporary)?;
     file.write_all(&bytes)?;
-    file.sync_all()?;
+    if keep == Keep::Always {
+        file.sync_all()?;
+    }
     drop(file);
     std::fs::rename(temporary, path)
 }
@@ -81,7 +89,7 @@ impl Disk {
     }
 
     pub(crate) fn save_hosts(&self, hosts: &[SavedHost]) -> io::Result<()> {
-        write(&self.root.join("hosts"), &hosts)
+        write(&self.root.join("hosts"), Keep::Always, &hosts)
     }
 
     pub(crate) fn outbox(&self) -> Vec<Pending> {
@@ -89,7 +97,7 @@ impl Disk {
     }
 
     pub(crate) fn save_outbox(&self, pending: &[Pending]) -> io::Result<()> {
-        write(&self.root.join("outbox"), &pending)
+        write(&self.root.join("outbox"), Keep::Always, &pending)
     }
 
     pub(crate) fn inbox(&self, host: &str) -> SavedInbox {
@@ -97,7 +105,7 @@ impl Disk {
     }
 
     pub(crate) fn save_inbox(&self, host: &str, inbox: &SavedInbox) -> io::Result<()> {
-        write(&self.folder(host).join("inbox"), inbox)
+        write(&self.folder(host).join("inbox"), Keep::AsCopy, inbox)
     }
 
     pub(crate) fn thread(&self, host: &str, thread: &str) -> Option<SavedThread> {
@@ -111,7 +119,7 @@ impl Disk {
     pub(crate) fn save_thread(&self, host: &str, thread: &str, saved: &SavedThread) -> io::Result<()> {
         let Some(path) = self.thread_file(host, thread) else { return Ok(()) };
         let fresh = !path.exists();
-        write(&path, saved)?;
+        write(&path, Keep::AsCopy, saved)?;
         if fresh {
             self.trim(host)?;
         }

@@ -1,7 +1,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -11,13 +12,14 @@ use serde::{Deserialize, Deserializer};
 
 use super::history::{self, DayTokens, HEATMAP_DAYS};
 use super::model::{UsageBucket, UsageByModel, UsageLimit, UsagePeriod, UsageReport};
-use super::time::{days_since_epoch, DAY_MS};
+use super::time::{days_since_epoch, epoch_ms, DAY_MS};
 use super::wire::Lax;
 use crate::daemon::{no_rest, DaemonQuery};
 use crate::session::{Loose, Text};
 
 const HOUR_MS: i64 = 3_600_000;
 const TRANSCRIPT: &str = "main.jsonl";
+pub(crate) const ARCHIVE: &str = "sessions-archive";
 const ASSISTANT_KIND: &str = "pi.assistant";
 
 fn window(period: UsagePeriod, now: i64) -> (i64, i64, usize) {
@@ -105,6 +107,7 @@ struct ParkedModel<'a> {
 pub(crate) async fn load(
     daemon: &DaemonQuery,
     ledger: Arc<Mutex<Ledger>>,
+    archive: Option<PathBuf>,
     period: UsagePeriod,
     now_ms: i64,
 ) -> Result<UsageReport, String> {
@@ -121,10 +124,11 @@ pub(crate) async fn load(
         .await?;
     let mut report = tokio::task::spawn_blocking(move || {
         let rows: Vec<Loose<Row<'_>>> = sessions(&data);
-        ledger.lock().unwrap_or_else(PoisonError::into_inner).report(&rows, period, now_ms)
+        let archived = archive.map_or_else(|| Ok(Vec::new()), |archive| archived(&archive, &rows))?;
+        Ok::<_, String>(ledger.lock().unwrap_or_else(PoisonError::into_inner).report(&rows, &archived, period, now_ms))
     })
     .await
-    .map_err(|error| format!("Computing usage failed: {error}"))?;
+    .map_err(|error| format!("Computing usage failed: {error}"))??;
     let live = daemon
         .call(DaemonCommand::List {
             id: None,
@@ -350,14 +354,38 @@ impl Transcript {
     }
 }
 
+struct Archived {
+    dir: PathBuf,
+    modified: i64,
+}
+
+fn archived(archive: &Path, rows: &[Loose<Row<'_>>]) -> Result<Vec<Archived>, String> {
+    let listed: HashSet<&OsStr> = rows.iter().filter_map(|row| Path::new(row.get()?.path.get()?).file_name()).collect();
+    let entries = match std::fs::read_dir(archive) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("Could not read {}: {error}", archive.display())),
+    };
+    Ok(entries
+        .flatten()
+        .filter(|entry| !listed.contains(entry.file_name().as_os_str()))
+        .filter_map(|entry| {
+            let dir = entry.path();
+            let modified = dir.join(TRANSCRIPT).metadata().ok()?.modified().ok()?;
+            Some(Archived { dir, modified: epoch_ms(modified) })
+        })
+        .collect())
+}
+
 #[derive(Default)]
 pub(crate) struct Ledger {
     transcripts: HashMap<PathBuf, Transcript>,
 }
 
 impl Ledger {
-    fn refresh(&mut self, rows: &[Loose<Row<'_>>]) {
-        let live: HashSet<&Path> = rows.iter().filter_map(|row| row.get()?.path.get()).map(Path::new).collect();
+    fn refresh(&mut self, rows: &[Loose<Row<'_>>], archived: &[Archived]) {
+        let listed = rows.iter().filter_map(|row| row.get()?.path.get()).map(Path::new);
+        let live: HashSet<&Path> = listed.chain(archived.iter().map(|archived| archived.dir.as_path())).collect();
         self.transcripts.retain(|dir, _| live.contains(dir.as_path()));
         for dir in live {
             let transcript = self.transcripts.entry(dir.to_path_buf()).or_default();
@@ -367,8 +395,8 @@ impl Ledger {
         }
     }
 
-    fn report(&mut self, rows: &[Loose<Row<'_>>], period: UsagePeriod, now: i64) -> UsageReport {
-        self.refresh(rows);
+    fn report(&mut self, rows: &[Loose<Row<'_>>], archived: &[Archived], period: UsagePeriod, now: i64) -> UsageReport {
+        self.refresh(rows, archived);
         let mut tally = Tally::new(period, now);
         for row in rows.iter().filter_map(Loose::get) {
             let modified = row.modified.get().and_then(timestamp_to_ms);
@@ -384,9 +412,13 @@ impl Ledger {
             for spend in own.into_iter().chain([&row.deleted_descendant_usage]).filter_map(row_spend) {
                 tally.add(fallback, provider, model, spend);
             }
-            if tally.touched {
-                tally.sessions += 1;
-            }
+            tally.sessions += u64::from(tally.touched);
+        }
+        for Archived { dir, modified } in archived {
+            let Some(transcript) = self.transcripts.get(dir) else { continue };
+            tally.touched = false;
+            tally.add_calls(&transcript.calls, *modified);
+            tally.sessions += u64::from(tally.touched);
         }
         tally.finish()
     }

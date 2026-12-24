@@ -52,6 +52,16 @@ impl Scratch {
         }
     }
 
+    #[expect(clippy::disallowed_types, reason = "the other settings pass through untouched")]
+    pub(crate) fn settings(&self, changes: impl Serialize) -> anyhow::Result<()> {
+        type Settings = serde_json::Map<String, serde_json::Value>;
+        let path = self.agent.join("settings.json");
+        let mut settings: Settings = serde_json::from_slice(&std::fs::read(&path)?)?;
+        settings.extend(serde_json::from_value::<Settings>(serde_json::to_value(changes)?)?);
+        std::fs::write(&path, serde_json::to_vec_pretty(&settings)?)?;
+        Ok(())
+    }
+
     pub(crate) fn finish(&self, outcome: anyhow::Result<()>) -> anyhow::Result<()> {
         let stopped = stop_daemon(&self.socket);
         outcome.and(stopped)

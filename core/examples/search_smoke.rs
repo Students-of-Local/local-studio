@@ -7,8 +7,7 @@ use anyhow::{ensure, Context};
 use local_studio_core::{
     Delivery, StudioConfig, ThreadRow, ThreadSearchHit, ThreadStatus, TranscriptOp, Update, WorktreeChoice,
 };
-use serde::de::IgnoredAny;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 mod support;
 
@@ -739,30 +738,11 @@ enum Archive {
     Off,
 }
 
-#[expect(clippy::disallowed_types, reason = "the other settings pass through untouched")]
-type OtherSettings = serde_json::Map<String, serde_json::Value>;
-
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AgentSettings<Kept> {
-    #[serde(flatten)]
-    rest: OtherSettings,
-    #[serde(default)]
-    session_archive_max_age_days: Kept,
-    #[serde(default)]
-    session_archive_max_sessions: Kept,
-}
-
-fn keep_every_session(agent_dir: &Path) -> anyhow::Result<()> {
-    let path = agent_dir.join("settings.json");
-    let read: AgentSettings<Option<IgnoredAny>> = serde_json::from_slice(&std::fs::read(&path)?)?;
-    let settings = AgentSettings {
-        rest: read.rest,
-        session_archive_max_age_days: Archive::Off,
-        session_archive_max_sessions: Archive::Off,
-    };
-    std::fs::write(&path, serde_json::to_vec_pretty(&settings)?)?;
-    Ok(())
+struct KeepEverySession {
+    session_archive_max_age_days: Archive,
+    session_archive_max_sessions: Archive,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -777,7 +757,10 @@ fn main() -> anyhow::Result<()> {
         ensure!(status.success(), "git init {}", project.display());
     }
     let _credentials = real_model::install(&scratch.agent)?;
-    keep_every_session(&scratch.agent)?;
+    scratch.settings(KeepEverySession {
+        session_archive_max_age_days: Archive::Off,
+        session_archive_max_sessions: Archive::Off,
+    })?;
     let planted = plant(&scratch.agent.join("sessions"), &scratch.work)?;
     let temp = root.join("tmp");
     std::fs::create_dir_all(&temp)?;

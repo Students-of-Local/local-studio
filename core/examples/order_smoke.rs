@@ -2,10 +2,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{bail, ensure};
-use local_studio_core::{Delivery, StudioConfig, ThreadRow, ThreadStatus, TranscriptOp, Update, WorktreeChoice};
+use local_studio_core::{
+    Delivery, StudioConfig, ThreadRow, ThreadStatus, TranscriptOp, Update, UsageReport, WorktreeChoice,
+};
+use serde::Serialize;
 
 mod support;
 
+use support::daemon::stop_daemon;
 use support::real_model;
 use support::scratch::{arguments, Scratch};
 use support::session::{prompt, Fold};
@@ -195,11 +199,44 @@ fn second_run(config: StudioConfig, names: Vec<(String, &'static str)>) -> anyho
     })
 }
 
-fn third_run(config: StudioConfig, names: Vec<(String, &'static str)>) -> anyhow::Result<()> {
+fn third_run(config: StudioConfig, names: Vec<(String, &'static str)>) -> anyhow::Result<UsageReport> {
     Session::run(config, named(names), |session| {
         session.pump("both threads listed after a second restart", |watch| watch.order().len() == 2)?;
         session.hold("restart keeps the last user message order", &["slow", "quick"])?;
-        real_model::check_usage(&session.usage()?)
+        let report = session.usage()?;
+        real_model::check_usage(&report)?;
+        Ok(report)
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeepOneSession {
+    session_archive_max_sessions: u32,
+}
+
+fn archived_run(scratch: &Scratch, before: &UsageReport) -> anyhow::Result<()> {
+    stop_daemon(&scratch.socket)?;
+    scratch.settings(KeepOneSession { session_archive_max_sessions: 1 })?;
+    let archive = scratch.agent.join("sessions-archive");
+    Session::run(StudioConfig { session_dir: None, ..scratch.config() }, Watch::default(), |session| {
+        session.take("Eukhe archived the older thread", Watch::STEP, |_| {
+            std::fs::read_dir(&archive).is_ok_and(|mut entries| entries.next().is_some()).then_some(())
+        })?;
+        let after = session.usage()?;
+        ensure!(
+            after.sessions == before.sessions
+                && after.requests == before.requests
+                && after.lifetime.total == before.lifetime.total
+                && (after.lifetime_cost_usd - before.lifetime_cost_usd).abs() < 1e-9,
+            "an archived thread's spend left usage: {} threads and {} tokens before, {} and {} after",
+            before.sessions,
+            before.lifetime.total,
+            after.sessions,
+            after.lifetime.total
+        );
+        println!("ok   usage keeps the spend of an archived thread");
+        Ok(())
     })
 }
 
@@ -209,7 +246,8 @@ fn main() -> anyhow::Result<()> {
     let _credentials = real_model::install(&scratch.agent)?;
     let outcome = first_run(scratch.config(), &scratch.work)
         .and_then(|names| second_run(scratch.config(), names))
-        .and_then(|names| third_run(scratch.config(), names));
+        .and_then(|names| third_run(scratch.config(), names))
+        .and_then(|report| archived_run(&scratch, &report));
     scratch.finish(outcome)?;
     println!("PASS order smoke");
     Ok(())

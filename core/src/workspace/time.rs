@@ -6,9 +6,11 @@ pub(crate) const DAY_MS: i64 = 86_400_000;
 
 #[must_use]
 pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
+    epoch_ms(SystemTime::now())
+}
+
+pub(crate) fn epoch_ms(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
 }
 
 pub(crate) fn days_since_epoch(ms: i64) -> i64 {

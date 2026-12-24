@@ -647,9 +647,15 @@ impl Workspace {
     pub(crate) fn load_usage(&self, request: String, period: UsagePeriod) {
         let daemon = self.inner.daemon.clone();
         let ledger = Arc::clone(&self.inner.usage);
+        let archive = self
+            .inner
+            .agent_dir
+            .as_ref()
+            .filter(|_| daemon.session_dir().is_none())
+            .map(|dir| dir.join(usage::ARCHIVE));
         self.answer(
             request,
-            async move { usage::load(&daemon, ledger, period, time::now_ms()).await },
+            async move { usage::load(&daemon, ledger, archive, period, time::now_ms()).await },
             |request, report| vec![Update::Usage { request, report }],
         );
     }

@@ -24,6 +24,7 @@ const ZIPF_SCALE: u64 = 1 << 32;
 const LIMIT: u32 = 50;
 const LIST_BOUND: Duration = Duration::from_secs(10);
 const SEARCH_BOUND: Duration = Duration::from_millis(16);
+const HELD: Duration = Duration::from_millis(50);
 const HARBOR: &str = "harbor-ops";
 const PROJECTS: [&str; 4] = [HARBOR, "atlas-web", "ember-cli", "nimbus-data"];
 const PLANTED_TITLE: &str = "Untangle the zeppelin cache invalidation";
@@ -672,6 +673,8 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
         println!("     core connected after {} ms", begun.elapsed().as_millis());
         session.pump(&format!("thread list holds all {THREADS} threads"), |view| view.threads.len() >= THREADS)?;
         session.studio.delete_thread(planted.doomed.clone());
+        session.ask(DOOMED);
+        std::thread::sleep(HELD);
         let (hits, _) = session.search(TYPED)?;
         let ready = begun.elapsed();
         ensure!(hits.iter().any(|hit| hit.thread == planted.typed), "the first search did not find {TYPED:?}");
@@ -679,6 +682,11 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
             session.view.row(&planted.doomed).is_none(),
             "precondition: the thread deleted right after the list was shown was still listed when the first search \
              was answered, so the delete did not land while the index was being built"
+        );
+        ensure!(
+            session.view.superseded == 0,
+            "{} answers delivered for superseded queries, asked while the index was being built",
+            session.view.superseded
         );
         println!("ok   thread list shown and searchable {} ms after the core started", ready.as_millis());
         ensure!(ready <= LIST_BOUND, "the thread list took {} ms to be searchable", ready.as_millis());

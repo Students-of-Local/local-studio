@@ -623,7 +623,7 @@ impl App {
                 dirty.usage = true;
             }
             Update::Local { request, snapshot } => {
-                self.local.settled(&request, None);
+                self.local_settled(&request, None);
                 self.state.borrow_mut().local = Some(snapshot);
                 dirty.local = true;
             }
@@ -739,7 +739,7 @@ impl App {
                 {
                     return;
                 }
-                self.local.settled(&request, Some(&message));
+                self.local_settled(&request, Some(&message));
                 dirty.local = true;
                 if self.usage.failed(&request, &message) {
                     dirty.usage = true;
@@ -980,6 +980,13 @@ impl App {
 
     fn take_request(&self, request: &str) -> Option<Target> {
         self.requests.borrow_mut().remove(request)
+    }
+
+    fn local_settled(&self, request: &str, error: Option<&str>) {
+        self.local.settled(request, error);
+        if let Some(dialog) = self.settings.borrow().as_ref() {
+            dialog.settled(request);
+        }
     }
 
     fn refresh_showing(&self, kind: Surface) {

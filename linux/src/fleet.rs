@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::rc::{Rc, Weak};
 
@@ -7,7 +7,7 @@ use adw::prelude::*;
 use gtk::glib;
 use local_studio_core::{
     DownloadState, LocalAction, LocalController, LocalEndpoint, LocalEngineState, LocalMachineStatus, LocalRecord,
-    LocalShare, LocalSnapshot, LocalUsage,
+    LocalRegistry, LocalShare, LocalSnapshot, LocalTailnet, LocalUsage,
 };
 
 use crate::app::App;
@@ -16,6 +16,7 @@ use crate::pages::{chart_card, meta, metric, pill};
 use crate::state::{Page, State};
 
 const REGISTRY_PAGE: usize = 25;
+const GIGABYTE: u64 = 1_000_000_000;
 
 pub struct Fleet {
     inner: Rc<Inner>,
@@ -32,14 +33,57 @@ struct Inner {
     filter: gtk::SearchEntry,
     usage: adw::Bin,
     expanded: RefCell<HashSet<String>>,
+    picked: RefCell<HashMap<String, String>>,
     armed: RefCell<Option<(String, u16)>>,
     registry_limit: Cell<usize>,
-    scanning: Cell<bool>,
-    shown: RefCell<Option<LocalSnapshot>>,
-    shown_skills: RefCell<Option<Skills>>,
+    acting: RefCell<HashSet<String>>,
+    redraw: Cell<bool>,
+    shown: RefCell<Shown>,
 }
 
-#[derive(PartialEq)]
+#[derive(Default)]
+struct Shown {
+    machines: Option<Vec<LocalController>>,
+    skills: Skills,
+    tailnet: Option<LocalTailnet>,
+    record: Option<LocalRecord>,
+    share: Option<LocalShare>,
+    registry: Option<LocalRegistry>,
+    usage: Option<LocalUsage>,
+}
+
+impl Shown {
+    fn of(state: &State) -> Self {
+        let skills = Skills::of(state);
+        let Some(snapshot) = &state.local else { return Self { skills, ..Self::default() } };
+        Self {
+            machines: Some(snapshot.controllers.iter().map(drawn).collect()),
+            skills,
+            tailnet: snapshot.tailnet.clone(),
+            record: snapshot.record.clone(),
+            share: snapshot.share.clone(),
+            registry: snapshot.registry.clone(),
+            usage: Some(snapshot.usage.clone()),
+        }
+    }
+}
+
+fn drawn(controller: &LocalController) -> LocalController {
+    let mut controller = LocalController { headline: String::new(), detail: String::new(), ..controller.clone() };
+    if let Some(hardware) = &mut controller.hardware {
+        hardware.gpus.clear();
+        hardware.memory_total_bytes = 0;
+        hardware.memory_free_bytes = 0;
+        hardware.memory_used_bytes = (hardware.memory_used_bytes + GIGABYTE / 2) / GIGABYTE;
+    }
+    for endpoint in &mut controller.endpoints {
+        endpoint.confirmed_at_ms = None;
+        endpoint.latency_ms = None;
+    }
+    controller
+}
+
+#[derive(Default, PartialEq)]
 struct Skills {
     bundled: bool,
     runs: Vec<crate::skills::OptimizerRun>,
@@ -96,11 +140,12 @@ impl Fleet {
             filter,
             usage,
             expanded: RefCell::new(HashSet::new()),
+            picked: RefCell::new(HashMap::new()),
             armed: RefCell::new(None),
             registry_limit: Cell::new(REGISTRY_PAGE),
-            scanning: Cell::new(true),
-            shown: RefCell::new(None),
-            shown_skills: RefCell::new(None),
+            acting: RefCell::new(HashSet::new()),
+            redraw: Cell::new(true),
+            shown: RefCell::new(Shown::default()),
         });
         let weak = Rc::downgrade(&inner);
         inner.filter.connect_search_changed(move |_| {
@@ -119,6 +164,10 @@ impl Fleet {
 
     pub fn render(&self, state: &State) {
         self.inner.render(state);
+    }
+
+    pub fn settled(&self, request: &str) {
+        self.inner.settled(request);
     }
 }
 
@@ -159,27 +208,57 @@ impl Inner {
     fn act(&self, action: LocalAction) {
         let Some(app) = self.app.upgrade() else { return };
         let request = app.core.request();
+        self.acting.borrow_mut().insert(request.clone());
         app.core.run(|studio| studio.local_action(request, action));
+    }
+
+    fn settled(&self, request: &str) {
+        if self.acting.borrow_mut().remove(request) {
+            self.redraw.set(true);
+        }
     }
 
     fn render(self: &Rc<Self>, state: &State) {
         let snapshot = state.local.as_ref();
-        let skills = Skills::of(state);
-        let unchanged =
-            self.shown.borrow().as_ref() == snapshot && self.shown_skills.borrow().as_ref() == Some(&skills);
-        if unchanged && !self.scanning.get() {
-            return;
-        }
-        self.shown.replace(snapshot.cloned());
-        self.shown_skills.replace(Some(skills));
-        self.scanning.set(false);
+        let mut now = Shown::of(state);
+        let before = self.shown.take();
+        let all = self.redraw.take();
         let error = snapshot.and_then(|snapshot| snapshot.error.as_deref());
         self.error.set_visible(error.is_some());
         self.error.set_label(error.unwrap_or_default());
-        self.machines.set_child(Some(&self.machines_group(state)));
-        self.extras.set_child(snapshot.map(|snapshot| self.extras_box(snapshot)).as_ref());
-        self.render_registry(snapshot);
-        self.usage.set_child(Some(&usage_group(snapshot.map(|snapshot| &snapshot.usage))));
+        if all || now.machines != before.machines || now.skills != before.skills {
+            if self.in_use(snapshot.filter(|_| all)) {
+                now.machines = None;
+            } else {
+                self.machines.set_child(Some(&self.machines_group(state)));
+            }
+        }
+        if all || now.tailnet != before.tailnet || now.record != before.record || now.share != before.share {
+            self.extras.set_child(snapshot.map(|snapshot| self.extras_box(snapshot)).as_ref());
+        }
+        if all || now.registry != before.registry {
+            self.render_registry(snapshot);
+        }
+        if all || now.usage != before.usage {
+            self.usage.set_child(Some(&usage_group(snapshot.map(|snapshot| &snapshot.usage))));
+        }
+        self.shown.replace(now);
+    }
+
+    fn in_use(&self, saved: Option<&LocalSnapshot>) -> bool {
+        let focus = self.machines.root().and_then(|root| root.focus());
+        let Some(focus) = focus.filter(|focus| focus.is_ancestor(&self.machines)) else { return false };
+        let renamed = |entry: &adw::EntryRow| {
+            let (target, name) = (entry.widget_name(), entry.text());
+            saved.is_some_and(|snapshot| {
+                snapshot.controllers.iter().any(|known| known.target == target.as_str() && known.name == name.trim())
+            })
+        };
+        focus.ancestor(gtk::Popover::static_type()).is_some()
+            || focus
+                .ancestor(adw::EntryRow::static_type())
+                .and_downcast::<adw::EntryRow>()
+                .is_some_and(|entry| !renamed(&entry))
     }
 
     fn machines_group(self: &Rc<Self>, state: &State) -> adw::PreferencesGroup {
@@ -190,7 +269,6 @@ impl Inner {
         let weak = Rc::downgrade(self);
         scan.connect_clicked(move |button| {
             let Some(fleet) = weak.upgrade() else { return };
-            fleet.scanning.set(true);
             button.set_label("Scanning…");
             fleet.act(LocalAction::ScanTailnet);
         });
@@ -252,6 +330,7 @@ impl Inner {
         }
         let rename = adw::EntryRow::builder().title("Name").text(&controller.name).show_apply_button(true).build();
         let weak = Rc::downgrade(self);
+        rename.set_widget_name(&controller.target);
         let target = controller.target.clone();
         rename.connect_apply(move |entry| {
             act_on(&weak, LocalAction::Rename { controller: target.clone(), name: entry.text().into() });
@@ -357,26 +436,33 @@ impl Inner {
             names.append(&format!("{} · {}", recipe.model, recipe.engine));
         }
         let combo = adw::ComboRow::builder().title("Load a model").model(&names).build();
-        combo.set_subtitle(&format::escape(&first.detail));
-        let details: Vec<String> = ready.iter().map(|recipe| recipe.detail.clone()).collect();
+        let (index, chosen) = {
+            let picked = self.picked.borrow();
+            let kept = picked.get(&controller.target);
+            (0..).zip(&ready).find(|(_, recipe)| kept == Some(&recipe.id)).unwrap_or((0, first))
+        };
+        combo.set_selected(index);
+        combo.set_subtitle(&format::escape(&chosen.detail));
+        let choices: Rc<[(String, String)]> =
+            ready.iter().map(|recipe| (recipe.id.clone(), recipe.detail.clone())).collect();
+        let (weak, target, listed) = (Rc::downgrade(self), controller.target.clone(), Rc::clone(&choices));
         combo.connect_selected_notify(move |combo| {
-            if let Some(detail) = usize::try_from(combo.selected()).ok().and_then(|index| details.get(index)) {
-                combo.set_subtitle(&format::escape(detail));
-            }
+            let chosen = usize::try_from(combo.selected()).ok().and_then(|index| listed.get(index));
+            let (Some(fleet), Some((recipe, detail))) = (weak.upgrade(), chosen) else { return };
+            combo.set_subtitle(&format::escape(detail));
+            fleet.picked.borrow_mut().insert(target.clone(), recipe.clone());
         });
         let load = gtk::Button::with_label("Load");
         load.add_css_class("suggested-action");
         load.set_valign(gtk::Align::Center);
-        let ids: Vec<String> = ready.iter().map(|recipe| recipe.id.clone()).collect();
         let weak = Rc::downgrade(self);
         let target = controller.target.clone();
         let replace = controller.endpoints.iter().any(crate::dashboard::is_serving);
         let picker = combo.clone();
         load.connect_clicked(move |button| {
             let Some(fleet) = weak.upgrade() else { return };
-            let Some(recipe) = usize::try_from(picker.selected()).ok().and_then(|index| ids.get(index)) else {
-                return;
-            };
+            let chosen = usize::try_from(picker.selected()).ok().and_then(|index| choices.get(index));
+            let Some((recipe, _)) = chosen else { return };
             button.set_label("Loading…");
             button.set_sensitive(false);
             fleet.act(LocalAction::RunRecipe { controller: target.clone(), recipe: recipe.clone(), replace });

@@ -6,8 +6,8 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use local_studio_core::{
     browser_use_reason, BrowserUse, ChatWidth, ColorScheme, DiffColors, DiffLayout, FollowUpBehavior, KernelState,
-    LinkTarget, MergeMethod, ModelOption, NewThreadWorkspace, NotificationMode, QuitConfirmation, ResponseStreaming,
-    SendShortcut, Settings, TimeFormat, WritingStyle,
+    Keybinding, LinkTarget, MergeMethod, ModelOption, NewThreadWorkspace, NotificationMode, QuitConfirmation,
+    ResponseStreaming, SendShortcut, Settings, ThreadRow, TimeFormat, WritingStyle,
 };
 
 use crate::app::App;
@@ -29,8 +29,10 @@ struct Inner {
     providers_shown: RefCell<String>,
     keys_page: adw::PreferencesPage,
     keys: RefCell<Vec<adw::PreferencesGroup>>,
+    keys_shown: RefCell<Option<Vec<Keybinding>>>,
     archive_page: adw::PreferencesPage,
     archive: RefCell<Vec<adw::PreferencesGroup>>,
+    archive_shown: RefCell<Option<(Vec<ThreadRow>, Vec<String>)>>,
     fleet: crate::fleet::Fleet,
     phone: crate::remote::Phone,
     kernel: adw::ActionRow,
@@ -80,8 +82,10 @@ impl SettingsDialog {
                 providers_shown: RefCell::new(String::new()),
                 keys_page,
                 keys: RefCell::new(Vec::new()),
+                keys_shown: RefCell::new(None),
                 archive_page,
                 archive: RefCell::new(Vec::new()),
+                archive_shown: RefCell::new(None),
                 fleet,
                 phone,
                 kernel,
@@ -116,6 +120,10 @@ impl SettingsDialog {
 
     pub fn close(&self) {
         self.inner.dialog.close();
+    }
+
+    pub fn settled(&self, request: &str) {
+        self.inner.fleet.settled(request);
     }
 
     pub fn render_local(&self, state: &State) {
@@ -248,6 +256,10 @@ impl SettingsDialog {
     }
 
     fn refresh_keys(&self, app: &Weak<App>, state: &State) {
+        if self.inner.keys_shown.borrow().as_ref() == Some(&state.keybindings) {
+            return;
+        }
+        self.inner.keys_shown.replace(Some(state.keybindings.clone()));
         for group in self.inner.keys.take() {
             self.inner.keys_page.remove(&group);
         }
@@ -299,19 +311,27 @@ impl SettingsDialog {
     }
 
     fn refresh_archive(&self, state: &State) {
-        for group in self.inner.archive.take() {
-            self.inner.archive_page.remove(&group);
-        }
-        let mut stored: Vec<adw::PreferencesGroup> = Vec::new();
         let mut projects: Vec<Option<&str>> = Vec::new();
         for row in &state.archived {
             if !projects.contains(&row.project.as_deref()) {
                 projects.push(row.project.as_deref());
             }
         }
-        for project in projects {
-            let title = state.project_name(project).unwrap_or(Cow::Borrowed("No project"));
-            let group = adw::PreferencesGroup::builder().title(format::escape(&title)).build();
+        let titles: Vec<String> = projects
+            .iter()
+            .map(|project| state.project_name(*project).map_or("No project".into(), Cow::into_owned))
+            .collect();
+        if let Some((archived, shown)) = &*self.inner.archive_shown.borrow() {
+            if *archived == state.archived && *shown == titles {
+                return;
+            }
+        }
+        for group in self.inner.archive.take() {
+            self.inner.archive_page.remove(&group);
+        }
+        let mut stored: Vec<adw::PreferencesGroup> = Vec::new();
+        for (project, title) in projects.into_iter().zip(&titles) {
+            let group = adw::PreferencesGroup::builder().title(format::escape(title)).build();
             for thread in state.archived.iter().filter(|row| row.project.as_deref() == project) {
                 let row = adw::ActionRow::builder()
                     .title(format::escape(&thread.title))
@@ -346,6 +366,7 @@ impl SettingsDialog {
             stored.push(group);
         }
         self.inner.archive.replace(stored);
+        self.inner.archive_shown.replace(Some((state.archived.clone(), titles)));
     }
 }
 

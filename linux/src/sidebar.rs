@@ -114,6 +114,12 @@ impl Sidebar {
             .build();
         popover.set_child(Some(&scroller));
         let filter = gtk::MenuButton::builder().icon_name(icons::FOLDER).popover(&popover).build();
+        let weak = Weak::clone(&app);
+        filter.set_create_popup_func(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.sidebar.render_projects(&app.state.borrow());
+            }
+        });
         icons::describe(&filter, "Filter by Project");
         filter.add_css_class("flat");
         let add_menu = gio::Menu::new();
@@ -472,7 +478,6 @@ impl Sidebar {
         }
         *current = entries;
         drop(current);
-        self.render_projects(state);
         for (page, button) in &self.footer {
             crate::dashboard_parts::mark(button, "active", state.page == *page);
         }
@@ -599,6 +604,12 @@ impl Sidebar {
             }
         }
         entries
+    }
+
+    pub fn refresh_projects(&self, state: &State) {
+        if self.projects.is_mapped() {
+            self.render_projects(state);
+        }
     }
 
     fn render_projects(&self, state: &State) {

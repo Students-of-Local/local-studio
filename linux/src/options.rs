@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::rc::Weak;
 
 use adw::prelude::*;
-use local_studio_core::ModelKey;
+use local_studio_core::{ModelKey, ModelOption};
 
 use crate::app::App;
 use crate::format;
@@ -41,6 +41,12 @@ impl Options {
         body.append(&compare_list);
         let popover = gtk::Popover::builder().child(&body).build();
         let compare = gtk::MenuButton::builder().icon_name(icons::SPLIT).popover(&popover).build();
+        let weak = Weak::clone(app);
+        compare.set_create_popup_func(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.composer.options.list_compare(&app.state.borrow());
+            }
+        });
         icons::describe(&compare, "Compare Models (fan out)");
         compare.add_css_class("flat");
         let tier = tier_picker(app);
@@ -63,16 +69,11 @@ impl Options {
     }
 
     fn render_compare(&self, state: &State) {
-        let draft = state.selected.is_none();
-        let active = state.active_model();
-        let candidates: Vec<&local_studio_core::ModelOption> = state
-            .models
-            .iter()
-            .filter(|model| model.configured)
-            .filter(|model| active.as_ref().is_none_or(|key| !same_model(key, model)))
-            .collect();
-        self.compare.set_visible(draft && !candidates.is_empty());
-        let count = state.draft_settings.compare.len();
+        self.compare.set_visible(state.selected.is_none() && candidates(state).next().is_some());
+        self.count_compare(state.draft_settings.compare.len());
+    }
+
+    fn count_compare(&self, count: usize) {
         if count > 0 {
             self.compare.set_label(&format!("+{count}"));
             self.compare.add_css_class("ls-compare-on");
@@ -80,8 +81,11 @@ impl Options {
             self.compare.set_icon_name(icons::SPLIT);
             self.compare.remove_css_class("ls-compare-on");
         }
+    }
+
+    fn list_compare(&self, state: &State) {
         crate::picker::clear(&self.compare_list);
-        for model in candidates {
+        for model in candidates(state) {
             let key = ModelKey { provider: model.provider.clone(), model: model.id.clone() };
             let check = gtk::CheckButton::with_label(&model.name);
             check.set_active(state.draft_settings.compare.contains(&key));
@@ -96,18 +100,19 @@ impl Options {
                         compare.push(key.clone());
                     }
                 }
-                let count = app.state.borrow().draft_settings.compare.len();
-                if count > 0 {
-                    app.composer.options.compare.set_label(&format!("+{count}"));
-                    app.composer.options.compare.add_css_class("ls-compare-on");
-                } else {
-                    app.composer.options.compare.set_icon_name(icons::SPLIT);
-                    app.composer.options.compare.remove_css_class("ls-compare-on");
-                }
+                app.composer.options.count_compare(app.state.borrow().draft_settings.compare.len());
             });
             self.compare_list.append(&check);
         }
     }
+}
+
+fn candidates(state: &State) -> impl Iterator<Item = &ModelOption> {
+    let active = state.active_model();
+    state
+        .models
+        .iter()
+        .filter(move |model| model.configured && active.as_ref().is_none_or(|key| !same_model(key, model)))
 }
 
 fn tier_picker(app: &Weak<App>) -> Picker {

@@ -367,6 +367,7 @@ impl App {
                     self.core.run(|studio| studio.load_project_settings(project.id.clone()));
                 }
                 drop(state);
+                self.sidebar.refresh_projects(&self.state.borrow());
                 dirty.sidebar = true;
                 dirty.header = true;
                 dirty.page = true;

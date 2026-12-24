@@ -55,7 +55,7 @@ use crate::skills::{self, Resources};
 use crate::store::{self, Store, StoredProject, ThreadFlags};
 use crate::swarm::{self, SwarmRun, SwarmState};
 use crate::threads::{self, ChildRow, Facts, GitHead, InboxPrefs, RosterRow, SavedRow};
-use crate::transcript::{self, Transcript};
+use crate::transcript::{self, SettledTurn, Transcript};
 use crate::updates;
 use crate::workspace::model::{FollowUpBehavior, NewThreadWorkspace, PullRequest, ResponseStreaming, Settings};
 use crate::workspace::{now_ms, Workspace};
@@ -3496,6 +3496,10 @@ impl Actor {
         }
     }
 
+    fn stop_holds(&self, id: &str) -> bool {
+        self.threads.get(id).is_some_and(|thread| thread.stopping.is_some_and(|at| thread.sent.at <= at))
+    }
+
     async fn stop_run(&mut self, id: &str) {
         let Some(active) = self.daemon_active(id) else {
             if self.running(id) {
@@ -4159,17 +4163,7 @@ impl Actor {
         if matches!(event, SessionEvent::SessionActionUpdate { .. }) {
             self.emit_queue(&id);
         }
-        if let Some(turn) = settled.last() {
-            let (additions, deletions) = (turn.additions, turn.deletions);
-            self.store.update(&id, |flags| {
-                flags.additions = additions;
-                flags.deletions = deletions;
-            });
-            self.save();
-        }
-        for turn in settled {
-            self.workspace.record_turn_files(id.clone(), turn.turn, turn.files);
-        }
+        self.record_turns(&id, settled);
         if let Some(error) = failure {
             let title = self.title(&id);
             self.mailbox.push(Update::Notification {
@@ -4181,6 +4175,7 @@ impl Actor {
             self.dirty = true;
         }
         match event {
+            SessionEvent::AgentStart if self.stop_holds(&id) => self.stop_run(&id).await,
             SessionEvent::AgentEnd { messages } => self.agent_end(&id, transcript::ended_in_error(messages)).await,
             SessionEvent::CompactionEnd { result: Some(_), .. } => {
                 if let Err(error) = self.attach(&id, active).await {
@@ -4191,6 +4186,20 @@ impl Actor {
                 self.refresh_subagents(&id).await;
             }
             _ => {}
+        }
+    }
+
+    fn record_turns(&mut self, id: &str, settled: Vec<SettledTurn>) {
+        if let Some(turn) = settled.last() {
+            let (additions, deletions) = (turn.additions, turn.deletions);
+            self.store.update(id, |flags| {
+                flags.additions = additions;
+                flags.deletions = deletions;
+            });
+            self.save();
+        }
+        for turn in settled {
+            self.workspace.record_turn_files(id.to_owned(), turn.turn, turn.files);
         }
     }
 

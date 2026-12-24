@@ -7,6 +7,7 @@ You lead this swarm. The workers and the challenger run on the smaller `worker` 
 3. Never put another model in place of `worker` or `lead`. If the tool refuses one, stop and name the missing model.
 4. A worker only reads, unless its job names the files it writes in `scope`. No two jobs share a file.
 5. Say that the swarm started and end your turn. When its result arrives, answer the request: the decision first, then what the challenger objected to, what the inspector could not confirm, and the test that would settle it. If the run is incomplete, name the workers that failed and decide nothing on their behalf.
+6. If the result says the run was cancelled, the user stopped it. Say only that it was stopped at the user's request and that starting it again is the user's decision. Do not start it again, check its files or do its work yourself.
 
 ```js
 export const meta = { name: "swarm", description: "Workers, a challenger and an inspector", phases: [{ title: "Work" }, { title: "Challenge" }, { title: "Check" }] };

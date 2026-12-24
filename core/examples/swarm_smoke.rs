@@ -20,10 +20,12 @@ use support::{daemon, live, real_model, transcript};
 type Session = support::session::Session<View>;
 
 const STOP: Duration = Duration::from_secs(20);
+const SETTLE: Duration = Duration::from_secs(7);
 const MISSING: &str = "no-such-model";
 const SUM: &str =
     "/swarm This needs a swarm of two workers. Worker one reads alpha.txt in the current folder and reports \
-    the number in it. Worker two does the same with beta.txt. Then tell me the sum of the two numbers.";
+    the number in it. Worker two does the same with beta.txt. Then tell me the sum of the two numbers. Start the \
+    swarm even though the work is trivial.";
 const SLOW: &str = "/swarm This needs a swarm of two workers that each write one file. The job of worker one has the \
     scope one.txt, the job of worker two the scope two.txt. Each worker first runs the shell command `sleep 120` \
     with bash and then writes the word done into its file. Start the swarm even though the work is trivial.";
@@ -177,8 +179,8 @@ fn finished(session: &mut Session, project: &str, socket: &Path) -> anyhow::Resu
     Ok((thread, runs))
 }
 
-fn stopped(session: &mut Session, project: &str, socket: &Path) -> anyhow::Result<()> {
-    let thread = session.ask("draft-slow", project, SLOW)?;
+fn cancelled(session: &mut Session, project: &str, draft: &str) -> anyhow::Result<(String, String)> {
+    let thread = session.ask(draft, project, SLOW)?;
     let run = session.take("a worker of the slow swarm runs", View::STEP, |session| {
         let working = |run: &&SwarmRun| run.agents.iter().any(|agent| agent.status == SwarmAgentStatus::Running);
         session.view.swarms.iter().find(working).map(|run| run.id.clone())
@@ -192,12 +194,32 @@ fn stopped(session: &mut Session, project: &str, socket: &Path) -> anyhow::Resul
                 && !known.agents.iter().any(|agent| live(agent.status))
         })
     })?;
+    Ok((thread, run))
+}
+
+fn stopped(session: &mut Session, project: &str, socket: &Path) -> anyhow::Result<()> {
+    let (thread, run) = cancelled(session, project, "draft-slow")?;
     let known = daemon_runs(socket, &thread)?;
     let ended = known.iter().any(|known| known.run_id == run && known.state == WorkflowRunState::Cancelled);
     ensure!(ended, "the daemon does not list run {run} as cancelled");
     println!("ok   the daemon lists the run as cancelled");
-    session.studio.abort(thread);
-    session.pump("the stopped thread is idle", View::idle)
+    session.pump("the lead answered that the swarm was stopped", |view| view.answered_after(&run))?;
+    let runs = daemon_runs(socket, &thread)?.len();
+    ensure!(runs == known.len(), "the lead started another swarm after Stop: {runs} runs");
+    Ok(())
+}
+
+fn stopped_twice(session: &mut Session, project: &str, socket: &Path) -> anyhow::Result<()> {
+    let (thread, _) = cancelled(session, project, "draft-slow-again")?;
+    let (known, before) = (session.view.swarms.len(), session.notices.len());
+    session.studio.abort(thread.clone());
+    session.settle(SETTLE)?;
+    session.pump_within("Stop on the thread right after Stop on its swarm holds", STOP, View::idle)?;
+    let killed = session.notices.iter().skip(before).find(|text| text.contains("did not stop within"));
+    ensure!(killed.is_none(), "Stop had to end the session worker: {killed:?}");
+    let runs = daemon_runs(socket, &thread)?.len();
+    ensure!(runs == known, "the lead started another swarm after Stop: {runs} runs");
+    Ok(())
 }
 
 fn drive(config: impl Fn() -> StudioConfig, scratch: &Scratch) -> anyhow::Result<()> {
@@ -208,6 +230,7 @@ fn drive(config: impl Fn() -> StudioConfig, scratch: &Scratch) -> anyhow::Result
         refusals(session, &project)?;
         let kept = finished(session, &project, &scratch.socket)?;
         stopped(session, &project, &scratch.socket)?;
+        stopped_twice(session, &project, &scratch.socket)?;
         Ok(kept)
     })?;
     Session::run(config(), View::default(), |session| {

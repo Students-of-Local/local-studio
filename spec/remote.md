@@ -15,7 +15,9 @@ through a Cloudflare Tunnel the user runs. No server of ours is involved.
 - One core, many viewers: `core/src/mailbox.rs` gives the GUI and each phone its own queue and its
   own open thread, so a phone never moves the desktop's selection.
 - What crosses the wire is typed (`remote/src/wire.rs`). A reopened thread sends only the items
-  whose hash the phone does not have, and a streamed answer sends only the text it grew by.
+  whose hash the phone does not have, a streamed answer sends only the text it grew by, and a phone
+  that comes back is sent only the threads that changed since the list it was last told
+  (`core/src/remote/view.rs:Told`, kept while the host runs).
 - The phone's side (`remote/src/phone.rs`) keeps an outbox and sends each action again, under the
   same id, until the host answers. The host (`core/src/remote/session.rs:Ledger`) writes the id to
   disk before it acts and answers a repeated id from there, so a lost connection or a restart of
@@ -45,15 +47,22 @@ through a Cloudflare Tunnel the user runs. No server of ours is involved.
 
 - L2: `phone.rs:start_anywhere` starts a thread on the connected computer with the most idle
   processor time (`core/src/remote/session.rs:load`) among those that have the project and the
-  model. The smoke has one computer, so the choice between two is read, not checked. Free memory
-  and the graphics card are not looked at.
+  model. The smoke has one computer. Tried by hand with two hosts that read a made-up load
+  (2026-12-23): the idle one was chosen, the other after the loads were swapped, the one left when
+  the idle one was gone, and with both gone the message came back. Free memory and the graphics card
+  are not looked at.
+- L1: how little a phone that comes back is sent. Tried by hand with 852 threads (2026-12-23): one
+  changed thread cost 461 bytes, the whole list 17 670, and both gave the same list.
 - L1: the phone saves the last page of the 8 newest threads (`phone.rs:AHEAD`) while it is open.
   Reading a thread the host has not loaded starts its Eukhe worker, which Eukhe stops again when
   it has been idle for a while.
 - L2: a slow link, where a photo takes longer than any single time limit. The smoke's link is a
-  fast one.
-- Every route but a direct one on this machine: Tailscale, a Cloudflare Tunnel, Cloudflare Access
-  and a real phone's network changes.
+  fast one. Tried by hand (2026-12-23): a 1.6 MB photo arrived in 45.7 s with no reconnect.
+- Every route but a direct one. A Cloudflare quick tunnel was tried by hand (2026-12-23): 20
+  questions took 142 ms at the median and 190 ms at worst, and a tunnel gone silent was noticed in
+  6 s. Tailscale, Cloudflare Access and a real phone were not.
+- The two phone apps, which live in the Litter repo. Its CI job `android-flow` drives the Android app
+  in an emulator against this host, with the network lost and the host restarted.
 - L5: a paired phone can do what the user can do in the app, including starting threads whose
   tools run commands. There are no scopes and no approval per device.
 - L5: a pairing link older than ten minutes is refused (`core/src/remote.rs:CODE_FOR_MS`). Read,

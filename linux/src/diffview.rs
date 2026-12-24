@@ -33,6 +33,12 @@ fn scope_index(wanted: Scope) -> u32 {
     (0..).zip(SCOPES).find(|(_, (scope, _))| *scope == wanted).map_or(0, |(index, _)| index)
 }
 
+#[derive(PartialEq, Eq)]
+struct Source {
+    dir: String,
+    scope: DiffScope,
+}
+
 pub struct DiffView {
     pub root: gtk::Box,
     scope: gtk::DropDown,
@@ -55,6 +61,8 @@ pub struct DiffView {
     collapsed: RefCell<HashSet<String>>,
     headers: RefCell<Vec<(i32, String)>>,
     request: RefCell<Option<String>>,
+    asked: RefCell<Option<Source>>,
+    shown: RefCell<Option<Source>>,
     message: RefCell<Option<Cow<'static, str>>>,
     drawn: Cell<u64>,
     syncing: Cell<bool>,
@@ -165,6 +173,8 @@ impl DiffView {
             collapsed: RefCell::new(HashSet::new()),
             headers: RefCell::new(Vec::new()),
             request: RefCell::new(None),
+            asked: RefCell::new(None),
+            shown: RefCell::new(None),
             message: RefCell::new(None),
             drawn: Cell::new(0),
             syncing: Cell::new(false),
@@ -400,7 +410,7 @@ impl DiffView {
             }
             (Scope::LatestTurn, Some(thread)) => DiffScope::LatestTurn { thread },
             (Scope::SincePrompt, Some(thread)) => {
-                self.load(app, |studio, request| studio.turn_diff(request, thread));
+                self.load(app, None, |studio, request| studio.turn_diff(request, thread));
                 return;
             }
             (Scope::LatestTurn | Scope::SincePrompt, None) => {
@@ -409,12 +419,24 @@ impl DiffView {
             }
             (Scope::WorkingTree, _) => DiffScope::WorkingTree,
         };
-        self.load(app, |studio, request| studio.load_diff(request, dir, scope));
+        let source = Source { dir: dir.clone(), scope: scope.clone() };
+        self.load(app, Some(source), |studio, request| studio.load_diff(request, dir, scope));
     }
 
-    fn load(&self, app: &App, run: impl FnOnce(&local_studio_core::Studio, String)) {
+    pub fn reload(&self, app: &Rc<App>) {
+        let follows = |source: &Source| matches!(source.scope, DiffScope::WorkingTree | DiffScope::Branch { .. });
+        if self.shown.borrow().as_ref().is_some_and(follows) {
+            self.refresh(app);
+        }
+    }
+
+    fn load(&self, app: &App, source: Option<Source>, run: impl FnOnce(&local_studio_core::Studio, String)) {
         let request = app.core.request();
         self.request.replace(Some(request.clone()));
+        if source != *self.shown.borrow() {
+            self.shown.replace(None);
+        }
+        self.asked.replace(source);
         if app.core.is_live() {
             self.summary.set_label("Loading…");
             app.core.run(|studio| run(studio, request));
@@ -444,7 +466,10 @@ impl DiffView {
         }
         match outcome {
             TurnDiffOutcome::Changes { files, skipped } => {
-                self.show(files);
+                let source = self.asked.take();
+                let again = source.is_some() && source == *self.shown.borrow();
+                self.shown.replace(source);
+                self.show(files, again);
                 if !skipped.is_empty() {
                     self.summary.set_label(&format!("{} · {} not compared", self.summary.label(), skipped.len()));
                     self.summary.set_tooltip_text(Some(&format!("Not compared: {}", skipped.join(", "))));
@@ -458,10 +483,21 @@ impl DiffView {
         self.turn_loaded(request, TurnDiffOutcome::Changes { files, skipped: Vec::new() });
     }
 
-    pub fn show(&self, files: Vec<FileDiff>) {
+    fn show(&self, files: Vec<FileDiff>, again: bool) {
+        if again && files == *self.files.borrow() {
+            self.summarize();
+            return;
+        }
         self.summary.set_tooltip_text(None);
-        let collapse_default = self.app.upgrade().is_some_and(|app| app.state.borrow().settings.diff_files_collapsed);
-        self.collapsed.replace(paths_if(collapse_default && files.len() > 3, &files));
+        let collapse =
+            files.len() > 3 && self.app.upgrade().is_some_and(|app| app.state.borrow().settings.diff_files_collapsed);
+        let collapsed = {
+            let (known, closed) = (self.files.borrow(), self.collapsed.borrow());
+            let listed = |path: &String| again && known.iter().any(|file| file.path == *path);
+            let paths = files.iter().map(|file| &file.path);
+            paths.filter(|path| if listed(path) { closed.contains(*path) } else { collapse }).cloned().collect()
+        };
+        self.collapsed.replace(collapsed);
         self.syncing.set(true);
         self.collapse.set_active(!self.collapsed.borrow().is_empty());
         self.syncing.set(false);
@@ -470,7 +506,23 @@ impl DiffView {
         self.render();
     }
 
+    fn summarize(&self) {
+        let files = self.files.borrow();
+        if files.is_empty() {
+            self.summary.set_label("");
+            return;
+        }
+        let additions: u32 = files.iter().map(|file| file.additions).sum();
+        let deletions: u32 = files.iter().map(|file| file.deletions).sum();
+        self.summary.set_label(&format!(
+            "{} file{} · +{additions} −{deletions}",
+            files.len(),
+            crate::numbers::plural_suffix(u64::try_from(files.len()).unwrap_or(u64::MAX))
+        ));
+    }
+
     fn message(&self, text: impl Into<Cow<'static, str>>) {
+        self.shown.replace(None);
         self.files.borrow_mut().clear();
         self.message.replace(Some(text.into()));
         self.render();
@@ -485,8 +537,8 @@ impl DiffView {
             view.buffer().set_text("");
         }
         self.headers.borrow_mut().clear();
+        self.summarize();
         if let Some(message) = self.message.borrow().as_deref() {
-            self.summary.set_label("");
             let buffer = self.stacked.buffer();
             buffer.insert_with_tags_by_name(&mut buffer.end_iter(), message, &["empty"]);
             self.stack.set_visible_child_name("stacked");
@@ -494,13 +546,6 @@ impl DiffView {
         }
         let files = self.files.borrow();
         self.render_tree(&files);
-        let additions: u32 = files.iter().map(|file| file.additions).sum();
-        let deletions: u32 = files.iter().map(|file| file.deletions).sum();
-        self.summary.set_label(&format!(
-            "{} file{} · +{additions} −{deletions}",
-            files.len(),
-            crate::numbers::plural_suffix(u64::try_from(files.len()).unwrap_or(u64::MAX))
-        ));
         let collapsed = self.collapsed.borrow();
         for file in files.iter() {
             let open = !collapsed.contains(&file.path);
@@ -600,7 +645,7 @@ impl DiffView {
         self.tree_toggle.set_active(true);
         self.syncing.set(false);
         self.request.replace(Some("fixture".to_string()));
-        self.show(files);
+        self.show(files, false);
     }
 }
 

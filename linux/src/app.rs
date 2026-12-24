@@ -421,9 +421,14 @@ impl App {
                     let shown = state.info.as_ref().and_then(|info| info.run_started_at);
                     let info = crate::state::continued(info, shown);
                     dirty.sidebar |= shown != info.run_started_at;
+                    let ended = !info.busy && state.info.as_ref().is_some_and(|known| known.busy);
                     state.info = Some(info);
+                    drop(state);
                     dirty.header = true;
                     dirty.composer = true;
+                    if ended {
+                        self.refresh_showing(Surface::Diff);
+                    }
                 }
             }
             Update::Transcript { thread, op } => {
@@ -579,7 +584,14 @@ impl App {
                 }
             }
             Update::GitStatus { project, status } => {
-                self.state.borrow_mut().git.insert(project, status);
+                let mut state = self.state.borrow_mut();
+                let changed = state.git.get(&project) != Some(&status);
+                let open = state.workspace_dir() == Some(project.as_str());
+                state.git.insert(project, status);
+                drop(state);
+                if changed && open && self.panel.showing(Surface::Diff) {
+                    self.panel.diff.reload(self);
+                }
                 dirty.header = true;
             }
             Update::Diff { request, files } => {

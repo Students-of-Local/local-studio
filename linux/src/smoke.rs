@@ -705,9 +705,29 @@ fn unstarted(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
         return;
     }
     println!("ok   Ctrl+Z in the composer undid the text and left the last thread action alone");
+    if !edit_ends_recall(app) {
+        finish(app, phase, failed, false, "Up did not walk the sent prompts, or replaced a recalled one after an edit");
+        return;
+    }
+    println!("ok   Up walked the sent prompts and left a recalled one alone once it was edited");
     app.composer.set_text("");
     phase.set(Phase::Distill);
     app.open_settings(Some("providers"));
+}
+
+fn edit_ends_recall(app: &Rc<App>) -> bool {
+    let view = app.composer.view();
+    let up = || app.composer.extras.key(app, view, gtk::gdk::Key::Up);
+    app.composer.set_text("");
+    let newest = (up(), app.composer.text());
+    let older = (up(), app.composer.text());
+    view.buffer().insert_at_cursor("x");
+    let edited = app.composer.text();
+    newest.0 == glib::Propagation::Stop
+        && older.0 == glib::Propagation::Stop
+        && newest.1 != older.1
+        && up() == glib::Propagation::Proceed
+        && app.composer.text() == edited
 }
 
 fn descendant<W: IsA<gtk::Widget>>(root: &gtk::Widget, found: &impl Fn(&W) -> bool) -> Option<W> {

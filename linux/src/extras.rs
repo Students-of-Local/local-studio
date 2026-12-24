@@ -419,14 +419,16 @@ impl Extras {
             return glib::Propagation::Proceed;
         }
         let buffer = view.buffer();
-        let current = self.history_index.get();
-        if current.is_none() && (buffer.char_count() > 0 || key == gdk::Key::Down) {
-            return glib::Propagation::Proceed;
-        }
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
         let items = app.timeline.items();
         let own = self.history.borrow();
         let history = history(&items, &own);
-        if history.is_empty() {
+        let current = self
+            .history_index
+            .get()
+            .filter(|index| history.get(*index).is_some_and(|recalled| *recalled == text.as_str()));
+        self.history_index.set(current);
+        if history.is_empty() || (current.is_none() && (!text.is_empty() || key == gdk::Key::Down)) {
             return glib::Propagation::Proceed;
         }
         let next = if key == gdk::Key::Up {

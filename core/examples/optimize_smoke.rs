@@ -1,10 +1,8 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 mod support;
 
-use support::scratch::{arguments, Scratch};
+use support::scratch::{arguments, Scratch, Stub};
 use support::session::Fold;
 use support::{real_model, transcript};
 
@@ -26,18 +24,6 @@ type Session = support::session::Session<Watch>;
 const CONTROLLER_PORT: u16 = 18091;
 const STOP: Duration = Duration::from_secs(20);
 const MODEL: &str = "stub-optimize-model";
-
-#[derive(Serialize)]
-struct ModelEntry<'a> {
-    id: &'a str,
-    object: &'static str,
-}
-
-#[derive(Serialize)]
-struct ModelList<'a> {
-    object: &'static str,
-    data: [ModelEntry<'a>; 1],
-}
 
 #[derive(Serialize)]
 struct Registry<'a> {
@@ -57,61 +43,7 @@ struct ControllerConfig<'a> {
     models_dir: &'a Path,
 }
 
-struct Stub {
-    port: u16,
-    alive: Arc<AtomicBool>,
-    worker: Option<thread::JoinHandle<()>>,
-}
-
-fn serve(mut stream: TcpStream) -> anyhow::Result<()> {
-    let mut request = Vec::new();
-    let mut buffer = [0_u8; 1024];
-    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-        let read = stream.read(&mut buffer)?;
-        let Some(chunk) = buffer.get(..read).filter(|chunk| !chunk.is_empty()) else { return Ok(()) };
-        request.extend_from_slice(chunk);
-    }
-    let models = request.split(|&byte| byte == b' ').nth(1).is_some_and(|path| path.ends_with(b"/models"));
-    let (status, body) = if models {
-        (
-            "200 OK",
-            serde_json::to_vec(&ModelList { object: "list", data: [ModelEntry { id: MODEL, object: "model" }] })?,
-        )
-    } else {
-        ("404 Not Found", br#"{"error":"not found"}"#.to_vec())
-    };
-    write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    )?;
-    stream.write_all(&body)?;
-    Ok(())
-}
-
 impl Stub {
-    fn start() -> anyhow::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))?;
-        listener.set_nonblocking(true)?;
-        let port = listener.local_addr()?.port();
-        let alive = Arc::new(AtomicBool::new(true));
-        let worker_alive = Arc::clone(&alive);
-        let worker = thread::spawn(move || {
-            while worker_alive.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        thread::spawn(move || {
-                            let _ = serve(stream);
-                        });
-                    }
-                    Err(_) => thread::sleep(Duration::from_millis(25)),
-                }
-            }
-        });
-        Ok(Self { port, alive, worker: Some(worker) })
-    }
-
     fn answers(&self) -> anyhow::Result<bool> {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port))?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -120,13 +52,6 @@ impl Stub {
         stream.read_to_string(&mut answer)?;
         Ok(answer.starts_with("HTTP/1.1 200") && answer.contains(MODEL))
     }
-
-    fn stop(&mut self) {
-        self.alive.store(false, Ordering::SeqCst);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
 }
 
 #[derive(Default)]
@@ -134,8 +59,7 @@ struct Watch {
     threads: Vec<ThreadRow>,
     bundled: Option<bool>,
     local: Option<LocalSnapshot>,
-    done: BTreeMap<String, String>,
-    failed: BTreeMap<String, String>,
+    answers: BTreeMap<String, Result<String, String>>,
     transcripts: BTreeMap<String, Vec<Item>>,
     skills: BTreeMap<String, Vec<SkillEntry>>,
 }
@@ -155,10 +79,10 @@ impl Fold for Watch {
             Update::Optimizer { bundled } => self.bundled = Some(bundled),
             Update::Local { snapshot, .. } => self.local = Some(snapshot),
             Update::RequestDone { request, message } => {
-                self.done.insert(request, message);
+                self.answers.insert(request, Ok(message));
             }
             Update::RequestFailed { request, message } => {
-                self.failed.insert(request, message);
+                self.answers.insert(request, Err(message));
             }
             Update::Transcript { thread, op } => transcript::fold(self.transcripts.entry(thread).or_default(), op)?,
             Update::Skills { request, skills } => {
@@ -280,11 +204,9 @@ fn started(session: &mut Session, controller: String, port: u16, data: &Path, sk
         "optimize-1".to_owned(),
         OptimizeTarget { controller, port, driver: Some(driver), goal: OptimizeGoal::SingleUserDecode },
     );
-    session.pump("optimize answered", |watch| {
-        watch.done.contains_key("optimize-1") || watch.failed.contains_key("optimize-1")
-    })?;
-    let refused = session.view.failed.get("optimize-1");
-    let thread = session.view.done.remove("optimize-1").with_context(|| format!("optimize refused: {refused:?}"))?;
+    let thread = session
+        .take("optimize answered", Watch::STEP, |session| session.view.answers.remove("optimize-1"))?
+        .map_err(|message| anyhow::anyhow!("optimize refused: {:?}", Some(message)))?;
     session.pump("optimize thread on the driver model", |watch| {
         watch.row(&thread).is_some_and(|row| row.model.as_deref() == Some(real_model::MODEL))
     })?;
@@ -304,10 +226,7 @@ fn started(session: &mut Session, controller: String, port: u16, data: &Path, sk
     session.studio.select_thread(Some(thread.clone()));
     session.pump("optimize thread opened", |watch| watch.transcripts.contains_key(&thread))?;
     let items = session.view.transcripts.get(&thread).context("transcript")?;
-    let first = items.iter().find_map(|item| match &item.kind {
-        ItemKind::User { text, .. } => Some(text.as_str()),
-        _ => None,
-    });
+    let first = items.iter().find_map(|item| item.kind.user_text());
     ensure!(
         first.is_some_and(|text| text.contains(&address) && text.contains(MODEL)),
         "the first prompt names {address} and {MODEL}: {first:?}"
@@ -377,7 +296,7 @@ fn main() -> anyhow::Result<()> {
     let data = root.join("data");
     std::fs::create_dir_all(data.join("controller"))?;
     let _credentials = real_model::install(&scratch.agent)?;
-    let mut stub = Stub::start()?;
+    let mut stub = Stub::start("127.0.0.1", MODEL)?;
     let fleet_key = format!("optimize-smoke-{}", std::process::id());
     let registry_dir = root.join("registry");
     let models_dir = root.join("models");

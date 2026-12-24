@@ -270,6 +270,10 @@ fn idle(view: &View, thread: &str) -> bool {
     view.row(thread).is_some_and(|row| !matches!(row.status, ThreadStatus::Working))
 }
 
+fn answered(view: &View, thread: &str, prompt: &str) -> bool {
+    !reply_to(view.items(thread), prompt).trim().is_empty() && idle(view, thread)
+}
+
 fn settings() -> ThreadSettings {
     real_model::thread_settings(WorktreeChoice::Local)
 }
@@ -729,9 +733,7 @@ fn curate(harness: &mut Harness, ids: &mut Ids) -> anyhow::Result<()> {
         view.composer.iter().any(|(thread, text)| thread == first && *text == original) && view.items(first).is_empty()
     })?;
     studio.send("send-rewind".to_owned(), first.to_owned(), prompt(REWIND), Delivery::Queue);
-    harness.pump("rewound thread answered the new prompt", |view| {
-        !reply_to(view.items(first), REWIND).trim().is_empty() && idle(view, first)
-    })?;
+    harness.pump("rewound thread answered the new prompt", |view| answered(view, first, REWIND))?;
     ensure!(
         user_texts(&harness.view, first).eq([REWIND]),
         "the rewound thread still carries the old prompt: {:?}",
@@ -801,14 +803,12 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
             text.contains("<skill name=\"smoke-skill\"")
                 && text.contains("smoke-skill-body")
                 && text.ends_with("please")
-        }) && !reply_to(view.items(first), "smoke-skill-body").trim().is_empty()
-            && idle(view, first)
+        }) && answered(view, first, "smoke-skill-body")
     })?;
     studio.send("send-template".to_owned(), first.to_owned(), prompt("/smoke-template hello"), Delivery::Queue);
     harness.pump("prompt template expanded with its argument and answered", |view| {
         user_texts(view, first).any(|text| text == "Template says hello")
-            && !reply_to(view.items(first), "Template says hello").trim().is_empty()
-            && idle(view, first)
+            && answered(view, first, "Template says hello")
     })?;
     set_autocomplete(harness, false)?;
     studio.send("send-guide".to_owned(), first.to_owned(), prompt(format!("/guide {GUIDED}")), Delivery::Queue);
@@ -817,8 +817,7 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
             text.starts_with("<skill name=\"guide\" location=\"docs/guide.md\">")
                 && text.contains(local_studio_core::GUIDE.trim())
                 && text.ends_with(GUIDED)
-        }) && !reply_to(view.items(first), GUIDED).trim().is_empty()
-            && idle(view, first)
+        }) && answered(view, first, GUIDED)
     })?;
     let mut png = Vec::new();
     image::RgbaImage::from_pixel(640, 320, image::Rgba([40, 90, 200, 255]))
@@ -837,16 +836,13 @@ fn round_four_resources(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> 
         users(view.items(first)).any(|user| {
             user.entry.is_some()
                 && matches!(user.thumbnails, [local_studio_core::ImageThumbnail { width: 512, height: 256, .. }])
-        }) && !reply_to(view.items(first), IMAGE).trim().is_empty()
-            && idle(view, first)
+        }) && answered(view, first, IMAGE)
     })?;
     set_autocomplete(harness, true)?;
     let pasted = pasted();
     for text in [TOKENS, pasted.as_str()] {
         studio.send("send-hygiene".to_owned(), first.to_owned(), prompt(text), Delivery::Queue);
-        harness.pump("a prompt with code-shaped tokens answered", |view| {
-            !reply_to(view.items(first), text).trim().is_empty() && idle(view, first)
-        })?;
+        harness.pump("a prompt with code-shaped tokens answered", |view| answered(view, first, text))?;
     }
     let seen = reply_to(harness.view.items(first), IMAGE);
     ensure!(contains_ignoring_case(&seen, "blue"), "the model did not see the blue image: {seen:?}");
@@ -884,9 +880,7 @@ fn round_four_settings(harness: &mut Harness, ids: &Ids) -> anyhow::Result<()> {
     harness.pump("default delivery followed the steer setting", |view| view.steered.contains(first))?;
     let busy = undo(harness, "undo-busy", first)?;
     ensure!(busy == UndoOutcome::RunInProgress, "an undo during a run answered {busy:?}");
-    harness.pump("steered run finished", |view| {
-        !reply_to(view.items(first), STEER).trim().is_empty() && idle(view, first)
-    })?;
+    harness.pump("steered run finished", |view| answered(view, first, STEER))?;
     let items = harness.view.items(first);
     let user_at = |needle: &str| items.iter().rposition(|item| user_says(item, needle));
     let (Some(slow_at), Some(steer_at)) = (user_at(&slow), user_at(STEER)) else {

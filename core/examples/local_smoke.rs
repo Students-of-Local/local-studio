@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,7 +16,7 @@ use serde::Serialize;
 
 mod support;
 
-use support::scratch::{arguments, Scratch};
+use support::scratch::{arguments, Scratch, Stub};
 use support::session::Fold;
 
 type Harness = support::session::Session<View>;
@@ -27,18 +25,6 @@ const CONTROLLER_PORT: u16 = 18091;
 const SLOW_FOR: Duration = Duration::from_secs(4);
 const HANG_FOR: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_secs(3);
-
-#[derive(Serialize)]
-struct ModelEntry<'a> {
-    id: &'a str,
-    object: &'static str,
-}
-
-#[derive(Serialize)]
-struct ModelList<'a> {
-    object: &'static str,
-    data: [ModelEntry<'a>; 1],
-}
 
 #[derive(Serialize)]
 struct ModelId<'a> {
@@ -76,76 +62,6 @@ struct ControllerConfig<'a> {
     exclude_ports: &'a [u16],
     registry: Registry<'a>,
     models_dir: &'a Path,
-}
-
-struct Stub {
-    port: u16,
-    delay: Arc<Mutex<Duration>>,
-    alive: Arc<AtomicBool>,
-    worker: Option<thread::JoinHandle<()>>,
-}
-
-fn serve(mut stream: TcpStream, model: &str, delay: Duration) -> anyhow::Result<()> {
-    let mut request = Vec::new();
-    let mut buffer = [0_u8; 1024];
-    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-        let read = stream.read(&mut buffer)?;
-        let Some(chunk) = buffer.get(..read).filter(|chunk| !chunk.is_empty()) else { return Ok(()) };
-        request.extend_from_slice(chunk);
-    }
-    let models = request.split(|&byte| byte == b' ').nth(1).is_some_and(|path| path.ends_with(b"/models"));
-    thread::sleep(delay);
-    let (status, body) = if models {
-        (
-            "200 OK",
-            serde_json::to_vec(&ModelList { object: "list", data: [ModelEntry { id: model, object: "model" }] })?,
-        )
-    } else {
-        ("404 Not Found", br#"{"error":"not found"}"#.to_vec())
-    };
-    write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    )?;
-    stream.write_all(&body)?;
-    Ok(())
-}
-
-impl Stub {
-    fn start(host: &str, model: &str) -> anyhow::Result<Self> {
-        let listener = TcpListener::bind((host, 0))?;
-        listener.set_nonblocking(true)?;
-        let port = listener.local_addr()?.port();
-        let delay = Arc::new(Mutex::new(Duration::ZERO));
-        let alive = Arc::new(AtomicBool::new(true));
-        let (worker_delay, worker_alive) = (Arc::clone(&delay), Arc::clone(&alive));
-        let model: Arc<str> = Arc::from(model);
-        let worker = thread::spawn(move || {
-            while worker_alive.load(Ordering::SeqCst) {
-                if let Ok((stream, _)) = listener.accept() {
-                    let _ = stream.set_nonblocking(false);
-                    let delay = *worker_delay.lock().unwrap_or_else(PoisonError::into_inner);
-                    let model = Arc::clone(&model);
-                    thread::spawn(move || {
-                        let _ = serve(stream, &model, delay);
-                    });
-                } else {
-                    thread::sleep(Duration::from_millis(25));
-                }
-            }
-        });
-        Ok(Self { port, delay, alive, worker: Some(worker) })
-    }
-
-    fn set(&self, delay: Duration) {
-        *self.delay.lock().unwrap_or_else(PoisonError::into_inner) = delay;
-    }
-
-    fn stop(&mut self) {
-        self.alive.store(false, Ordering::SeqCst);
-        let _ = self.worker.take().map(thread::JoinHandle::join);
-    }
 }
 
 struct View {
@@ -212,20 +128,12 @@ impl fmt::Display for Described<'_> {
             endpoint.latency_ms,
         )?;
         if let Some(at) = endpoint.confirmed_at_ms {
-            write!(f, "{} ms ago", (now_ms() - at).max(0))?;
+            write!(f, "{} ms ago", (local_studio_core::now_ms() - at).max(0))?;
         } else {
             f.write_str("never")?;
         }
         write!(f, " error={:?}", endpoint.error)
     }
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
-        .unwrap_or_default()
 }
 
 fn print(started: Instant, snapshot: &LocalSnapshot) {

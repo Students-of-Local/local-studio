@@ -3,9 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{ensure, Context};
-use local_studio_core::{
-    Block, Item, ItemKind, StudioConfig, ThreadRow, ThreadStatus, ToolState, Update, WorktreeChoice,
-};
+use local_studio_core::{Item, ItemKind, StudioConfig, ThreadRow, ThreadStatus, ToolState, Update, WorktreeChoice};
 
 mod support;
 
@@ -112,10 +110,7 @@ fn tool_ran(items: &[Item]) -> Option<usize> {
 
 fn answered(items: &[Item]) -> bool {
     let Some(tool) = tool_ran(items) else { return false };
-    items.iter().skip(tool + 1).any(|item| {
-        matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
-            if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
-    })
+    items.iter().skip(tool + 1).any(transcript::answered)
 }
 
 fn quit_mid_turn(session: &mut Session, work: &Path) -> anyhow::Result<String> {

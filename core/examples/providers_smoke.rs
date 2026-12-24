@@ -18,7 +18,7 @@ use serde::Deserialize;
 
 mod support;
 
-use support::scratch::{arguments, Scratch};
+use support::scratch::{arguments, which, Scratch};
 use support::session::{prompt, Fold};
 use support::{real_model, transcript};
 
@@ -39,15 +39,14 @@ struct View {
     errors: Vec<String>,
     discovered: Vec<(String, String, Vec<ProviderModel>)>,
     thread_models: HashMap<String, ModelRef>,
-    local: Vec<String>,
-    done: Vec<(String, String)>,
+    done: Vec<String>,
     failed: Vec<(String, String)>,
 }
 
 #[expect(clippy::disallowed_types, reason = "the providers are compared whole, as written")]
 type Providers = serde_json::Value;
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 struct ProvidersSnapshot {
     #[serde(default)]
     providers: Providers,
@@ -99,9 +98,8 @@ struct Original {
 impl View {
     fn answered(&self, request: &str) -> bool {
         self.failure(request).is_some()
-            || self.done.iter().any(|(id, _)| id == request)
+            || self.done.iter().any(|id| id == request)
             || self.discovered.iter().any(|(id, _, _)| id == request)
-            || self.local.iter().any(|id| id == request)
     }
 
     fn failure(&self, request: &str) -> Option<&str> {
@@ -190,10 +188,10 @@ impl Fold for View {
                 self.errors = errors;
             }
             Update::ProviderModels { request, base_url, models } => self.discovered.push((request, base_url, models)),
-            Update::Local { request, .. } => self.local.push(request),
+            Update::Local { request, .. } => self.done.push(request),
             Update::RequestDone { request, message } => {
                 println!("     done {request}: {message}");
-                self.done.push((request, message));
+                self.done.push(request);
             }
             Update::RequestFailed { request, message } => self.failed.push((request, message)),
             Update::Thread { thread, info } => self.thread_models.extend(info.model.map(|model| (thread, model))),
@@ -262,11 +260,6 @@ fn settings(provider: &str, model: &str) -> ThreadSettings {
 
 fn free_port() -> anyhow::Result<u16> {
     Ok(TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
-}
-
-fn which(program: &str) -> bool {
-    Command::new("/usr/bin/which").arg(program).output().is_ok_and(|output| output.status.success())
-        || std::env::var_os("HOME").is_some_and(|home| Path::new(&home).join(".bun/bin").join(program).is_file())
 }
 
 fn start_stub() -> anyhow::Result<(Child, u16)> {
@@ -340,11 +333,8 @@ fn main() -> anyhow::Result<()> {
 
 fn run(daemon: &Path, root: &Path, stub: Option<u16>) -> anyhow::Result<()> {
     let scratch = Scratch::open(daemon, root)?;
-    let models = scratch.agent.join("models.json");
-    let original = Original {
-        providers: if models.exists() { read_json(&models)? } else { ProvidersSnapshot::default() },
-        keys: auth_keys(&scratch.agent)?,
-    };
+    let original =
+        Original { providers: read_json(&scratch.agent.join("models.json"))?, keys: auth_keys(&scratch.agent)? };
     std::env::set_var("LOCAL_STUDIO_CONTROLLER_URL", format!("http://127.0.0.1:{}", free_port()?));
     let config = StudioConfig {
         controller_main: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../controller/src/main.ts").to_owned()),

@@ -19,7 +19,7 @@ use local_studio_core::{
 mod support;
 
 use support::real_model::{self, thread_settings};
-use support::scratch::{arguments, Scratch};
+use support::scratch::{arguments, which, Scratch};
 use support::session::{prompt, Fold};
 
 type Harness = support::session::Session<View>;
@@ -279,7 +279,7 @@ impl Fold for View {
 fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     let output = Command::new("git").arg("-C").arg(dir).args(args).env("LC_ALL", "C").output()?;
     ensure!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
-    Ok(String::from_utf8(output.stdout).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn git_each(dir: &Path, commands: &[&[&str]]) -> anyhow::Result<()> {
@@ -1359,9 +1359,4 @@ fn second_run(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
 
 fn contains_ignoring_case(text: &str, needle: &str) -> bool {
     text.as_bytes().windows(needle.len()).any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
-}
-
-fn which(program: &str) -> bool {
-    Command::new("/usr/bin/which").arg(program).output().is_ok_and(|output| output.status.success())
-        || std::env::var_os("HOME").is_some_and(|home| Path::new(&home).join(".bun/bin").join(program).is_file())
 }

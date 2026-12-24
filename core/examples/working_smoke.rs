@@ -5,8 +5,8 @@ use anyhow::{bail, ensure, Context};
 use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent};
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    Block, Item, ItemKind, NotificationKind, StudioConfig, ThreadInfo, ThreadRow, ThreadStatus, ToolState,
-    TranscriptOp, Update, WorktreeChoice,
+    Item, ItemKind, NotificationKind, StudioConfig, ThreadInfo, ThreadRow, ThreadStatus, ToolState, TranscriptOp,
+    Update, WorktreeChoice,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -15,7 +15,7 @@ mod support;
 
 use support::scratch::{arguments, Scratch};
 use support::session::Fold;
-use support::{daemon, live, real_model};
+use support::{daemon, live, real_model, transcript};
 
 type Session = support::session::Session<Watch>;
 
@@ -92,10 +92,7 @@ fn advance(progress: Progress, item: &Item) -> Progress {
         {
             Progress::ToolDone
         }
-        ItemKind::Assistant { blocks, streaming: false, .. }
-            if progress == Progress::ToolDone
-                && blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())) =>
-        {
+        ItemKind::Assistant { .. } if progress == Progress::ToolDone && transcript::answered(item) => {
             Progress::Answered
         }
         ItemKind::User { .. }
@@ -141,9 +138,7 @@ impl Fold for Watch {
         match update {
             Update::Transcript { thread, op } if self.thread.as_deref() == Some(thread.as_str()) => match op {
                 TranscriptOp::Reset { items } => {
-                    if self.progress != Progress::Answered
-                        && items.iter().fold(Progress::Started, advance) == Progress::Answered
-                    {
+                    if items.iter().fold(Progress::Started, advance) == Progress::Answered {
                         self.end_seen.get_or_insert(EndSeen::Snapshot);
                     }
                     for item in &items {

@@ -103,7 +103,8 @@ fn read_request(stream: &TcpStream) -> anyhow::Result<Request> {
     let mut header = String::new();
     loop {
         header.clear();
-        if reader.read_line(&mut header)? == 0 || header.trim().is_empty() {
+        reader.read_line(&mut header)?;
+        if header.trim().is_empty() {
             break;
         }
         let Some((name, value)) = header.split_once(':') else { continue };

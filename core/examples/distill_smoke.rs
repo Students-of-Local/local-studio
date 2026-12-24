@@ -29,8 +29,7 @@ const SLOW_TASK: &str = "Count the lines of every file in the current directory 
 struct Watch {
     threads: Vec<ThreadRow>,
     distills: Vec<DistillState>,
-    done: BTreeMap<String, String>,
-    failed: BTreeMap<String, String>,
+    answers: BTreeMap<String, Result<String, String>>,
     transcripts: BTreeMap<String, Vec<Item>>,
     skills: BTreeMap<String, Vec<SkillEntry>>,
 }
@@ -46,10 +45,8 @@ impl Watch {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum Listed {
-    Bare(Vec<SessionSummary>),
-    Wrapped { sessions: Vec<SessionSummary> },
+struct Listed {
+    sessions: Vec<SessionSummary>,
 }
 
 impl Fold for Watch {
@@ -66,10 +63,10 @@ impl Fold for Watch {
                 self.skills.insert(request, skills);
             }
             Update::RequestDone { request, message } => {
-                self.done.insert(request, message);
+                self.answers.insert(request, Ok(message));
             }
             Update::RequestFailed { request, message } => {
-                self.failed.insert(request, message);
+                self.answers.insert(request, Err(message));
             }
             Update::Transcript { .. }
             | Update::ThreadStarted { .. }
@@ -135,9 +132,8 @@ impl Session {
             request.to_owned(),
             DistillRequest { student: haiku(), teacher: haiku(), task: task.to_owned() },
         );
-        self.pump("distill answered", |watch| watch.done.contains_key(request) || watch.failed.contains_key(request))?;
-        let refused = self.view.failed.get(request);
-        self.view.done.remove(request).with_context(|| format!("distill refused: {refused:?}"))
+        self.take("distill answered", Watch::STEP, |session| session.view.answers.remove(request))?
+            .map_err(|message| anyhow::anyhow!("distill refused: {:?}", Some(message)))
     }
 
     fn transcript(&mut self, thread: &str) -> anyhow::Result<Vec<Item>> {
@@ -159,10 +155,9 @@ fn acceptance(socket: &Path, thread: &str) -> anyhow::Result<AcceptanceState> {
                 rest: no_rest(),
             })
             .await?;
-        let sessions = match serde_json::from_value::<Listed>(listed)? {
-            Listed::Bare(sessions) | Listed::Wrapped { sessions } => sessions,
-        };
-        let active = sessions
+        let listed: Listed = serde_json::from_value(listed)?;
+        let active = listed
+            .sessions
             .into_iter()
             .find(|summary| summary.session_id == thread)
             .and_then(|summary| summary.active_session_id)

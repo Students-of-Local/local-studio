@@ -1,5 +1,10 @@
 use anyhow::{ensure, Context};
-use local_studio_core::{Item, TranscriptOp};
+use local_studio_core::{Item, ItemKind, TranscriptOp};
+
+pub(crate) fn answered(item: &Item) -> bool {
+    matches!(item.kind, ItemKind::Assistant { streaming: false, .. })
+        && item.kind.answer_texts().any(|text| !text.trim().is_empty())
+}
 
 pub(crate) fn fold(items: &mut Vec<Item>, op: TranscriptOp) -> anyhow::Result<()> {
     let count = items.len();

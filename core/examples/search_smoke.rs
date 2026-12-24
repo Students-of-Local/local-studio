@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{ensure, Context};
 use local_studio_core::{
@@ -353,7 +353,7 @@ fn iso(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let days = secs.div_euclid(86_400);
     let rest = secs.rem_euclid(86_400);
-    let (year, month, day) = civil(days);
+    let (year, month, day) = local_studio_core::civil_from_days(days);
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
         rest / 3600,
@@ -361,19 +361,6 @@ fn iso(ms: i64) -> String {
         rest % 60,
         ms.rem_euclid(1000)
     )
-}
-
-fn civil(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = (mp + 2) % 12 + 1;
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day)
 }
 
 #[derive(Serialize)]
@@ -506,10 +493,10 @@ fn write_session(
         serde_json::to_writer(&mut body, line)?;
         body.push(b'\n');
     }
-    let path = dir.join(format!("{id}.jsonl"));
-    std::fs::File::create(&path)?.write_all(&body)?;
+    let mut file = std::fs::File::create(dir.join(format!("{id}.jsonl")))?;
+    file.write_all(&body)?;
     let modified = UNIX_EPOCH + Duration::from_millis(u64::try_from(last)?);
-    std::fs::File::options().write(true).open(&path)?.set_modified(modified)?;
+    file.set_modified(modified)?;
     Ok(())
 }
 
@@ -526,7 +513,7 @@ const PLANTED_LINES: [(usize, &[&str]); 3] = [
 
 fn plant(sessions: &Path, work: &Path) -> anyhow::Result<Planted> {
     std::fs::create_dir_all(sessions)?;
-    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
+    let now = local_studio_core::now_ms();
     let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
     let mut vocabulary = Vocabulary::new();
     let begun = Instant::now();
@@ -602,8 +589,10 @@ fn first(hits: &[ThreadSearchHit], id: &str, query: &str) -> anyhow::Result<()> 
 
 fn typing(session: &mut Session, word: &str, pause: Duration) -> anyhow::Result<()> {
     let mut last = String::new();
-    for end in word.char_indices().map(|(at, letter)| at + letter.len_utf8()) {
-        last = session.ask(word.get(..end).unwrap_or(word));
+    let mut typed = String::with_capacity(word.len());
+    for letter in word.chars() {
+        typed.push(letter);
+        last = session.ask(&typed);
         session.drain()?;
         std::thread::sleep(pause);
     }

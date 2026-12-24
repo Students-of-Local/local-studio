@@ -8,9 +8,7 @@ use std::time::Duration;
 
 use anyhow::{bail, ensure, Context};
 use eukhe_types::daemon::DaemonCommand;
-use local_studio_core::{
-    Block, BrowserUse, Item, ItemKind, StudioConfig, ThreadRow, ThreadStatus, Update, WorktreeChoice,
-};
+use local_studio_core::{BrowserUse, Item, ItemKind, StudioConfig, ThreadRow, ThreadStatus, Update, WorktreeChoice};
 use serde::Deserialize;
 
 mod support;
@@ -60,7 +58,7 @@ impl Stub {
         let path = first.split_whitespace().nth(1).unwrap_or_default().to_owned();
         let mut agent = String::new();
         let mut line = String::new();
-        while reader.read_line(&mut line).is_ok_and(|read| read > 0) && !line.trim().is_empty() {
+        while reader.read_line(&mut line).is_ok() && !line.trim().is_empty() {
             if let Some((name, value)) = line.split_once(':') {
                 if name.trim().eq_ignore_ascii_case("user-agent") {
                     value.trim().clone_into(&mut agent);
@@ -109,10 +107,7 @@ impl View {
             .threads
             .iter()
             .any(|row| self.thread.as_ref() == Some(&row.id) && !matches!(row.status, ThreadStatus::Working));
-        idle && self.items.iter().any(|item| {
-            matches!(&item.kind, ItemKind::Assistant { blocks, streaming: false, .. }
-                if blocks.iter().any(|block| matches!(block, Block::Text { text } if !text.trim().is_empty())))
-        })
+        idle && self.items.iter().any(transcript::answered)
     }
 }
 
@@ -184,28 +179,29 @@ struct StdioEntry {
     args: Vec<String>,
 }
 
+#[expect(clippy::disallowed_types, reason = "the browser server's entry passes through as written")]
+type Json = serde_json::Value;
+
 #[expect(
     clippy::disallowed_types,
     reason = "the scratch settings.json is compared whole, whatever keys the copied login holds"
 )]
-fn settings(agent_dir: &Path) -> anyhow::Result<(serde_json::Value, Option<serde_json::Value>)> {
+type Entries = serde_json::Map<String, Json>;
+
+#[derive(Deserialize, PartialEq)]
+struct AgentSettings {
+    #[serde(flatten)]
+    rest: Entries,
+    #[serde(default, rename = "mcpServers")]
+    servers: Entries,
+}
+
+fn settings(agent_dir: &Path) -> anyhow::Result<(AgentSettings, Option<Json>)> {
     let path = agent_dir.join("settings.json");
     let text = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
-    let mut rest: serde_json::Value = serde_json::from_slice(&text)?;
-    let mut browser = None;
-    if let serde_json::Value::Object(top) = &mut rest {
-        let empty = match top.get_mut("mcpServers") {
-            Some(serde_json::Value::Object(servers)) => {
-                browser = servers.remove(SERVER);
-                servers.is_empty()
-            }
-            _ => false,
-        };
-        if empty {
-            top.remove("mcpServers");
-        }
-    }
-    Ok((rest, browser))
+    let mut settings: AgentSettings = serde_json::from_slice(&text)?;
+    let browser = settings.servers.remove(SERVER);
+    Ok((settings, browser))
 }
 
 fn tool_output_holds(items: &[Item], token: &str) -> bool {

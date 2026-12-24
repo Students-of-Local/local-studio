@@ -69,48 +69,26 @@ impl Drop for App {
 }
 
 struct Loaded {
-    request: String,
     mime_type: String,
     data: Vec<u8>,
 }
+
+type Answer = Result<Option<Loaded>, String>;
 
 #[derive(Default)]
 struct Watch {
     thread: Option<String>,
     resets: usize,
     items: Vec<Item>,
-    loaded: Option<Loaded>,
-    failed: Vec<(String, String)>,
+    answers: HashMap<String, Answer>,
     synced: bool,
     computer: HashMap<String, ComputerUse>,
     driven: Vec<String>,
     in_use_notes: HashMap<String, Vec<Instant>>,
     access: HashMap<String, ComputerAccess>,
-    done: Vec<String>,
     bars: Vec<Option<String>>,
     switch: Option<bool>,
     shown_screens: HashMap<String, Vec<Option<ImageThumbnail>>>,
-}
-
-enum Violation {
-    Card { shown: Option<String>, card: Option<String> },
-    Screen { shown: Option<usize>, newest: Option<usize> },
-}
-
-impl fmt::Display for Violation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Card { shown, card } => {
-                write!(f, "the thread shows computer use {shown:?} while its running computer card is {card:?}")
-            }
-            Self::Screen { shown, newest } => write!(
-                f,
-                "while driving, the latest screen is {} but the newest finished computer call shows {}",
-                Bytes(*shown),
-                Bytes(*newest)
-            ),
-        }
-    }
 }
 
 struct Bytes(Option<usize>);
@@ -274,10 +252,14 @@ impl Fold for Watch {
                 }
             },
             Update::MessageImage { request, mime_type, data } => {
-                self.loaded = Some(Loaded { request, mime_type, data });
+                self.answers.insert(request, Ok(Some(Loaded { mime_type, data })));
             }
-            Update::RequestFailed { request, message } => self.failed.push((request, message)),
-            Update::RequestDone { request, .. } => self.done.push(request),
+            Update::RequestFailed { request, message } => {
+                self.answers.insert(request, Err(message));
+            }
+            Update::RequestDone { request, .. } => {
+                self.answers.insert(request, Ok(None));
+            }
             Update::Thread { thread, info } => {
                 self.access.insert(thread, info.computer);
             }
@@ -376,25 +358,22 @@ fn newest_screen(items: &[Item]) -> Option<&ImageThumbnail> {
     }
 }
 
-fn judge(watch: &Watch, thread: &str) -> Option<Violation> {
+fn check_computer(watch: &Watch) -> anyhow::Result<()> {
+    let Some(thread) = watch.thread.as_deref().filter(|_| watch.synced) else { return Ok(()) };
     let card = running_card(&watch.items);
     let (shown, screen) = match watch.computer.get(thread) {
         Some(ComputerUse::Driving { call, screen, .. }) => (Some(call.as_str()), screen.as_ref()),
         Some(ComputerUse::Idle) | None => (None, None),
     };
-    if card != shown {
-        return Some(Violation::Card { shown: shown.map(str::to_owned), card: card.map(str::to_owned) });
-    }
+    ensure!(card == shown, "the thread shows computer use {shown:?} while its running computer card is {card:?}");
     let newest = newest_screen(&watch.items);
-    (shown.is_some() && screen != newest).then(|| Violation::Screen {
-        shown: screen.map(|shot| shot.data.len()),
-        newest: newest.map(|shot| shot.data.len()),
-    })
-}
-
-fn check_computer(watch: &Watch) -> anyhow::Result<()> {
-    let thread = watch.thread.as_deref().filter(|_| watch.synced);
-    thread.and_then(|thread| judge(watch, thread)).map_or(Ok(()), |violation| bail!("{violation}"))
+    ensure!(
+        shown.is_none() || screen == newest,
+        "while driving, the latest screen is {} but the newest finished computer call shows {}",
+        Bytes(screen.map(|shot| shot.data.len())),
+        Bytes(newest.map(|shot| shot.data.len()))
+    );
+    Ok(())
 }
 
 impl Session {
@@ -426,28 +405,27 @@ impl Session {
         self.studio.select_thread(Some(thread.to_owned()));
     }
 
-    fn load(&mut self, request: &str, thread: &str, call: &str, index: u32) -> anyhow::Result<()> {
-        self.view.loaded = None;
+    fn load(&mut self, request: &str, thread: &str, call: &str, index: u32) -> anyhow::Result<Answer> {
         self.studio.load_tool_image(request.to_owned(), thread.to_owned(), call.to_owned(), index);
-        self.pump("the image request was answered", |watch| {
-            watch.loaded.as_ref().is_some_and(|loaded| loaded.request == request)
-                || watch.failed.iter().any(|(known, _)| known == request)
-        })
+        self.answer("the image request was answered", request)
+    }
+
+    fn answer(&mut self, step: &str, request: &str) -> anyhow::Result<Answer> {
+        self.take(step, Watch::STEP, |session| session.view.answers.remove(request))
     }
 
     fn load_none(&mut self, request: &str, thread: &str, call: &str, index: u32, case: &str) -> anyhow::Result<()> {
-        self.load(request, thread, call, index)?;
-        ensure!(self.view.loaded.is_none(), "{case}: an image was returned");
+        let answer = self.load(request, thread, call, index)?;
+        ensure!(answer.is_err(), "{case}: an image was returned");
         println!("ok   {case}: no image is returned");
         Ok(())
     }
 
     fn load_own(&mut self, request: &str, thread: &str, shot: &Shot) -> anyhow::Result<Vec<u8>> {
-        self.load(request, thread, &shot.call, 0)?;
-        if let Some((_, message)) = self.view.failed.iter().find(|(known, _)| known == request) {
-            bail!("the full screenshot of {} did not load: {message}", shot.window);
-        }
-        let loaded = self.view.loaded.take().context("full image")?;
+        let loaded = self
+            .load(request, thread, &shot.call, 0)?
+            .map_err(|message| anyhow::anyhow!("the full screenshot of {} did not load: {message}", shot.window))?
+            .context("full image")?;
         ensure!(loaded.mime_type == "image/png", "the full image is {}, not a PNG", loaded.mime_type);
         let full = image::load_from_memory_with_format(&loaded.data, image::ImageFormat::Png)
             .context("the full image does not decode as a PNG")?;
@@ -570,10 +548,7 @@ fn computer_entry(agent_dir: &Path) -> anyhow::Result<Json> {
 
 fn flip(session: &mut Session, request: &str, on: bool) -> anyhow::Result<()> {
     session.studio.set_computer_use(request.to_owned(), on);
-    session.pump("the switch was answered", |watch| {
-        watch.done.iter().any(|known| known == request) || watch.failed.iter().any(|(known, _)| known == request)
-    })?;
-    if let Some((_, message)) = session.view.failed.iter().find(|(known, _)| known == request) {
+    if let Err(message) = session.answer("the switch was answered", request)? {
         bail!("turning computer use {on} failed: {message}");
     }
     ensure!(session.view.switch == Some(on), "after turning it {on} the switch shows {:?}", session.view.switch);

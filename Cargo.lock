@@ -956,7 +956,7 @@ dependencies = [
 [[package]]
 name = "eukhe-bend"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.107#c91f0c21794ce21743605f91405be62837eb0652"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.108#87ad33273dbd0eda59dbb740c20b46b8af8aa091"
 dependencies = [
  "cc",
  "eukhe-theme",
@@ -967,7 +967,7 @@ dependencies = [
 [[package]]
 name = "eukhe-build-info"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.107#c91f0c21794ce21743605f91405be62837eb0652"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.108#87ad33273dbd0eda59dbb740c20b46b8af8aa091"
 dependencies = [
  "eukhe-bend",
  "thiserror 2.0.21",
@@ -977,7 +977,7 @@ dependencies = [
 [[package]]
 name = "eukhe-client"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.107#c91f0c21794ce21743605f91405be62837eb0652"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.108#87ad33273dbd0eda59dbb740c20b46b8af8aa091"
 dependencies = [
  "anyhow",
  "eukhe-bend",
@@ -993,7 +993,7 @@ dependencies = [
 [[package]]
 name = "eukhe-theme"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.107#c91f0c21794ce21743605f91405be62837eb0652"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.108#87ad33273dbd0eda59dbb740c20b46b8af8aa091"
 dependencies = [
  "serde",
  "serde_json",
@@ -1003,7 +1003,7 @@ dependencies = [
 [[package]]
 name = "eukhe-types"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.107#c91f0c21794ce21743605f91405be62837eb0652"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.108#87ad33273dbd0eda59dbb740c20b46b8af8aa091"
 dependencies = [
  "anyhow",
  "indexmap",

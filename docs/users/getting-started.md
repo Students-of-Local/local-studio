@@ -51,6 +51,17 @@ tar xzf local-studio-linux-x64.tar.gz
 ./local-studio/local-studio
 ```
 
+The first start adds Local Studio to your applications menu, so open it from there afterwards.
+Keep the `local-studio` folder where it is: that folder is the app.
+
+You download it once. When a newer release is out, the sidebar shows Update. Nothing is downloaded
+before you click it. The app then checks that GitHub's release workflow built the download, installs
+it and restarts by itself. If the restart would lose something, such as an open terminal, the button
+says Restart instead and waits for you.
+
+Your threads, settings and unsent text stay, and running threads go on during the update.
+Settings › General › About shows the version and has Check for Updates.
+
 Requirements and limits:
 
 - Unprivileged user namespaces must be allowed. Ubuntu 24.04+ asks for that once: the first start

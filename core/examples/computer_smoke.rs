@@ -226,6 +226,27 @@ impl Watch {
     fn notes(&self, thread: &str) -> usize {
         self.in_use_notes.get(thread).map_or(0, Vec::len)
     }
+
+    fn transcript(&mut self, op: TranscriptOp) {
+        match op {
+            TranscriptOp::Reset { items } => {
+                if self.images() > 0 {
+                    self.resets += 1;
+                }
+                self.items = items;
+                self.synced = true;
+            }
+            TranscriptOp::Insert { index, item } => {
+                let at = usize::try_from(index).unwrap_or(usize::MAX).min(self.items.len());
+                self.items.insert(at, item);
+            }
+            TranscriptOp::Update { index, item } => {
+                if let Some(slot) = usize::try_from(index).ok().and_then(|at| self.items.get_mut(at)) {
+                    *slot = item;
+                }
+            }
+        }
+    }
 }
 
 impl Fold for Watch {
@@ -233,24 +254,9 @@ impl Fold for Watch {
 
     fn apply(&mut self, update: Update) -> anyhow::Result<()> {
         match update {
-            Update::Transcript { thread, op } if self.thread.as_deref() == Some(thread.as_str()) => match op {
-                TranscriptOp::Reset { items } => {
-                    if self.images() > 0 {
-                        self.resets += 1;
-                    }
-                    self.items = items;
-                    self.synced = true;
-                }
-                TranscriptOp::Insert { index, item } => {
-                    let at = usize::try_from(index).unwrap_or(usize::MAX).min(self.items.len());
-                    self.items.insert(at, item);
-                }
-                TranscriptOp::Update { index, item } => {
-                    if let Some(slot) = usize::try_from(index).ok().and_then(|at| self.items.get_mut(at)) {
-                        *slot = item;
-                    }
-                }
-            },
+            Update::Transcript { thread, op } if self.thread.as_deref() == Some(thread.as_str()) => {
+                self.transcript(op);
+            }
             Update::MessageImage { request, mime_type, data } => {
                 self.answers.insert(request, Ok(Some(Loaded { mime_type, data })));
             }
@@ -297,6 +303,7 @@ impl Fold for Watch {
             | Update::Subagents { .. }
             | Update::Notification { .. }
             | Update::BrowserUse { .. }
+            | Update::LssUse { .. }
             | Update::GitStatus { .. }
             | Update::Branches { .. }
             | Update::Diff { .. }

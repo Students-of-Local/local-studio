@@ -5,9 +5,9 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use local_studio_core::{
-    browser_use_reason, BrowserUse, ChatWidth, ColorScheme, DiffColors, DiffLayout, FollowUpBehavior, KernelState,
-    Keybinding, MergeMethod, ModelOption, NewThreadWorkspace, NotificationMode, ResponseStreaming, SendShortcut,
-    Settings, ThreadRow, TimeFormat, WritingStyle,
+    browser_use_reason, lss_use_reason, BrowserUse, ChatWidth, ColorScheme, DiffColors, DiffLayout, FollowUpBehavior,
+    KernelState, Keybinding, LssUse, MergeMethod, ModelOption, NewThreadWorkspace, NotificationMode, ResponseStreaming,
+    SendShortcut, Settings, ThreadRow, TimeFormat, WritingStyle,
 };
 
 use crate::app::App;
@@ -15,6 +15,7 @@ use crate::format;
 use crate::icons;
 use crate::state::{same_model, Page, State};
 
+const LSS_SUBTITLE: &str = "Lets agents search the web, papers and archives and read pages with Local Studio Search. The first time, it downloads a build checked against its hash. Searches go to public services. A thread gets it when it opens with this on.";
 const BROWSER_SUBTITLE: &str = "Lets agents open and read web pages in a headless Chromium with a fresh profile. A thread gets the browser when it opens with this on.";
 
 #[derive(Clone)]
@@ -39,6 +40,7 @@ struct Inner {
     kernel_button: gtk::Button,
     computer: adw::SwitchRow,
     browser: adw::SwitchRow,
+    lss: adw::SwitchRow,
     version: adw::ActionRow,
     version_button: gtk::Button,
 }
@@ -51,7 +53,7 @@ impl SettingsDialog {
         let version_button = gtk::Button::builder().valign(gtk::Align::Center).visible(false).build();
         let version = adw::ActionRow::builder().title("Version").subtitle_selectable(true).build();
         version.add_suffix(&version_button);
-        let (general, computer, browser) = general_page(app, &state, &version);
+        let (general, computer, browser, lss) = general_page(app, &state, &version);
         let diagnostics = group(&general, "Diagnostics");
         let kernel_button =
             gtk::Button::builder().action_name("win.install-kernel").valign(gtk::Align::Center).visible(false).build();
@@ -92,6 +94,7 @@ impl SettingsDialog {
                 kernel_button,
                 computer,
                 browser,
+                lss,
                 version,
                 version_button,
             }),
@@ -154,6 +157,11 @@ impl SettingsDialog {
         self.inner.browser.set_active(browser == Some(BrowserUse::On));
         let reason = browser.and_then(browser_use_reason);
         self.inner.browser.set_subtitle(reason.as_deref().unwrap_or(BROWSER_SUBTITLE));
+        let lss = state.lss_use;
+        self.inner.lss.set_sensitive(matches!(lss, Some(LssUse::On | LssUse::Off)));
+        self.inner.lss.set_active(lss_wanted(lss));
+        let reason = lss.and_then(lss_use_reason);
+        self.inner.lss.set_subtitle(reason.as_deref().unwrap_or(LSS_SUBTITLE));
     }
 
     fn refresh_version(&self, state: &State) {
@@ -507,6 +515,10 @@ fn entry(
     group.add(row);
 }
 
+const fn lss_wanted(state: Option<LssUse>) -> bool {
+    matches!(state, Some(LssUse::On | LssUse::Installing))
+}
+
 fn model_combo(
     group: &adw::PreferencesGroup,
     app: &Rc<App>,
@@ -547,7 +559,7 @@ fn general_page(
     app: &Rc<App>,
     state: &State,
     version: &adw::ActionRow,
-) -> (adw::PreferencesPage, adw::SwitchRow, adw::SwitchRow) {
+) -> (adw::PreferencesPage, adw::SwitchRow, adw::SwitchRow, adw::SwitchRow) {
     let page = page("general", "General", icons::SETTINGS);
     let defaults = group(&page, "Project defaults");
     model_combo(
@@ -617,6 +629,21 @@ fn general_page(
         app.core.run(|studio| studio.set_browser_use(request, on));
     });
     browser.add(&browser_row);
+
+    let search = group(&page, "Local Studio Search");
+    let lss_row =
+        adw::SwitchRow::builder().title("Search for new threads").subtitle(LSS_SUBTITLE).sensitive(false).build();
+    let weak = Rc::downgrade(app);
+    lss_row.connect_active_notify(move |row| {
+        let Some(app) = weak.upgrade() else { return };
+        let on = row.is_active();
+        if lss_wanted(app.state.borrow().lss_use) == on {
+            return;
+        }
+        let request = app.core.request();
+        app.core.run(|studio| studio.set_lss_use(request, on));
+    });
+    search.add(&lss_row);
 
     let organization = group(&page, "Organization");
     switch(
@@ -896,7 +923,7 @@ fn general_page(
             settings.context_window_meter = value;
         },
     );
-    (page, computer_row, browser_row)
+    (page, computer_row, browser_row, lss_row)
 }
 
 #[expect(clippy::too_many_lines, reason = "one appearance page built in place")]

@@ -570,6 +570,7 @@ impl Session {
             | Update::ComputerBar { .. }
             | Update::ComputerSwitch { .. }
             | Update::BrowserUse { .. }
+            | Update::LssUse { .. }
             | Update::Branches { .. }
             | Update::TurnDiff { .. }
             | Update::Files { .. }

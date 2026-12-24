@@ -200,7 +200,7 @@ final class StudioStore {
             inbox.setComputerBar(thread)
         case .computerSwitch(let on):
             inbox.setComputerSwitch(on)
-        case .browserUse:
+        case .browserUse, .lssUse:
             break
         case .release:
             break

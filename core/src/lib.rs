@@ -5,7 +5,9 @@ mod daemon;
 mod distill;
 mod highlight;
 mod images;
+mod lss;
 mod mailbox;
+mod mcp;
 mod model;
 mod oneshot;
 mod optimize;
@@ -29,6 +31,7 @@ pub use browser::{browser_use_reason, BrowserUse};
 pub use distill::{Confirmed, DistillPhase, DistillRequest, DistillState};
 pub use eukhe_types::calendar::{civil_from_days, parse_date_days};
 pub use highlight::{highlight, highlight_lines, CodeSegment, SyntaxKind};
+pub use lss::{lss_use_reason, LssUse};
 pub use model::{
     Block, CommandKind, ComputerAccess, ComputerUse, Connection, ContextUsage, DaemonMismatch, Delivery, FileChange,
     ImageAttachment, ImageThumbnail, Item, ItemKind, ModelKey, ModelOption, ModelRef, NoticeLevel, NotificationKind,

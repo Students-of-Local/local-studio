@@ -2,6 +2,7 @@
 
 pub(crate) mod daemon;
 pub(crate) mod live;
+pub(crate) mod mcp;
 pub(crate) mod real_model;
 pub(crate) mod scratch;
 pub(crate) mod session;

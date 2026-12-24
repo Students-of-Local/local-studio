@@ -260,6 +260,7 @@ impl Fold for View {
             | Update::ComputerBar { .. }
             | Update::ComputerSwitch { .. }
             | Update::BrowserUse { .. }
+            | Update::LssUse { .. }
             | Update::TurnUndone { .. }
             | Update::TurnDiff { .. }
             | Update::ProviderModels { .. }

@@ -110,6 +110,7 @@ pub struct State {
     pub computer_bar: Option<String>,
     pub computer_switch: Option<bool>,
     pub browser_use: Option<BrowserUse>,
+    pub lss_use: Option<local_studio_core::LssUse>,
     pub app_update: Option<AppUpdate>,
     pub remote: Option<RemoteState>,
     pub distills: Vec<local_studio_core::DistillState>,

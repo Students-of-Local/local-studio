@@ -7,15 +7,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{bail, ensure, Context};
-use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{BrowserUse, Item, ItemKind, StudioConfig, ThreadRow, ThreadStatus, Update, WorktreeChoice};
-use serde::Deserialize;
 
 mod support;
 
+use support::mcp::{self, StdioEntry};
 use support::scratch::{arguments, Scratch};
 use support::session::Fold;
-use support::{daemon, live, real_model, transcript};
+use support::{real_model, transcript};
 
 type Session = support::session::Session<View>;
 
@@ -154,56 +153,6 @@ impl Session {
     }
 }
 
-#[derive(Deserialize)]
-struct Connections {
-    #[serde(default)]
-    connections: Vec<McpConnection>,
-}
-
-#[derive(Deserialize)]
-struct McpConnection {
-    server: String,
-}
-
-fn session_has_browser(socket: &Path, thread: &str) -> anyhow::Result<bool> {
-    let listed: Connections = live::ask(socket, thread, |active| DaemonCommand::GetMcpConnections {
-        id: None,
-        active_session_id: active,
-        rest: daemon::no_rest(),
-    })?;
-    Ok(listed.connections.iter().any(|connection| connection.server == SERVER))
-}
-
-#[derive(Deserialize)]
-struct StdioEntry {
-    args: Vec<String>,
-}
-
-#[expect(clippy::disallowed_types, reason = "the browser server's entry passes through as written")]
-type Json = serde_json::Value;
-
-#[expect(
-    clippy::disallowed_types,
-    reason = "the scratch settings.json is compared whole, whatever keys the copied login holds"
-)]
-type Entries = serde_json::Map<String, Json>;
-
-#[derive(Deserialize, PartialEq)]
-struct AgentSettings {
-    #[serde(flatten)]
-    rest: Entries,
-    #[serde(default, rename = "mcpServers")]
-    servers: Entries,
-}
-
-fn settings(agent_dir: &Path) -> anyhow::Result<(AgentSettings, Option<Json>)> {
-    let path = agent_dir.join("settings.json");
-    let text = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
-    let mut settings: AgentSettings = serde_json::from_slice(&text)?;
-    let browser = settings.servers.remove(SERVER);
-    Ok((settings, browser))
-}
-
 fn tool_output_holds(items: &[Item], token: &str) -> bool {
     items.iter().any(|item| matches!(&item.kind, ItemKind::Tool { output, .. } if output.contains(token)))
 }
@@ -242,10 +191,10 @@ fn switched_on(
     chromium: &Path,
     work: &Path,
 ) -> anyhow::Result<()> {
-    let (before, listed) = settings(agent_dir)?;
+    let (before, listed) = mcp::settings(agent_dir, SERVER)?;
     ensure!(listed.is_none(), "precondition: the scratch settings.json already lists a browser server");
     session.switch("browser-on", true)?;
-    let (after, entry) = settings(agent_dir)?;
+    let (after, entry) = mcp::settings(agent_dir, SERVER)?;
     ensure!(after == before, "turning browser use on changed settings.json outside mcpServers.browser");
     let entry: StdioEntry = serde_json::from_value(entry.context("settings.json lists no mcpServers.browser")?)?;
     let chromium = chromium.to_string_lossy();
@@ -268,7 +217,10 @@ fn switched_on(
              reply with only the word done."
         ),
     )?;
-    ensure!(session_has_browser(socket, &thread)?, "the thread opened after the switch has no browser connection");
+    ensure!(
+        mcp::session_lists(socket, &thread, SERVER)?,
+        "the thread opened after the switch has no browser connection"
+    );
     println!("ok   the thread opened after the switch lists the browser connection");
     ensure!(stub.browser_read_page(), "the stub logged no request for the page from Chrome");
     println!("ok   the stub served the page to Chrome");
@@ -288,9 +240,9 @@ fn switched_off(
     project: &str,
     stub: &Stub,
 ) -> anyhow::Result<()> {
-    let (before, _) = settings(agent_dir)?;
+    let (before, _) = mcp::settings(agent_dir, SERVER)?;
     session.switch("browser-off", false)?;
-    let (after, entry) = settings(agent_dir)?;
+    let (after, entry) = mcp::settings(agent_dir, SERVER)?;
     ensure!(entry.is_none() && after == before, "turning browser use off left settings.json changed");
     println!("ok   settings.json is as before browser use was turned on");
     let served = stub.pages();
@@ -305,7 +257,7 @@ fn switched_off(
         ),
     )?;
     ensure!(
-        !session_has_browser(socket, &thread)?,
+        !mcp::session_lists(socket, &thread, SERVER)?,
         "a thread opened after the switch went off has a browser connection"
     );
     println!("ok   the thread opened after the switch went off lists no browser connection");

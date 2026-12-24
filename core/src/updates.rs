@@ -154,13 +154,7 @@ impl Follower {
     ) -> Result<Self, String> {
         let running = Version::parse(crate::VERSION)
             .map_err(|error| format!("{} is not a release version: {error}", crate::VERSION))?;
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("local-studio/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(CONNECT_TIMEOUT)
-            .read_timeout(READ_TIMEOUT)
-            .build()
-            .map_err(|error| format!("Could not start the HTTP client: {error}"))?;
-        Ok(Self { install, source, running, http, mailbox, engine, found: None, installed: false })
+        Ok(Self { install, source, running, http: http()?, mailbox, engine, found: None, installed: false })
     }
 
     fn show(&self, state: AppUpdate) {
@@ -234,7 +228,8 @@ impl Follower {
 
     async fn place(&self, asset: &Asset, stage: &Path, shown: &str) -> Result<(), String> {
         let archive = stage.join("download");
-        self.download(asset, &archive, shown).await?;
+        let show = |percent| self.show(AppUpdate::Downloading { version: shown.to_owned(), percent });
+        download(&self.http, &asset.url, &asset.sha256, &archive, show).await?;
         self.show(AppUpdate::Installing { version: shown.to_owned() });
         unpack(&archive, stage).await?;
         tokio::fs::remove_file(&archive).await.map_err(|error| format!("Could not clean up the download: {error}"))?;
@@ -246,33 +241,6 @@ impl Follower {
         tokio::task::spawn_blocking(move || exchange(&fresh, &install))
             .await
             .map_err(|error| format!("The install stopped: {error}"))?
-    }
-
-    async fn download(&self, asset: &Asset, archive: &Path, shown: &str) -> Result<(), String> {
-        let failed = |error: std::io::Error| format!("Could not write {}: {error}", archive.display());
-        let mut answer = self.get(&asset.url).await?;
-        let total = answer.content_length().unwrap_or(0).max(1);
-        let mut file = tokio::fs::File::create(archive).await.map_err(failed)?;
-        let mut hasher = Sha256Hasher::new();
-        let (mut held, mut percent) = (0_u64, 0_u8);
-        while let Some(chunk) =
-            answer.chunk().await.map_err(|error| format!("The download of {} stopped: {error}", asset.url))?
-        {
-            hasher.update(&chunk);
-            file.write_all(&chunk).await.map_err(failed)?;
-            held = held.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
-            let reached = u8::try_from(held.saturating_mul(100) / total).unwrap_or(100).min(100);
-            if reached != percent {
-                percent = reached;
-                self.show(AppUpdate::Downloading { version: shown.to_owned(), percent });
-            }
-        }
-        file.flush().await.map_err(failed)?;
-        let hash = hasher.finalize();
-        if hash == asset.sha256 {
-            return Ok(());
-        }
-        Err(format!("The download does not match its release: its sha256 is {hash}, not {}.", asset.sha256))
     }
 
     async fn sweep(&mut self) {
@@ -305,17 +273,57 @@ impl Follower {
     }
 
     async fn read(&self, url: &str) -> Result<Vec<u8>, String> {
-        let body = self.get(url).await?.bytes().await;
+        let body = get(&self.http, url).await?.bytes().await;
         body.map(Vec::from).map_err(|error| format!("Could not read {url}: {error}"))
     }
+}
 
-    async fn get(&self, url: &str) -> Result<reqwest::Response, String> {
-        let answer = self.http.get(url).send().await.map_err(|error| format!("Could not reach {url}: {error}"))?;
-        if answer.status().is_success() {
-            return Ok(answer);
-        }
-        Err(format!("{url} answered {}.", answer.status()))
+pub(crate) fn http() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent(concat!("local-studio/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .build()
+        .map_err(|error| format!("Could not start the HTTP client: {error}"))
+}
+
+async fn get(http: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
+    let answer = http.get(url).send().await.map_err(|error| format!("Could not reach {url}: {error}"))?;
+    if answer.status().is_success() {
+        return Ok(answer);
     }
+    Err(format!("{url} answered {}.", answer.status()))
+}
+
+pub(crate) async fn download(
+    http: &reqwest::Client,
+    url: &str,
+    sha256: &Sha256Hash,
+    archive: &Path,
+    show: impl Fn(u8),
+) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("Could not write {}: {error}", archive.display());
+    let mut answer = get(http, url).await?;
+    let total = answer.content_length().unwrap_or(0).max(1);
+    let mut file = tokio::fs::File::create(archive).await.map_err(failed)?;
+    let mut hasher = Sha256Hasher::new();
+    let (mut held, mut percent) = (0_u64, 0_u8);
+    while let Some(chunk) = answer.chunk().await.map_err(|error| format!("The download of {url} stopped: {error}"))? {
+        hasher.update(&chunk);
+        file.write_all(&chunk).await.map_err(failed)?;
+        held = held.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        let reached = u8::try_from(held.saturating_mul(100) / total).unwrap_or(100).min(100);
+        if reached != percent {
+            percent = reached;
+            show(percent);
+        }
+    }
+    file.flush().await.map_err(failed)?;
+    let hash = hasher.finalize();
+    if hash == *sha256 {
+        return Ok(());
+    }
+    Err(format!("The download does not match its release: its sha256 is {hash}, not {sha256}."))
 }
 
 fn attested(signer: &ReleaseSigner, listed: &[u8], proof: &[u8]) -> Result<Release, String> {
@@ -337,7 +345,7 @@ fn attested(signer: &ReleaseSigner, listed: &[u8], proof: &[u8]) -> Result<Relea
     serde_json::from_slice(listed).map_err(|error| format!("The release list cannot be read: {error}"))
 }
 
-async fn unpack(archive: &Path, stage: &Path) -> Result<(), String> {
+pub(crate) async fn unpack(archive: &Path, stage: &Path) -> Result<(), String> {
     let mut command = Command::new("tar");
     command.arg("-xzf").arg(archive).arg("-C").arg(stage).stdin(Stdio::null()).kill_on_drop(true);
     process::set_search_path(command.as_std_mut());

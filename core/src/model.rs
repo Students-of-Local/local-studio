@@ -497,6 +497,7 @@ pub enum Update {
     ComputerBar { thread: Option<String> },
     ComputerSwitch { on: bool },
     BrowserUse { state: crate::browser::BrowserUse },
+    LssUse { state: crate::lss::LssUse },
     GitStatus { project: String, status: GitStatus },
     Branches { request: String, branches: Vec<Branch>, total: u32 },
     Diff { request: String, files: Vec<FileDiff> },

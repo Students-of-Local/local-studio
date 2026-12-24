@@ -137,6 +137,10 @@ bundled controller. `Studio` calls include `start_thread`, `start_threads` (fan-
 - Browser use (`spec/browser.md` BR1): `core/src/browser.rs` adds the `browser/` package (a
   pinned `@playwright/mcp`) to Eukhe with `eukhe mcp add` (`Studio::set_browser_use`); the core
   reports `Update::BrowserUse`. Linux has the switch in Settings › General; macOS has none.
+- Local Studio Search (`spec/lss.md` LSS1): `core/src/lss.rs` downloads the pinned `lss` release,
+  checks it and adds its MCP server to Eukhe (`Studio::set_lss_use`); the core reports
+  `Update::LssUse`. `core/src/mcp.rs:Servers` adds and removes servers for it and for browser
+  use. Linux has the switch in Settings › General; macOS has none.
 - Updates (`spec/updates.md` UPD1, UPD2): `core/src/updates.rs` looks for a newer release, checks
   who signed it and swaps the app folder (`Studio::install_update`); the core reports
   `Update::Release`. Linux draws it in `linux/src/updates.rs`; macOS does not update itself.
@@ -284,6 +288,7 @@ does (`gate.nu:run-smoke`), stops its daemon and cleans up. It judges no commit.
   and `bun`; it takes an address of this machine other than loopback, and its host name.
 - `--example distill_smoke`: SKD1-3. `--example optimize_smoke`: OPT2-3, port 18091 free, `bun`.
 - `--example browser_smoke`: BR1, `bun` and a Chromium on `PATH`, or its path as the argument.
+- `--example lss_smoke`: LSS1, `bun` and the network.
 - `--example update_smoke`: UPD1, UPD2: a real turn runs on while the app folder is replaced by a
   signed release from a stub on 127.0.0.1.
 - `--example computer_smoke`: CU2, CU4, CU5, CU8, Linux only. Its Stop step needs Eukhe v0.10.103

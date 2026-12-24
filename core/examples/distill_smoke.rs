@@ -90,6 +90,7 @@ impl Fold for Watch {
             | Update::ComputerBar { .. }
             | Update::ComputerSwitch { .. }
             | Update::BrowserUse { .. }
+            | Update::LssUse { .. }
             | Update::GitStatus { .. }
             | Update::Branches { .. }
             | Update::Diff { .. }

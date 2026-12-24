@@ -565,6 +565,10 @@ impl App {
                 self.state.borrow_mut().browser_use = Some(state);
                 dirty.settings = true;
             }
+            Update::LssUse { state } => {
+                self.state.borrow_mut().lss_use = Some(state);
+                dirty.settings = true;
+            }
             Update::Release { state } => {
                 let installed = matches!(state, AppUpdate::Installed { .. });
                 self.state.borrow_mut().app_update = Some(state);

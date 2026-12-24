@@ -239,6 +239,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             app.apply(vec![
                 Update::Providers { providers: providers(), engines: Vec::new(), errors: Vec::new() },
                 Update::BrowserUse { state: BrowserUse::NoServer },
+                Update::LssUse { state: local_studio_core::LssUse::Off },
             ]);
         }
         "11-settings-keybindings" => {

@@ -38,7 +38,9 @@ use crate::computer;
 use crate::daemon::{self, DaemonQuery};
 use crate::distill::DistillRequest;
 use crate::images;
+use crate::lss::{self, Lss, LssUse};
 use crate::mailbox::{Mailbox, ViewerId};
+use crate::mcp::Servers;
 use crate::model::{
     Block, ComputerAccess, ComputerUse, Connection, ContextUsage, DaemonMismatch, Delivery, Item, ItemKind, ModelKey,
     ModelOption, ModelRef, NoticeLevel, NotificationKind, PromptDraft, ReportLine, Subagent, ThreadInfo, ThreadRow,
@@ -309,6 +311,14 @@ pub(crate) enum Command {
         request: String,
         on: bool,
     },
+    SetLssUse {
+        request: String,
+        on: bool,
+    },
+    LssInstalled {
+        request: String,
+        installed: Result<(), String>,
+    },
     RestartThread {
         thread: String,
     },
@@ -420,7 +430,8 @@ impl Studio {
             text.clone(),
         );
         workspace.start_kernel(daemon::kernel_program(config.launch.as_ref()));
-        let browser = Browser::find(config.launch.as_ref(), config.browser_executable);
+        let browser = Browser::find(Servers::find(config.launch.as_ref()), config.browser_executable);
+        let lss = Lss::find(Servers::find(config.launch.as_ref()), &data_dir);
         let autocomplete = autocomplete::spawn(&data_dir, Arc::clone(&mailbox), workspace.settings());
         let settings = workspace.settings();
         let pull_requests = workspace.pull_requests_changed();
@@ -464,6 +475,8 @@ impl Studio {
             computer_switch: None,
             browser,
             browser_use: None,
+            lss,
+            lss_use: None,
             switch_epoch: 0,
             models_epoch: 0,
             state_file: StateFile::Written,
@@ -689,6 +702,10 @@ impl Studio {
 
     pub fn set_browser_use(&self, request: String, on: bool) {
         self.send_command(Command::SetBrowserUse { request, on });
+    }
+
+    pub fn set_lss_use(&self, request: String, on: bool) {
+        self.send_command(Command::SetLssUse { request, on });
     }
 
     pub fn set_remote_access(&self, request: String, on: bool) {
@@ -1143,6 +1160,8 @@ struct Actor {
     computer_switch: Option<bool>,
     browser: Browser,
     browser_use: Option<BrowserUse>,
+    lss: Lss,
+    lss_use: Option<LssUse>,
     switch_epoch: u64,
     state_file: StateFile,
     notice_due: Option<Instant>,
@@ -1227,6 +1246,9 @@ impl Actor {
         self.mailbox.push(Update::Optimizer { bundled: self.optimizer_skill.is_some() });
         if let Err(error) = self.read_browser_use() {
             self.mailbox.notice(NoticeLevel::Warning, format!("Could not read whether browser use is on: {error}"));
+        }
+        if let Err(error) = self.read_lss_use() {
+            self.mailbox.notice(NoticeLevel::Warning, format!("Could not read whether search is on: {error}"));
         }
         let launch = self.launch.clone();
         self.bundled =
@@ -1631,6 +1653,14 @@ impl Actor {
                         "Browser use is off for threads opened from now on.".to_string()
                     },
                 });
+            }
+            Command::SetLssUse { request, on } => self.set_lss_use(request, on).await,
+            Command::LssInstalled { request, installed } => {
+                let added = match installed {
+                    Ok(()) => self.lss.add().await,
+                    Err(error) => Err(error),
+                };
+                self.lss_settled(request, true, added);
             }
             Command::RestartThread { thread } => {
                 let result = self.restart_thread(&thread).await;
@@ -2946,6 +2976,58 @@ impl Actor {
             } else {
                 "Eukhe still lists the browser server in settings.json.".to_string()
             })
+        }
+    }
+
+    async fn set_lss_use(&mut self, request: String, on: bool) {
+        if self.lss_use == Some(LssUse::Installing) {
+            let message = lss::lss_use_reason(LssUse::Installing).unwrap_or_default();
+            self.mailbox.push(Update::RequestFailed { request, message });
+            return;
+        }
+        if on && !self.lss.installed() && self.lss.state() == Ok(LssUse::Off) {
+            self.show_lss_use(LssUse::Installing);
+            let (itself, folder) = (self.itself.clone(), self.lss.folder());
+            tokio::spawn(async move {
+                let installed = lss::install(&folder).await;
+                itself.send(Command::LssInstalled { request, installed }).ok();
+            });
+            return;
+        }
+        let set = if on { self.lss.add().await } else { self.lss.remove().await };
+        self.lss_settled(request, on, set);
+    }
+
+    fn lss_settled(&mut self, request: String, on: bool, set: Result<(), String>) {
+        self.lss_use = None;
+        let settled = self.read_lss_use().and_then(|state| {
+            set?;
+            if (state == LssUse::On) == on {
+                Ok(())
+            } else {
+                Err("Eukhe did not change the search server in settings.json.".to_owned())
+            }
+        });
+        self.mailbox.answer(request, settled, |request, ()| Update::RequestDone {
+            request,
+            message: if on {
+                "Search is on for threads opened from now on.".to_owned()
+            } else {
+                "Search is off for threads opened from now on.".to_owned()
+            },
+        });
+    }
+
+    fn read_lss_use(&mut self) -> Result<LssUse, String> {
+        let state = self.lss.state()?;
+        self.show_lss_use(state);
+        Ok(state)
+    }
+
+    fn show_lss_use(&mut self, state: LssUse) {
+        if self.lss_use != Some(state) {
+            self.lss_use = Some(state);
+            self.mailbox.push(Update::LssUse { state });
         }
     }
 

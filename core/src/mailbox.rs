@@ -103,6 +103,7 @@ fn audience(update: &Update) -> Audience<'_> {
         | Update::ComputerBar { .. }
         | Update::ComputerSwitch { .. }
         | Update::BrowserUse { .. }
+        | Update::LssUse { .. }
         | Update::TerminalFrame { .. }
         | Update::TerminalExited { .. }
         | Update::LocalDashboard { .. }

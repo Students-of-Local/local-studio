@@ -4,7 +4,7 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use local_studio_core::{ComputerUse, Shelf, ThreadRow, ThreadSearchHit, ThreadStatus};
+use local_studio_core::{Shelf, ThreadRow, ThreadSearchHit, ThreadStatus};
 
 use crate::actions;
 use crate::app::{App, Dirty};
@@ -209,9 +209,7 @@ impl Sidebar {
             (Page::Local, icons::SERVER, "Local"),
         ] {
             let button = icons::flat(icon, tooltip);
-            let weak = Weak::clone(&app);
-            button.connect_clicked(move |_| {
-                let Some(app) = weak.upgrade() else { return };
+            crate::providers::clicked(&button, &app, move |app| {
                 let current = app.state.borrow().page;
                 app.open_page(if current == page { Page::Thread } else { page });
             });
@@ -230,7 +228,7 @@ impl Sidebar {
             let Some(app) = weak.upgrade() else { return };
             let query = entry.text().trim().to_string();
             app.state.borrow_mut().search.clone_from(&query);
-            if !query.is_empty() && app.core.is_live() {
+            if !query.is_empty() {
                 let request = app.core.request();
                 app.core.run(|studio| studio.search_threads(request, query, 50));
             }
@@ -465,11 +463,7 @@ impl Sidebar {
         drop(current);
         self.render_projects(state);
         for (page, button) in &self.footer {
-            if state.page == *page {
-                button.add_css_class("active");
-            } else {
-                button.remove_css_class("active");
-            }
+            crate::dashboard_parts::mark(button, "active", state.page == *page);
         }
         self.filter.set_icon_name(if state.filter.is_some() { icons::FOLDER_OPEN } else { icons::FOLDER });
         let marked = self.marked.borrow();
@@ -482,12 +476,13 @@ impl Sidebar {
         let now = format::now_ms();
         let query: Rc<str> = folded(state.search.trim()).into();
         let selected = |id: &str| state.page == Page::Thread && state.selected.as_deref() == Some(id);
+        let listed = |project: Option<&str>| state.filter.is_none() || project == state.filter.as_deref();
         if let Some((_, hits)) =
             self.hits.borrow().as_ref().filter(|(searched, _)| !query.is_empty() && **searched == *query)
         {
             let mut entries: Vec<Entry> = hits
                 .iter()
-                .filter(|hit| state.filter.is_none() || hit.project == state.filter)
+                .filter(|hit| listed(hit.project.as_deref()))
                 .map(|hit| Entry::Hit {
                     hit: hit.clone(),
                     project: state.project_name(hit.project.as_deref()).map(Cow::into_owned),
@@ -506,7 +501,7 @@ impl Sidebar {
         let visible: Vec<&ThreadRow> = state
             .threads
             .iter()
-            .filter(|row| state.filter.is_none() || row.project == state.filter)
+            .filter(|row| listed(row.project.as_deref()))
             .filter(|row| query.is_empty() || folded(&row.title).contains(&*query))
             .collect();
         if visible.is_empty() {
@@ -564,10 +559,7 @@ impl Sidebar {
                     since: (row.status == ThreadStatus::Working)
                         .then(|| state.run_start(&row.id, row.status_since))
                         .flatten(),
-                    computer: match state.computer.get(&row.id) {
-                        Some(ComputerUse::Driving { label, .. }) => Some(label.clone()),
-                        Some(ComputerUse::Idle) | None => None,
-                    },
+                    computer: state.computer.get(&row.id).map(|driving| driving.label.clone()),
                 })));
             }
             if rows.len() > limit {
@@ -578,9 +570,7 @@ impl Sidebar {
     }
 
     fn render_projects(&self, state: &State) {
-        while let Some(child) = self.projects.first_child() {
-            self.projects.remove(&child);
-        }
+        self.projects.remove_all();
         let filter = state.filter.as_deref().unwrap_or_default();
         let new_row = |id: &str, name: &str| {
             let row = adw::ActionRow::builder().title(format::escape(name)).activatable(true).build();
@@ -937,7 +927,7 @@ fn folded(text: &str) -> String {
 
 fn highlight(text: &str, query: &str) -> String {
     let lower = folded(text);
-    if query.is_empty() || lower.len() != text.len() {
+    if lower.len() != text.len() {
         return format::escape(text);
     }
     let mut out = String::new();
@@ -974,7 +964,7 @@ fn thread_widget(app: &Weak<App>, card: &Card) -> gtk::Widget {
     let title: gtk::Widget = if card.renaming {
         rename_entry(app, row)
     } else {
-        let title = gtk::Label::new(Some(if row.title.is_empty() { "New thread" } else { &row.title }));
+        let title = gtk::Label::new(Some(&row.title));
         title.add_css_class("title");
         title.set_xalign(0.0);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -995,9 +985,6 @@ fn thread_widget(app: &Weak<App>, card: &Card) -> gtk::Widget {
         badge.set_opacity(0.5);
         line.append(&badge);
         line.append(&title);
-        if row.pinned {
-            line.append(&icons::image(icons::PIN));
-        }
         if let Some(hint) = &hint {
             line.append(hint);
         } else if row.status == ThreadStatus::Woke {
@@ -1069,9 +1056,7 @@ fn thread_widget(app: &Weak<App>, card: &Card) -> gtk::Widget {
         label.set_xalign(0.0);
         label.set_hexpand(true);
         label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        if row.worktree.is_some() {
-            label.set_tooltip_text(row.worktree.as_deref());
-        }
+        label.set_tooltip_text(row.worktree.as_deref());
         bottom.append(&label);
         if let Some(pull) = &row.pull_request {
             let badge = gtk::Label::new(Some(&format!("#{}", pull.number)));
@@ -1094,9 +1079,7 @@ fn thread_widget(app: &Weak<App>, card: &Card) -> gtk::Widget {
         }
         column.append(&bottom);
     }
-    if let Some(note) = row.note.as_deref() {
-        column.set_tooltip_text(Some(note));
-    }
+    column.set_tooltip_text(row.note.as_deref());
     column.upcast()
 }
 

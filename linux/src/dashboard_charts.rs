@@ -196,7 +196,7 @@ impl Heat {
             reason = "a pointer inside the chart maps to a small cell index"
         )]
         let (column, row) = ((x / pitch) as usize, ((y - LABEL_HEIGHT) / pitch) as usize);
-        if column >= COLUMNS || row >= 7 {
+        if row >= 7 {
             return None;
         }
         let back = ((COLUMNS - 1) * 7 + self.last_row).checked_sub(column * 7 + row)?;

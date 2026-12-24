@@ -75,17 +75,17 @@ impl PullDetail {
             gtk::UriLauncher::new(&url).launch(window.as_ref(), None::<&gio::Cancellable>, |_| {});
         });
         meta.append(&open);
-        let number = pull.number.to_string();
+        let number = pull.number.to_variant();
         let checkout = gtk::Button::builder().label("Check Out").tooltip_text("Check out into a new worktree").build();
         checkout.add_css_class("flat");
         checkout.set_action_name(Some("win.pr-checkout"));
-        checkout.set_action_target_value(Some(&number.to_variant()));
+        checkout.set_action_target_value(Some(&number));
         meta.append(&checkout);
         if PullState::of(&pull.state) == PullState::Open {
             let merge = gtk::Button::with_label("Merge…");
             merge.add_css_class("suggested-action");
             merge.set_action_name(Some("win.pr-merge"));
-            merge.set_action_target_value(Some(&number.to_variant()));
+            merge.set_action_target_value(Some(&number));
             meta.append(&merge);
         }
         column.append(&meta);

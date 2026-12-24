@@ -351,17 +351,16 @@ pub fn copy_message(app: &Rc<App>) -> bool {
     true
 }
 
-fn matches_binding(app: &App, command: &str, fallback: &str, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
-    let state = app.state.borrow();
-    let shortcut = state
+fn copies_message(app: &App, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+    let accelerator = app
+        .state
+        .borrow()
         .keybindings
         .iter()
-        .find(|binding| binding.command == command)
-        .map_or(Some(fallback), |binding| binding.shortcut.as_deref());
-    let Some(shortcut) = shortcut else { return false };
-    let accelerator = crate::format::accelerator(shortcut);
-    drop(state);
-    let Some((keyval, wanted)) = gtk::accelerator_parse(&accelerator) else { return false };
+        .find(|binding| binding.command == "timeline.copyMessage")
+        .and_then(|binding| binding.shortcut.as_deref())
+        .map(crate::format::accelerator);
+    let Some((keyval, wanted)) = accelerator.and_then(gtk::accelerator_parse) else { return false };
     let mask = gdk::ModifierType::CONTROL_MASK
         | gdk::ModifierType::ALT_MASK
         | gdk::ModifierType::SUPER_MASK
@@ -460,7 +459,7 @@ fn archive_sidebar_cursor(app: &Rc<App>) {
 }
 
 pub fn timeline_key(app: &Rc<App>, key: gdk::Key, modifiers: gdk::ModifierType) -> glib::Propagation {
-    if matches_binding(app, "timeline.copyMessage", "cmd+c", key, modifiers) {
+    if copies_message(app, key, modifiers) {
         return glib::Propagation::from(copy_message(app));
     }
     let Some(nav) = nav(key, modifiers) else { return glib::Propagation::Proceed };

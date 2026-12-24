@@ -337,13 +337,7 @@ fn advance(
 }
 
 fn button(root: &gtk::Widget, label: &str) -> Option<gtk::Button> {
-    root.downcast_ref::<gtk::Button>()
-        .filter(|found| found.is_mapped() && found.label().as_deref() == Some(label))
-        .cloned()
-        .or_else(|| {
-            std::iter::successors(root.first_child(), gtk::prelude::WidgetExt::next_sibling)
-                .find_map(|widget| button(&widget, label))
-        })
+    descendant::<gtk::Button>(root, &|found| found.is_mapped() && found.label().as_deref() == Some(label))
 }
 
 fn undo(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, project: &str) {
@@ -518,7 +512,7 @@ fn verify_turn(app: &Rc<App>, items: &[local_studio_core::Item], project: &str) 
         return Err("the turn finished without a real bash call writing smoke.txt".to_string());
     }
     let model = state.info.as_ref().and_then(|info| info.model.as_ref());
-    if !model.as_ref().is_some_and(|model| model.provider == PROVIDER && model.id == MODEL) {
+    if !model.as_ref().is_some_and(|model| smoke_model(&model.provider, &model.id)) {
         return Err(format!("the thread ran on {model:?}, not {PROVIDER}/{MODEL} as the composer showed"));
     }
     let thinking = state.info.as_ref().map(|info| info.thinking_level.as_str()).unwrap_or_default();
@@ -555,7 +549,11 @@ fn terminal_chat(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
 
 fn providers(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, base: &str) {
     let stub = |state: &crate::state::State| {
-        state.providers.iter().find(|provider| provider.name == STUB_NAME).map(|provider| provider.id.clone())
+        state
+            .providers
+            .iter()
+            .find(|provider| provider.name == STUB_NAME)
+            .map(|provider| (provider.id.clone(), provider.model_count))
     };
     match phase.get() {
         Phase::Endpoint => {
@@ -584,9 +582,7 @@ fn providers(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, ba
         }
         Phase::Adding => {
             let added = stub(&app.state.borrow());
-            let Some(id) = added.filter(|_| crate::providers::dialog_state().is_none()) else { return };
-            let models =
-                app.state.borrow().providers.iter().find(|provider| provider.id == id).map_or(0, |p| p.model_count);
+            let Some((id, models)) = added.filter(|_| crate::providers::dialog_state().is_none()) else { return };
             println!("ok   endpoint added through the dialog ({models} models) and listed as a custom provider");
             phase.set(Phase::Removing);
             crate::providers::remove(app, &id);
@@ -659,12 +655,12 @@ fn labelled(root: &gtk::Widget, label: &str) -> Option<gtk::Button> {
     descendant::<gtk::Button>(root, &|button| button.label().as_deref() == Some(label))
 }
 
-fn smoke_model(key: &ModelKey) -> bool {
-    key.provider == PROVIDER && key.model == MODEL
+fn smoke_model(provider: &str, model: &str) -> bool {
+    provider == PROVIDER && model == MODEL
 }
 
 fn student(state: &crate::state::State) -> Option<&local_studio_core::ModelOption> {
-    let teacher = state.models.iter().any(|model| model.configured && model.provider == PROVIDER && model.id == MODEL);
+    let teacher = state.models.iter().any(|model| model.configured && smoke_model(&model.provider, &model.id));
     state
         .models
         .iter()
@@ -722,7 +718,7 @@ fn distill_form(app: &Rc<App>, phase: &Rc<Cell<Phase>>, alert: &adw::AlertDialog
             .models
             .iter()
             .filter(|model| model.configured && picked != Some((model.provider.as_str(), model.id.as_str())))
-            .position(|model| model.provider == PROVIDER && model.id == MODEL)
+            .position(|model| smoke_model(&model.provider, &model.id))
             .and_then(|index| u32::try_from(index).ok())
     };
     let index = index.ok_or(Cow::Borrowed("the Distill dialog does not offer the smoke model as teacher"))?;
@@ -749,7 +745,7 @@ fn distill_running(
     if !matches!(distill.phase, DistillPhase::Writing { .. }) {
         return Err(Cow::Owned(format!("the distill was {:?} before Cancel, not Writing", distill.phase)));
     }
-    if !smoke_model(&distill.teacher) {
+    if !smoke_model(&distill.teacher.provider, &distill.teacher.model) {
         return Err(Cow::Borrowed("the distill's teacher is not the model chosen in the dialog"));
     }
     let Some(row) = distill_row(settings, distill) else { return Ok(()) };

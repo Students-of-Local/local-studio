@@ -51,6 +51,7 @@ pub fn turn_undone(app: &App, outcome: &UndoOutcome) {
 
 type AppAction = fn(&Rc<App>);
 type StringAction = fn(&Rc<App>, String);
+type PullAction = fn(&Rc<App>, String, u64);
 
 pub fn install(app: &Rc<App>) {
     let plain: [(&str, AppAction); 5] = [
@@ -65,20 +66,8 @@ pub fn install(app: &Rc<App>) {
         }),
     ];
     crate::actions::add_actions(app, &plain);
-    let strings: [(&str, StringAction); 7] = [
+    let strings: [(&str, StringAction); 5] = [
         ("settings-page", |app, page| app.open_settings(Some(&page))),
-        ("pr-checkout", |app, number| {
-            let dir = app.state.borrow().workspace_dir().map(str::to_owned);
-            if let (Some(dir), Ok(number)) = (dir, number.parse::<u64>()) {
-                checkout_pull_request(app, dir, number);
-            }
-        }),
-        ("pr-merge", |app, number| {
-            let dir = app.state.borrow().workspace_dir().map(str::to_owned);
-            if let (Some(dir), Ok(number)) = (dir, number.parse::<u64>()) {
-                merge_pull_request(app, dir, number);
-            }
-        }),
         ("thread-restart", |app, id| {
             app.toast("Restarting the agent session…");
             app.core.run(|studio| studio.restart_thread(id));
@@ -89,6 +78,15 @@ pub fn install(app: &Rc<App>) {
     ];
     for (name, activate) in strings {
         crate::actions::add_string_action(app, name, activate);
+    }
+    let pulls: [(&str, PullAction); 2] = [("pr-checkout", checkout_pull_request), ("pr-merge", merge_pull_request)];
+    for (name, act) in pulls {
+        app.window.add_action(&crate::actions::value_action::<u64>(app, name, move |app, number| {
+            let dir = app.state.borrow().workspace_dir().map(str::to_owned);
+            if let Some(dir) = dir {
+                act(app, dir, number);
+            }
+        }));
     }
 }
 
@@ -242,10 +240,7 @@ fn snooze_custom(app: &Rc<App>, id: String) {
         }
         let id = id.clone();
         app.core.run(|studio| studio.snooze(id, Some(until)));
-        match at.format("%a %e %b, %H:%M") {
-            Ok(text) => app.toast(&format!("Snoozed until {text}")),
-            Err(_) => app.toast("Snoozed until "),
-        }
+        app.toast(&format!("Snoozed until {}", at.format("%a %e %b, %H:%M").unwrap_or_default()));
     });
     dialog.present(Some(&app.window));
 }

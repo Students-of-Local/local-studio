@@ -331,7 +331,7 @@ fn engines_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
     group
 }
 
-fn add_rows<T, W: IsA<gtk::Widget>>(
+pub fn add_rows<T, W: IsA<gtk::Widget>>(
     group: &adw::PreferencesGroup,
     items: impl Iterator<Item = T>,
     empty: &str,
@@ -575,7 +575,7 @@ impl Dialog {
     }
 
     fn invalidate(self: &Rc<Self>) {
-        if self.discovered.borrow().is_none() && self.tested.borrow().is_none() {
+        if self.discovered.borrow().is_none() {
             self.sync();
             return;
         }
@@ -600,16 +600,14 @@ impl Dialog {
 
     fn run_test(&self, app: &Rc<App>) {
         let base_url = self.base.text().trim().to_string();
-        let typed = self.key.text().trim().to_string();
-        let stored =
-            self.editing.as_ref().filter(|_| typed.is_empty() && !self.clearing()).map(|provider| provider.id.clone());
+        let key = self.key.text().trim().to_string();
+        let stored = self.editing.as_ref().filter(|_| !self.clearing()).map(|provider| provider.id.clone());
         let request = app.ask(Target::Provider);
         self.discover.replace(Some(request.clone()));
         self.error.set_visible(false);
         self.sync();
         let api = self.api_value();
-        let key = Some(typed).filter(|key| !key.is_empty());
-        app.core.run(|studio| studio.discover_provider_models(request, base_url, api, key, stored));
+        app.core.run(|studio| studio.discover_provider_models(request, base_url, api, Some(key), stored));
     }
 
     fn run_save(&self, app: &Rc<App>) {
@@ -625,7 +623,7 @@ impl Dialog {
             let selected = self.selected.borrow();
             found.iter().filter(|model| selected.contains(&model.id)).cloned().collect::<Vec<_>>()
         });
-        let base_url = self.tested.borrow().clone().unwrap_or_else(|| self.base.text().trim().to_string());
+        let base_url = self.base.text().trim().to_string();
         let provider =
             CustomProvider { name: self.name.text().trim().to_string(), base_url, api: self.api_value(), key, models };
         let target = self.editing.as_ref().map_or(provider.name.as_str(), |editing| editing.id.as_str());
@@ -643,10 +641,7 @@ impl Dialog {
         if self.saving.borrow().is_some() || self.name.text().trim().is_empty() || self.base.text().trim().is_empty() {
             return false;
         }
-        self.discovered
-            .borrow()
-            .as_ref()
-            .map_or(self.editing.is_some(), |found| !found.is_empty() && !self.selected.borrow().is_empty())
+        self.discovered.borrow().as_ref().map_or(self.editing.is_some(), |_| !self.selected.borrow().is_empty())
     }
 
     fn sync(&self) {

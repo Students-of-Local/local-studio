@@ -8,7 +8,7 @@ use crate::app::App;
 use crate::format;
 use crate::icons;
 use crate::picker::{Picker, Row, Spec};
-use crate::state::State;
+use crate::state::{same_model, State};
 
 const STANDARD: &str = "standard";
 const TIER: &str = "tier:";
@@ -50,7 +50,7 @@ impl Options {
 
     pub fn render(&self, state: &State) {
         self.render_compare(state);
-        let info = state.selected.as_ref().and(state.info.as_ref());
+        let info = state.info.as_ref();
         let tiers = info.map_or(&[][..], |info| info.service_tiers.as_slice());
         self.tier.button.set_visible(!tiers.is_empty());
         let current = info.and_then(|info| info.service_tier.as_ref()).filter(|tier| tiers.contains(tier));
@@ -69,7 +69,7 @@ impl Options {
             .models
             .iter()
             .filter(|model| model.configured)
-            .filter(|model| active.as_ref().is_none_or(|key| key.provider != model.provider || key.model != model.id))
+            .filter(|model| active.as_ref().is_none_or(|key| !same_model(key, model)))
             .collect();
         self.compare.set_visible(draft && !candidates.is_empty());
         let count = state.draft_settings.compare.len();

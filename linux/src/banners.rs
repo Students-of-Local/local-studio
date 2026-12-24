@@ -3,11 +3,11 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use local_studio_core::{ComputerUse, DaemonMismatch, KernelState};
+use local_studio_core::{DaemonMismatch, KernelState};
 
 use crate::format;
 use crate::icons;
-use crate::state::State;
+use crate::state::{Driving, State};
 
 const SCREEN_HEIGHT: i32 = 56;
 
@@ -73,13 +73,13 @@ impl ComputerBar {
     }
 
     pub fn render(&self, state: &State) {
-        let Some((thread, ComputerUse::Driving { label, since, screen, .. })) = state.driving() else {
+        let Some((thread, Driving { label, since, screen })) = state.driving() else {
             self.since.set(None);
             self.root.set_reveal_child(false);
             return;
         };
         let here = state.selected.as_deref() == Some(thread);
-        let title = state.row(thread).map(|row| row.title.as_str()).filter(|title| !title.is_empty());
+        let title = state.row(thread).map(|row| row.title.as_str());
         self.target.set_label(label);
         self.since.set(Some((*since, here)));
         self.detail.set_label(&elapsed(*since, here));

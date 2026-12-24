@@ -80,12 +80,7 @@ impl Extras {
             .build();
         chips.set_visible(false);
         let attach = icons::flat(icons::ATTACH, "Attach Files");
-        let weak = Weak::clone(&app);
-        attach.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                pick_files(&app);
-            }
-        });
+        crate::providers::clicked(&attach, &app, pick_files);
         let weak = Weak::clone(&app);
         list.connect_row_activated(move |_, row| {
             if let Some(app) = weak.upgrade() {
@@ -474,9 +469,7 @@ impl Extras {
         for (index, image) in self.images.borrow().iter().enumerate() {
             let chip = gtk::Overlay::new();
             let picture = gtk::Picture::new();
-            if let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(&image.data)) {
-                picture.set_paintable(Some(&texture));
-            }
+            picture.set_paintable(gdk::Texture::from_bytes(&glib::Bytes::from(&image.data)).ok().as_ref());
             picture.set_content_fit(gtk::ContentFit::Cover);
             picture.set_size_request(56, 56);
             picture.add_css_class("ls-thumb");
@@ -515,9 +508,7 @@ impl Extras {
         button.add_css_class("ls-chip-remove");
         button.set_halign(gtk::Align::End);
         button.set_valign(gtk::Align::Start);
-        let weak = Weak::clone(&self.app);
-        button.connect_clicked(move |_| {
-            let Some(app) = weak.upgrade() else { return };
+        crate::providers::clicked(&button, &self.app, move |app| {
             let extras = &app.composer.extras;
             remove_at(&mut list(extras).borrow_mut(), index);
             extras.render_chips();
@@ -575,9 +566,8 @@ fn history<'a>(items: &'a [Item], own: &'a [String]) -> Vec<&'a str> {
 const PREFIXES: [(char, Kind); 4] = [('/', Kind::Command), ('#', Kind::Pull), ('$', Kind::Skill), ('@', Kind::Mention)];
 
 fn trigger_at(before: &str) -> Option<Trigger> {
-    let token_start =
-        before.char_indices().rev().find(|(_, ch)| ch.is_whitespace()).map_or(0, |(index, ch)| index + ch.len_utf8());
-    let (head, token) = before.split_at_checked(token_start)?;
+    let head = before.trim_end_matches(|ch: char| !ch.is_whitespace());
+    let token = before.strip_prefix(head)?;
     let start = i32::try_from(head.chars().count()).ok()?;
     let line_start = head.is_empty() || head.ends_with('\n');
     PREFIXES.into_iter().filter(|(_, kind)| *kind != Kind::Command || line_start).find_map(|(prefix, kind)| {

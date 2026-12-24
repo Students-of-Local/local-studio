@@ -160,7 +160,7 @@ impl Header {
     }
 
     fn render_computer(&self, state: &State, on_thread: bool) {
-        let access = state.selected.as_ref().and(state.info.as_ref()).map(|info| info.computer);
+        let access = state.info.as_ref().map(|info| info.computer);
         let shown = match access {
             Some(ComputerAccess::Offered) => Some(("This thread can use the computer", 1.0)),
             Some(ComputerAccess::Unknown) => Some(("Unknown whether this thread can use the computer", 0.5)),
@@ -200,7 +200,6 @@ impl Header {
                 .info
                 .as_ref()
                 .map(|info| info.title.as_str())
-                .filter(|title| !title.is_empty())
                 .or_else(|| state.row(thread).map(|row| row.title.as_str()))
                 .unwrap_or("Thread")
         });
@@ -235,7 +234,7 @@ impl Header {
         let primary = status.filter(|status| status.is_repo).and_then(|status| {
             let rules = [
                 (
-                    status.dirty || status.changed_files > 0,
+                    status.dirty,
                     ("Commit", "win.git-commit", "Commit every change (message generated from the changed paths)"),
                 ),
                 (status.behind > 0, ("Pull", "win.git-pull", "Fast-forward this branch from its upstream")),

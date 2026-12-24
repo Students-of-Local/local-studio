@@ -13,7 +13,7 @@ use local_studio_core::{
 use crate::app::App;
 use crate::format;
 use crate::icons;
-use crate::state::{Page, State};
+use crate::state::{same_model, Page, State};
 
 const BROWSER_SUBTITLE: &str = "Lets agents open and read web pages in a headless Chromium with a fresh profile. A thread gets the browser when it opens with this on.";
 
@@ -43,9 +43,8 @@ impl SettingsDialog {
     pub fn new(app: &Rc<App>) -> Self {
         let dialog = adw::PreferencesDialog::builder().content_width(900).content_height(720).build();
         dialog.set_search_enabled(true);
-        let weak = Rc::downgrade(app);
         let state = app.state.borrow();
-        let (general, computer, browser) = general_page(&weak, &state);
+        let (general, computer, browser) = general_page(app, &state);
         let diagnostics = group(&general, "Diagnostics");
         let kernel_button =
             gtk::Button::builder().action_name("win.install-kernel").valign(gtk::Align::Center).visible(false).build();
@@ -53,17 +52,17 @@ impl SettingsDialog {
         kernel.add_suffix(&kernel_button);
         diagnostics.add(&kernel);
         dialog.add(&general);
-        dialog.add(&appearance_page(&weak));
+        dialog.add(&appearance_page(app));
         let keys_page = page("keybindings", "Keybindings", icons::KEYBOARD);
         dialog.add(&keys_page);
         let providers_page = page("providers", "Providers", icons::PROVIDERS);
         dialog.add(&providers_page);
-        dialog.add(&source_control_page(&weak, &state));
-        dialog.add(&storage_page(&weak));
-        let fleet = crate::fleet::Fleet::new(&weak);
+        dialog.add(&source_control_page(app, &state));
+        dialog.add(&storage_page(app));
+        let fleet = crate::fleet::Fleet::new(app);
         fleet.render(&state);
-        dialog.add(&local_page(&weak, &fleet));
-        let phone = crate::remote::Phone::new(&weak, &dialog);
+        dialog.add(&local_page(app, &fleet));
+        let phone = crate::remote::Phone::new(&Rc::downgrade(app), &dialog);
         dialog.add(phone.page());
         let archive_page = page("archive", "Archive", icons::ARCHIVE);
         dialog.add(&archive_page);
@@ -206,20 +205,9 @@ impl SettingsDialog {
             row.add_prefix(&crate::providers::dot(true));
             group.add(&row);
         }
-        let mut usable =
-            state.providers.iter().filter(|provider| provider.configured && provider.model_count > 0).peekable();
-        if usable.peek().is_none() {
-            group.add(
-                &adw::ActionRow::builder()
-                    .title(if state.providers_loaded {
-                        "No provider is configured yet."
-                    } else {
-                        "Loading providers…"
-                    })
-                    .build(),
-            );
-        }
-        for provider in usable {
+        let usable = state.providers.iter().filter(|provider| provider.configured && provider.model_count > 0);
+        let empty = if state.providers_loaded { "No provider is configured yet." } else { "Loading providers…" };
+        crate::providers::add_rows(&group, usable, empty, |provider| {
             let hidden = state.hidden.iter().filter(|key| key.provider == provider.id).count();
             let count = crate::providers::models_text(provider.model_count);
             let subtitle = if hidden > 0 { format!("{count} · {hidden} hidden") } else { count };
@@ -231,8 +219,8 @@ impl SettingsDialog {
             for model in models {
                 row.add_row(&model_row(app, state, model));
             }
-            group.add(&row);
-        }
+            row
+        });
         groups.push(group);
         groups.push(crate::skills::distills_group(app, state));
         groups.push(crate::providers::signin_group());
@@ -250,7 +238,7 @@ impl SettingsDialog {
             .title("Keyboard shortcuts")
             .description("Shortcuts use Ctrl where the macOS app uses ⌘.")
             .build();
-        for binding in &state.keybindings {
+        crate::providers::add_rows(&group, state.keybindings.iter(), "Keybindings load with the core", |binding| {
             let row = adw::ActionRow::builder().title(format::escape(&binding.title)).build();
             if let Some(when) = &binding.when {
                 row.set_subtitle(&format::escape(when));
@@ -287,11 +275,8 @@ impl SettingsDialog {
                 app.core.run(|studio| studio.set_keybinding(command, next));
             });
             row.add_suffix(&button);
-            group.add(&row);
-        }
-        if state.keybindings.is_empty() {
-            group.add(&adw::ActionRow::builder().title("Keybindings load with the core").build());
-        }
+            row
+        });
         self.inner.keys_page.add(&group);
         self.inner.keys.replace(vec![group]);
     }
@@ -312,7 +297,7 @@ impl SettingsDialog {
             let group = adw::PreferencesGroup::builder().title(format::escape(&title)).build();
             for thread in state.archived.iter().filter(|row| row.project.as_deref() == project) {
                 let row = adw::ActionRow::builder()
-                    .title(format::escape(if thread.title.is_empty() { "Untitled thread" } else { &thread.title }))
+                    .title(format::escape(&thread.title))
                     .subtitle(format::relative(thread.updated_at, format::now_ms()))
                     .build();
                 let unarchive = gtk::Button::with_label("Unarchive");
@@ -377,23 +362,20 @@ pub fn change(app: &Rc<App>, edit: impl FnOnce(&mut Settings)) {
     app.core.run(|studio| studio.update_settings(settings));
 }
 
-fn read<R>(app: &Weak<App>, get: impl FnOnce(&Settings) -> R) -> R {
-    match app.upgrade() {
-        Some(app) => get(&app.state.borrow().settings),
-        None => get(&Settings::default()),
-    }
+fn read<R>(app: &App, get: impl FnOnce(&Settings) -> R) -> R {
+    get(&app.state.borrow().settings)
 }
 
 fn switch(
     group: &adw::PreferencesGroup,
-    app: &Weak<App>,
+    app: &Rc<App>,
     title: &str,
     subtitle: &str,
     get: fn(&Settings) -> bool,
     set: fn(&mut Settings, bool),
 ) {
     let row = adw::SwitchRow::builder().title(title).subtitle(subtitle).active(read(app, get)).build();
-    let weak = Weak::clone(app);
+    let weak = Rc::downgrade(app);
     row.connect_active_notify(move |row| {
         let active = row.is_active();
         update(&weak, |settings| set(settings, active));
@@ -403,7 +385,7 @@ fn switch(
 
 fn combo(
     group: &adw::PreferencesGroup,
-    app: &Weak<App>,
+    app: &Rc<App>,
     title: &str,
     subtitle: &str,
     options: &[&str],
@@ -412,7 +394,7 @@ fn combo(
 ) {
     let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(options)).build();
     row.set_selected(u32::try_from(read(app, &get)).unwrap_or(0));
-    let weak = Weak::clone(app);
+    let weak = Rc::downgrade(app);
     row.connect_selected_notify(move |row| {
         let index = usize::try_from(row.selected()).unwrap_or(0);
         update(&weak, |settings| set(settings, index));
@@ -422,7 +404,7 @@ fn combo(
 
 fn choice<T: Copy + PartialEq + Default + 'static>(
     group: &adw::PreferencesGroup,
-    app: &Weak<App>,
+    app: &Rc<App>,
     title: &str,
     subtitle: &str,
     options: &'static [(&'static str, T)],
@@ -446,7 +428,7 @@ fn choice<T: Copy + PartialEq + Default + 'static>(
 
 fn spin(
     group: &adw::PreferencesGroup,
-    app: &Weak<App>,
+    app: &Rc<App>,
     title: &str,
     subtitle: &str,
     range: (u32, u32, u32),
@@ -457,7 +439,7 @@ fn spin(
     row.set_title(title);
     row.set_subtitle(subtitle);
     row.set_value(f64::from(read(app, get)));
-    let weak = Weak::clone(app);
+    let weak = Rc::downgrade(app);
     row.connect_value_notify(move |row| {
         #[expect(
             clippy::cast_possible_truncation,
@@ -472,30 +454,24 @@ fn spin(
 
 fn entry(
     group: &adw::PreferencesGroup,
-    app: &Weak<App>,
-    title: &str,
-    secret: bool,
+    app: &Rc<App>,
+    row: &adw::EntryRow,
     get: fn(&Settings) -> &str,
     set: fn(&mut Settings, String),
 ) {
-    let row: adw::EntryRow = if secret {
-        adw::PasswordEntryRow::builder().title(title).build().upcast()
-    } else {
-        adw::EntryRow::builder().title(title).build()
-    };
     read(app, |settings| row.set_text(get(settings)));
     row.set_show_apply_button(true);
-    let weak = Weak::clone(app);
+    let weak = Rc::downgrade(app);
     row.connect_apply(move |row| {
         let text = row.text().to_string();
         update(&weak, |settings| set(settings, text));
     });
-    group.add(&row);
+    group.add(row);
 }
 
 fn model_combo(
     group: &adw::PreferencesGroup,
-    app: &Weak<App>,
+    app: &Rc<App>,
     title: &str,
     subtitle: &str,
     models: &[ModelOption],
@@ -529,7 +505,7 @@ fn model_combo(
 }
 
 #[expect(clippy::too_many_lines, reason = "one general page built in place")]
-fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::SwitchRow, adw::SwitchRow) {
+fn general_page(app: &Rc<App>, state: &State) -> (adw::PreferencesPage, adw::SwitchRow, adw::SwitchRow) {
     let page = page("general", "General", icons::SETTINGS);
     let defaults = group(&page, "Project defaults");
     model_combo(
@@ -570,7 +546,7 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
         .subtitle("Lets agents see and act in the apps listed in computer.apps of the global settings.json. A thread gets the tools when it opens with this on; turning it off stops every thread from using them.")
         .sensitive(false)
         .build();
-    let weak = Weak::clone(app);
+    let weak = Rc::downgrade(app);
     computer_row.connect_active_notify(move |row| {
         let Some(app) = weak.upgrade() else { return };
         let on = row.is_active();
@@ -588,7 +564,7 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
         .subtitle(BROWSER_SUBTITLE)
         .sensitive(false)
         .build();
-    let weak = Weak::clone(app);
+    let weak = Rc::downgrade(app);
     browser_row.connect_active_notify(move |row| {
         let Some(app) = weak.upgrade() else { return };
         let on = row.is_active();
@@ -816,8 +792,7 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
     entry(
         &projects,
         app,
-        "Add project starts in",
-        false,
+        &adw::EntryRow::builder().title("Add project starts in").build(),
         |settings| settings.add_project_base_directory.as_str(),
         |settings, value| {
             settings.add_project_base_directory = value;
@@ -902,7 +877,7 @@ fn general_page(app: &Weak<App>, state: &State) -> (adw::PreferencesPage, adw::S
 }
 
 #[expect(clippy::too_many_lines, reason = "one appearance page built in place")]
-fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
+fn appearance_page(app: &Rc<App>) -> adw::PreferencesPage {
     let page = page("appearance", "Appearance", icons::APPEARANCE);
     let themes = group(&page, "Theme");
     let names: Rc<[String]> = read(app, crate::themes::all).into_iter().map(|theme| theme.name.into_owned()).collect();
@@ -1028,8 +1003,7 @@ fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
     entry(
         &typography,
         app,
-        "Interface font",
-        false,
+        &adw::EntryRow::builder().title("Interface font").build(),
         |settings| settings.interface_font.as_str(),
         |settings, value| {
             settings.interface_font = value;
@@ -1049,8 +1023,7 @@ fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
     entry(
         &typography,
         app,
-        "Prompt font",
-        false,
+        &adw::EntryRow::builder().title("Prompt font").build(),
         |settings| settings.prompt_font.as_str(),
         |settings, value| {
             settings.prompt_font = value;
@@ -1070,8 +1043,7 @@ fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
     entry(
         &typography,
         app,
-        "Code font",
-        false,
+        &adw::EntryRow::builder().title("Code font").build(),
         |settings| settings.code_font.as_str(),
         |settings, value| {
             settings.code_font = value;
@@ -1091,8 +1063,7 @@ fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
     entry(
         &typography,
         app,
-        "Terminal font",
-        false,
+        &adw::EntryRow::builder().title("Terminal font").build(),
         |settings| settings.terminal_font.as_str(),
         |settings, value| {
             settings.terminal_font = value;
@@ -1140,7 +1111,7 @@ fn appearance_page(app: &Weak<App>) -> adw::PreferencesPage {
     page
 }
 
-fn source_control_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
+fn source_control_page(app: &Rc<App>, state: &State) -> adw::PreferencesPage {
     let page = page("source-control", "Source Control", icons::PULL_REQUESTS);
     let sync = group(&page, "Sync");
     switch(
@@ -1195,8 +1166,7 @@ fn source_control_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
     entry(
         &writing,
         app,
-        "Custom instructions",
-        false,
+        &adw::EntryRow::builder().title("Custom instructions").build(),
         |settings| settings.writing_instructions.as_str(),
         |settings, value| {
             settings.writing_instructions = value;
@@ -1227,7 +1197,7 @@ fn source_control_page(app: &Weak<App>, state: &State) -> adw::PreferencesPage {
     page
 }
 
-fn storage_page(app: &Weak<App>) -> adw::PreferencesPage {
+fn storage_page(app: &Rc<App>) -> adw::PreferencesPage {
     let page = page("storage", "Storage", icons::STORAGE);
     let cleanup = group(&page, "Worktree cleanup");
     choice(
@@ -1285,13 +1255,13 @@ fn storage_page(app: &Weak<App>) -> adw::PreferencesPage {
     page
 }
 
-fn local_page(app: &Weak<App>, fleet: &crate::fleet::Fleet) -> adw::PreferencesPage {
+fn local_page(app: &Rc<App>, fleet: &crate::fleet::Fleet) -> adw::PreferencesPage {
     let page = page("local", "Local", icons::SERVER);
     let controller = group(&page, "Controller");
     controller.set_description(Some("The Local controller serves models on this machine and links your fleet."));
     let open = gtk::Button::with_label("Open Local");
     open.add_css_class("flat");
-    let weak = Weak::clone(app);
+    let weak = Rc::downgrade(app);
     open.connect_clicked(move |button| {
         let Some(app) = weak.upgrade() else { return };
         if let Some(dialog) =
@@ -1305,8 +1275,7 @@ fn local_page(app: &Weak<App>, fleet: &crate::fleet::Fleet) -> adw::PreferencesP
     entry(
         &controller,
         app,
-        "Controller URL",
-        false,
+        &adw::EntryRow::builder().title("Controller URL").build(),
         |settings| settings.local_controller_url.as_str(),
         |settings, value| {
             settings.local_controller_url = value;
@@ -1315,8 +1284,7 @@ fn local_page(app: &Weak<App>, fleet: &crate::fleet::Fleet) -> adw::PreferencesP
     entry(
         &controller,
         app,
-        "Fleet key",
-        true,
+        adw::PasswordEntryRow::builder().title("Fleet key").build().upcast_ref(),
         |settings| settings.fleet_key.as_str(),
         |settings, value| settings.fleet_key = value,
     );
@@ -1345,9 +1313,8 @@ pub fn model_name(model: &ModelOption) -> &str {
 }
 
 fn model_row(app: &Weak<App>, state: &State, model: &ModelOption) -> adw::ActionRow {
-    let key = |known: &&local_studio_core::ModelKey| known.provider == model.provider && known.model == model.id;
-    let favorite = state.favorites.iter().any(|known| key(&known));
-    let hidden = state.hidden.iter().any(|known| key(&known));
+    let favorite = state.favorites.iter().any(|known| same_model(known, model));
+    let hidden = state.hidden.iter().any(|known| same_model(known, model));
     let row = adw::ActionRow::builder()
         .title(format::escape(model_name(model)))
         .subtitle(format::escape(&format!("{} · {} context", model.id, format::tokens(model.context_window))))

@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -7,6 +6,7 @@ use adw::prelude::*;
 use crate::app::{on_thread, App};
 use crate::format;
 use crate::icons;
+use crate::numbers;
 use crate::picker::{Picker, Row, Spec};
 use crate::prefs;
 use crate::state::State;
@@ -112,7 +112,7 @@ impl Tools {
     }
 
     pub fn render(&self, state: &State) {
-        let info = state.selected.as_ref().and(state.info.as_ref());
+        let info = state.info.as_ref();
         let context = info.and_then(|info| info.context).filter(|context| context.window > 0);
         self.meter.set_visible(state.settings.context_window_meter && context.is_some());
         if let Some(context) = context {
@@ -184,9 +184,10 @@ impl Tools {
             .enumerate()
             .map(|(index, entry)| {
                 let lines = entry.lines().count();
+                let plural = numbers::plural_suffix(u64::try_from(lines).unwrap_or(u64::MAX));
                 Row::new(format!("{PROMPT}{index}"), entry.lines().next().unwrap_or_default())
                     .icon(icons::FILE)
-                    .subtitle(if lines == 1 { Cow::Borrowed("1 line") } else { Cow::Owned(format!("{lines} lines")) })
+                    .subtitle(format!("{lines} line{plural}"))
                     .section("Stashed Prompts")
                     .removable()
             })

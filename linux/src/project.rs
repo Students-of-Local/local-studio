@@ -7,7 +7,7 @@ use local_studio_core::{ModelOption, NewThreadWorkspace, Project, ProjectScript,
 use crate::app::App;
 use crate::format;
 use crate::icons;
-use crate::state::State;
+use crate::state::{same_model, State};
 
 const ICONS: [&str; 12] = ["🧪", "🚀", "🛠", "📦", "🧠", "🌿", "🔥", "🎛", "🧩", "📊", "🖥", "🌙"];
 
@@ -157,7 +157,7 @@ fn identity_page(app: &Rc<App>, info: &Project, dialog: &adw::PreferencesDialog)
         let Some(app) = weak.upgrade() else { return };
         let value = row.text().trim().to_string();
         let id = id.clone();
-        app.core.run(|studio| studio.set_project_icon(id, Some(value).filter(|value| !value.is_empty())));
+        app.core.run(|studio| studio.set_project_icon(id, Some(value)));
     });
     icon_group.add(&icon);
     let picks = gtk::FlowBox::builder()
@@ -237,12 +237,7 @@ fn defaults_group(app: &Rc<App>, open: &Rc<Open>, settings: &ProjectSettings) ->
             .default_model
             .as_ref()
             .and_then(|id| models.iter().find(|model| &model.id == id))
-            .or_else(|| {
-                state
-                    .daemon_model
-                    .as_ref()
-                    .and_then(|key| models.iter().find(|model| model.provider == key.provider && model.id == key.model))
-            })
+            .or_else(|| state.daemon_model.as_ref().and_then(|key| models.iter().find(|model| same_model(key, model))))
             .map_or("automatic", |model| model.name.as_str());
         let inherit = format!("Inherit ({global_model})");
         let names: Vec<String> = models.iter().map(|model| model.name.clone()).collect();
@@ -276,23 +271,14 @@ fn defaults_group(app: &Rc<App>, open: &Rc<Open>, settings: &ProjectSettings) ->
         settings.default_model = key.map(|(_, model)| model.clone());
     });
     combo(app, open, &group, "Model", &model_choices, model_index, &apply_model);
-    let levels = ["off", "minimal", "low", "medium", "high", "xhigh"];
     let inherit_level = format!("Inherit ({})", global_thinking.as_deref().unwrap_or("model default"));
-    let level_labels: Vec<String> = levels.iter().map(|level| format::capitalize(level)).collect();
-    let mut level_names = Vec::with_capacity(levels.len() + 1);
+    let level_labels: Vec<String> = LEVELS.iter().flatten().map(|level| format::capitalize(level)).collect();
+    let mut level_names = Vec::with_capacity(LEVELS.len());
     level_names.push(inherit_level.as_str());
     level_names.extend(level_labels.iter().map(String::as_str));
-    let level_index = settings
-        .default_thinking_level
-        .as_ref()
-        .and_then(|level| levels.iter().position(|known| known == level))
-        .map_or(0, |index| index + 1);
-    let apply_level: Apply = Rc::new(move |settings, index| {
-        settings.default_thinking_level = usize::try_from(index)
-            .ok()
-            .and_then(|index| index.checked_sub(1))
-            .and_then(|index| levels.get(index))
-            .map(|level| (*level).to_owned());
+    let level_index = choice_index(&LEVELS, settings.default_thinking_level.as_deref());
+    let apply_level: Apply = Rc::new(|settings, index| {
+        settings.default_thinking_level = choice_at(&LEVELS, index).map(str::to_owned);
     });
     combo(app, open, &group, "Thinking", &level_names, level_index, &apply_level);
     let workspace_label = |workspace: NewThreadWorkspace| match workspace {
@@ -323,6 +309,8 @@ fn defaults_group(app: &Rc<App>, open: &Rc<Open>, settings: &ProjectSettings) ->
 const WORKSPACES: [Option<NewThreadWorkspace>; 3] =
     [None, Some(NewThreadWorkspace::Local), Some(NewThreadWorkspace::Worktree)];
 const ORIGINS: [Option<bool>; 3] = [None, Some(true), Some(false)];
+const LEVELS: [Option<&str>; 7] =
+    [None, Some("off"), Some("minimal"), Some("low"), Some("medium"), Some("high"), Some("xhigh")];
 
 fn choice_index<T: Copy + PartialEq>(choices: &[Option<T>], value: Option<T>) -> usize {
     choices.iter().position(|choice| *choice == value).unwrap_or(0)

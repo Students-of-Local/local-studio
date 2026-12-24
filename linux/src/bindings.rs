@@ -1,11 +1,10 @@
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gio, glib, graphene};
+use gtk::{glib, graphene};
 use local_studio_core::UsagePeriod;
 
 use crate::app::App;
-use crate::composer::Pick;
 use crate::pages::UsageMode;
 use crate::panels::Surface;
 use crate::state::Page;
@@ -139,8 +138,8 @@ pub fn install(app: &Rc<App>) {
             let project = app.state.borrow().current_project().map(str::to_owned);
             app.new_thread(project);
         }),
-        ("model-picker", |app| app.composer.open_picker(Pick::Model)),
-        ("composer-effort", |app| app.composer.open_picker(Pick::Thinking)),
+        ("model-picker", |app| app.composer.open_model()),
+        ("composer-effort", |app| app.composer.open_thinking()),
         ("composer-workspace", |app| app.branches.open_mode()),
         ("composer-branch", |app| app.branches.open_branch()),
         ("pr-copy-number", |app| {
@@ -164,10 +163,7 @@ pub fn install(app: &Rc<App>) {
         ("snapshot-capture", snapshot),
     ];
     crate::actions::add_actions(app, &plain);
-    let period = gio::SimpleAction::new("usage-period", Some(glib::VariantTy::INT32));
-    let weak = Rc::downgrade(app);
-    period.connect_activate(move |_, parameter| {
-        let (Some(app), Some(index)) = (weak.upgrade(), parameter.and_then(glib::Variant::get::<i32>)) else { return };
+    app.window.add_action(&crate::actions::value_action::<i32>(app, "usage-period", |app, index| {
         if app.state.borrow().page != Page::Usage {
             return;
         }
@@ -177,9 +173,8 @@ pub fn install(app: &Rc<App>) {
             3 => UsagePeriod::Quarter,
             _ => UsagePeriod::Week,
         };
-        app.usage.set_period(&app, period);
-    });
-    app.window.add_action(&period);
+        app.usage.set_period(app, period);
+    }));
     install_usage_keys(app);
     for (action, accel) in [
         ("win.nav-back", "<Control>bracketleft"),

@@ -163,20 +163,18 @@ fn remember<T>(key: Key, slot: Slot<T>, found: &Rc<[T]>) {
 
 pub fn ensure_tags(buffer: &gtk::TextBuffer) {
     let table = buffer.tag_table();
-    if table.lookup(tag_name(SyntaxKind::Plain)).is_none() {
-        for kind in KINDS {
-            let tag = gtk::TextTag::new(Some(tag_name(kind)));
-            if kind == SyntaxKind::Comment {
-                tag.set_style(gtk::pango::Style::Italic);
-            }
-            table.add(&tag);
+    for kind in KINDS {
+        let tag = gtk::TextTag::new(Some(tag_name(kind)));
+        if kind == SyntaxKind::Comment {
+            tag.set_style(gtk::pango::Style::Italic);
         }
-        STORE.with(|store| {
-            let mut store = store.borrow_mut();
-            store.buffers.retain(|weak| weak.upgrade().is_some());
-            store.buffers.push(buffer.downgrade());
-        });
+        table.add(&tag);
     }
+    STORE.with(|store| {
+        let mut store = store.borrow_mut();
+        store.buffers.retain(|weak| weak.upgrade().is_some());
+        store.buffers.push(buffer.downgrade());
+    });
     paint(buffer, &crate::colors::current().syntax);
 }
 

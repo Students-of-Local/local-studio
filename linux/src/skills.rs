@@ -9,7 +9,7 @@ use local_studio_core::{
 
 use crate::app::{App, Target};
 use crate::format;
-use crate::state::State;
+use crate::state::{same_model, State};
 
 pub const DISTILL: &str = "Distill Skill…";
 pub const OPTIMIZE: &str = "Optimize…";
@@ -116,12 +116,8 @@ fn form(rows: &[&gtk::Widget]) -> gtk::ListBox {
 
 pub fn distill_dialog(app: &Rc<App>, student: &ModelKey) {
     let state = app.state.borrow();
-    let teachers: Vec<ModelKey> = state
-        .models
-        .iter()
-        .filter(|model| model.configured && !(model.provider == student.provider && model.id == student.model))
-        .map(key)
-        .collect();
+    let teachers: Vec<ModelKey> =
+        state.models.iter().filter(|model| model.configured && !same_model(student, model)).map(key).collect();
     let names: Vec<&str> = teachers.iter().map(|teacher| model_name(&state, teacher)).collect();
     let choices = gtk::StringList::new(&names);
     let dialog = adw::AlertDialog::new(
@@ -164,13 +160,10 @@ pub fn distills_group(app: &Weak<App>, state: &State) -> adw::PreferencesGroup {
         .title("Skill Distill")
         .description("Distill Skill… on a model asks a teacher model to write a skill for a task, then labels the model Capable only if Eukhe's judge confirms every check of its try.")
         .build();
-    if state.distills.is_empty() {
-        group.add(&adw::ActionRow::builder().title(NO_DISTILLS).build());
-    }
     let now = format::now_ms();
-    for distill in &state.distills {
-        group.add(&distill_row(app, state, distill, now));
-    }
+    crate::providers::add_rows(&group, state.distills.iter(), NO_DISTILLS, |distill| {
+        distill_row(app, state, distill, now)
+    });
     group
 }
 

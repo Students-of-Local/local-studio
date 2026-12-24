@@ -272,22 +272,22 @@ pub fn editor(app: &Rc<App>) {
     let dark = adw::SwitchRow::builder().title("Dark theme").active(current.dark).build();
     group.add(&name);
     group.add(&dark);
-    let mut buttons = Vec::new();
-    for (label, value) in [
+    let buttons = [
         ("Canvas", &current.canvas),
         ("Sidebar", &current.sidebar),
         ("Cards", &current.card),
         ("Text", &current.text),
         ("Accent", &current.accent),
-    ] {
+    ]
+    .map(|(label, value)| {
         let button = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::new()));
         button.set_rgba(&gdk::RGBA::parse(&**value).unwrap_or(gdk::RGBA::BLACK));
         button.set_valign(gtk::Align::Center);
         let row = adw::ActionRow::builder().title(label).build();
         row.add_suffix(&button);
         group.add(&row);
-        buttons.push(button);
-    }
+        button
+    });
     page.add(&group);
     let save = gtk::Button::with_label("Save Theme");
     save.add_css_class("suggested-action");
@@ -304,26 +304,29 @@ pub fn editor(app: &Rc<App>) {
     let read = {
         let (name, dark, buttons) = (name, dark.clone(), buttons.clone());
         move || {
-            let hex = |index: usize| {
-                buttons.get(index).map_or_else(String::new, |button| {
-                    let rgba = button.rgba();
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        clippy::cast_sign_loss,
-                        reason = "a color channel is clamped to 0..=1"
-                    )]
-                    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    format!("#{:02x}{:02x}{:02x}", channel(rgba.red()), channel(rgba.green()), channel(rgba.blue()))
-                })
-            };
+            let [canvas, sidebar, card, text, accent] = buttons.each_ref().map(|button| {
+                let rgba = button.rgba();
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a color channel is clamped to 0..=1"
+                )]
+                let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+                Cow::Owned(format!(
+                    "#{:02x}{:02x}{:02x}",
+                    channel(rgba.red()),
+                    channel(rgba.green()),
+                    channel(rgba.blue())
+                ))
+            });
             Theme {
                 name: Cow::Owned(name.text().trim().to_owned()),
                 dark: dark.is_active(),
-                canvas: Cow::Owned(hex(0)),
-                sidebar: Cow::Owned(hex(1)),
-                card: Cow::Owned(hex(2)),
-                text: Cow::Owned(hex(3)),
-                accent: Cow::Owned(hex(4)),
+                canvas,
+                sidebar,
+                card,
+                text,
+                accent,
             }
         }
     };

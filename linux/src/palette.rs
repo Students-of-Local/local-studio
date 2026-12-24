@@ -186,11 +186,16 @@ fn select(list: &gtk::ListBox, scroller: &gtk::ScrolledWindow, index: i32) {
     let top = f64::from(bounds.y()) - f64::from(header);
     let bottom = f64::from(bounds.y() + bounds.height());
     let (value, page) = (adjustment.value(), adjustment.page_size());
-    if index == 0 || top < value {
-        adjustment.set_value(if index == 0 { 0.0 } else { top });
+    let target = if index == 0 {
+        0.0
+    } else if top < value {
+        top
     } else if bottom > value + page {
-        adjustment.set_value(bottom - page);
-    }
+        bottom - page
+    } else {
+        return;
+    };
+    adjustment.set_value(target);
 }
 
 fn fill(
@@ -212,9 +217,7 @@ fn fill(
     }
     list.invalidate_headers();
     scroller.vadjustment().set_value(0.0);
-    if let Some(first) = list.row_at_index(0) {
-        list.select_row(Some(&first));
-    }
+    list.select_row(list.row_at_index(0).as_ref());
 }
 
 fn entries(state: &State) -> Vec<Entry> {
@@ -257,7 +260,7 @@ fn entries(state: &State) -> Vec<Entry> {
     let thread_entry = |group: &'static str, row: &local_studio_core::ThreadRow| {
         Entry::new(
             group,
-            if row.title.is_empty() { Cow::Borrowed("New thread") } else { Cow::Owned(row.title.clone()) },
+            row.title.clone(),
             state
                 .project_name(row.project.as_deref())
                 .map_or(Cow::Borrowed("No project"), |name| Cow::Owned(name.into_owned())),

@@ -26,7 +26,7 @@ use crate::pulls::PullsPage;
 use crate::search::ProjectSearch;
 use crate::settings::SettingsDialog;
 use crate::sidebar::Sidebar;
-use crate::state::{Page, PendingSend, State};
+use crate::state::{Driving, Page, PendingSend, State};
 use crate::theme;
 use crate::timeline::Timeline;
 
@@ -107,12 +107,11 @@ pub struct App {
     pub composer: Composer,
     pub panel: Panel,
     pub drawer: Drawer,
-    pub columns: gtk::Paned,
+    pub column: gtk::Paned,
     pub goto: GotoFile,
     pub editors: Editors,
     pub saved_accels: RefCell<Option<SavedAccels>>,
     pub history: RefCell<(Vec<String>, usize)>,
-    pub navigating: Cell<bool>,
     pub wizard_due: Cell<bool>,
     pub force_steer: Cell<bool>,
     pub local: LocalPage,
@@ -264,12 +263,11 @@ impl App {
                 composer,
                 panel,
                 drawer,
-                columns,
+                column,
                 goto,
                 editors,
                 saved_accels: RefCell::new(None),
                 history: RefCell::new((Vec::new(), 0)),
-                navigating: Cell::new(false),
                 wizard_due: Cell::new(false),
                 force_steer: Cell::new(false),
                 local,
@@ -309,10 +307,7 @@ impl App {
     }
 
     pub fn tick(self: &Rc<Self>) {
-        let updates = self.core.tick();
-        if !updates.is_empty() {
-            self.apply(updates);
-        }
+        self.apply(self.core.tick());
         let hook = self.on_tick.borrow().as_ref().map(Rc::clone);
         if let Some(hook) = hook {
             hook(self);
@@ -378,8 +373,8 @@ impl App {
             Update::Thread { thread, info } => {
                 let mut state = self.state.borrow_mut();
                 if state.selected.as_deref() == Some(thread.as_str()) {
-                    let info = crate::state::continued(info, state.info.as_ref());
                     let shown = state.info.as_ref().and_then(|info| info.run_started_at);
+                    let info = crate::state::continued(info, shown);
                     dirty.sidebar |= shown != info.run_started_at;
                     state.info = Some(info);
                     dirty.header = true;
@@ -389,7 +384,9 @@ impl App {
             Update::Transcript { thread, op } => {
                 let focused = self.state.borrow().selected.as_deref() == Some(thread.as_str());
                 if focused {
-                    dirty.page |= matches!(op, TranscriptOp::Reset { .. });
+                    let reset = matches!(op, TranscriptOp::Reset { .. });
+                    dirty.page |= reset;
+                    dirty.header |= reset;
                     self.timeline.apply(op);
                     self.timeline.refresh_minimap();
                     dirty.composer |= self.render_pending();
@@ -489,8 +486,8 @@ impl App {
                         drop(current);
                         self.application.withdraw_notification(&format!("computer:{thread}"));
                     }
-                    ComputerUse::Driving { .. } => {
-                        current.computer.insert(thread, state);
+                    ComputerUse::Driving { call: _, label, since, screen } => {
+                        current.computer.insert(thread, Driving { label, since, screen });
                     }
                 }
                 dirty.sidebar = true;
@@ -709,11 +706,11 @@ impl App {
             if dirty.computer || dirty.page {
                 self.banners.computer.render(&state);
             }
-            if dirty.header || dirty.page {
+            if dirty.header {
                 self.header.render(&state);
                 self.banners.render(&state);
             }
-            if dirty.composer || dirty.page || dirty.header {
+            if dirty.composer || dirty.header {
                 self.composer.render(&state);
                 self.branches.render(&state);
             }
@@ -769,14 +766,11 @@ impl App {
             history.1 = next;
             thread
         };
-        self.navigating.set(true);
-        self.select_thread(Some(thread));
-        self.navigating.set(false);
+        self.show_thread(Some(thread));
     }
 
     pub fn select_thread(self: &Rc<Self>, thread: Option<String>) {
-        self.keys.visited(thread.as_deref());
-        if let (Some(id), false) = (&thread, self.navigating.get()) {
+        if let Some(id) = &thread {
             let mut history = self.history.borrow_mut();
             let keep = (history.1 + 1).min(history.0.len());
             history.0.truncate(keep);
@@ -785,6 +779,11 @@ impl App {
             }
             history.1 = history.0.len() - 1;
         }
+        self.show_thread(thread);
+    }
+
+    fn show_thread(self: &Rc<Self>, thread: Option<String>) {
+        self.keys.visited(thread.as_deref());
         {
             let mut state = self.state.borrow_mut();
             if state.selected == thread && state.page == Page::Thread {
@@ -801,13 +800,9 @@ impl App {
         self.timeline.clear();
         self.render_pending();
         self.composer.reset();
-        self.core.run(|studio| studio.select_thread(thread.clone()));
+        self.core.run(|studio| studio.select_thread(thread));
         self.header.render_agents(&self.state.borrow());
         self.render(Dirty::all());
-        let unread = thread.filter(|id| self.state.borrow().row(id).is_some_and(|row| row.unread));
-        if let Some(thread) = unread {
-            self.core.run(|studio| studio.mark_unread(thread, false));
-        }
     }
 
     pub fn new_thread(self: &Rc<Self>, project: Option<String>) {
@@ -1016,9 +1011,7 @@ impl App {
     }
 
     pub fn set_panel_maximized(&self, maximized: bool) {
-        if let Some(start) = self.columns.start_child() {
-            start.set_visible(!maximized);
-        }
+        self.column.set_visible(!maximized);
         self.panel.set_maximized(maximized);
     }
 

@@ -209,9 +209,7 @@ impl FilesSurface {
             }
             FileContent::Image { data, .. } => {
                 let picture = gtk::Picture::new();
-                if let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(data)) {
-                    picture.set_paintable(Some(&texture));
-                }
+                picture.set_paintable(gdk::Texture::from_bytes(&glib::Bytes::from(data)).ok().as_ref());
                 picture.set_content_fit(gtk::ContentFit::Contain);
                 picture.upcast()
             }

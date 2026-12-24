@@ -22,11 +22,12 @@ use crate::state::{Page, State};
 
 const DEFAULT_CONTROLLER: &str = "http://127.0.0.1:18091";
 
+pub fn is_serving(endpoint: &LocalEndpoint) -> bool {
+    endpoint.state == LocalEngineState::Loaded && !endpoint.controller_id.is_empty()
+}
+
 fn serving(controller: &LocalController) -> impl Iterator<Item = &LocalEndpoint> + Clone {
-    controller
-        .endpoints
-        .iter()
-        .filter(|endpoint| endpoint.state == LocalEngineState::Loaded && !endpoint.controller_id.is_empty())
+    controller.endpoints.iter().filter(|endpoint| is_serving(endpoint))
 }
 
 fn shown_dashboard<'a>(state: &'a State, controller: &LocalController) -> Option<&'a LocalDashboard> {
@@ -608,9 +609,7 @@ impl LocalPage {
                 "{name}, {}",
                 engines::status_label(*status)
             ))]);
-            if let Some((_, leader)) = buttons.first() {
-                button.set_group(Some(leader));
-            }
+            button.set_group(buttons.first().map(|(_, leader)| leader));
             let weak = Weak::clone(&self.app);
             let target = url.clone();
             button.connect_toggled(move |button| {

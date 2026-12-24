@@ -48,7 +48,7 @@ impl GotoFile {
             let text = entry.text();
             let query = text.trim();
             let root = app.state.borrow().workspace_dir().map(str::to_owned);
-            let Some(root) = root.filter(|_| !query.is_empty() && app.core.is_live()) else { return };
+            let Some(root) = root.filter(|_| !query.is_empty()) else { return };
             let request = app.ask_newest(Target::GotoFile);
             app.core.run(|studio| studio.search_files(request, root, query.to_owned(), 40));
         });
@@ -112,9 +112,7 @@ impl GotoFile {
             row.add_prefix(&icons::image(icons::FILE));
             self.list.append(&row);
         }
-        if let Some(first) = self.list.row_at_index(0) {
-            self.list.select_row(Some(&first));
-        }
+        self.list.select_row(self.list.row_at_index(0).as_ref());
         self.hits.replace(hits);
     }
 

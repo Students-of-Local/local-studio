@@ -6,13 +6,12 @@ use gtk::{gdk, gio, glib};
 use local_studio_core::{Shelf, ThreadStatus};
 
 use crate::app::{App, Dirty};
-use crate::state::Page;
 
 type AppAction = fn(&Rc<App>);
 type ThreadAction = fn(&Rc<App>, String);
 
 pub fn install(app: &Rc<App>) {
-    let plain: [(&str, AppAction); 16] = [
+    let plain: [(&str, AppAction); 15] = [
         ("undo", |app| {
             let undo = app.undo.take();
             if let Some(undo) = undo {
@@ -42,7 +41,6 @@ pub fn install(app: &Rc<App>) {
         ("thread-previous", |app| step(app, -1)),
         ("thread-next", |app| step(app, 1)),
         ("project-search", |app| app.search.present(app)),
-        ("pull-requests", |app| app.open_page(Page::PullRequests)),
         ("toggle-panel", |app| app.panel.toggle_panel()),
         ("git-pull", |app| git(app, "Pulling…", local_studio_core::Studio::pull)),
         ("git-publish", publish),
@@ -58,18 +56,12 @@ pub fn install(app: &Rc<App>) {
     for (name, activate) in threaded {
         crate::actions::add_string_action(app, name, activate);
     }
-    let jump = gio::SimpleAction::new("thread-jump", Some(glib::VariantTy::INT32));
-    let weak = Rc::downgrade(app);
-    jump.connect_activate(move |_, parameter| {
-        let (Some(app), Some(index)) = (weak.upgrade(), parameter.and_then(glib::Variant::get::<i32>)) else {
-            return;
-        };
+    app.window.add_action(&crate::actions::value_action::<i32>(app, "thread-jump", |app, index| {
         let target = usize::try_from(index - 1).ok().and_then(|index| app.sidebar.thread_at(index));
         if let Some(thread) = target {
             app.select_thread(Some(thread));
         }
-    });
-    app.window.add_action(&jump);
+    }));
     for index in 1..=9 {
         app.application.set_accels_for_action(&format!("win.thread-jump({index})"), &[&format!("<Control>{index}")]);
     }

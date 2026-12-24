@@ -346,12 +346,6 @@ impl Machine {
             'Y' => self.linewise(view, Operator::Yank, count),
             'p' | 'P' => self.put(view, input == 'p', count),
             'u' => self.history(view, gtk::TextBuffer::undo, count),
-            _ => self.enter(view, input, caret, line, &text),
-        }
-    }
-
-    fn enter(&mut self, view: &gtk::TextView, input: char, caret: usize, line: Line, text: &Text) {
-        match input {
             'i' => self.enter_insert(view, caret),
             'a' => self.enter_insert(view, advance(caret, 1, line.contents_end)),
             'A' => self.enter_insert(view, line.contents_end),
@@ -549,11 +543,7 @@ impl Machine {
         self.mode = next;
         view.set_overwrite(next == Mode::Normal);
         self.label.set_label(next.label());
-        if next == Mode::Normal {
-            self.label.add_css_class("normal");
-        } else {
-            self.label.remove_css_class("normal");
-        }
+        crate::dashboard_parts::mark(&self.label, "normal", next == Mode::Normal);
     }
 }
 
@@ -588,7 +578,7 @@ impl Vim {
     }
 
     pub fn mode(&self) -> Mode {
-        self.machine.try_borrow().map_or(Mode::Insert, |machine| machine.mode)
+        self.machine.borrow().mode
     }
 
     pub fn render(&self, view: &gtk::TextView, state: &State) {
@@ -600,9 +590,7 @@ impl Vim {
     }
 
     pub fn reset(&self, view: &gtk::TextView) {
-        if let Ok(mut machine) = self.machine.try_borrow_mut() {
-            machine.reset(view);
-        }
+        self.machine.borrow_mut().reset(view);
     }
 
     pub fn key(&self, view: &gtk::TextView, key: gdk::Key, modifiers: gdk::ModifierType) -> glib::Propagation {
@@ -610,24 +598,12 @@ impl Vim {
             return glib::Propagation::Proceed;
         }
         let Some(input) = translate(key, modifiers) else { return glib::Propagation::Proceed };
-        let Ok(mut machine) = self.machine.try_borrow_mut() else { return glib::Propagation::Proceed };
-        glib::Propagation::from(machine.handle(view, input))
+        glib::Propagation::from(self.machine.borrow_mut().handle(view, input))
     }
 
     pub fn feed(&self, view: &gtk::TextView, keys: &str) {
         for input in keys.chars() {
-            let Ok(mut machine) = self.machine.try_borrow_mut() else { return };
-            let handled = machine.handle(view, input);
-            let mode = machine.mode;
-            drop(machine);
-            if handled || mode != Mode::Insert {
-                continue;
-            }
-            let buffer = view.buffer();
-            buffer.begin_user_action();
-            buffer.delete_selection(true, view.is_editable());
-            buffer.insert_interactive_at_cursor(input.encode_utf8(&mut [0; 4]), view.is_editable());
-            buffer.end_user_action();
+            self.machine.borrow_mut().handle(view, input);
         }
     }
 }

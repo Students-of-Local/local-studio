@@ -158,8 +158,7 @@ popover.ls-palette > contents { padding: 0; }
 popover.ls-picker > contents { padding: 0; }
 .ls-picker-list { padding: 6px; }
 .ls-picker-search { margin: 6px; }
-.ls-picker-header { font-size: 11.5px; font-weight: 500; color: alpha(currentColor, 0.55); padding: 10px 10px 3px 10px; }
-.ls-picker-header.first { padding-top: 4px; }
+.ls-picker-header { font-size: 11.5px; font-weight: 500; color: alpha(currentColor, 0.55); padding: 4px 10px 3px 10px; }
 .ls-picker-separator { margin: 5px 4px; background: var(--border-color); }
 .ls-picker-row { min-height: 30px; padding: 0 8px; border-radius: 7px; }
 .ls-picker-row.tall { padding: 5px 8px; }
@@ -303,7 +302,7 @@ pub fn apply(settings: &local_studio_core::Settings) {
         Some(theme) => force_scheme(theme.dark),
         None => color_scheme(settings.color_scheme),
     }
-    let dark = fixed.map_or_else(|| adw::StyleManager::default().is_dark(), |theme| theme.dark);
+    let dark = adw::StyleManager::default().is_dark();
     let colors = crate::colors::resolve(settings.theme.as_deref(), dark);
     crate::colors::set_current(colors);
     let mut css = settings_css(settings);

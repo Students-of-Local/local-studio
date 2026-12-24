@@ -377,11 +377,7 @@ impl Inner {
             let all = self.rows.borrow();
             let shown = self.widgets.borrow();
             for (row, widget) in all.iter().zip(shown.iter()) {
-                if id.as_deref() == Some(row.id.as_str()) {
-                    widget.add_css_class("highlighted");
-                } else {
-                    widget.remove_css_class("highlighted");
-                }
+                crate::dashboard_parts::mark(widget, "highlighted", id.as_deref() == Some(row.id.as_str()));
             }
         }
         self.highlighted.replace(id);
@@ -412,7 +408,7 @@ impl Inner {
 
     fn refresh_empty(&self) {
         let empty = self.rows.borrow().is_empty();
-        self.empty.set_visible(empty && !self.empty.label().is_empty());
+        self.empty.set_visible(empty);
         self.scroller.set_visible(!empty);
     }
 
@@ -423,7 +419,7 @@ impl Inner {
         for row in &items {
             if current != Some(row.section) {
                 if let Some(text) = row.section {
-                    self.list.append(&header(text, current.is_none()));
+                    self.list.append(&header(text));
                 } else if current.is_some() {
                     let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
                     separator.add_css_class("ls-picker-separator");
@@ -548,12 +544,9 @@ fn labels(row: &Row) -> gtk::Box {
     labels
 }
 
-fn header(text: &str, first: bool) -> gtk::Label {
+fn header(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.add_css_class("ls-picker-header");
-    if first {
-        label.add_css_class("first");
-    }
     label.set_xalign(0.0);
     label
 }
@@ -588,7 +581,7 @@ pub fn render_projects(picker: &Picker, state: &State) {
     rows.push(Row::new(NO_PROJECT, "No project").icon(icons::NONE).checked(current.is_none()).section("Projects"));
     rows.push(Row::new(ADD_PROJECT, "Add Project…").icon(icons::FOLDER_NEW));
     picker.set_rows(rows);
-    let name = current.and_then(|project| state.project_name(Some(project)));
+    let name = state.project_name(current);
     picker.set_label(name.as_deref().unwrap_or("No project"));
 }
 

@@ -405,15 +405,15 @@ impl TerminalView {
             }
             let modifiers = mods(state);
             let unshifted = key.to_lower().to_unicode().map_or(0, u32::from);
-            let printable = key.to_unicode().is_some_and(|ch| !ch.is_control());
-            if printable && !modifiers.control && !modifiers.alt && !modifiers.super_key {
+            let typed = key.to_unicode().filter(|ch| !ch.is_control());
+            if typed.is_some() && !modifiers.control && !modifiers.alt && !modifiers.super_key {
                 pending.set(Some((code, modifiers, unshifted)));
                 if controller.current_event().is_some_and(|event| press_im.filter_keypress(&event)) {
                     return glib::Propagation::Stop;
                 }
                 pending.set(None);
             }
-            let text = key.to_unicode().filter(|ch| !ch.is_control()).map(|ch| ch.to_string());
+            let text = typed.map(|ch| ch.to_string());
             press_sink(Input::Key(TerminalKey {
                 action: TerminalKeyAction::Press,
                 code,

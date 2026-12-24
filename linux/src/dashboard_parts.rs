@@ -59,13 +59,8 @@ pub fn button(child: &impl IsA<gtk::Widget>, bordered: bool) -> gtk::Button {
 }
 
 pub fn set_bordered(button: &gtk::Button, bordered: bool) {
-    if bordered {
-        button.remove_css_class("flat");
-        button.add_css_class("bordered");
-    } else {
-        button.remove_css_class("bordered");
-        button.add_css_class("flat");
-    }
+    mark(button, "flat", !bordered);
+    mark(button, "bordered", bordered);
 }
 
 pub struct FigureView {
@@ -119,7 +114,7 @@ impl FigureView {
     }
 }
 
-fn mark(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+pub fn mark(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
     if on {
         widget.add_css_class(class);
     } else {

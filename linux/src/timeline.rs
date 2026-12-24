@@ -439,11 +439,12 @@ fn item_widget(app: &Weak<App>, item: &Item, expanded: &HashSet<u64>, views: &Re
         ItemKind::Tool { .. } => tool_widget(app, item, expanded.contains(&item.id)),
         ItemKind::TurnSummary { duration_ms, tool_count, newest, .. } => {
             let open = expanded.contains(&item.id);
-            let worked = format!("Worked for {}", format::duration(*duration_ms));
-            let label = match tool_count {
-                0 => worked,
-                count => format!("{worked} · {count} tool{}", numbers::plural_suffix(u64::from(*count))),
-            };
+            let count = u64::from(*tool_count);
+            let label = format!(
+                "Worked for {} · {count} tool{}",
+                format::duration(*duration_ms),
+                numbers::plural_suffix(count)
+            );
             let (button, _, _) = toggle_row(app, item.id, &label, open, "ls-summary");
             button.set_halign(gtk::Align::Start);
             if *newest {
@@ -623,9 +624,7 @@ fn turn_actions(app: &Weak<App>, row: &gtk::Box) {
         .label("Diff")
         .tooltip_text("Show what changed in the project since the last prompt started")
         .build();
-    let weak = Weak::clone(app);
-    diff.connect_clicked(move |_| {
-        let Some(app) = weak.upgrade() else { return };
+    crate::providers::clicked(&diff, app, |app| {
         app.panel.diff.select_turn();
         app.open_surface(Surface::Diff);
     });
@@ -633,12 +632,7 @@ fn turn_actions(app: &Weak<App>, row: &gtk::Box) {
         .label(crate::flows::UNDO)
         .tooltip_text("Put the whole project back to how it was when the last prompt started")
         .build();
-    let weak = Weak::clone(app);
-    undo.connect_clicked(move |_| {
-        if let Some(app) = weak.upgrade() {
-            crate::flows::confirm_undo(&app);
-        }
-    });
+    crate::providers::clicked(&undo, app, crate::flows::confirm_undo);
     row.append(&diff);
     row.append(&undo);
 }
@@ -812,12 +806,7 @@ fn toggle_row(app: &Weak<App>, key: u64, text: &str, open: bool, class: &str) ->
     let button = gtk::Button::builder().child(&row).build();
     button.add_css_class("flat");
     button.add_css_class(class);
-    let weak = Weak::clone(app);
-    button.connect_clicked(move |_| {
-        if let Some(app) = weak.upgrade() {
-            app.timeline.toggle(key);
-        }
-    });
+    crate::providers::clicked(&button, app, move |app| app.timeline.toggle(key));
     (button, row, label)
 }
 

@@ -20,35 +20,39 @@ pub enum Surface {
     Devices,
 }
 
-const SURFACES: [(Surface, &str, &str, char); 7] = [
-    (Surface::Browser, "Browser", icons::WEB, 'b'),
-    (Surface::Terminal, "Terminal", icons::TERMINAL, 't'),
-    (Surface::Files, "Files", icons::FOLDER, 'f'),
-    (Surface::Diff, "Diff", icons::SPLIT, 'd'),
-    (Surface::Pulls, "Pull requests", icons::PULL_REQUESTS, 'p'),
-    (Surface::Agents, "Agents", icons::AGENT, 'a'),
-    (Surface::Devices, "Device", icons::DEVICE, 'm'),
+const SURFACES: [Surface; 7] = [
+    Surface::Browser,
+    Surface::Terminal,
+    Surface::Files,
+    Surface::Diff,
+    Surface::Pulls,
+    Surface::Agents,
+    Surface::Devices,
 ];
 
 impl Surface {
-    pub fn name(self) -> &'static str {
+    fn facts(self) -> (&'static str, &'static str, &'static str, char) {
         match self {
-            Self::Browser => "browser",
-            Self::Terminal => "terminal",
-            Self::Files => "files",
-            Self::Diff => "diff",
-            Self::Pulls => "pulls",
-            Self::Agents => "agents",
-            Self::Devices => "devices",
+            Self::Browser => ("browser", "Browser", icons::WEB, 'b'),
+            Self::Terminal => ("terminal", "Terminal", icons::TERMINAL, 't'),
+            Self::Files => ("files", "Files", icons::FOLDER, 'f'),
+            Self::Diff => ("diff", "Diff", icons::SPLIT, 'd'),
+            Self::Pulls => ("pulls", "Pull requests", icons::PULL_REQUESTS, 'p'),
+            Self::Agents => ("agents", "Agents", icons::AGENT, 'a'),
+            Self::Devices => ("devices", "Device", icons::DEVICE, 'm'),
         }
     }
 
+    pub fn name(self) -> &'static str {
+        self.facts().0
+    }
+
     pub fn parse(name: &str) -> Option<Self> {
-        SURFACES.iter().map(|surface| surface.0).find(|surface| surface.name() == name)
+        SURFACES.into_iter().find(|surface| surface.name() == name)
     }
 
     pub fn from_letter(letter: char) -> Option<Self> {
-        SURFACES.iter().find(|surface| surface.3 == letter).map(|surface| surface.0)
+        SURFACES.into_iter().find(|surface| surface.facts().3 == letter)
     }
 }
 
@@ -86,7 +90,8 @@ impl Panel {
         icons::describe(&add, "Open a Surface");
         add.add_css_class("flat");
         let menu = gio::Menu::new();
-        for (kind, title, _, letter) in SURFACES {
+        for kind in SURFACES {
+            let (_, title, _, letter) = kind.facts();
             let item = gio::MenuItem::new(Some(&format!("{title}  ({})", letter.to_ascii_uppercase())), None);
             item.set_action_and_target_value(Some("win.panel-open"), Some(&kind.name().to_variant()));
             menu.append_item(&item);
@@ -114,7 +119,8 @@ impl Panel {
         heading.add_css_class("title-4");
         heading.set_margin_bottom(8);
         launcher.append(&heading);
-        for (kind, title, icon, letter) in SURFACES {
+        for kind in SURFACES {
+            let (_, title, icon, letter) = kind.facts();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             row.append(&icons::image(icon));
             let label = gtk::Label::new(Some(title));
@@ -149,9 +155,7 @@ impl Panel {
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&stack);
 
-        let weak = Weak::clone(&app);
-        refresh.connect_clicked(move |_| {
-            let Some(app) = weak.upgrade() else { return };
+        crate::providers::clicked(&refresh, &app, |app| {
             if let Some(kind) = app.panel.active.get() {
                 app.panel.refresh(kind, true);
             }
@@ -162,12 +166,7 @@ impl Panel {
                 app.set_panel_maximized(button.is_active());
             }
         });
-        let weak = Weak::clone(&app);
-        close.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.panel.hide();
-            }
-        });
+        crate::providers::clicked(&close, &app, |app| app.panel.hide());
         Self {
             root,
             strip,
@@ -309,7 +308,7 @@ impl Panel {
         crate::picker::clear(&self.strip);
         let active = self.active.get();
         for kind in self.open.borrow().iter().copied() {
-            let Some((_, title, icon, _)) = SURFACES.iter().find(|surface| surface.0 == kind) else { continue };
+            let (_, title, icon, _) = kind.facts();
             let tab = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             tab.add_css_class("ls-tab");
             if active == Some(kind) {

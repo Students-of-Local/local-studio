@@ -22,10 +22,8 @@ const HEADINGS: [&str; 4] = ["h1", "h2", "h3", "h4"];
 
 enum Kind {
     Text { prefix: String, skip: i32 },
-    Header,
     Cell,
-    Rule,
-    Spacer,
+    Silent,
 }
 
 struct Line {
@@ -268,7 +266,7 @@ impl<'a> Builder<'a> {
     fn block(&mut self, block: &'a Markdown, joined: bool) {
         if !joined {
             if !self.starts.is_empty() {
-                self.begin(Kind::Spacer, &[if matches!(block, Markdown::Heading(..)) { "gap-wide" } else { "gap" }]);
+                self.begin(Kind::Silent, &[if matches!(block, Markdown::Heading(..)) { "gap-wide" } else { "gap" }]);
             }
             self.group += 1;
         }
@@ -301,7 +299,7 @@ impl<'a> Builder<'a> {
             Markdown::Code(language, code) => self.code(language.as_deref(), code),
             Markdown::Table(rows) => self.table(rows),
             Markdown::Rule => {
-                self.begin(Kind::Rule, &["rule"]);
+                self.begin(Kind::Silent, &["rule"]);
                 self.insert(HIDDEN_TEXT, &[]);
             }
         }
@@ -327,7 +325,7 @@ impl<'a> Builder<'a> {
 
     fn code(&mut self, language: Option<&'a str>, code: &'a str) {
         if let Some(language) = language {
-            self.begin(Kind::Header, &["code-head"]);
+            self.begin(Kind::Silent, &["code-head"]);
             self.insert(language, &[]);
         }
         let count = code.split('\n').count();
@@ -490,7 +488,7 @@ fn copy_text(buffer: &gtk::TextBuffer, doc: &Doc) -> Option<String> {
             buffer.text(&buffer.iter_at_offset(low), &buffer.iter_at_offset(high), false).replace(HIDDEN, "")
         };
         match &info.kind {
-            Kind::Spacer | Kind::Header | Kind::Rule => {}
+            Kind::Silent => {}
             Kind::Cell => {
                 separate(&mut result, &mut previous, info.group);
                 let text = slice(line_start);

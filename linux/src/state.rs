@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use local_studio_core::{
-    BrowserUse, ComputerUse, Connection, DaemonMismatch, GitStatus, KernelState, Keybinding, LocalDashboard,
+    BrowserUse, Connection, DaemonMismatch, GitStatus, ImageThumbnail, KernelState, Keybinding, LocalDashboard,
     LocalEngine, LocalSnapshot, ModelKey, ModelOption, Project, ProjectScript, ProjectSettings, ProviderStatus,
     QueuedMessage, RemoteState, Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsageReport,
 };
@@ -50,6 +50,12 @@ pub struct PendingSend {
     pub queue_baseline: usize,
 }
 
+pub struct Driving {
+    pub label: String,
+    pub since: i64,
+    pub screen: Option<ImageThumbnail>,
+}
+
 #[derive(Default)]
 pub struct State {
     pub connection: Option<Connection>,
@@ -90,7 +96,7 @@ pub struct State {
     pub providers_loaded: bool,
     pub usage: Option<UsageReport>,
     pub pending: Vec<PendingSend>,
-    pub computer: HashMap<String, ComputerUse>,
+    pub computer: HashMap<String, Driving>,
     pub computer_bar: Option<String>,
     pub computer_switch: Option<bool>,
     pub browser_use: Option<BrowserUse>,
@@ -102,7 +108,7 @@ pub struct State {
 }
 
 impl State {
-    pub fn driving(&self) -> Option<(&str, &ComputerUse)> {
+    pub fn driving(&self) -> Option<(&str, &Driving)> {
         let thread = self.computer_bar.as_deref()?;
         self.computer.get(thread).map(|state| (thread, state))
     }
@@ -145,9 +151,8 @@ impl State {
     }
 
     pub fn workspace_dir(&self) -> Option<&str> {
-        self.selected
+        self.info
             .as_ref()
-            .and(self.info.as_ref())
             .and_then(|info| {
                 info.worktree
                     .as_deref()
@@ -158,7 +163,7 @@ impl State {
     }
 
     pub fn model_option(&self, key: &ModelKey) -> Option<&ModelOption> {
-        self.models.iter().find(|model| model.provider == key.provider && model.id == key.model)
+        self.models.iter().find(|model| same_model(key, model))
     }
 
     pub fn active_model(&self) -> Option<Cow<'_, ModelKey>> {
@@ -184,9 +189,8 @@ impl State {
     }
 
     pub fn thinking_levels(&self) -> &[String] {
-        self.selected
+        self.info
             .as_ref()
-            .and(self.info.as_ref())
             .map(|info| info.thinking_levels.as_slice())
             .filter(|levels| !levels.is_empty())
             .or_else(|| {
@@ -212,13 +216,13 @@ impl State {
 
     pub fn run_start(&self, thread: &str, reported: Option<i64>) -> Option<i64> {
         let reported = reported?;
-        let shown = self
-            .info
-            .as_ref()
-            .filter(|info| info.thread == thread && self.selected.as_deref() == Some(thread))
-            .and_then(|info| info.run_started_at);
+        let shown = self.info.as_ref().filter(|info| info.thread == thread).and_then(|info| info.run_started_at);
         Some(shown.filter(|&start| start <= reported && reported - start < START_SKEW).unwrap_or(reported))
     }
+}
+
+pub fn same_model(key: &ModelKey, model: &ModelOption) -> bool {
+    key.provider == model.provider && key.model == model.id
 }
 
 pub fn short_path(path: &str) -> Cow<'_, str> {
@@ -231,12 +235,10 @@ pub fn initials(name: &str) -> String {
 
 const START_SKEW: i64 = 2_000;
 
-pub fn continued(mut info: ThreadInfo, previous: Option<&ThreadInfo>) -> ThreadInfo {
+pub fn continued(mut info: ThreadInfo, earlier: Option<i64>) -> ThreadInfo {
     if !info.busy {
         return info;
     }
-    let earlier =
-        previous.filter(|previous| previous.thread == info.thread).and_then(|previous| previous.run_started_at);
     info.run_started_at = match (info.run_started_at, earlier) {
         (Some(start), Some(earlier)) if start > earlier && start - earlier < START_SKEW => Some(earlier),
         (None, Some(earlier)) => Some(earlier),

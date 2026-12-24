@@ -55,7 +55,7 @@ impl Skills {
 }
 
 impl Fleet {
-    pub fn new(app: &Weak<App>) -> Self {
+    pub fn new(app: &Rc<App>) -> Self {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 24);
         let error = gtk::Label::new(None);
         error.add_css_class("error");
@@ -86,7 +86,7 @@ impl Fleet {
         content.append(&usage);
         content.append(&about_group());
         let inner = Rc::new(Inner {
-            app: Weak::clone(app),
+            app: Rc::downgrade(app),
             root: content,
             error,
             machines,
@@ -109,7 +109,7 @@ impl Fleet {
             fleet.registry_limit.set(REGISTRY_PAGE);
             fleet.render_registry(app.state.borrow().local.as_ref());
         });
-        poll(&inner);
+        poll(app, &inner);
         Self { inner }
     }
 
@@ -122,11 +122,9 @@ impl Fleet {
     }
 }
 
-fn poll(inner: &Rc<Inner>) {
-    if let Some(app) = inner.app.upgrade() {
-        let request = app.core.request();
-        app.core.run(|studio| studio.local_snapshot(request));
-    }
+fn poll(app: &App, inner: &Rc<Inner>) {
+    let request = app.core.request();
+    app.core.run(|studio| studio.local_snapshot(request));
     let weak = Rc::downgrade(inner);
     glib::timeout_add_seconds_local(5, move || {
         let Some(fleet) = weak.upgrade() else { return glib::ControlFlow::Break };
@@ -300,7 +298,7 @@ impl Inner {
         let title = format::escape(&crate::dashboard_engines::models(endpoint));
         let endpoint_row = adw::ActionRow::builder().title(title).subtitle(format::escape(&subtitle)).build();
         endpoint_row.add_suffix(&crate::skills::optimize_button(&self.app, current, controller, endpoint));
-        if endpoint.state != LocalEngineState::Loaded || endpoint.controller_id.is_empty() {
+        if !crate::dashboard::is_serving(endpoint) {
             return endpoint_row;
         }
         let armed = self.is_armed(&controller.target, port);
@@ -383,10 +381,7 @@ impl Inner {
         let ids: Vec<String> = ready.iter().map(|recipe| recipe.id.clone()).collect();
         let weak = Rc::downgrade(self);
         let target = controller.target.clone();
-        let replace = controller
-            .endpoints
-            .iter()
-            .any(|endpoint| endpoint.state == LocalEngineState::Loaded && !endpoint.controller_id.is_empty());
+        let replace = controller.endpoints.iter().any(crate::dashboard::is_serving);
         let picker = combo.clone();
         load.connect_clicked(move |button| {
             let Some(fleet) = weak.upgrade() else { return };

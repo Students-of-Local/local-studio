@@ -159,11 +159,7 @@ pub fn compact(value: u64) -> String {
     reason = "the value is finite, clamped at zero and rounded"
 )]
 fn rounded(value: f64) -> u64 {
-    if value.is_finite() {
-        value.max(0.0).round() as u64
-    } else {
-        0
-    }
+    value.max(0.0).round() as u64
 }
 
 pub fn compact_f64(value: f64) -> String {

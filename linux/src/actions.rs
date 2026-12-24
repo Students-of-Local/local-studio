@@ -136,10 +136,6 @@ fn install_threads(app: &Rc<App>) {
             set_undoable(app, id, "Thread snoozed", local_studio_core::Studio::snooze, Some(until), None);
         });
     }
-    add_string_action(app, "project-filter", |app, project| {
-        app.state.borrow_mut().filter = Some(project).filter(|project| !project.is_empty());
-        app.render(crate::app::Dirty { sidebar: true, ..crate::app::Dirty::default() });
-    });
     add_string_action(app, "project-new-thread", |app, project| app.new_thread(Some(project)));
     add_string_action(app, "project-remove", |app, project| app.core.run(|studio| studio.remove_project(project)));
 }
@@ -153,11 +149,13 @@ fn install_global(app: &Rc<App>) {
         ("palette", crate::palette::open),
     ];
     add_actions(app, &extra);
-    app.application.add_action(&string_action(app, "open-thread", |app, id| {
+    app.application.add_action(&value_action::<String>(app, "open-thread", |app, id| {
         app.window.present();
         app.select_thread(Some(id));
     }));
-    app.application.add_action(&string_action(app, "thread-stop", |app, id| app.core.run(|studio| studio.abort(id))));
+    app.application.add_action(&value_action::<String>(app, "thread-stop", |app, id| {
+        app.core.run(|studio| studio.abort(id));
+    }));
 
     for (action, accels) in [
         ("win.new-thread", &["<Control>n"][..]),
@@ -224,17 +222,21 @@ fn view_pull_request(app: &Rc<App>) {
 }
 
 pub fn add_string_action(app: &Rc<App>, name: &str, activate: impl Fn(&Rc<App>, String) + 'static) {
-    app.window.add_action(&string_action(app, name, activate));
+    app.window.add_action(&value_action::<String>(app, name, activate));
 }
 
-fn string_action(app: &Rc<App>, name: &str, activate: impl Fn(&Rc<App>, String) + 'static) -> gio::SimpleAction {
-    let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+pub fn value_action<T: FromVariant>(
+    app: &Rc<App>,
+    name: &str,
+    activate: impl Fn(&Rc<App>, T) + 'static,
+) -> gio::SimpleAction {
+    let action = gio::SimpleAction::new(name, Some(&T::static_variant_type()));
     let weak = Rc::downgrade(app);
     action.connect_activate(move |_, parameter| {
-        let (Some(app), Some(id)) = (weak.upgrade(), parameter.and_then(glib::Variant::get::<String>)) else {
+        let (Some(app), Some(value)) = (weak.upgrade(), parameter.and_then(glib::Variant::get::<T>)) else {
             return;
         };
-        activate(&app, id);
+        activate(&app, value);
     });
     action
 }
@@ -247,7 +249,7 @@ pub fn thread_menu(state: &State, id: &str) -> gio::Menu {
     let unread = row.is_some_and(|row| row.unread);
     let archived = row.is_some_and(|row| row.archived);
     let project = row.and_then(|row| row.project.as_deref());
-    let filtering = project.is_some() && state.filter.as_deref() == project;
+    let filtering = state.filter.as_deref() == project;
     let project_name = state.project_name(project);
     let menu = gio::Menu::new();
     let target = id.to_variant();

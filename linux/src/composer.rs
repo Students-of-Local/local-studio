@@ -12,15 +12,9 @@ use crate::extras::Extras;
 use crate::format;
 use crate::icons;
 use crate::picker::{Picker, Row, Spec};
-use crate::state::State;
+use crate::state::{same_model, State};
 
 const PLACEHOLDER: &str = "Ask anything, @tag files/folders, or / for commands";
-
-#[derive(Clone, Copy)]
-pub enum Pick {
-    Model,
-    Thinking,
-}
 
 #[derive(Clone, PartialEq)]
 enum Choice {
@@ -185,12 +179,7 @@ impl Composer {
             });
         });
 
-        let weak = Weak::clone(&app);
-        send.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.composer.submit(&app);
-            }
-        });
+        crate::providers::clicked(&send, &app, |app| app.composer.submit(app));
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Weak::clone(&app);
@@ -395,15 +384,14 @@ impl Composer {
         self.extras.changed(app, &self.view);
     }
 
-    pub fn open_picker(&self, which: Pick) {
-        match which {
-            Pick::Model => {
-                if self.model.is_visible() {
-                    self.model.activate();
-                }
-            }
-            Pick::Thinking => self.thinking.popup(),
+    pub fn open_model(&self) {
+        if self.model.is_visible() {
+            self.model.activate();
         }
+    }
+
+    pub fn open_thinking(&self) {
+        self.thinking.popup();
     }
 
     pub fn submit_steer(&self, app: &std::rc::Rc<App>) {
@@ -440,7 +428,7 @@ impl Composer {
         self.tools.render(state);
         self.setup.render(state);
         self.options.render(state);
-        let info = state.selected.as_ref().and(state.info.as_ref());
+        let info = state.info.as_ref();
         let busy = info.is_some_and(|info| info.busy);
         self.stop.set_visible(busy);
         let (status, run_started) = info.map(run_status).unwrap_or_default();
@@ -454,13 +442,13 @@ impl Composer {
             .iter()
             .filter(|pending| pending.queued && state.selected.as_deref() == Some(pending.thread.as_str()))
             .map(|pending| pending.text.as_str());
-        self.queue.set_visible(!state.queue.is_empty() || sending.clone().next().is_some());
         for queued in &state.queue {
             self.queue.append(&queued_row(&self.app, state, &queued.id, &queued.text, queued.sending, queued.steering));
         }
         for text in sending {
             self.queue.append(&bubble(text, "Sending"));
         }
+        self.queue.set_visible(self.queue.first_child().is_some());
 
         let waiting = matches!(state.connection, Some(Connection::Connecting | Connection::Lost { .. }));
         self.placeholder.set_label(if waiting {
@@ -479,13 +467,10 @@ impl Composer {
             keys.push(Choice::Model(None));
             names.push("Default model");
         }
-        let mut models: Vec<_> = state
-            .models
-            .iter()
-            .filter(|model| !state.hidden.iter().any(|key| key.provider == model.provider && key.model == model.id))
-            .collect();
+        let mut models: Vec<_> =
+            state.models.iter().filter(|model| !state.hidden.iter().any(|key| same_model(key, model))).collect();
         let rank = |model: &local_studio_core::ModelOption| {
-            let favorite = state.favorites.iter().any(|key| key.provider == model.provider && key.model == model.id);
+            let favorite = state.favorites.iter().any(|key| same_model(key, model));
             (!favorite, !model.configured)
         };
         models.sort_by(|left, right| {
@@ -610,26 +595,22 @@ fn queued_row(app: &Weak<App>, state: &State, id: &str, text: &str, sending: boo
     };
     let row = bubble(text, status);
     let thread = state.selected.clone().unwrap_or_default();
-    for (icon, tooltip, now) in
-        [(icons::UP, "Send Now", true), (icons::CLOSE, "Cancel and Return to the Composer", false)]
-    {
-        let button = icons::flat(icon, tooltip);
-        button.add_css_class("circular");
-        let thread = thread.clone();
-        let id = id.to_string();
-        let text = text.to_string();
-        let weak = Weak::clone(app);
-        button.connect_clicked(move |_| {
-            let Some(app) = weak.upgrade() else { return };
-            let (thread, id) = (thread.clone(), id.clone());
-            if now {
-                app.core.run(|studio| studio.send_queued_now(thread, id));
-            } else {
-                app.core.run(|studio| studio.remove_queued(thread, id));
-                app.composer.set_text(&text);
-            }
-        });
-        row.append(&button);
-    }
+    let send = icons::flat(icons::UP, "Send Now");
+    send.add_css_class("circular");
+    let (owner, queued) = (thread.clone(), id.to_string());
+    crate::providers::clicked(&send, app, move |app| {
+        let (thread, id) = (owner.clone(), queued.clone());
+        app.core.run(|studio| studio.send_queued_now(thread, id));
+    });
+    row.append(&send);
+    let cancel = icons::flat(icons::CLOSE, "Cancel and Return to the Composer");
+    cancel.add_css_class("circular");
+    let (id, text) = (id.to_string(), text.to_string());
+    crate::providers::clicked(&cancel, app, move |app| {
+        let (thread, id) = (thread.clone(), id.clone());
+        app.core.run(|studio| studio.remove_queued(thread, id));
+        app.composer.set_text(&text);
+    });
+    row.append(&cancel);
     row.upcast()
 }

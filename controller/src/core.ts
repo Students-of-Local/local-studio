@@ -82,7 +82,7 @@ export const exec = (argv: string[], timeoutMs: number, opts: { signal?: AbortSi
   Effect.promise(async () => {
     let proc: Bun.Subprocess<"pipe" | "ignore", "pipe", "pipe">;
     try {
-      proc = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", stdin: opts.stdin === undefined ? "ignore" : new TextEncoder().encode(opts.stdin), env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...opts.env } }) as never;
+      proc = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", stdin: opts.stdin === undefined ? "ignore" : new TextEncoder().encode(opts.stdin), env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_HTTP_LOW_SPEED_LIMIT: "1000", GIT_HTTP_LOW_SPEED_TIME: "60", ...opts.env } }) as never;
     } catch (e) {
       return { code: 127, stdout: "", stderr: String(e) };
     }

@@ -571,8 +571,7 @@ def sweep [scratch: path]: nothing -> record {
 
 def unwired [tree: path]: nothing -> string {
     [
-        "local_smoke"
-        "browser_smoke"
+        ...(glob ($tree | path join "core" "examples" "*smoke.rs") | path parse | get stem | where $it not-in ($SMOKES | append $COMPUTER) | sort)
         "the GUI smokes (`local-studio --smoke`, `--smoke-kernel`, `--smoke-providers`, `--snapshot`; `LocalStudio +smoke`, `+smoke-*`, `+snapshot`)"
         "linux/bundle.nu"
         (if ($tree | path join "release.nu" | path exists) { "release.nu and the release workflow" })

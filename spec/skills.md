@@ -35,7 +35,7 @@ daemon's verdict into a label and stores it.
 
 `distill_smoke` and `optimize_smoke` must pass before these rows land; if one fails, its rows go back to PLANNED.
 
-Each smoke covers a new boundary, and no gate check runs either (neither is in `gate.nu` `SMOKES`):
+Each smoke covers a new boundary, and no gate check runs either (neither is in `gate.nu` `SMOKES`; `nu gate.nu full` names both):
 
 - `distill_smoke`: Eukhe's acceptance checks and judge model over the daemon protocol (`acceptance` in the create config, `get_acceptance`).
 - `optimize_smoke`: the bundled controller (port 18091) and a skill run against a live endpoint, a stub engine the controller reports Loaded.

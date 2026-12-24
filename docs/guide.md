@@ -227,9 +227,8 @@ rejected).
 - `nu gate.nu push`, pre-push, each pushed tip: also `controller-test`, `linux-clippy`,
   `linux-build`, `macos`, `smokes`, `selftest`.
 - `nu gate.nu full`: every check on `HEAD`, comments since `gate.nu:SINCE`; then names what no
-  check runs (`gate.nu:unwired`): `local_smoke`, `browser_smoke`, the GUI smokes and snapshots,
-  `linux/bundle.nu`, `release.nu` and the release workflow, `computer_smoke` off Linux. No gate
-  check runs `update_smoke` either, and `gate.nu:unwired` does not name it yet.
+  check runs (`gate.nu:unwired`): the core smokes not in `gate.nu:SMOKES`, the GUI smokes and
+  snapshots, `linux/bundle.nu`, `release.nu` and the release workflow, `computer_smoke` off Linux.
 - `nu gate.nu selftest [plant ...] [--at <rev>]`: plants each break of `gate.nu:plants` in a
   scratch clone, side by side but for the real-model ones; each must be rejected by exactly its
   checks, for its own reason (else MISJUDGED). A check with no plant stops it; a plant that cannot

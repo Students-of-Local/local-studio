@@ -3858,6 +3858,8 @@ impl Actor {
         let Some(live) = thread.live.as_mut() else { return };
         if sequence != 0 {
             if sequence <= live.seen {
+                let late = live.transcript.late_images(event);
+                self.show_late(&id, late);
                 return;
             }
             live.seen = sequence;
@@ -3943,6 +3945,18 @@ impl Actor {
             }
             _ => {}
         }
+    }
+
+    fn show_late(&mut self, id: &str, late: Vec<TranscriptOp>) {
+        if late.is_empty() {
+            return;
+        }
+        let mut batch = Vec::new();
+        if self.mailbox.watched(id) {
+            batch.extend(late.into_iter().map(|op| Update::Transcript { thread: id.to_owned(), op }));
+        }
+        batch.extend(self.computer_use(id));
+        self.mailbox.push_all(batch);
     }
 
     async fn agent_end(&mut self, id: &str, failed: bool) {

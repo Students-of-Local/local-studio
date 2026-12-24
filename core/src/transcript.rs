@@ -579,6 +579,15 @@ impl Transcript {
         })
     }
 
+    pub(crate) fn late_images(&mut self, event: &SessionEvent) -> Vec<TranscriptOp> {
+        let SessionEvent::MessageEnd { message: AgentMessage::ToolResult(result) } = event else { return Vec::new() };
+        tool_images(&result.content)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, loaded)| self.show_image(&result.tool_call_id, index, loaded))
+            .collect()
+    }
+
     pub(crate) fn keep_images(&mut self, old: &Self) {
         for item in &mut self.items {
             if let ItemKind::Tool { call_id, images, .. } = &mut item.kind {

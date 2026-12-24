@@ -1,9 +1,7 @@
 #!/usr/bin/env nu
 
 use eukhe.nu
-use gate.nu [version-of]
-
-const WEB_SCENE = "25-browser-panel"
+use gate.nu [version-of WEB_SCENE]
 
 def platform []: nothing -> string {
     match [$nu.os-info.name $nu.os-info.arch] {

@@ -232,7 +232,8 @@ rejected).
 - `nu gate.nu smoke <name>`: a tool, not a judge: one smoke on the working copy (§8).
 - `nu gate.nu full`: every check on `HEAD`, comments since `gate.nu:SINCE`; then names what no
   check runs (`gate.nu:unwired`): the core smokes not in `gate.nu:SMOKES`, the GUI smokes and
-  snapshots, `linux/bundle.nu`, `release.nu` and the release workflow, `computer_smoke` off Linux.
+  every snapshot scene but one, `linux/bundle.nu`, `release.nu` and the release workflow,
+  `computer_smoke` off Linux.
 - `nu gate.nu selftest [plant ...] [--at <rev>]`: plants each break of `gate.nu:plants` in a
   scratch clone, side by side but for the real-model ones; each must be rejected by exactly its
   checks, for its own reason (else MISJUDGED). A check with no plant stops it; a plant that cannot
@@ -297,7 +298,8 @@ Linux (`linux/AGENTS.md`): own workspace, inside `nix develop ./linux`; from `li
 (`linux/src/main.rs:Command`). macOS (`macos/AGENTS.md`):
 `env -u DEVELOPER_DIR nu macos/build.nu`, SwiftLint strict; the Swift for Undo, Diff, run report,
 autocomplete and search was never compiled here (no Mac): say so when you touch it. The gate
-runs no GUI smoke: run them by hand after a UI change and look at the snapshots.
+runs no GUI smoke and draws one scene (`gate.nu:check-linux-build`): run the smokes by hand after
+a UI change and look at the snapshots.
 
 Versions and the pin. One version in the root `Cargo.toml`; `controller/package.json` equals it
 (`gate.nu:check-version`); relock both workspaces after a change. Both workspaces pin

@@ -28,6 +28,7 @@ const WRONG = [SURVIVED BLOCKED MISJUDGED ERROR]
 const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
 const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke search_smoke remote_smoke]
 const COMPUTER = "computer_smoke"
+export const WEB_SCENE = "25-browser-panel"
 const HASHES = "eukhe.sha256"
 const SKILL_PINS = "skills.sha256"
 const ANNEAL_LOCK = "decide/anneal.lock"
@@ -491,6 +492,26 @@ def check-linux [ctx: record, command: list<string>]: nothing -> record {
     verdict [{ dir: $dir, env: { CARGO_TARGET_DIR: ($ctx.build | path join "linux"), CLIPPY_CONF_DIR: $ctx.tree }, run: ["nix" "develop" $"path:($dir)" "-c" ...$command] }]
 }
 
+def check-linux-build [ctx: record]: nothing -> record {
+    let built = (check-linux $ctx ["cargo" "build" "--locked"])
+    if $built.status != pass {
+        return $built
+    }
+    let scratch = (mktemp --directory --tmpdir-path (home) "snapshot.XXXXXX")
+    let shots = ($scratch | path join "shots")
+    let app = ($ctx.build | path join "linux" "debug" "local-studio")
+    let drawn = (verdict [{ dir: $scratch, env: { G_DEBUG: "fatal-criticals" }, run: (on-display $ctx.tree $scratch [$app "--snapshot" $shots $WEB_SCENE]) }])
+    let missing = not ($shots | path join $"($WEB_SCENE).png" | path exists)
+    let left = (sweep $scratch)
+    if $drawn.status == pass and $missing {
+        return { status: fail, note: $"`local-studio --snapshot` drew no ($WEB_SCENE)" }
+    }
+    if $drawn.status == pass and $left.held {
+        return { status: fail, note: $"($scratch) cannot be removed after the snapshot: ($left.note)" }
+    }
+    { status: $drawn.status, note: ([$drawn.note $left.note] | compact --empty | str join "\n") }
+}
+
 def check-macos [ctx: record]: nothing -> record {
     if $nu.os-info.name != "macos" {
         return { status: skip, note: "the Swift app builds only on macOS" }
@@ -574,7 +595,7 @@ def sweep [scratch: path]: nothing -> record {
 def unwired [tree: path]: nothing -> string {
     [
         ...(glob ($tree | path join "core" "examples" "*smoke.rs") | path parse | get stem | where $it not-in ($SMOKES | append $COMPUTER) | sort)
-        "the GUI smokes (`local-studio --smoke`, `--smoke-kernel`, `--smoke-providers`, `--snapshot`; `LocalStudio +smoke`, `+smoke-*`, `+snapshot`)"
+        $"the GUI smokes \(`local-studio --smoke`, `--smoke-kernel`, `--smoke-providers`, every `--snapshot` scene but ($WEB_SCENE); `LocalStudio +smoke`, `+smoke-*`, `+snapshot`)"
         "linux/bundle.nu"
         (if ($tree | path join "release.nu" | path exists) { "release.nu and the release workflow" })
         (if (computer $tree) and $nu.os-info.name != "linux" { $"($COMPUTER) \(it runs only on Linux, in the linux/ dev shell)" })
@@ -582,13 +603,15 @@ def unwired [tree: path]: nothing -> string {
 }
 
 def on-display [tree: path, scratch: path, command: list<string>]: nothing -> list<string> {
+    let home = ($scratch | path join "home")
     let session = ($scratch | path join "run")
-    mkdir ($scratch | path join "home") $session
+    mkdir $home $session
     ^chmod 700 $session
     let bus = 'exec dbus-run-session --config-file="$(dirname "$(readlink -f "$(command -v dbus-daemon)")")/../share/dbus-1/session.conf" -- "$@"'
     [
         "nix" "develop" $"path:($tree | path join 'linux')" "-c"
-        "env" $"HOME=($scratch | path join 'home')" $"XDG_RUNTIME_DIR=($session)" "GDK_BACKEND=x11" "GSK_RENDERER=cairo"
+        "env" $"HOME=($home)" $"XDG_CONFIG_HOME=($home)/.config" $"XDG_DATA_HOME=($home)/.local/share" $"XDG_CACHE_HOME=($home)/.cache"
+        $"XDG_RUNTIME_DIR=($session)" "GDK_BACKEND=x11" "GSK_RENDERER=cairo"
         "xvfb-run" "-a" "-s" "-screen 0 1600x1000x24" "sh" "-c" $bus "sh" ...$command
     ]
 }
@@ -670,7 +693,7 @@ def check [name: string, ctx: record]: nothing -> record {
         "controller-typecheck" => (check-controller $ctx "typecheck")
         "controller-test" => (check-controller $ctx "test")
         "linux-clippy" => (check-linux $ctx ["cargo" "clippy" "--all-targets" "--locked" "--" "-D" "warnings"])
-        "linux-build" => (check-linux $ctx ["cargo" "build" "--locked"])
+        "linux-build" => (check-linux-build $ctx)
         "macos" => (check-macos $ctx)
         "smokes" => (check-smokes $ctx)
         "anneal" => (check-anneal $ctx)
@@ -1401,6 +1424,7 @@ def plants [read: closure]: nothing -> list<record> {
         { name: controller-wrong-status, mode: push, expect: [controller-test], plant: [(edit $ts "httpError(400, \"SELF_PEER\"" "httpError(409, \"SELF_PEER\"")] }
         { name: gtk-missing-method, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit $rust "" "\npub fn gate_plant(window: &gtk::Window) {\n    window.gate_plant_missing();\n}\n")] }
         { name: linux-fails-only-when-built, mode: push, expect: [linux-build], needs: [linux], plant: [(edit $rust $entry $"($entry)    gate_plant::<u8>\(\);\n") (edit $rust "" "\nfn gate_plant<T>() {\n    const { assert!(std::mem::size_of::<T>() == 0) }\n}\n")] }
+        { name: icons-not-bundled, mode: push, expect: [linux-build], says: 'is not drawn from the bundled Lucide icons', needs: [linux], plant: [(edit "linux/build.rs" "/dev/localstudio/LocalStudio/icons/scalable/actions" "/dev/localstudio/Elsewhere/icons/scalable/actions")] }
         { name: core-breaks-gtk, mode: push, expect: [linux-clippy linux-build], needs: [linux], plant: [(edit "core/src/workspace/api.rs" $preview "#[must_use]\npub fn terminal_preview(cols: u16, rows: u16, data: &[u8]) -> Option<TerminalFrame> {\n    terminal::preview(cols, rows, data)")] }
         { name: sidebar-order-flipped, mode: push, expect: [smokes], says: 'timed out waiting for: (both pinned in pin order|pinned reordered)|\norder_smoke\n', needs: [login], plant: [(edit "core/src/threads.rs" ".then_with(|| right_key.cmp(left_key))" ".then_with(|| left_key.cmp(right_key))")] }
         { name: deleted-while-indexing, mode: push, expect: [smokes], says: '\nsearch_smoke\n(?s:.*)a thread deleted while the index was being built is still found', needs: [login], plant: [(edit "core/src/studio.rs" "self.reindex_all = true;\n                self.index_rows(None, Some(batch));" "self.search.lock().land(batch);\n                self.reindex_all = true;")] }

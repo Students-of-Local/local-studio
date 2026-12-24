@@ -1,11 +1,13 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::rc::Weak;
 
 use adw::prelude::*;
 
-use local_studio_core::ComputerAccess;
+use local_studio_core::{ComputerAccess, ProjectScript};
 
 use crate::actions;
+use crate::app::App;
 use crate::icons;
 use crate::state::{Page, State};
 
@@ -31,7 +33,7 @@ pub struct Header {
 }
 
 impl Header {
-    pub fn build(editors: &gtk::gio::Menu) -> Self {
+    pub fn build(app: &Weak<App>, editors: &gtk::gio::Menu) -> Self {
         let bar = adw::HeaderBar::new();
         let toggle = gtk::ToggleButton::builder().icon_name(icons::SIDEBAR).build();
         icons::describe(&toggle, "Toggle Sidebar (Ctrl+B)");
@@ -56,6 +58,7 @@ impl Header {
         crumb_box.append(&chevron);
         let crumb = gtk::MenuButton::builder().child(&crumb_box).build();
         crumb.add_css_class("flat");
+        menu_on_open(app, &crumb, title_menu);
         let page_title = gtk::Label::new(None);
         page_title.add_css_class("ls-crumb-title");
         let titles = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -99,6 +102,7 @@ impl Header {
         bar.pack_end(&git);
         let scripts = gtk::MenuButton::builder().icon_name(icons::RUN).visible(false).build();
         icons::describe(&scripts, "Run Project Script");
+        menu_on_open(app, &scripts, script_menu);
         bar.pack_end(&scripts);
         bar.pack_end(&open);
         bar.pack_end(&branch);
@@ -145,20 +149,6 @@ impl Header {
         split.connect_show_sidebar_notify(gap);
     }
 
-    fn render_scripts(&self, state: &State, project: Option<&str>, workspace: bool) {
-        let scripts = project.and_then(|project| state.scripts.get(project)).filter(|scripts| !scripts.is_empty());
-        self.scripts.set_visible(workspace && scripts.is_some());
-        if let Some(scripts) = scripts {
-            let menu = gtk::gio::Menu::new();
-            for script in scripts {
-                let item = gtk::gio::MenuItem::new(Some(&script.name), None);
-                item.set_action_and_target_value(Some("win.run-script"), Some(&script.id.to_variant()));
-                menu.append_item(&item);
-            }
-            self.scripts.set_menu_model(Some(&menu));
-        }
-    }
-
     fn render_computer(&self, state: &State, on_thread: bool) {
         let access = state.info.as_ref().map(|info| info.computer);
         let shown = match access {
@@ -193,7 +183,7 @@ impl Header {
         let project_name = state.project_name(project);
         self.project.set_label(project_name.as_deref().unwrap_or_default());
         self.slash.set_visible(project_name.is_some());
-        self.render_scripts(state, project, workspace);
+        self.scripts.set_visible(workspace && !scripts_of(state, project).is_empty());
         self.project.set_visible(project_name.is_some());
         let title = state.selected.as_deref().map_or("New thread", |thread| {
             state
@@ -205,12 +195,9 @@ impl Header {
         });
         self.title.set_label(title);
         self.render_computer(state, on_thread);
-        let menu = state.selected.as_deref().map_or_else(
-            || (!state.projects.is_empty()).then(|| actions::draft_menu(state)),
-            |thread| Some(actions::thread_menu(state, thread)),
-        );
-        self.chevron.set_visible(menu.is_some());
-        self.crumb.set_menu_model(menu.as_ref());
+        let has_menu = state.selected.is_some() || !state.projects.is_empty();
+        self.chevron.set_visible(has_menu);
+        self.crumb.set_sensitive(has_menu);
         let status = state.git_status();
         let branch = status.and_then(|status| {
             let mut line = status.branch.clone()?;
@@ -258,4 +245,31 @@ impl Header {
             self.git.set_tooltip_text(Some(tooltip));
         }
     }
+}
+
+fn scripts_of<'a>(state: &'a State, project: Option<&str>) -> &'a [ProjectScript] {
+    project.and_then(|project| state.scripts.get(project)).map(Vec::as_slice).unwrap_or_default()
+}
+
+fn menu_on_open(app: &Weak<App>, button: &gtk::MenuButton, menu: fn(&State) -> gtk::gio::Menu) {
+    let app = Weak::clone(app);
+    button.set_create_popup_func(move |button| {
+        if let Some(app) = app.upgrade() {
+            button.set_menu_model(Some(&menu(&app.state.borrow())));
+        }
+    });
+}
+
+fn title_menu(state: &State) -> gtk::gio::Menu {
+    state.selected.as_deref().map_or_else(|| actions::draft_menu(state), |thread| actions::thread_menu(state, thread))
+}
+
+fn script_menu(state: &State) -> gtk::gio::Menu {
+    let menu = gtk::gio::Menu::new();
+    for script in scripts_of(state, state.thread_project()) {
+        let item = gtk::gio::MenuItem::new(Some(&script.name), None);
+        item.set_action_and_target_value(Some("win.run-script"), Some(&script.id.to_variant()));
+        menu.append_item(&item);
+    }
+    menu
 }

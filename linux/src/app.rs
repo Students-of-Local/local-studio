@@ -160,7 +160,7 @@ impl App {
                 .build();
             let sidebar = Sidebar::new(Weak::clone(weak));
             let editors = Editors::detect();
-            let header = Header::build(&editors.menu());
+            let header = Header::build(weak, &editors.menu());
             let timeline = Timeline::new(Weak::clone(weak));
             let composer = Composer::new(Weak::clone(weak));
             let panel = Panel::new(Weak::clone(weak));

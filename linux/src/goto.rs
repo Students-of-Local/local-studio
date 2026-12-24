@@ -15,7 +15,6 @@ pub struct GotoFile {
     entry: gtk::SearchEntry,
     list: gtk::ListBox,
     status: gtk::Label,
-    pending: RefCell<String>,
     hits: RefCell<Vec<SearchHit>>,
 }
 
@@ -50,8 +49,7 @@ impl GotoFile {
             let query = text.trim();
             let root = app.state.borrow().workspace_dir().map(str::to_owned);
             let Some(root) = root.filter(|_| !query.is_empty() && app.core.is_live()) else { return };
-            let request = app.ask(Target::GotoFile);
-            app.goto.pending.replace(request.clone());
+            let request = app.ask_newest(Target::GotoFile);
             app.core.run(|studio| studio.search_files(request, root, query.to_owned(), 40));
         });
         let weak = Weak::clone(&app);
@@ -81,7 +79,7 @@ impl GotoFile {
                 app.goto.open(&app, row.index());
             }
         });
-        Self { dialog, entry, list, status, pending: RefCell::new(String::new()), hits: RefCell::new(Vec::new()) }
+        Self { dialog, entry, list, status, hits: RefCell::new(Vec::new()) }
     }
 
     pub fn present(&self, app: &App) {
@@ -101,10 +99,7 @@ impl GotoFile {
         app.panel.files.open_file(app, &hit.relative);
     }
 
-    pub fn loaded(&self, request: &str, hits: Vec<SearchHit>) {
-        if *self.pending.borrow() != request {
-            return;
-        }
+    pub fn loaded(&self, hits: Vec<SearchHit>) {
         self.list.remove_all();
         self.status.set_visible(hits.is_empty());
         self.status.set_label("No matching files.");
@@ -125,7 +120,6 @@ impl GotoFile {
 
     pub fn set_fixture(&self, query: &str, hits: Vec<SearchHit>) {
         self.entry.set_text(query);
-        self.pending.replace("fixture".to_string());
-        self.loaded("fixture", hits);
+        self.loaded(hits);
     }
 }

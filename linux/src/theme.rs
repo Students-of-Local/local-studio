@@ -108,7 +108,6 @@ window, dialog { font-size: 13px; }
 .ls-pr-badge.open { color: #34d399; background: alpha(#34d399, 0.12); }
 .ls-pr-badge.merged { color: #a78bfa; background: alpha(#a78bfa, 0.12); }
 .ls-pr-badge.closed { color: #f87171; background: alpha(#f87171, 0.12); }
-.ls-pr-badge.draft { color: alpha(currentColor, 0.6); background: alpha(currentColor, 0.08); }
 .ls-compare-on { color: var(--accent-color); }
 .ls-thumb { border-radius: 10px; }
 .ls-thumb-button { padding: 0; border-radius: 10px; }
@@ -218,6 +217,9 @@ pub fn install() {
     base.load_from_string(BASE);
     gtk::style_context_add_provider_for_display(&display, &base, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     crate::icons::install(&display);
+    DYNAMIC.with(|provider| {
+        gtk::style_context_add_provider_for_display(&display, provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
+    });
     let dark = gtk::CssProvider::new();
     dark.load_from_string(DARK);
     let manager = adw::StyleManager::default();
@@ -255,7 +257,6 @@ type Listener = Box<dyn Fn(&crate::colors::Colors)>;
 
 thread_local! {
     static DYNAMIC: gtk::CssProvider = gtk::CssProvider::new();
-    static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LAST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SETTINGS: std::cell::RefCell<Option<local_studio_core::Settings>> = const { std::cell::RefCell::new(None) };
     static LISTENERS: std::cell::RefCell<Vec<Listener>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -318,18 +319,7 @@ pub fn apply(settings: &local_studio_core::Settings) {
     )
     .ok();
     LAST.with(|last| last.replace(settings_css(settings)));
-    DYNAMIC.with(|provider| {
-        provider.load_from_string(&css);
-        if !INSTALLED.with(|installed| installed.replace(true)) {
-            if let Some(display) = gdk::Display::default() {
-                gtk::style_context_add_provider_for_display(
-                    &display,
-                    provider,
-                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
-                );
-            }
-        }
-    });
+    DYNAMIC.with(|provider| provider.load_from_string(&css));
     LISTENERS.with(|listeners| {
         for listener in listeners.borrow().iter() {
             listener(colors);

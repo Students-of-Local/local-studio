@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gdk, gio, glib, graphene};
+use gtk::{gdk, glib, graphene};
 
 use crate::app::App;
 use crate::format;
@@ -39,8 +39,8 @@ impl Entry {
 #[expect(clippy::too_many_lines, reason = "one palette layout built in place")]
 pub fn open(app: &Rc<App>) {
     let mut entries = entries(&app.state.borrow());
-    entries.retain(|entry| enabled(app, &entry.action));
-    let entries: Rc<[Entry]> = entries.into();
+    entries.retain(|entry| app.window.lookup_action(&entry.action).is_some_and(|action| action.is_enabled()));
+    let entries: Vec<Rc<Entry>> = entries.into_iter().map(Rc::new).collect();
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search actions, threads and projects")
         .search_delay(0)
@@ -71,18 +71,11 @@ pub fn open(app: &Rc<App>) {
         glib::idle_add_local_once(move || popover.unparent());
     });
 
-    let visible: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let visible: Rc<RefCell<Vec<Rc<Entry>>>> = Rc::default();
     let headers = Rc::clone(&visible);
-    let header_entries = Rc::clone(&entries);
     list.set_header_func(move |row, before| {
         let visible = headers.borrow();
-        let group_at = |index: i32| {
-            usize::try_from(index)
-                .ok()
-                .and_then(|index| visible.get(index))
-                .and_then(|entry| header_entries.get(*entry))
-                .map(|entry| entry.group)
-        };
+        let group_at = |index: i32| visible.get(usize::try_from(index).ok()?).map(|entry| entry.group);
         let group = group_at(row.index());
         let previous = before.and_then(|before| group_at(before.index()));
         let header = group.filter(|group| Some(*group) != previous).map(|group| {
@@ -97,9 +90,8 @@ pub fn open(app: &Rc<App>) {
     let refill_list = list.clone();
     let refill_scroller = scroller.clone();
     let refill_visible = Rc::clone(&visible);
-    let refill_entries = Rc::clone(&entries);
     search.connect_search_changed(move |search| {
-        fill(&refill_list, &refill_scroller, &refill_entries, &folded(&search.text()), &refill_visible);
+        fill(&refill_list, &refill_scroller, &entries, &folded(&search.text()), &refill_visible);
     });
 
     let keys = gtk::EventControllerKey::new();
@@ -162,19 +154,12 @@ pub fn open(app: &Rc<App>) {
     let weak = Rc::downgrade(app);
     let run_popover = popover.clone();
     let run = Rc::new(move |index: i32| {
-        let entry = usize::try_from(index).ok().and_then(|index| visible.borrow().get(index).copied());
-        let Some(entry) = entry.and_then(|entry| entries.get(entry)) else { return };
+        let entry = usize::try_from(index).ok().and_then(|index| visible.borrow().get(index).map(Rc::clone));
+        let Some(entry) = entry else { return };
         run_popover.popdown();
         if let Some(app) = weak.upgrade() {
-            let detailed = format!("win.{}", entry.action);
-            let parsed = gio::Action::parse_detailed_name(&detailed).ok();
-            let name = parsed.as_ref().map_or(detailed.as_str(), |(name, _)| name.as_str());
-            let target = entry
-                .target
-                .as_ref()
-                .map(ToVariant::to_variant)
-                .or_else(|| parsed.as_ref().and_then(|(_, target)| target.clone()));
-            WidgetExt::activate_action(&app.window, name, target.as_ref()).ok();
+            let target = entry.target.as_ref().map(ToVariant::to_variant);
+            WidgetExt::activate_action(&app.window, &format!("win.{}", entry.action), target.as_ref()).ok();
         }
     });
     let activate_list = list.clone();
@@ -183,11 +168,6 @@ pub fn open(app: &Rc<App>) {
     list.connect_row_activated(move |_, row| run(row.index()));
     popover.popup();
     search.grab_focus();
-}
-
-fn enabled(app: &App, action: &str) -> bool {
-    let name = action.split("::").next().unwrap_or(action);
-    app.window.lookup_action(name).is_some_and(|action| action.is_enabled())
 }
 
 fn page_rows(list: &gtk::ListBox, scroller: &gtk::ScrolledWindow) -> i32 {
@@ -216,19 +196,13 @@ fn select(list: &gtk::ListBox, scroller: &gtk::ScrolledWindow, index: i32) {
 fn fill(
     list: &gtk::ListBox,
     scroller: &gtk::ScrolledWindow,
-    entries: &[Entry],
+    entries: &[Rc<Entry>],
     query: &str,
-    visible: &RefCell<Vec<usize>>,
+    visible: &RefCell<Vec<Rc<Entry>>>,
 ) {
     list.remove_all();
-    {
-        let mut shown = visible.borrow_mut();
-        shown.clear();
-        shown.extend(
-            entries.iter().enumerate().filter(|(_, entry)| entry.matches(query)).take(80).map(|(index, _)| index),
-        );
-    }
-    for entry in visible.borrow().iter().filter_map(|index| entries.get(*index)) {
+    visible.replace(entries.iter().filter(|entry| entry.matches(query)).take(80).map(Rc::clone).collect());
+    for entry in visible.borrow().iter() {
         let row = adw::ActionRow::builder().title(format::escape(&entry.title)).activatable(true).build();
         row.set_focusable(false);
         if !entry.subtitle.is_empty() {
@@ -278,7 +252,7 @@ fn entries(state: &State) -> Vec<Entry> {
         entries.push(Entry::new(ACTIONS, "Fork thread", "Current thread", "thread-fork", Some(thread.clone())));
         entries.push(Entry::new(ACTIONS, "Compact context", "Current thread", "thread-compact", Some(thread.clone())));
     }
-    let mut recent: Vec<&local_studio_core::ThreadRow> = state.threads.iter().filter(|row| !row.archived).collect();
+    let mut recent: Vec<&local_studio_core::ThreadRow> = state.threads.iter().collect();
     recent.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
     let thread_entry = |group: &'static str, row: &local_studio_core::ThreadRow| {
         Entry::new(
@@ -336,10 +310,7 @@ fn commands(state: &State, entries: &mut Vec<Entry>) {
         None,
     ));
     for binding in &state.keybindings {
-        let action = crate::bindings::action_for(&binding.command).and_then(|action| match action {
-            Cow::Borrowed(action) => action.strip_prefix("win.").map(Cow::Borrowed),
-            Cow::Owned(action) => action.strip_prefix("win.").map(|action| Cow::Owned(action.to_owned())),
-        });
+        let action = crate::bindings::action_for(&binding.command).and_then(|action| action.strip_prefix("win."));
         let Some(action) = action else { continue };
         let shortcut = binding.shortcut.as_deref().map(format::shortcut_label).unwrap_or_default();
         entries.push(Entry::new(COMMANDS, binding.title.clone(), shortcut, action, None));

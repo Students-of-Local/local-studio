@@ -7,7 +7,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 use local_studio_core::{Connection, ModelKey, PromptDraft, SendShortcut, Suggestion};
 
-use crate::app::{App, Dirty};
+use crate::app::{on_thread, App, Dirty};
 use crate::extras::Extras;
 use crate::format;
 use crate::icons;
@@ -236,14 +236,7 @@ impl Composer {
             glib::Propagation::Proceed
         });
         view.add_controller(keys);
-        let weak = Weak::clone(&app);
-        stop.connect_clicked(move |_| {
-            let Some(app) = weak.upgrade() else { return };
-            let thread = app.state.borrow().selected.clone();
-            if let Some(thread) = thread {
-                app.core.run(|studio| studio.abort(thread));
-            }
-        });
+        stop.connect_clicked(on_thread(&app, |app, thread| app.core.run(|studio| studio.abort(thread))));
         let weak = Weak::clone(&app);
         model.connect_selected_notify(move |dropdown| {
             let Some(app) = crate::settings::live(&weak) else { return };
@@ -306,13 +299,11 @@ impl Composer {
 
     pub fn wrap_selection(&self, marker: &str) {
         let buffer = self.view.buffer();
-        let (start, end) = buffer.selection_bounds().unwrap_or_else(|| {
-            let cursor = buffer.iter_at_mark(&buffer.get_insert());
-            (cursor, cursor)
-        });
+        let mut start = buffer.iter_at_mark(&buffer.get_insert());
+        let mut end = buffer.iter_at_mark(&buffer.selection_bound());
+        start.order(&mut end);
         let selected = buffer.text(&start, &end, false);
         let empty = selected.is_empty();
-        let (mut start, mut end) = (start, end);
         buffer.begin_user_action();
         buffer.delete(&mut start, &mut end);
         buffer.insert(&mut start, &format!("{marker}{selected}{marker}"));
@@ -442,7 +433,6 @@ impl Composer {
         app.send(PromptDraft { text: prompt, images, files }, text);
     }
 
-    #[expect(clippy::too_many_lines, reason = "one pass over every composer control")]
     pub fn render(&self, state: &State) {
         self.shortcut.set(state.settings.send_shortcut);
         self.vim.render(&self.view, state);
@@ -453,19 +443,8 @@ impl Composer {
         let info = state.selected.as_ref().and(state.info.as_ref());
         let busy = info.is_some_and(|info| info.busy);
         self.stop.set_visible(busy);
-        let run_started = info
-            .filter(|info| info.busy && !info.compacting && info.retry_attempt == 0)
-            .map(|info| info.run_started_at.unwrap_or_else(format::now_ms));
+        let (status, run_started) = info.map(run_status).unwrap_or_default();
         self.run_started.set(run_started);
-        let status = info.and_then(|info| {
-            if info.compacting {
-                Some(Cow::Borrowed("Compacting…"))
-            } else if info.retry_attempt > 0 {
-                Some(Cow::Owned(format!("Retrying (attempt {})…", info.retry_attempt)))
-            } else {
-                run_started.map(|started| Cow::Owned(working_for(started)))
-            }
-        });
         self.working.set_visible(status.is_some());
         self.working.set_label(status.as_deref().unwrap_or_default());
 
@@ -483,8 +462,8 @@ impl Composer {
             self.queue.append(&bubble(text, "Sending"));
         }
 
-        let connected = matches!(state.connection, Some(Connection::Ready)) || state.connection.is_none();
-        self.placeholder.set_label(if !connected {
+        let waiting = matches!(state.connection, Some(Connection::Connecting | Connection::Lost { .. }));
+        self.placeholder.set_label(if waiting {
             "Waiting for the Eukhe daemon…"
         } else if busy {
             "Queue a follow-up…"
@@ -549,7 +528,9 @@ impl Composer {
             .or_else(|| levels.first().map(String::as_str));
         let rows: Vec<Row> = levels
             .iter()
-            .map(|level| Row::new(level, level_title(level)).checked(current == Some(level.as_str())))
+            .map(|level| {
+                Row::new(level, level_title(level)).checked(current == Some(level.as_str())).section("Thinking")
+            })
             .collect();
         self.thinking.set_rows(rows);
         self.thinking.set_label(&current.map(level_title).unwrap_or_default());
@@ -566,7 +547,7 @@ fn picker(model: &gtk::StringList, tooltip: &str) -> gtk::DropDown {
 
 fn thinking_picker(app: &Weak<App>) -> Picker {
     let weak = Weak::clone(app);
-    let spec = Spec { tooltip: "Thinking", title: Some("Thinking"), width: 220, ..Spec::default() };
+    let spec = Spec { tooltip: "Thinking", width: 220, ..Spec::default() };
     Picker::new(&spec, move |level| {
         let Some(app) = crate::settings::live(&weak) else { return };
         let level = level.to_string();
@@ -584,6 +565,16 @@ fn level_title(level: &str) -> Cow<'static, str> {
         "off" => Cow::Borrowed("Thinking off"),
         "xhigh" => Cow::Borrowed("Extra high"),
         other => Cow::Owned(format::capitalize(other)),
+    }
+}
+
+fn run_status(info: &local_studio_core::ThreadInfo) -> (Option<Cow<'static, str>>, Option<i64>) {
+    if info.compacting {
+        (Some(Cow::Borrowed("Compacting…")), None)
+    } else if info.retry_attempt > 0 {
+        (Some(Cow::Owned(format!("Retrying (attempt {})…", info.retry_attempt))), None)
+    } else {
+        (info.run_started_at.map(|started| Cow::Owned(working_for(started))), info.run_started_at)
     }
 }
 

@@ -61,9 +61,6 @@ impl Sparkline {
 }
 
 fn draw_sparkline(area: &gtk::DrawingArea, cr: &cairo::Context, width: f64, height: f64, values: &[f64]) {
-    if values.is_empty() {
-        return;
-    }
     let peak = values.iter().copied().fold(0.0_f64, f64::max);
     let top = (peak * 1.05).max(1.0);
     #[expect(clippy::cast_precision_loss, reason = "a sample count is exact in f64")]
@@ -78,13 +75,12 @@ fn draw_sparkline(area: &gtk::DrawingArea, cr: &cairo::Context, width: f64, heig
             (x, inset + (height - 2.0 * inset) * (1.0 - value.max(0.0) / top))
         })
         .collect();
+    let (Some(first), Some(last)) = (points.first(), points.last()) else { return };
     let color = accent(area);
     trace(cr, &points, height - inset);
-    if let (Some(first), Some(last)) = (points.first(), points.last()) {
-        cr.line_to(last.0, height);
-        cr.line_to(first.0, height);
-        cr.close_path();
-    }
+    cr.line_to(last.0, height);
+    cr.line_to(first.0, height);
+    cr.close_path();
     let gradient = cairo::LinearGradient::new(0.0, 0.0, 0.0, height);
     let (red, green, blue) = (f64::from(color.red()), f64::from(color.green()), f64::from(color.blue()));
     gradient.add_color_stop_rgba(0.0, red, green, blue, 0.22);
@@ -132,7 +128,6 @@ struct Heat {
     last_row: usize,
     months: Vec<(usize, Cow<'static, str>)>,
     hovered: Option<usize>,
-    present: bool,
     format: fn(f64) -> String,
 }
 
@@ -146,7 +141,6 @@ impl Default for Heat {
             last_row: 0,
             months: Vec::new(),
             hovered: None,
-            present: false,
             format: numbers::tokens,
         }
     }
@@ -157,16 +151,13 @@ impl Heat {
         self.format = format;
         let unchanged = match &source {
             Some((values, last_day)) => {
-                self.present
-                    && self.last_day.as_deref() == Some(*last_day)
-                    && self.values.iter().copied().eq(values.clone())
+                self.last_day.as_deref() == Some(*last_day) && self.values.iter().copied().eq(values.clone())
             }
-            None => !self.present && !self.values.is_empty(),
+            None => self.last_day.is_none() && !self.values.is_empty(),
         };
         if unchanged {
             return;
         }
-        let present = source.is_some();
         let (values, last_day) = match source {
             Some((values, last_day)) => (values.collect::<Vec<f64>>(), Some(last_day.to_string())),
             None => (vec![0.0; COLUMNS * 7], None),
@@ -185,7 +176,7 @@ impl Heat {
                 months.push((column, numbers::month_name(month)));
             }
         }
-        *self = Self { last_day, values, levels, last, last_row, months, hovered: None, present, format };
+        *self = Self { last_day, values, levels, last, last_row, months, hovered: None, format };
     }
 
     fn slot(&self, index: usize) -> Option<(usize, usize)> {
@@ -216,7 +207,7 @@ impl Heat {
     fn caption(&self) -> Cow<'static, str> {
         let hovered = self.hovered.or_else(|| self.values.len().checked_sub(1));
         let Some((index, value)) =
-            hovered.filter(|_| self.present).and_then(|index| Some((index, *self.values.get(index)?)))
+            hovered.filter(|_| self.last_day.is_some()).and_then(|index| Some((index, *self.values.get(index)?)))
         else {
             return Cow::Borrowed(" ");
         };

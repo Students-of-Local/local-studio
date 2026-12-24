@@ -54,10 +54,10 @@ impl Options {
         let tiers = info.map_or(&[][..], |info| info.service_tiers.as_slice());
         self.tier.button.set_visible(!tiers.is_empty());
         let current = info.and_then(|info| info.service_tier.as_ref()).filter(|tier| tiers.contains(tier));
-        let mut rows = vec![Row::new(STANDARD, "Standard").checked(current.is_none())];
-        rows.extend(
-            tiers.iter().map(|tier| Row::new(format!("{TIER}{tier}"), tier_label(tier)).checked(current == Some(tier))),
-        );
+        let mut rows = vec![Row::new(STANDARD, "Standard").checked(current.is_none()).section("Speed")];
+        rows.extend(tiers.iter().map(|tier| {
+            Row::new(format!("{TIER}{tier}"), tier_label(tier)).checked(current == Some(tier)).section("Speed")
+        }));
         self.tier.set_rows(rows);
         self.tier.set_label(&current.map_or(Cow::Borrowed("Standard"), |tier| tier_label(tier)));
     }
@@ -112,7 +112,7 @@ impl Options {
 
 fn tier_picker(app: &Weak<App>) -> Picker {
     let weak = Weak::clone(app);
-    let spec = Spec { tooltip: "Speed (service tier)", title: Some("Speed"), width: 220, ..Spec::default() };
+    let spec = Spec { tooltip: "Speed (service tier)", width: 220, ..Spec::default() };
     Picker::new(&spec, move |id| {
         let Some(app) = weak.upgrade() else { return };
         if app.syncing.get() {

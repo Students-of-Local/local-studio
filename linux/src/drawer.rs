@@ -334,8 +334,8 @@ impl Drawer {
         pane.status.set_visible(true);
     }
 
-    pub fn text_arrived(app: &Rc<App>, target: Target, text: &str) {
-        if target != Target::TerminalCopy {
+    pub fn text_arrived(app: &Rc<App>, target: Option<Target>, text: &str) {
+        if target != Some(Target::TerminalCopy) {
             add_to_chat(app, text);
         } else if text.is_empty() {
             app.toast("Nothing to copy.");

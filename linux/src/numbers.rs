@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use gtk::glib;
+pub use local_studio_core::{civil_from_days as civil, parse_date_days as parse_day};
 
 const COMMA_DECIMAL: [&str; 37] = [
     "de", "fr", "es", "it", "pt", "nl", "ru", "uk", "pl", "cs", "sk", "sl", "hr", "sr", "bg", "ro", "hu", "tr", "sv",
@@ -118,45 +119,38 @@ pub fn percent(value: f64) -> String {
     }
 }
 
-fn units(language: &str) -> ([&'static str; 4], bool) {
+fn units(language: &str) -> [&'static str; 4] {
     match language {
-        "de" => (["", "\u{a0}Mio.", "\u{a0}Mrd.", "\u{a0}Bio."], true),
-        "it" => (["", "\u{a0}Mln", "\u{a0}Mrd", "\u{a0}Bln"], true),
-        "fr" => (["\u{a0}k", "\u{a0}M", "\u{a0}Md", "\u{a0}Bn"], false),
-        "es" => (["\u{a0}mil", "\u{a0}M", "\u{a0}mil\u{a0}M", "\u{a0}B"], false),
-        "pt" => (["\u{a0}mil", "\u{a0}mi", "\u{a0}bi", "\u{a0}tri"], false),
-        "nl" => (["K", "\u{a0}mln.", "\u{a0}mld.", "\u{a0}bln."], false),
-        "ru" => (["\u{a0}тыс.", "\u{a0}млн", "\u{a0}млрд", "\u{a0}трлн"], false),
-        _ => (["K", "M", "B", "T"], false),
+        "de" => ["", "\u{a0}Mio.", "\u{a0}Mrd.", "\u{a0}Bio."],
+        "it" => ["", "\u{a0}Mln", "\u{a0}Mrd", "\u{a0}Bln"],
+        "fr" => ["\u{a0}k", "\u{a0}M", "\u{a0}Md", "\u{a0}Bn"],
+        "es" => ["\u{a0}mil", "\u{a0}M", "\u{a0}mil\u{a0}M", "\u{a0}B"],
+        "pt" => ["\u{a0}mil", "\u{a0}mi", "\u{a0}bi", "\u{a0}tri"],
+        "nl" => ["K", "\u{a0}mln.", "\u{a0}mld.", "\u{a0}bln."],
+        "ru" => ["\u{a0}тыс.", "\u{a0}млн", "\u{a0}млрд", "\u{a0}трлн"],
+        _ => ["K", "M", "B", "T"],
     }
 }
 
 pub fn compact(value: u64) -> String {
-    let (suffixes, full_thousands) = units(&numbers().language);
+    let suffixes = units(&numbers().language);
     #[expect(clippy::cast_precision_loss, reason = "a count shown rounded to one decimal")]
     let mut scaled = value as f64;
-    let mut unit = 0;
+    let mut unit = 0_usize;
     while unit < suffixes.len() && (scaled * 10.0).round() / 10.0 >= 1000.0 {
         scaled /= 1000.0;
         unit += 1;
     }
-    if unit == 0 || (unit == 1 && full_thousands) {
+    let suffix = unit.checked_sub(1).and_then(|unit| suffixes.get(unit)).copied().unwrap_or_default();
+    if suffix.is_empty() {
         return count(value);
     }
     let mut number = fixed(scaled, 1);
     if let Some(kept) = number.strip_suffix('0').and_then(|rest| rest.strip_suffix(numbers().decimal)) {
         number.truncate(kept.len());
     }
-    number.push_str(suffixes.get(unit - 1).copied().unwrap_or_default());
+    number.push_str(suffix);
     number
-}
-
-pub fn parse_day(day: &str) -> Option<i64> {
-    let mut parts = day.trim().split('-').map(str::parse::<i64>);
-    let (Some(Ok(year)), Some(Ok(month)), Some(Ok(date))) = (parts.next(), parts.next(), parts.next()) else {
-        return None;
-    };
-    ((1..=12).contains(&month) && (1..=31).contains(&date)).then(|| days_from_civil(year, month, date))
 }
 
 #[expect(
@@ -214,29 +208,6 @@ pub fn cost(usd: f64) -> String {
     }
 }
 
-fn days_from_civil(year: i64, month: i64, date: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let shifted = (month + 9) % 12;
-    let day_of_year = (153 * shifted + 2) / 5 + date - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-pub fn civil(days: i64) -> (i64, i64, i64) {
-    let shifted_days = days + 719_468;
-    let era = shifted_days.div_euclid(146_097);
-    let day_of_era = shifted_days - era * 146_097;
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted = (5 * day_of_year + 2) / 153;
-    let date = day_of_year - (153 * shifted + 2) / 5 + 1;
-    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
-    let year = year_of_era + era * 400;
-    (if month <= 2 { year + 1 } else { year }, month, date)
-}
-
 pub fn weekday(days: i64) -> i64 {
     (days + 4).rem_euclid(7)
 }
@@ -254,8 +225,8 @@ pub fn first_weekday() -> i64 {
     i64::from(!sunday)
 }
 
-pub fn month_name(month: i64) -> Cow<'static, str> {
-    let index = usize::try_from(month - 1).unwrap_or_default().min(11);
+pub fn month_name(month: u32) -> Cow<'static, str> {
+    let index = usize::try_from(month.saturating_sub(1)).unwrap_or_default().min(11);
     i32::try_from(month)
         .ok()
         .and_then(|month| glib::DateTime::from_utc(2001, month, 1, 0, 0, 0.0).ok())

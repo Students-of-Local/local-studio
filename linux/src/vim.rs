@@ -10,6 +10,7 @@ use crate::state::State;
 const ESCAPE: char = '\u{1b}';
 const RETURN: char = '\r';
 const BACKSPACE: char = '\u{7f}';
+const REDO: char = '\u{12}';
 const MAX_COUNT: usize = 9_999;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,7 +229,7 @@ impl Text {
             .enumerate()
             .last()
             .unwrap_or((0, line));
-        (moved > 0 || count == 0).then_some(current)
+        (moved > 0).then_some(current)
     }
 }
 
@@ -264,34 +265,31 @@ impl Machine {
         self.clear();
         self.column = None;
         self.anchor = None;
-        self.mode = Mode::Normal;
         self.set_mode(view, Mode::Insert);
     }
 
-    fn handle(&mut self, view: &gtk::TextView, input: char, control: bool) -> bool {
+    fn handle(&mut self, view: &gtk::TextView, input: char) -> bool {
         match self.mode {
             Mode::Insert => {
-                if input != ESCAPE || control {
+                if input != ESCAPE {
                     return false;
                 }
                 self.enter_normal(view);
                 true
             }
-            Mode::Normal => self.normal(view, input, control),
+            Mode::Normal => self.normal(view, input),
         }
     }
 
-    fn normal(&mut self, view: &gtk::TextView, input: char, control: bool) -> bool {
+    fn normal(&mut self, view: &gtk::TextView, input: char) -> bool {
         if input == ESCAPE {
             let consumed = self.pending();
             self.clear();
             return consumed;
         }
-        if control {
+        if input == REDO {
             self.clear();
-            if input == 'r' {
-                self.history(view, true, 1);
-            }
+            self.history(view, gtk::TextBuffer::redo, 1);
             return true;
         }
         let digit = input.to_digit(10).and_then(|digit| usize::try_from(digit).ok());
@@ -347,7 +345,7 @@ impl Machine {
             'S' => self.linewise(view, Operator::Change, count),
             'Y' => self.linewise(view, Operator::Yank, count),
             'p' | 'P' => self.put(view, input == 'p', count),
-            'u' => self.history(view, false, count),
+            'u' => self.history(view, gtk::TextBuffer::undo, count),
             _ => self.enter(view, input, caret, line, &text),
         }
     }
@@ -358,10 +356,14 @@ impl Machine {
             'a' => self.enter_insert(view, advance(caret, 1, line.contents_end)),
             'A' => self.enter_insert(view, line.contents_end),
             'I' => self.enter_insert(view, text.first_non_blank(line)),
-            'o' if replace(view, line.contents_end, line.contents_end, "\n") => {
+            'o' => {
+                replace(view, line.contents_end, line.contents_end, "\n");
                 self.enter_insert(view, line.contents_end + 1);
             }
-            'O' if replace(view, line.start, line.start, "\n") => self.enter_insert(view, line.start),
+            'O' => {
+                replace(view, line.start, line.start, "\n");
+                self.enter_insert(view, line.start);
+            }
             _ => {}
         }
     }
@@ -518,16 +520,10 @@ impl Machine {
         replace_and_place(view, location, location, &inserted, |updated| updated.first_non_blank(updated.line(start)));
     }
 
-    fn history(&mut self, view: &gtk::TextView, redo: bool, times: usize) {
+    fn history(&mut self, view: &gtk::TextView, step: fn(&gtk::TextBuffer), times: usize) {
         let buffer = view.buffer();
-        for _ in 0..times.max(1) {
-            if redo && buffer.can_redo() {
-                buffer.redo();
-            } else if !redo && buffer.can_undo() {
-                buffer.undo();
-            } else {
-                break;
-            }
+        for _ in 0..times {
+            step(&buffer);
         }
         self.column = None;
         place(view, content(view).rest(selection(view).0));
@@ -550,9 +546,6 @@ impl Machine {
     }
 
     fn set_mode(&mut self, view: &gtk::TextView, next: Mode) {
-        if self.mode == next {
-            return;
-        }
         self.mode = next;
         view.set_overwrite(next == Mode::Normal);
         self.label.set_label(next.label());
@@ -616,15 +609,15 @@ impl Vim {
         if !self.enabled.get() || self.preedit.get() {
             return glib::Propagation::Proceed;
         }
-        let Some((input, control)) = translate(key, modifiers) else { return glib::Propagation::Proceed };
+        let Some(input) = translate(key, modifiers) else { return glib::Propagation::Proceed };
         let Ok(mut machine) = self.machine.try_borrow_mut() else { return glib::Propagation::Proceed };
-        glib::Propagation::from(machine.handle(view, input, control))
+        glib::Propagation::from(machine.handle(view, input))
     }
 
     pub fn feed(&self, view: &gtk::TextView, keys: &str) {
         for input in keys.chars() {
             let Ok(mut machine) = self.machine.try_borrow_mut() else { return };
-            let handled = machine.handle(view, input, false);
+            let handled = machine.handle(view, input);
             let mode = machine.mode;
             drop(machine);
             if handled || mode != Mode::Insert {
@@ -644,7 +637,7 @@ pub fn vim_feed(app: &Rc<App>, keys: &str) {
     app.composer.vim.feed(view, keys);
 }
 
-fn translate(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<(char, bool)> {
+fn translate(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<char> {
     if modifiers.intersects(
         gdk::ModifierType::SUPER_MASK
             | gdk::ModifierType::ALT_MASK
@@ -655,13 +648,13 @@ fn translate(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<(char, bool)
     }
     if modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
         let redo = key.to_lower() == gdk::Key::r && !modifiers.contains(gdk::ModifierType::SHIFT_MASK);
-        return redo.then_some(('r', true));
+        return redo.then_some(REDO);
     }
     match key {
-        gdk::Key::Escape => Some((ESCAPE, false)),
-        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => Some((RETURN, false)),
-        gdk::Key::BackSpace => Some((BACKSPACE, false)),
-        _ => key.to_unicode().filter(|ch| !ch.is_control()).map(|ch| (ch, false)),
+        gdk::Key::Escape => Some(ESCAPE),
+        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => Some(RETURN),
+        gdk::Key::BackSpace => Some(BACKSPACE),
+        _ => key.to_unicode().filter(|ch| !ch.is_control()),
     }
 }
 
@@ -676,12 +669,9 @@ fn offset(iter: &gtk::TextIter) -> usize {
 
 fn selection(view: &gtk::TextView) -> (usize, usize) {
     let buffer = view.buffer();
-    let (start, end) = buffer.selection_bounds().unwrap_or_else(|| {
-        let cursor = buffer.iter_at_mark(&buffer.get_insert());
-        (cursor, cursor)
-    });
-    let (start, end) = (offset(&start), offset(&end));
-    (start.min(end), start.abs_diff(end))
+    let insert = offset(&buffer.iter_at_mark(&buffer.get_insert()));
+    let bound = offset(&buffer.iter_at_mark(&buffer.selection_bound()));
+    (insert.min(bound), insert.abs_diff(bound))
 }
 
 fn iter_at(buffer: &gtk::TextBuffer, location: usize) -> gtk::TextIter {
@@ -694,29 +684,20 @@ fn place(view: &gtk::TextView, location: usize) {
     view.scroll_mark_onscreen(&buffer.get_insert());
 }
 
-fn replace(view: &gtk::TextView, start: usize, end: usize, text: &str) -> bool {
-    if !view.is_editable() {
-        return false;
-    }
+fn replace(view: &gtk::TextView, start: usize, end: usize, text: &str) {
     let buffer = view.buffer();
     buffer.begin_user_action();
     let mut from = iter_at(&buffer, start);
     let mut to = iter_at(&buffer, end);
-    if start != end {
-        buffer.delete(&mut from, &mut to);
-    }
-    if !text.is_empty() {
-        buffer.insert(&mut from, text);
-    }
+    buffer.delete(&mut from, &mut to);
+    buffer.insert(&mut from, text);
     buffer.end_user_action();
-    true
 }
 
 fn replace_and_place(view: &gtk::TextView, start: usize, end: usize, text: &str, land: impl FnOnce(&Text) -> usize) {
-    if replace(view, start, end, text) {
-        let updated = content(view);
-        place(view, updated.rest(land(&updated)));
-    }
+    replace(view, start, end, text);
+    let updated = content(view);
+    place(view, updated.rest(land(&updated)));
 }
 
 fn backward_while(from: usize, keep: impl Fn(usize) -> bool) -> usize {

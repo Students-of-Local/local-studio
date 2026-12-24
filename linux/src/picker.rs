@@ -89,7 +89,6 @@ impl Row {
 #[derive(Clone, Copy)]
 pub struct Spec {
     pub tooltip: &'static str,
-    pub title: Option<&'static str>,
     pub search: Option<&'static str>,
     pub empty: Option<&'static str>,
     pub width: i32,
@@ -98,7 +97,7 @@ pub struct Spec {
 
 impl Default for Spec {
     fn default() -> Self {
-        Self { tooltip: "", title: None, search: None, empty: None, width: 280, max_height: 380 }
+        Self { tooltip: "", search: None, empty: None, width: 280, max_height: 380 }
     }
 }
 
@@ -116,7 +115,6 @@ struct Inner {
     list: gtk::Box,
     empty: gtk::Label,
     note: gtk::Label,
-    title: Option<&'static str>,
     search: Option<gtk::SearchEntry>,
     rows: RefCell<Vec<Row>>,
     widgets: RefCell<Vec<gtk::Box>>,
@@ -188,7 +186,6 @@ impl Picker {
             list,
             empty,
             note,
-            title: spec.title,
             search,
             rows: RefCell::new(Vec::new()),
             widgets: RefCell::new(Vec::new()),
@@ -214,14 +211,14 @@ impl Picker {
         self.label.set_label(text);
     }
 
-    pub fn set_icon(&self, icon: Option<&str>) {
-        self.icon.set_icon_name(icon);
-        self.icon.set_visible(icon.is_some());
+    pub fn set_icon(&self, icon: &str) {
+        self.icon.set_icon_name(Some(icon));
+        self.icon.set_visible(true);
     }
 
-    pub fn set_note(&self, note: Option<&str>) {
-        self.inner.note.set_label(note.unwrap_or_default());
-        self.inner.note.set_visible(note.is_some());
+    pub fn set_note(&self, note: &str) {
+        self.inner.note.set_label(note);
+        self.inner.note.set_visible(true);
     }
 
     #[must_use]
@@ -277,7 +274,7 @@ impl Inner {
         self.typed.borrow_mut().clear();
         self.typed_at.set(0);
         let initial = self.initial();
-        self.highlight(initial, false);
+        self.highlight(initial);
         if let Some(search) = &self.search {
             search.grab_focus();
         }
@@ -314,7 +311,7 @@ impl Inner {
 
     fn step(&self, forward: bool) {
         let rows = self.rows.borrow();
-        let Some(last) = enabled(&rows).count().checked_sub(1) else { return };
+        let last = enabled(&rows).count().saturating_sub(1);
         let current = self.current_index(&rows);
         let index = if forward {
             current.map_or(0, |index| (index + 1).min(last))
@@ -323,7 +320,8 @@ impl Inner {
         };
         let next = enabled(&rows).nth(index).map(|row| row.id.clone());
         drop(rows);
-        self.highlight(next, true);
+        self.highlight(next);
+        self.reveal_highlighted();
     }
 
     #[expect(clippy::disallowed_methods, reason = "folds case for a type-ahead match")]
@@ -357,38 +355,30 @@ impl Inner {
         drop(prefix);
         self.typed_at.set(now);
         if found.is_some() {
-            self.highlight(found, true);
+            self.highlight(found);
+            self.reveal_highlighted();
         }
         glib::Propagation::Stop
     }
 
     fn activate(&self, id: &str) {
-        let enabled = self.rows.borrow().iter().any(|row| row.id == id && !row.disabled);
-        if !enabled {
-            return;
-        }
         self.popover.popdown();
         (self.choose)(id);
     }
 
     fn initial(&self) -> Option<String> {
         let all = self.rows.borrow();
-        all.iter()
-            .find(|row| row.checked && !row.disabled)
-            .or_else(|| all.iter().find(|row| !row.disabled))
-            .map(|row| row.id.clone())
+        let first = enabled(&all).find(|row| row.checked).or_else(|| enabled(&all).next());
+        first.map(|row| row.id.clone())
     }
 
-    fn highlight(&self, id: Option<String>, reveal: bool) {
+    fn highlight(&self, id: Option<String>) {
         {
             let all = self.rows.borrow();
             let shown = self.widgets.borrow();
             for (row, widget) in all.iter().zip(shown.iter()) {
                 if id.as_deref() == Some(row.id.as_str()) {
                     widget.add_css_class("highlighted");
-                    if reveal {
-                        self.reveal(widget);
-                    }
                 } else {
                     widget.remove_css_class("highlighted");
                 }
@@ -429,14 +419,11 @@ impl Inner {
     fn build(self: &Rc<Self>, items: Vec<Row>) {
         clear(&self.list);
         let mut built = Vec::with_capacity(items.len());
-        if let Some(title) = self.title {
-            self.list.append(&header(title, true));
-        }
         let mut current = None;
         for row in &items {
             if current != Some(row.section) {
                 if let Some(text) = row.section {
-                    self.list.append(&header(text, current.is_none() && self.title.is_none()));
+                    self.list.append(&header(text, current.is_none()));
                 } else if current.is_some() {
                     let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
                     separator.add_css_class("ls-picker-separator");
@@ -458,7 +445,7 @@ impl Inner {
         } else {
             previous.filter(|id| enabled(&self.rows.borrow()).any(|row| &row.id == id)).or_else(|| self.initial())
         };
-        self.highlight(next, false);
+        self.highlight(next);
     }
 
     fn row_widget(self: &Rc<Self>, row: &Row) -> gtk::Box {
@@ -496,19 +483,17 @@ impl Inner {
             }
         });
         widget.add_controller(click);
-        if !row.disabled {
-            let motion = gtk::EventControllerMotion::new();
-            let weak = Rc::downgrade(self);
-            let id = row.id.clone();
-            motion.connect_motion(move |_, _, _| {
-                let Some(inner) = weak.upgrade() else { return };
-                let current = inner.highlighted.borrow().as_deref() == Some(id.as_str());
-                if !current {
-                    inner.highlight(Some(id.clone()), false);
-                }
-            });
-            widget.add_controller(motion);
-        }
+        let motion = gtk::EventControllerMotion::new();
+        let weak = Rc::downgrade(self);
+        let id = row.id.clone();
+        motion.connect_motion(move |_, _, _| {
+            let Some(inner) = weak.upgrade() else { return };
+            let current = inner.highlighted.borrow().as_deref() == Some(id.as_str());
+            if !current {
+                inner.highlight(Some(id.clone()));
+            }
+        });
+        widget.add_controller(motion);
         widget
     }
 
@@ -585,7 +570,7 @@ pub fn projects(app: &Weak<App>) -> Picker {
         app.branches.reset();
         app.render(Dirty::all());
     });
-    picker.set_icon(Some(icons::FOLDER));
+    picker.set_icon(icons::FOLDER);
     picker
 }
 

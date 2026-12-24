@@ -68,12 +68,8 @@ fn credential_text(provider: &ProviderStatus) -> Cow<'static, str> {
     }
 }
 
-pub fn models_text(count: u32) -> Cow<'static, str> {
-    if count == 1 {
-        Cow::Borrowed("1 model")
-    } else {
-        Cow::Owned(format!("{count} models"))
-    }
+pub fn models_text(count: u32) -> String {
+    format!("{count} model{}", crate::numbers::plural_suffix(count.into()))
 }
 
 pub fn dot(on: bool) -> gtk::Box {
@@ -116,7 +112,7 @@ pub fn done(app: &Rc<App>, request: &str, message: &str) {
     if let Some(dialog) = finished {
         dialog.saving.replace(None);
         dialog.window.close();
-    } else if !message.is_empty() {
+    } else {
         app.toast(message);
     }
     app.render(Dirty { settings: true, ..Dirty::default() });
@@ -307,20 +303,15 @@ fn endpoint_row(app: &Weak<App>, state: &State, provider: &ProviderStatus) -> ad
 }
 
 fn confirm_remove(app: &Rc<App>, provider: &ProviderStatus) {
-    let dialog = adw::AlertDialog::new(
-        Some(&format!("Remove {}?", provider.name)),
-        Some("Its models leave the model picker and its saved key is deleted."),
+    let id = provider.id.clone();
+    crate::actions::confirm_action(
+        app,
+        &format!("Remove {}?", provider.name),
+        "Its models leave the model picker and its saved key is deleted.",
+        "Remove",
+        adw::ResponseAppearance::Destructive,
+        move |app| remove(app, &id),
     );
-    dialog.add_responses(&[("cancel", "Cancel"), ("remove", "Remove")]);
-    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
-    dialog.set_close_response("cancel");
-    let (weak, id) = (Rc::downgrade(app), provider.id.clone());
-    dialog.connect_response(Some("remove"), move |_, _| {
-        if let Some(app) = weak.upgrade() {
-            remove(&app, &id);
-        }
-    });
-    dialog.present(Some(&app.window));
 }
 
 pub fn remove(app: &Rc<App>, id: &str) {
@@ -609,9 +600,6 @@ impl Dialog {
 
     fn run_test(&self, app: &Rc<App>) {
         let base_url = self.base.text().trim().to_string();
-        if base_url.is_empty() {
-            return;
-        }
         let typed = self.key.text().trim().to_string();
         let stored =
             self.editing.as_ref().filter(|_| typed.is_empty() && !self.clearing()).map(|provider| provider.id.clone());
@@ -625,9 +613,6 @@ impl Dialog {
     }
 
     fn run_save(&self, app: &Rc<App>) {
-        if !self.can_save() {
-            return;
-        }
         let typed = self.key.text().trim().to_string();
         let key = if self.clearing() {
             ProviderKey::Clear
@@ -706,10 +691,11 @@ impl Dialog {
                 }
                 write!(detail, "{}k context", model.context_window / 1000).ok();
             }
-            let row = adw::ActionRow::builder().title(format::escape(&model.name)).activatable(true).build();
-            if !detail.is_empty() {
-                row.set_subtitle(&format::escape(&detail));
-            }
+            let row = adw::ActionRow::builder()
+                .title(format::escape(&model.name))
+                .subtitle(format::escape(&detail))
+                .activatable(true)
+                .build();
             let check = gtk::CheckButton::builder()
                 .active(self.selected.borrow().contains(&model.id))
                 .valign(gtk::Align::Center)

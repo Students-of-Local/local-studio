@@ -124,7 +124,6 @@ impl UsagePage {
 
     pub fn refresh(&self, app: &Rc<App>) {
         let period = self.period.get();
-        app.state.borrow_mut().usage_period = Some(period);
         let request = app.core.request();
         self.request.replace(Some(request.clone()));
         self.failed.set(false);
@@ -182,7 +181,7 @@ pub(crate) fn metric(title: &str, value: &str, caption: &str) -> gtk::Box {
     card
 }
 
-pub(crate) fn chart_card(title: &str, days: &[UsageDay], cost: bool) -> gtk::Box {
+pub(crate) fn chart_card(title: &str, days: &[UsageDay]) -> gtk::Box {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
     card.add_css_class("ls-metric");
     let label = gtk::Label::new(Some(title));
@@ -190,7 +189,7 @@ pub(crate) fn chart_card(title: &str, days: &[UsageDay], cost: bool) -> gtk::Box
     label.set_xalign(0.0);
     card.append(&label);
     #[expect(clippy::cast_precision_loss, reason = "a daily token count plots as f64")]
-    let values: Vec<f64> = days.iter().map(|day| if cost { day.cost_usd } else { day.tokens as f64 }).collect();
+    let values: Vec<f64> = days.iter().map(|day| day.tokens as f64).collect();
     let area = gtk::DrawingArea::new();
     area.set_content_height(120);
     area.set_hexpand(true);

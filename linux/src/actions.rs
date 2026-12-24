@@ -193,10 +193,10 @@ fn create_pull_request(app: &Rc<App>) {
     });
 }
 
-fn ask_text(
+pub fn ask_text(
     app: &Rc<App>,
     dialog: &adw::AlertDialog,
-    entry: gtk::Entry,
+    entry: impl IsA<gtk::Editable>,
     response: &str,
     verb: &str,
     accept: impl Fn(&Rc<App>, String) + 'static,
@@ -218,13 +218,12 @@ fn ask_text(
 
 fn view_pull_request(app: &Rc<App>) {
     let state = app.state.borrow();
-    let pull = state.workspace_dir().and_then(|dir| state.git.get(dir)).and_then(|status| status.pull_request.as_ref());
-    if let Some(pull) = pull {
+    if let Some(pull) = state.pull_request() {
         gtk::UriLauncher::new(&pull.url).launch(Some(&app.window), None::<&gio::Cancellable>, |_| {});
     }
 }
 
-fn add_string_action(app: &Rc<App>, name: &str, activate: impl Fn(&Rc<App>, String) + 'static) {
+pub fn add_string_action(app: &Rc<App>, name: &str, activate: impl Fn(&Rc<App>, String) + 'static) {
     app.window.add_action(&string_action(app, name, activate));
 }
 
@@ -450,7 +449,7 @@ fn delete(app: &Rc<App>, id: String) {
     });
 }
 
-fn confirm_action(
+pub fn confirm_action(
     app: &Rc<App>,
     heading: &str,
     body: &str,

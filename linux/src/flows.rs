@@ -64,16 +64,7 @@ pub fn install(app: &Rc<App>) {
             app.core.run(|studio| studio.cleanup_worktrees(request));
         }),
     ];
-    for (name, activate) in plain {
-        let action = gio::SimpleAction::new(name, None);
-        let weak = Rc::downgrade(app);
-        action.connect_activate(move |_, _| {
-            if let Some(app) = weak.upgrade() {
-                activate(&app);
-            }
-        });
-        app.window.add_action(&action);
-    }
+    crate::actions::add_actions(app, &plain);
     let strings: [(&str, StringAction); 7] = [
         ("settings-page", |app, page| app.open_settings(Some(&page))),
         ("pr-checkout", |app, number| {
@@ -97,14 +88,7 @@ pub fn install(app: &Rc<App>) {
         ("new-thread-in", |app, project| app.new_thread(Some(project).filter(|project| !project.is_empty()))),
     ];
     for (name, activate) in strings {
-        let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
-        let weak = Rc::downgrade(app);
-        action.connect_activate(move |_, parameter| {
-            if let (Some(app), Some(value)) = (weak.upgrade(), parameter.and_then(glib::Variant::get::<String>)) {
-                activate(&app, value);
-            }
-        });
-        app.window.add_action(&action);
+        crate::actions::add_string_action(app, name, activate);
     }
 }
 
@@ -120,22 +104,16 @@ fn restart_daemon(app: &Rc<App>) {
         app.core.run(|studio| studio.restart_daemon(false));
         return;
     }
-    let dialog = adw::AlertDialog::new(
-        Some("Restart the Eukhe Daemon?"),
-        Some(&format!(
+    crate::actions::confirm_action(
+        app,
+        "Restart the Eukhe Daemon?",
+        &format!(
             "{busy} Eukhe sessions are running. Restarting stops their runs; their threads stay saved and reopen on the new daemon."
-        )),
+        ),
+        "Restart",
+        adw::ResponseAppearance::Destructive,
+        |app| app.core.run(|studio| studio.restart_daemon(true)),
     );
-    dialog.add_responses(&[("cancel", "Cancel"), ("restart", "Restart")]);
-    dialog.set_response_appearance("restart", adw::ResponseAppearance::Destructive);
-    dialog.set_close_response("cancel");
-    let weak = Rc::downgrade(app);
-    dialog.connect_response(Some("restart"), move |_, _| {
-        if let Some(app) = weak.upgrade() {
-            app.core.run(|studio| studio.restart_daemon(true));
-        }
-    });
-    dialog.present(Some(&app.window));
 }
 
 pub fn new_thread_in_on_shift(app: &Weak<App>, button: &gtk::Button) {
@@ -209,22 +187,11 @@ fn clone_project(app: &Rc<App>) {
     fields.add(&url);
     fields.add(&folder);
     dialog.set_extra_child(Some(&fields));
-    dialog.add_responses(&[("cancel", "Cancel"), ("clone", "Clone")]);
-    dialog.set_response_appearance("clone", adw::ResponseAppearance::Suggested);
-    dialog.set_default_response(Some("clone"));
-    dialog.set_close_response("cancel");
-    let weak = Rc::downgrade(app);
-    dialog.connect_response(Some("clone"), move |_, _| {
-        let Some(app) = weak.upgrade() else { return };
-        let repository = url.text().trim().to_string();
-        if repository.is_empty() {
-            return;
-        }
+    crate::actions::ask_text(app, &dialog, url, "clone", "Clone", move |app, repository| {
         let (request, parent) = (app.core.request(), chosen.borrow().to_string_lossy().into_owned());
         app.toast("Cloning…");
         app.core.run(|studio| studio.clone_project(request, repository, parent));
     });
-    dialog.present(Some(&app.window));
 }
 
 fn snooze_custom(app: &Rc<App>, id: String) {

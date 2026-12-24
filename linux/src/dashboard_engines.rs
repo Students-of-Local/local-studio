@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::rc::{Rc, Weak};
@@ -65,13 +66,10 @@ impl ElsewhereLink {
         button.add_css_class("flat");
         button.set_visible(false);
         let target = Rc::new(RefCell::new(String::new()));
-        let weak = Weak::clone(app);
         let url = Rc::clone(&target);
-        button.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                let url = url.borrow().clone();
-                app.local.select(&url);
-            }
+        crate::providers::clicked(&button, app, move |app| {
+            let url = url.borrow().clone();
+            app.local.select(app, &url);
         });
         Self { button, target }
     }
@@ -85,22 +83,27 @@ impl ElsewhereLink {
     }
 }
 
-fn row(endpoint: &LocalEndpoint) -> gtk::Box {
-    let (status, state) = match endpoint.state {
-        LocalEngineState::Loaded if endpoint.stale => (LocalMachineStatus::Serving, "loaded, not confirmed recently"),
-        LocalEngineState::Loaded => (LocalMachineStatus::Serving, "loaded"),
-        LocalEngineState::Empty => (LocalMachineStatus::NoModel, "no model loaded"),
-        LocalEngineState::Unreachable => (LocalMachineStatus::EngineUnreachable, "not answering"),
-    };
-    let name = if endpoint.models.is_empty() {
-        label("No models listed", &["ls-dash-name"])
+pub fn models(endpoint: &LocalEndpoint) -> Cow<'static, str> {
+    if endpoint.models.is_empty() {
+        Cow::Borrowed("No models listed")
     } else {
-        label(&endpoint.models.join(", "), &["ls-dash-name"])
+        Cow::Owned(endpoint.models.join(", "))
+    }
+}
+
+fn row(endpoint: &LocalEndpoint) -> gtk::Box {
+    let (status, state, tone, latency) = match endpoint.state {
+        LocalEngineState::Loaded if endpoint.stale => {
+            (LocalMachineStatus::Serving, "loaded, not confirmed recently", "warning", None)
+        }
+        LocalEngineState::Loaded => (LocalMachineStatus::Serving, "loaded", "dim-label", endpoint.latency_ms),
+        LocalEngineState::Empty => (LocalMachineStatus::NoModel, "no model loaded", "warning", None),
+        LocalEngineState::Unreachable => (LocalMachineStatus::EngineUnreachable, "not answering", "warning", None),
     };
+    let name = label(&models(endpoint), &["ls-dash-name"]);
     name.set_selectable(true);
     name.set_ellipsize(pango::EllipsizeMode::Middle);
-    let calm = endpoint.state == LocalEngineState::Loaded && !endpoint.stale;
-    let state = label(state, &[if calm { "dim-label" } else { "warning" }, "ls-dash-small"]);
+    let state = label(state, &[tone, "ls-dash-small"]);
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     line.append(&dot(status));
     line.append(&name);
@@ -111,7 +114,7 @@ fn row(endpoint: &LocalEndpoint) -> gtk::Box {
         facts.push_str(" · ");
     }
     facts.push_str(&endpoint.address);
-    if let Some(latency) = endpoint.latency_ms.filter(|_| calm) {
+    if let Some(latency) = latency {
         write!(facts, " · answered in {latency} ms").ok();
     }
     if let Some(confirmed) = endpoint.confirmed_at_ms {
@@ -160,12 +163,7 @@ impl EngineView {
         note.set_wrap(true);
         let add = parts::button(&gtk::Label::new(Some("Add a controller…")), true);
         add.set_halign(gtk::Align::Start);
-        let weak = Weak::clone(app);
-        add.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.open_settings(Some("local"));
-            }
-        });
+        crate::providers::clicked(&add, app, |app| app.open_settings(Some("local")));
         let text = gtk::Box::new(gtk::Orientation::Vertical, 10);
         text.append(&note);
         text.append(&add);

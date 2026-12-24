@@ -47,8 +47,10 @@ pub fn title(phase: &DistillPhase) -> Cow<'static, str> {
         DistillPhase::Trying { round, task, tasks } => {
             Cow::Owned(format!("The student is trying task {task} of {tasks} · round {round}"))
         }
-        DistillPhase::Capable { confirmed } if confirmed.checks() == 1 => Cow::Borrowed("Capable · 1 check confirmed"),
-        DistillPhase::Capable { confirmed } => Cow::Owned(format!("Capable · {} checks confirmed", confirmed.checks())),
+        DistillPhase::Capable { confirmed } => {
+            let checks = confirmed.checks();
+            Cow::Owned(format!("Capable · {checks} check{} confirmed", crate::numbers::plural_suffix(checks.into())))
+        }
         DistillPhase::NotCapable { .. } => Cow::Borrowed("Not capable"),
         DistillPhase::Failed { message } => Cow::Owned(format!("Failed: {message}")),
         DistillPhase::Cancelled => Cow::Borrowed("Cancelled"),
@@ -74,19 +76,7 @@ pub fn summary(outcome: Option<&OptimizeOutcome>) -> Cow<'static, str> {
 }
 
 fn model_name<'a>(state: &'a State, key: &'a ModelKey) -> &'a str {
-    state
-        .models
-        .iter()
-        .find(|model| model.provider == key.provider && model.id == key.model)
-        .map_or(key.model.as_str(), |model| if model.name.is_empty() { &model.id } else { &model.name })
-}
-
-fn option_name(model: &ModelOption) -> &str {
-    if model.name.is_empty() {
-        &model.id
-    } else {
-        &model.name
-    }
+    state.model_option(key).map_or(key.model.as_str(), crate::settings::model_name)
 }
 
 fn key(model: &ModelOption) -> ModelKey {
@@ -109,13 +99,8 @@ pub fn distill_button(app: &Weak<App>, model: &ModelOption) -> gtk::Button {
     } else {
         "This model is unavailable"
     }));
-    let weak = Weak::clone(app);
     let student = key(model);
-    button.connect_clicked(move |_| {
-        if let Some(app) = weak.upgrade() {
-            distill_dialog(&app, &student);
-        }
-    });
+    crate::providers::clicked(&button, app, move |app| distill_dialog(app, &student));
     button
 }
 
@@ -167,9 +152,6 @@ pub fn distill_dialog(app: &Rc<App>, student: &ModelKey) {
         let Some(chosen) = usize::try_from(teacher.selected()).ok().and_then(|index| teachers.get(index)) else {
             return;
         };
-        if text.is_empty() {
-            return;
-        }
         let distill = DistillRequest { student: student.clone(), teacher: chosen.clone(), task: text };
         let request = app.ask(Target::Distill);
         app.core.run(|studio| studio.distill_skill(request, distill));
@@ -244,13 +226,8 @@ fn distill_row(app: &Weak<App>, state: &State, distill: &DistillState, now: i64)
     }
     let forget = suffix(FORGET);
     forget.add_css_class("destructive-action");
-    let weak = Weak::clone(app);
     let (id, task) = (distill.id.clone(), distill.task.clone());
-    forget.connect_clicked(move |_| {
-        if let Some(app) = weak.upgrade() {
-            confirm_forget(&app, &id, &task);
-        }
-    });
+    crate::providers::clicked(&forget, app, move |app| confirm_forget(app, &id, &task));
     row.add_suffix(&forget);
     row
 }
@@ -288,13 +265,8 @@ pub fn optimize_button(
 ) -> gtk::Button {
     let button = suffix(OPTIMIZE);
     set_optimize(&button, state, controller, endpoint);
-    let weak = Weak::clone(app);
     let (target, port) = (controller.target.clone(), endpoint.port);
-    button.connect_clicked(move |_| {
-        if let Some(app) = weak.upgrade() {
-            optimize_dialog(&app, &target, port);
-        }
-    });
+    crate::providers::clicked(&button, app, move |app| optimize_dialog(app, &target, port));
     button
 }
 
@@ -340,7 +312,7 @@ pub fn optimize_dialog(app: &Rc<App>, controller: &str, port: u16) {
     };
     let drivers: Vec<ModelKey> = state.models.iter().filter(|model| model.configured).map(key).collect();
     let names: Vec<&str> = std::iter::once("Default model")
-        .chain(state.models.iter().filter(|model| model.configured).map(option_name))
+        .chain(state.models.iter().filter(|model| model.configured).map(crate::settings::model_name))
         .collect();
     let dialog = adw::AlertDialog::new(
         Some(&format!("Optimize {} on {name}", model.as_deref().unwrap_or("the engine"))),
@@ -394,13 +366,8 @@ pub fn optimizer_row(app: &Weak<App>, run: &OptimizerRun) -> adw::ActionRow {
         row.add_suffix(&copy);
     }
     let open = suffix("Open Thread");
-    let weak = Weak::clone(app);
     let thread = run.thread.clone();
-    open.connect_clicked(move |_| {
-        if let Some(app) = weak.upgrade() {
-            app.select_thread(Some(thread.clone()));
-        }
-    });
+    crate::providers::clicked(&open, app, move |app| app.select_thread(Some(thread.clone())));
     row.add_suffix(&open);
     row
 }

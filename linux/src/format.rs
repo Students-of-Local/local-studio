@@ -1,17 +1,11 @@
 use std::borrow::Cow;
 use std::fmt;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use gtk::glib;
+pub use local_studio_core::now_ms;
 use local_studio_core::{NoticeLevel, ThreadStatus, ToolKind};
 
 use crate::icons;
-
-pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
-}
 
 pub fn escape(text: &str) -> String {
     glib::markup_escape_text(text).to_string()

@@ -117,8 +117,7 @@ impl View {
         left.append(&header);
         left.append(&error);
         left.append(&grid);
-        let summary = TokenSummary::build(&[]);
-        summary.move_since();
+        let summary = TokenSummary::build();
         let heatmap = Heatmap::build();
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&parts::columns(&left, &summary));
@@ -146,7 +145,7 @@ impl View {
     }
 
     fn fill(&self, state: &State, controller: &LocalController, loading: bool, unloading: bool) {
-        let dashboard = state.dashboard.as_ref().filter(|dashboard| dashboard.controller == controller.target);
+        let dashboard = shown_dashboard(state, controller);
         let endpoint = serving(controller).next();
         let optimize = endpoint.map(|endpoint| crate::skills::optimize_look(state, controller, endpoint));
         self.optimize_button.set_visible(optimize.is_some());
@@ -474,18 +473,9 @@ impl LocalPage {
         }
     }
 
-    pub fn select(&self, url: &str) {
+    pub fn select(&self, app: &App, url: &str) {
         self.selected.replace(Some(url.to_string()));
-        let Some(app) = self.app.upgrade() else { return };
-        self.render_now(&app);
-    }
-
-    fn render_now(&self, app: &App) {
-        let state = app.state.try_borrow();
-        if let Ok(state) = &state {
-            self.render(state);
-        }
-        drop(state);
+        self.render(&app.state.borrow());
     }
 
     fn watch(&self, visible: bool) {
@@ -506,7 +496,7 @@ impl LocalPage {
         let request = app.core.request();
         self.pending.borrow_mut().insert(request.clone(), key);
         app.core.run(|studio| studio.local_action(request, action));
-        self.render_now(app);
+        self.render(&app.state.borrow());
     }
 
     fn loading(&self, controller: &str) -> bool {
@@ -526,15 +516,15 @@ impl LocalPage {
         let controllers = state.local.as_ref().map_or(&[][..], |snapshot| snapshot.controllers.as_slice());
         let current = self.current(controllers);
         self.render_bar(state, controllers, current);
-        let live = current.filter(|controller| controller.reachable && controller.has_controller);
-        let dashboard = live.and_then(|controller| shown_dashboard(state, controller));
-        self.since.set_visible(live.is_some());
-        self.since.set_label(&parts::since_text(dashboard.map(|dashboard| &dashboard.tokens)));
-        match current {
-            None => self.render_empty(state),
+        let live = match current {
+            None => {
+                self.render_empty();
+                None
+            }
             Some(controller) if !controller.has_controller => {
                 self.engines.fill(controller);
                 self.stack.set_visible_child_name("engines");
+                None
             }
             Some(controller) if controller.reachable => {
                 let loading = self.loading(&controller.target);
@@ -543,13 +533,18 @@ impl LocalPage {
                     .is_some_and(|endpoint| self.unloading(&controller.target, endpoint.port));
                 self.view.fill(state, controller, loading, unloading);
                 self.stack.set_visible_child_name("dashboard");
+                Some(controller)
             }
             Some(controller) => {
                 self.offline.set_title(&controller.headline);
                 self.offline.set_description(Some(&format::escape(&controller.detail)));
                 self.stack.set_visible_child_name("offline");
+                None
             }
-        }
+        };
+        let dashboard = live.and_then(|controller| shown_dashboard(state, controller));
+        self.since.set_visible(live.is_some());
+        self.since.set_label(&parts::since_text(dashboard.map(|dashboard| &dashboard.tokens)));
         self.desired.replace(live.map(|controller| controller.target.clone()));
         self.watch(self.root.is_mapped());
     }
@@ -577,11 +572,7 @@ impl LocalPage {
             let plural = numbers::plural_suffix(u64::try_from(controllers.len()).unwrap_or(u64::MAX));
             self.online.set_label(&format!("{online} of {} machine{plural} online", controllers.len()));
         }
-        let error = state
-            .local
-            .as_ref()
-            .filter(|snapshot| !snapshot.controllers.is_empty())
-            .and_then(|snapshot| snapshot.error.as_deref());
+        let error = state.local.as_ref().and_then(|snapshot| snapshot.error.as_deref());
         self.notice.set_visible(error.is_some());
         self.notice.set_label(error.unwrap_or_default());
         let unchanged =
@@ -625,7 +616,7 @@ impl LocalPage {
             button.connect_toggled(move |button| {
                 let Some(app) = weak.upgrade() else { return };
                 if button.is_active() && !app.local.building.get() {
-                    app.local.select(&target);
+                    app.local.select(&app, &target);
                 }
             });
             self.tabs.append(&button);
@@ -634,10 +625,9 @@ impl LocalPage {
         self.tab_buttons.replace(buttons);
     }
 
-    fn render_empty(&self, state: &State) {
+    fn render_empty(&self) {
         let failure = self.failure.borrow();
-        let error = state.local.as_ref().and_then(|snapshot| snapshot.error.as_deref()).or(failure.as_deref());
-        if let Some(error) = error {
+        if let Some(error) = failure.as_deref() {
             self.empty.set_icon_name(Some(icons::UNREACHABLE));
             self.empty.set_title("No Local controller answers");
             self.empty.set_description(Some(&format::escape(error)));

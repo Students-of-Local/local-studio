@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use local_studio_core::{
     BrowserUse, ComputerUse, Connection, DaemonMismatch, GitStatus, KernelState, Keybinding, LocalDashboard,
     LocalEngine, LocalSnapshot, ModelKey, ModelOption, Project, ProjectScript, ProjectSettings, ProviderStatus,
-    QueuedMessage, RemoteState, Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsagePeriod, UsageReport,
+    QueuedMessage, RemoteState, Settings, SetupStage, Subagent, ThreadInfo, ThreadRow, UsageReport,
 };
 
 #[derive(Clone, Default)]
@@ -75,7 +75,6 @@ pub struct State {
     pub daemon: Option<DaemonInfo>,
     pub kernel: Option<KernelState>,
     pub subagents: HashMap<String, Vec<Subagent>>,
-    pub effective: HashMap<String, Settings>,
     pub providers: Vec<ProviderStatus>,
     pub archived: Vec<ThreadRow>,
     pub git: HashMap<String, GitStatus>,
@@ -90,7 +89,6 @@ pub struct State {
     pub provider_error: Option<String>,
     pub providers_loaded: bool,
     pub usage: Option<UsageReport>,
-    pub usage_period: Option<UsagePeriod>,
     pub pending: Vec<PendingSend>,
     pub computer: HashMap<String, ComputerUse>,
     pub computer_bar: Option<String>,
@@ -122,18 +120,28 @@ impl State {
         Some(self.project(project).map_or_else(|| short_path(project), |project| Cow::Borrowed(project.name.as_str())))
     }
 
+    pub fn thread_project(&self) -> Option<&str> {
+        self.selected.as_deref().map_or(self.draft_project.as_deref(), |selected| {
+            self.info
+                .as_ref()
+                .and_then(|info| info.project.as_deref())
+                .or_else(|| self.row(selected).and_then(|row| row.project.as_deref()))
+        })
+    }
+
     pub fn current_project(&self) -> Option<&str> {
-        self.selected
-            .as_deref()
-            .map_or(self.draft_project.as_deref(), |selected| {
-                self.info
-                    .as_ref()
-                    .and_then(|info| info.project.as_deref())
-                    .or_else(|| self.row(selected).and_then(|row| row.project.as_deref()))
-            })
+        self.thread_project()
             .or(self.filter.as_deref())
             .or_else(|| self.threads.iter().find_map(|row| row.project.as_deref()))
             .or_else(|| self.projects.first().map(|project| project.id.as_str()))
+    }
+
+    pub fn git_status(&self) -> Option<&GitStatus> {
+        self.workspace_dir().and_then(|dir| self.git.get(dir))
+    }
+
+    pub fn pull_request(&self) -> Option<&local_studio_core::PullRequest> {
+        self.git_status().and_then(|status| status.pull_request.as_ref())
     }
 
     pub fn workspace_dir(&self) -> Option<&str> {
@@ -207,7 +215,7 @@ impl State {
         let shown = self
             .info
             .as_ref()
-            .filter(|info| info.busy && info.thread == thread && self.selected.as_deref() == Some(thread))
+            .filter(|info| info.thread == thread && self.selected.as_deref() == Some(thread))
             .and_then(|info| info.run_started_at);
         Some(shown.filter(|&start| start <= reported && reported - start < START_SKEW).unwrap_or(reported))
     }
@@ -227,9 +235,8 @@ pub fn continued(mut info: ThreadInfo, previous: Option<&ThreadInfo>) -> ThreadI
     if !info.busy {
         return info;
     }
-    let earlier = previous
-        .filter(|previous| previous.thread == info.thread && previous.busy)
-        .and_then(|previous| previous.run_started_at);
+    let earlier =
+        previous.filter(|previous| previous.thread == info.thread).and_then(|previous| previous.run_started_at);
     info.run_started_at = match (info.run_started_at, earlier) {
         (Some(start), Some(earlier)) if start > earlier && start - earlier < START_SKEW => Some(earlier),
         (None, Some(earlier)) => Some(earlier),

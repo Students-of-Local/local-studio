@@ -47,16 +47,7 @@ pub fn install(app: &Rc<App>) {
         ("git-pull", |app| git(app, "Pulling…", local_studio_core::Studio::pull)),
         ("git-publish", publish),
     ];
-    for (name, activate) in plain {
-        let action = gio::SimpleAction::new(name, None);
-        let weak = Rc::downgrade(app);
-        action.connect_activate(move |_, _| {
-            if let Some(app) = weak.upgrade() {
-                activate(&app);
-            }
-        });
-        app.window.add_action(&action);
-    }
+    crate::actions::add_actions(app, &plain);
     let threaded: [(&str, ThreadAction); 5] = [
         ("thread-move-up", |app, id| move_by(app, &id, -1)),
         ("thread-move-down", |app, id| move_by(app, &id, 1)),
@@ -65,15 +56,7 @@ pub fn install(app: &Rc<App>) {
         ("thread-regenerate-title", |app, id| app.core.run(|studio| studio.regenerate_title(id))),
     ];
     for (name, activate) in threaded {
-        let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
-        let weak = Rc::downgrade(app);
-        action.connect_activate(move |_, parameter| {
-            let (Some(app), Some(id)) = (weak.upgrade(), parameter.and_then(glib::Variant::get::<String>)) else {
-                return;
-            };
-            activate(&app, id);
-        });
-        app.window.add_action(&action);
+        crate::actions::add_string_action(app, name, activate);
     }
     let jump = gio::SimpleAction::new("thread-jump", Some(glib::VariantTy::INT32));
     let weak = Rc::downgrade(app);
@@ -111,11 +94,7 @@ fn install_keys(app: &Rc<App>) {
     keys.connect_key_pressed(move |_, key, _, _| {
         let Some(app) = weak.upgrade() else { return glib::Propagation::Proceed };
         match key {
-            gdk::Key::Control_L | gdk::Key::Control_R => {
-                if app.sidebar.set_hints(true) {
-                    app.render(Dirty { sidebar: true, ..Dirty::default() });
-                }
-            }
+            gdk::Key::Control_L | gdk::Key::Control_R => show_hints(&app, true),
             gdk::Key::Escape if app.sidebar.clear_marks() => {
                 app.render(Dirty { sidebar: true, ..Dirty::default() });
                 return glib::Propagation::Stop;
@@ -127,8 +106,8 @@ fn install_keys(app: &Rc<App>) {
     let weak = Rc::downgrade(app);
     keys.connect_key_released(move |_, key, _, _| {
         let Some(app) = weak.upgrade() else { return };
-        if matches!(key, gdk::Key::Control_L | gdk::Key::Control_R) && app.sidebar.set_hints(false) {
-            app.render(Dirty { sidebar: true, ..Dirty::default() });
+        if matches!(key, gdk::Key::Control_L | gdk::Key::Control_R) {
+            show_hints(&app, false);
         }
     });
     app.window.add_controller(keys);
@@ -136,12 +115,16 @@ fn install_keys(app: &Rc<App>) {
     let weak = Rc::downgrade(app);
     focus.connect_leave(move |_| {
         if let Some(app) = weak.upgrade() {
-            if app.sidebar.set_hints(false) {
-                app.render(Dirty { sidebar: true, ..Dirty::default() });
-            }
+            show_hints(&app, false);
         }
     });
     app.window.add_controller(focus);
+}
+
+fn show_hints(app: &Rc<App>, on: bool) {
+    if app.sidebar.set_hints(on) {
+        app.render(Dirty { sidebar: true, ..Dirty::default() });
+    }
 }
 
 pub fn bulk_menu() -> gio::Menu {
@@ -185,17 +168,9 @@ fn bulk_delete(app: &Rc<App>) {
     } else {
         (format!("Delete {count} Threads?"), Cow::Borrowed("Their history will be deleted permanently."), "Delete")
     };
-    let dialog = adw::AlertDialog::new(Some(&heading), Some(&body));
-    dialog.add_responses(&[("cancel", "Cancel"), ("delete", verb)]);
-    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
-    dialog.set_close_response("cancel");
-    let weak = Rc::downgrade(app);
-    dialog.connect_response(Some("delete"), move |_, _| {
-        if let Some(app) = weak.upgrade() {
-            bulk(&app, local_studio_core::Studio::delete_thread);
-        }
+    crate::actions::confirm_action(app, &heading, &body, verb, adw::ResponseAppearance::Destructive, |app| {
+        bulk(app, local_studio_core::Studio::delete_thread);
     });
-    dialog.present(Some(&app.window));
 }
 
 fn current(app: &Rc<App>, action: &str) {
@@ -258,22 +233,11 @@ fn publish(app: &Rc<App>) {
     fields.append(&entry);
     fields.append(&private);
     dialog.set_extra_child(Some(&fields));
-    dialog.add_responses(&[("cancel", "Cancel"), ("publish", "Publish")]);
-    dialog.set_response_appearance("publish", adw::ResponseAppearance::Suggested);
-    dialog.set_default_response(Some("publish"));
-    dialog.set_close_response("cancel");
-    let weak = Rc::downgrade(app);
-    dialog.connect_response(Some("publish"), move |_, _| {
-        let Some(app) = weak.upgrade() else { return };
-        let name = entry.text().trim().to_string();
-        if name.is_empty() {
-            return;
-        }
+    crate::actions::ask_text(app, &dialog, entry, "publish", "Publish", move |app, name| {
         let (request, dir, private) = (app.core.request(), dir.clone(), private.is_active());
         app.toast("Publishing repository…");
         app.core.run(|studio| studio.publish_repository(request, dir, name, private));
     });
-    dialog.present(Some(&app.window));
 }
 
 pub fn record_shortcut(app: &Rc<App>, command: String, title: &str) {

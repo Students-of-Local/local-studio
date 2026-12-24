@@ -127,7 +127,9 @@ impl Header {
         }
     }
 
-    pub fn set_agents(&self, running: usize) {
+    pub fn render_agents(&self, state: &State) {
+        let agents = state.selected.as_ref().and_then(|thread| state.subagents.get(thread));
+        let running = agents.map_or(0, |agents| agents.iter().filter(|agent| agent.running).count());
         self.badge.set_visible(running > 0);
         self.badge.set_label(&running.to_string());
     }
@@ -187,13 +189,7 @@ impl Header {
             Page::Usage => "Usage",
             Page::PullRequests => "Pull Requests",
         });
-        let project = state.selected.as_deref().map_or(state.draft_project.as_deref(), |thread| {
-            state
-                .info
-                .as_ref()
-                .and_then(|info| info.project.as_deref())
-                .or_else(|| state.row(thread).and_then(|row| row.project.as_deref()))
-        });
+        let project = state.thread_project();
         let project_name = state.project_name(project);
         self.project.set_label(project_name.as_deref().unwrap_or_default());
         self.slash.set_visible(project_name.is_some());
@@ -216,10 +212,7 @@ impl Header {
         );
         self.chevron.set_visible(menu.is_some());
         self.crumb.set_menu_model(menu.as_ref());
-        let status = state
-            .workspace_dir()
-            .and_then(|dir| state.git.get(dir))
-            .or_else(|| state.current_project().and_then(|project| state.git.get(project)));
+        let status = state.git_status().or_else(|| state.current_project().and_then(|project| state.git.get(project)));
         let branch = status.and_then(|status| {
             let mut line = status.branch.clone()?;
             let counts =

@@ -14,7 +14,6 @@ pub struct ProjectSearch {
     entry: gtk::SearchEntry,
     list: gtk::ListBox,
     status: gtk::Label,
-    pending: RefCell<String>,
     hits: RefCell<Vec<SearchHit>>,
 }
 
@@ -53,8 +52,7 @@ impl ProjectSearch {
             if !app.core.is_live() {
                 return;
             }
-            let request = app.ask(Target::ProjectSearch);
-            app.search.pending.replace(request.clone());
+            let request = app.ask_newest(Target::ProjectSearch);
             app.search.status.set_label("Searching…");
             app.search.status.set_visible(true);
             app.core.run(|studio| studio.search_text(request, root, query, 200));
@@ -68,7 +66,7 @@ impl ProjectSearch {
             app.panel.show(Surface::Files);
             app.panel.files.open_file(&app, &hit.relative);
         });
-        Self { dialog, entry, list, status, pending: RefCell::new(String::new()), hits: RefCell::new(Vec::new()) }
+        Self { dialog, entry, list, status, hits: RefCell::new(Vec::new()) }
     }
 
     pub fn present(&self, app: &App) {
@@ -76,10 +74,7 @@ impl ProjectSearch {
         self.entry.grab_focus();
     }
 
-    pub fn loaded(&self, request: &str, hits: Vec<SearchHit>) {
-        if *self.pending.borrow() != request {
-            return;
-        }
+    pub fn loaded(&self, hits: Vec<SearchHit>) {
         self.list.remove_all();
         self.status.set_visible(hits.is_empty());
         self.status.set_label("No matches in this project.");
@@ -101,7 +96,6 @@ impl ProjectSearch {
 
     pub fn set_fixture(&self, query: &str, hits: Vec<SearchHit>) {
         self.entry.set_text(query);
-        self.pending.replace(String::from("fixture"));
-        self.loaded("fixture", hits);
+        self.loaded(hits);
     }
 }

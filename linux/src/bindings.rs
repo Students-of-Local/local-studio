@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -9,11 +8,11 @@ use crate::app::App;
 use crate::composer::Pick;
 use crate::pages::UsageMode;
 use crate::panels::Surface;
-use crate::state::{Page, State};
+use crate::state::Page;
 
 type AppAction = fn(&Rc<App>);
 
-const BINDINGS: [(&str, &str); 46] = [
+const BINDINGS: [(&str, &str); 59] = [
     ("sidebar.toggle", "win.toggle-sidebar"),
     ("navigation.back", "win.nav-back"),
     ("navigation.forward", "win.nav-forward"),
@@ -60,22 +59,23 @@ const BINDINGS: [(&str, &str); 46] = [
     ("rightPanel.previousTab", "win.panel-previous-tab"),
     ("rightPanel.nextTab", "win.panel-next-tab"),
     ("timeline.copyMessage", "win.timeline-copy-message"),
+    ("thread.jump.1", "win.thread-jump(1)"),
+    ("thread.jump.2", "win.thread-jump(2)"),
+    ("thread.jump.3", "win.thread-jump(3)"),
+    ("thread.jump.4", "win.thread-jump(4)"),
+    ("thread.jump.5", "win.thread-jump(5)"),
+    ("thread.jump.6", "win.thread-jump(6)"),
+    ("thread.jump.7", "win.thread-jump(7)"),
+    ("thread.jump.8", "win.thread-jump(8)"),
+    ("thread.jump.9", "win.thread-jump(9)"),
+    ("usage.period.day", "win.usage-period(0)"),
+    ("usage.period.week", "win.usage-period(1)"),
+    ("usage.period.month", "win.usage-period(2)"),
+    ("usage.period.quarter", "win.usage-period(3)"),
 ];
 
-pub fn action_for(command: &str) -> Option<Cow<'static, str>> {
-    BINDINGS
-        .iter()
-        .find(|(known, _)| *known == command)
-        .map(|(_, action)| Cow::Borrowed(*action))
-        .or_else(|| command.strip_prefix("thread.jump.").map(|index| Cow::Owned(format!("win.thread-jump({index})"))))
-        .or_else(|| {
-            command.strip_prefix("usage.period.").and_then(|period| {
-                ["day", "week", "month", "quarter"]
-                    .iter()
-                    .position(|known| *known == period)
-                    .map(|index| Cow::Owned(format!("win.usage-period({index})")))
-            })
-        })
+pub fn action_for(command: &str) -> Option<&'static str> {
+    BINDINGS.iter().find(|(known, _)| *known == command).map(|(_, action)| *action)
 }
 
 pub fn apply(app: &App) {
@@ -88,15 +88,13 @@ pub fn apply(app: &App) {
     for binding in bindings {
         let Some(action) = action_for(&binding.command) else { continue };
         let scoped = binding.when.as_deref() == Some("timelineFocus");
-        let shadowed = binding.command == "rightPanel.close"
-            && binding.shortcut.is_some()
-            && binding.shortcut.as_deref() == closing;
+        let shadowed = binding.command == "rightPanel.close" && binding.shortcut.as_deref() == closing;
         let owned = match binding.shortcut.as_deref() {
             Some(shortcut) if !scoped && !shadowed => accelerators(shortcut),
             _ => Vec::new(),
         };
         let accels: Vec<&str> = owned.iter().map(String::as_str).collect();
-        app.application.set_accels_for_action(&action, &accels);
+        app.application.set_accels_for_action(action, &accels);
     }
 }
 
@@ -146,7 +144,7 @@ pub fn install(app: &Rc<App>) {
         ("composer-workspace", |app| app.branches.open_mode()),
         ("composer-branch", |app| app.branches.open_branch()),
         ("pr-copy-number", |app| {
-            let number = pull_request(&app.state.borrow()).map(|pull| pull.number);
+            let number = app.state.borrow().pull_request().map(|pull| pull.number);
             match number {
                 Some(number) => {
                     app.window.clipboard().set_text(&format!("#{number}"));
@@ -157,7 +155,7 @@ pub fn install(app: &Rc<App>) {
         }),
         ("thread-copy-reference", |app| {
             let state = app.state.borrow();
-            let reference = pull_request(&state).map(|pull| pull.url.as_str()).or(state.selected.as_deref());
+            let reference = state.pull_request().map(|pull| pull.url.as_str()).or(state.selected.as_deref());
             if let Some(reference) = reference {
                 app.window.clipboard().set_text(reference);
                 app.toast(&format!("Copied {reference}"));
@@ -165,16 +163,7 @@ pub fn install(app: &Rc<App>) {
         }),
         ("snapshot-capture", snapshot),
     ];
-    for (name, activate) in plain {
-        let action = gio::SimpleAction::new(name, None);
-        let weak = Rc::downgrade(app);
-        action.connect_activate(move |_, _| {
-            if let Some(app) = weak.upgrade() {
-                activate(&app);
-            }
-        });
-        app.window.add_action(&action);
-    }
+    crate::actions::add_actions(app, &plain);
     let period = gio::SimpleAction::new("usage-period", Some(glib::VariantTy::INT32));
     let weak = Rc::downgrade(app);
     period.connect_activate(move |_, parameter| {
@@ -215,11 +204,6 @@ pub fn install(app: &Rc<App>) {
         app.application.set_accels_for_action(action, &[accel]);
     }
     crate::keyboard::install(app);
-}
-
-fn pull_request(state: &State) -> Option<&local_studio_core::PullRequest> {
-    let dir = state.workspace_dir()?;
-    state.git.get(dir).and_then(|status| status.pull_request.as_ref())
 }
 
 fn steer_queued(app: &Rc<App>) {

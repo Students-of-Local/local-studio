@@ -139,7 +139,7 @@ fn install_panel_escape(app: &Rc<App>) {
     app.panel.root.add_controller(keys);
 }
 
-fn editing(app: &App) -> bool {
+pub fn editing(app: &App) -> bool {
     gtk::prelude::GtkWindowExt::focus(&app.window).is_some_and(|widget| {
         widget.is::<gtk::Text>() || (widget.is::<gtk::TextView>() && !widget.has_css_class("ls-markdown"))
     })
@@ -316,7 +316,7 @@ pub fn cycle_recent(app: &Rc<App>, step: isize) {
                 .recent
                 .borrow()
                 .iter()
-                .filter(|id| state.threads.iter().any(|row| row.id == **id && !row.archived))
+                .filter(|id| state.threads.iter().any(|row| row.id == **id))
                 .cloned()
                 .collect();
             *cycle = (threads.len() >= 2).then_some((threads, 0));

@@ -26,9 +26,8 @@ pub struct BranchBar {
     pub root: adw::Clamp,
     mode: Picker,
     branch: Picker,
-    use_worktree: Cell<bool>,
+    chosen: Cell<Option<bool>>,
     pick: RefCell<Pick>,
-    touched: Cell<bool>,
     rows: RefCell<Vec<Pick>>,
 }
 
@@ -49,35 +48,28 @@ impl BranchBar {
             root,
             mode,
             branch,
-            use_worktree: Cell::new(false),
+            chosen: Cell::new(None),
             pick: RefCell::new(Pick::Fresh),
-            touched: Cell::new(false),
             rows: RefCell::new(Vec::new()),
         }
     }
 
     pub fn open_mode(&self) {
-        self.open(&self.mode);
+        self.mode.popup();
     }
 
     pub fn open_branch(&self) {
-        self.open(&self.branch);
-    }
-
-    fn open(&self, picker: &Picker) {
-        if self.root.is_visible() {
-            picker.popup();
-        }
+        self.branch.popup();
     }
 
     pub fn reset(&self) {
         self.pick.replace(Pick::Fresh);
-        self.touched.set(false);
+        self.chosen.set(None);
         self.branch.set_search_text("");
     }
 
-    fn worktree(&self) -> bool {
-        self.use_worktree.get()
+    fn worktree(&self, state: &State) -> bool {
+        self.chosen.get().unwrap_or(state.settings.new_thread_workspace == NewThreadWorkspace::Worktree)
     }
 
     fn request(&self, app: &Rc<App>) {
@@ -85,7 +77,7 @@ impl BranchBar {
         let Some(project) = project else { return };
         let request = app.ask(Target::Branches);
         let query = self.branch.search_text();
-        self.branch.set_note(Some("Loading refs…"));
+        self.branch.set_note("Loading refs…");
         app.core.run(|studio| studio.list_branches(request, project, query, 50));
     }
 
@@ -121,7 +113,7 @@ impl BranchBar {
             items.push(row);
             choices.push(Pick::Branch(branch.clone()));
         }
-        self.branch.set_note(Some(&format!("Showing {} of {total} refs", branches.len())));
+        self.branch.set_note(&format!("Showing {} of {total} refs", branches.len()));
         self.rows.replace(choices);
         self.branch.set_rows(items);
     }
@@ -130,18 +122,15 @@ impl BranchBar {
         let project = state.current_project();
         let is_git = project.and_then(|project| state.project(project)).is_some_and(|project| project.is_git);
         self.root.set_visible(state.page == Page::Thread && state.selected.is_none() && is_git);
-        if !self.touched.get() {
-            self.use_worktree.set(state.settings.new_thread_workspace == NewThreadWorkspace::Worktree);
-        }
-        let worktree = self.worktree();
+        let worktree = self.worktree(state);
         self.mode.set_rows(vec![
-            Row::new(LOCAL, "Local checkout").icon(icons::FOLDER).checked(!worktree),
-            Row::new(WORKTREE, "New worktree").icon(icons::FOLDER_NEW).checked(worktree),
+            Row::new(LOCAL, "Local checkout").icon(icons::FOLDER).checked(!worktree).section("Workspace"),
+            Row::new(WORKTREE, "New worktree").icon(icons::FOLDER_NEW).checked(worktree).section("Workspace"),
         ]);
         let current = project.and_then(|project| state.git.get(project)).and_then(|status| status.branch.as_deref());
         if worktree {
             self.mode.set_label("New worktree");
-            self.mode.set_icon(Some(icons::FOLDER_NEW));
+            self.mode.set_icon(icons::FOLDER_NEW);
             self.branch.button.set_sensitive(true);
             self.branch.button.set_tooltip_text(Some("Branch for the new worktree"));
             let label = match &*self.pick.borrow() {
@@ -155,7 +144,7 @@ impl BranchBar {
             self.branch.set_label(&label);
         } else {
             self.mode.set_label("Local checkout");
-            self.mode.set_icon(Some(icons::FOLDER));
+            self.mode.set_icon(icons::FOLDER);
             self.branch.button.set_sensitive(false);
             self.branch.button.set_tooltip_text(Some("The local checkout stays on its current branch"));
             self.branch.set_label(current.unwrap_or("Current branch"));
@@ -165,7 +154,7 @@ impl BranchBar {
     pub fn choice(&self, state: &State, draft: &str) -> WorktreeChoice {
         let project = state.current_project();
         let is_git = project.and_then(|project| state.project(project)).is_some_and(|project| project.is_git);
-        if !is_git || !self.worktree() {
+        if !is_git || !self.worktree(state) {
             return WorktreeChoice::Local;
         }
         let default =
@@ -196,27 +185,17 @@ impl BranchBar {
     }
 
     pub fn preset(&self, worktree: bool, branch: Option<Branch>) {
-        self.touched.set(true);
-        self.use_worktree.set(worktree);
+        self.chosen.set(Some(worktree));
         self.pick.replace(branch.map_or(Pick::Fresh, Pick::Branch));
     }
 }
 
 fn mode_picker(app: &Weak<App>) -> Picker {
     let weak = Weak::clone(app);
-    let spec = Spec {
-        tooltip: "Where the new thread works (Ctrl+Shift+X)",
-        title: Some("Workspace"),
-        width: 220,
-        ..Spec::default()
-    };
+    let spec = Spec { tooltip: "Where the new thread works (Ctrl+Shift+X)", width: 220, ..Spec::default() };
     Picker::new(&spec, move |id| {
         let Some(app) = weak.upgrade() else { return };
-        if app.syncing.get() {
-            return;
-        }
-        app.branches.use_worktree.set(id == WORKTREE);
-        app.branches.touched.set(true);
+        app.branches.chosen.set(Some(id == WORKTREE));
         let state = app.state.borrow();
         app.branches.render(&state);
     })
@@ -230,7 +209,6 @@ fn branch_picker(app: Weak<App>) -> Picker {
         empty: Some("Loading branches…"),
         width: 320,
         max_height: 320,
-        ..Spec::default()
     };
     let picker = Picker::new(&spec, move |id| {
         let Some(app) = weak.upgrade() else { return };
@@ -244,7 +222,7 @@ fn branch_picker(app: Weak<App>) -> Picker {
         let state = app.state.borrow();
         app.branches.render(&state);
     });
-    picker.set_icon(Some(icons::BRANCH));
+    picker.set_icon(icons::BRANCH);
     picker.label.add_css_class("ls-mono");
     let weak = Weak::clone(&app);
     picker.popover.connect_show(move |_| refresh(&weak));

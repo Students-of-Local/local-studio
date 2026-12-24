@@ -176,7 +176,7 @@ fn main() -> glib::ExitCode {
         activation.replace(Some(Rc::clone(&app)));
         match mode {
             Mode::Snapshot(dir, filter) => return snapshot::start(&app, dir, filter, Rc::clone(&status)),
-            Mode::App => app.interactive.set(true),
+            Mode::App => app.wizard_due.set(true),
             Mode::Smoke => smoke::start(&app, Rc::clone(&status)),
             Mode::SmokeKernel(expect_install) => smoke::start_kernel(&app, Rc::clone(&status), expect_install),
             Mode::SmokeProviders => smoke::start_providers(&app, Rc::clone(&status)),

@@ -17,7 +17,7 @@ struct Open {
     defaults: adw::PreferencesPage,
     scripts: adw::PreferencesPage,
     groups: RefCell<Vec<(adw::PreferencesPage, adw::PreferencesGroup)>>,
-    shown: RefCell<Option<(ProjectSettings, Vec<ProjectScript>)>>,
+    shown: RefCell<(ProjectSettings, Vec<ProjectScript>)>,
 }
 
 thread_local! {
@@ -42,7 +42,7 @@ pub fn present(app: &Rc<App>, project: &str) {
         defaults,
         scripts,
         groups: RefCell::new(Vec::new()),
-        shown: RefCell::new(None),
+        shown: RefCell::new(current(app, &info.id)),
     });
     OPEN.with(|slot| slot.replace(Some(Rc::clone(&open))));
     dialog.connect_closed(|_| {
@@ -65,17 +65,7 @@ pub fn show_page(name: &str) {
 pub fn refresh(app: &Rc<App>) {
     let open = OPEN.with(|slot| slot.borrow().clone());
     let Some(open) = open else { return };
-    let unchanged = {
-        let state = app.state.borrow();
-        open.shown.borrow().as_ref().is_some_and(|(settings, scripts)| {
-            state
-                .project_settings
-                .get(&open.project)
-                .map_or_else(|| *settings == ProjectSettings::default(), |known| known == settings)
-                && state.scripts.get(&open.project).map_or(scripts.is_empty(), |known| known == scripts)
-        })
-    };
-    if !unchanged {
+    if *open.shown.borrow() != current(app, &open.project) {
         rebuild(app, &open);
     }
 }
@@ -117,7 +107,7 @@ fn rebuild(app: &Rc<App>, open: &Rc<Open>) {
         page.add(group);
     }
     open.groups.replace(groups);
-    open.shown.replace(Some((settings, scripts)));
+    open.shown.replace((settings, scripts));
 }
 
 #[expect(clippy::too_many_lines, reason = "one identity page built in place")]
@@ -186,9 +176,8 @@ fn identity_page(app: &Rc<App>, info: &Project, dialog: &adw::PreferencesDialog)
         let button = gtk::Button::with_label(emoji);
         button.add_css_class("flat");
         button.add_css_class("ls-emoji");
-        let (weak, id, field) = (Rc::downgrade(app), info.id.clone(), icon.clone());
-        button.connect_clicked(move |_| {
-            let Some(app) = weak.upgrade() else { return };
+        let (id, field) = (info.id.clone(), icon.clone());
+        crate::providers::clicked(&button, &Rc::downgrade(app), move |app| {
             field.set_text(emoji);
             let id = id.clone();
             app.core.run(|studio| studio.set_project_icon(id, Some(emoji.to_string())));
@@ -212,22 +201,19 @@ fn identity_page(app: &Rc<App>, info: &Project, dialog: &adw::PreferencesDialog)
     let (id, label, closing) = (info.id.clone(), info.name.clone(), dialog.clone());
     remove.connect_activated(move |_| {
         let Some(app) = weak.upgrade() else { return };
-        let confirm = adw::AlertDialog::new(
-            Some("Remove Project?"),
-            Some(&format::escape(&format!("“{label}” leaves the sidebar. Its folder and threads are not deleted."))),
-        );
-        confirm.add_responses(&[("cancel", "Cancel"), ("remove", "Remove")]);
-        confirm.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
-        confirm.set_close_response("cancel");
-        let (weak, id, closing) = (Rc::downgrade(&app), id.clone(), closing.clone());
-        confirm.connect_response(Some("remove"), move |_, _| {
-            if let Some(app) = weak.upgrade() {
+        let (id, closing) = (id.clone(), closing.clone());
+        crate::actions::confirm_action(
+            &app,
+            "Remove Project?",
+            &format!("“{label}” leaves the sidebar. Its folder and threads are not deleted."),
+            "Remove",
+            adw::ResponseAppearance::Destructive,
+            move |app| {
                 let id = id.clone();
                 app.core.run(|studio| studio.remove_project(id));
                 closing.close();
-            }
-        });
-        confirm.present(Some(&app.window));
+            },
+        );
     });
     danger.add(&remove);
     page.add(&danger);
@@ -346,6 +332,19 @@ fn choice_at<T: Copy>(choices: &[Option<T>], index: u32) -> Option<T> {
     usize::try_from(index).ok().and_then(|index| choices.get(index)).copied().flatten()
 }
 
+fn while_open<W: 'static>(
+    app: &Rc<App>,
+    open: &Rc<Open>,
+    run: impl Fn(&Rc<App>, &Open, &W) + 'static,
+) -> impl Fn(&W) + 'static {
+    let (weak, open) = (Rc::downgrade(app), Rc::downgrade(open));
+    move |widget| {
+        if let (Some(app), Some(open)) = (weak.upgrade(), open.upgrade()) {
+            run(&app, &open, widget);
+        }
+    }
+}
+
 fn combo(
     app: &Rc<App>,
     open: &Rc<Open>,
@@ -360,16 +359,15 @@ fn combo(
         .model(&gtk::StringList::new(names))
         .selected(u32::try_from(selected).unwrap_or(0))
         .build();
-    let (weak, open, apply) = (Rc::downgrade(app), Rc::downgrade(open), Rc::clone(apply));
-    row.connect_selected_notify(move |row| {
-        let (Some(app), Some(open)) = (weak.upgrade(), open.upgrade()) else { return };
+    let apply = Rc::clone(apply);
+    row.connect_selected_notify(while_open(app, open, move |app, open, row: &adw::ComboRow| {
         let mut shown = open.shown.borrow_mut();
-        let Some((settings, _)) = shown.as_mut() else { return };
+        let (settings, _) = &mut *shown;
         apply(settings, row.selected());
         let (project, settings) = (open.project.clone(), settings.clone());
         drop(shown);
         app.core.run(|studio| studio.update_project_settings(project, settings));
-    });
+    }));
     group.add(&row);
 }
 
@@ -389,16 +387,13 @@ fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> a
     buttons.append(&import);
     buttons.append(&add);
     group.set_header_suffix(Some(&buttons));
-    let (weak, project) = (Rc::downgrade(app), open.project.clone());
-    import.connect_clicked(move |_| {
-        let Some(app) = weak.upgrade() else { return };
+    let project = open.project.clone();
+    crate::providers::clicked(&import, &Rc::downgrade(app), move |app| {
         let (request, project) = (app.core.request(), project.clone());
         app.core.run(|studio| studio.import_project_scripts(request, project));
     });
-    let (weak, open_weak) = (Rc::downgrade(app), Rc::downgrade(open));
-    add.connect_clicked(move |_| {
-        let (Some(app), Some(open)) = (weak.upgrade(), open_weak.upgrade()) else { return };
-        change_scripts(&app, &open, |scripts| {
+    add.connect_clicked(while_open(app, open, |app, open, _: &gtk::Button| {
+        change_scripts(app, open, |scripts| {
             let number = scripts.len() + 1;
             scripts.push(ProjectScript {
                 name: format!("Script {number}"),
@@ -406,7 +401,7 @@ fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> a
                 ..ProjectScript::default()
             });
         });
-    });
+    }));
     if scripts.is_empty() {
         group.add(
             &adw::ActionRow::builder()
@@ -436,20 +431,14 @@ fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> a
         }
         let run = icons::flat(icons::RUN, &format!("Run {} in the Terminal Drawer", script.name));
         run.set_valign(gtk::Align::Center);
-        let (weak, project, id) = (Rc::downgrade(app), open.project.clone(), script.id.clone());
-        run.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.drawer.run_script(&app, &project, &id);
-            }
-        });
+        let (project, id) = (open.project.clone(), script.id.clone());
+        crate::providers::clicked(&run, &Rc::downgrade(app), move |app| app.drawer.run_script(app, &project, &id));
         row.add_suffix(&run);
         let edit = |title: &str, value: &str, set: fn(&mut ProjectScript, String)| {
             let entry = adw::EntryRow::builder().title(title).text(value).show_apply_button(true).build();
-            let (weak, open) = (Rc::downgrade(app), Rc::downgrade(open));
-            entry.connect_apply(move |entry| {
-                let (Some(app), Some(open)) = (weak.upgrade(), open.upgrade()) else { return };
-                change_script(&app, &open, index, |script| set(script, entry.text().trim().to_string()));
-            });
+            entry.connect_apply(while_open(app, open, move |app, open, entry: &adw::EntryRow| {
+                change_script(app, open, index, |script| set(script, entry.text().trim().to_string()));
+            }));
             entry
         };
         row.add_row(&edit("Name", &script.name, |script, value| script.name = value));
@@ -463,11 +452,9 @@ fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> a
         ));
         let toggle = |title: &str, value: bool, set: fn(&mut ProjectScript, bool)| {
             let switch = adw::SwitchRow::builder().title(title).active(value).build();
-            let (weak, open) = (Rc::downgrade(app), Rc::downgrade(open));
-            switch.connect_active_notify(move |switch| {
-                let (Some(app), Some(open)) = (weak.upgrade(), open.upgrade()) else { return };
-                change_script(&app, &open, index, |script| set(script, switch.is_active()));
-            });
+            switch.connect_active_notify(while_open(app, open, move |app, open, switch: &adw::SwitchRow| {
+                change_script(app, open, index, |script| set(script, switch.is_active()));
+            }));
             switch
         };
         row.add_row(&toggle("Run on worktree setup", script.run_on_worktree_setup, |script, value| {
@@ -478,15 +465,13 @@ fn scripts_group(app: &Rc<App>, open: &Rc<Open>, scripts: &[ProjectScript]) -> a
         }));
         let delete = adw::ButtonRow::builder().title("Delete Script").build();
         delete.add_css_class("destructive-action");
-        let (weak, open_weak) = (Rc::downgrade(app), Rc::downgrade(open));
-        delete.connect_activated(move |_| {
-            let (Some(app), Some(open)) = (weak.upgrade(), open_weak.upgrade()) else { return };
-            change_scripts(&app, &open, |scripts| {
+        delete.connect_activated(while_open(app, open, move |app, open, _: &adw::ButtonRow| {
+            change_scripts(app, open, |scripts| {
                 if index < scripts.len() {
                     scripts.remove(index);
                 }
             });
-        });
+        }));
         row.add_row(&delete);
         group.add(&row);
     }

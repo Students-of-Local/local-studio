@@ -7,7 +7,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use local_studio_core::{Block, FileChange, Item, ItemKind, ToolImage, ToolKind, ToolState, TranscriptOp};
 
-use crate::app::App;
+use crate::app::{on_thread, App};
 use crate::format;
 use crate::icons;
 use crate::markdown::Views;
@@ -176,9 +176,11 @@ impl Timeline {
     }
 
     pub fn user_count(&self, text: &str) -> usize {
-        self.items.try_borrow().map_or(0, |items| {
-            items.iter().filter(|item| item.kind.user_text().is_some_and(|shown| shown.trim() == text)).count()
-        })
+        self.items
+            .borrow()
+            .iter()
+            .filter(|item| item.kind.user_text().is_some_and(|shown| shown.trim() == text))
+            .count()
     }
 
     pub fn refresh_minimap(&self) {
@@ -249,11 +251,8 @@ impl Timeline {
 
     pub fn focus_list(&self, window: &adw::ApplicationWindow) {
         let ids = self.visible_ids();
-        if !self.cursor.get().is_some_and(|cursor| ids.contains(&cursor)) {
-            let last = ids.last().copied();
-            let previous = self.cursor.replace(last);
-            self.refresh_item(previous);
-            self.refresh_item(last);
+        if self.cursor_position(&ids).is_none() {
+            self.change_cursor(ids.last().copied());
         }
         self.set_ring(true);
         gtk::prelude::RootExt::set_focus(window, Some(&self.list));
@@ -268,12 +267,8 @@ impl Timeline {
 
     pub fn move_cursor(&self, offset: isize) {
         let ids = self.visible_ids();
-        let Some(last) = ids.len().checked_sub(1) else { return };
-        let next = self
-            .cursor
-            .get()
-            .and_then(|cursor| ids.iter().position(|id| *id == cursor))
-            .map_or(last, |index| index.saturating_add_signed(offset).min(last));
+        let last = ids.len().saturating_sub(1);
+        let next = self.cursor_position(&ids).map_or(last, |index| index.saturating_add_signed(offset).min(last));
         self.set_cursor(ids.get(next).copied(), &ids);
     }
 
@@ -309,34 +304,38 @@ impl Timeline {
             .collect()
     }
 
+    fn cursor_position(&self, ids: &[u64]) -> Option<usize> {
+        let cursor = self.cursor.get();
+        ids.iter().position(|id| Some(*id) == cursor)
+    }
+
     fn set_cursor(&self, id: Option<u64>, ids: &[u64]) {
-        let Some(id) = id else { return };
-        let previous = self.cursor.replace(Some(id));
-        if previous != Some(id) {
-            self.refresh_item(previous);
-            self.refresh_item(Some(id));
+        if id.is_some() {
+            self.change_cursor(id);
+            self.scroll_to_cursor(ids);
         }
-        self.scroll_to_cursor(ids);
+    }
+
+    fn change_cursor(&self, id: Option<u64>) {
+        let previous = self.cursor.replace(id);
+        if previous != id {
+            self.refresh_item(previous);
+            self.refresh_item(id);
+        }
     }
 
     fn refresh_item(&self, id: Option<u64>) {
-        let Some(id) = id else { return };
-        let found = self.items.try_borrow().ok().and_then(|items| {
-            items
-                .iter()
-                .enumerate()
-                .find(|(_, item)| item.id == id)
-                .and_then(|(position, item)| u32::try_from(position).ok().map(|position| (position, item.clone())))
-        });
+        let found = (0_u32..)
+            .zip(self.items.borrow().iter())
+            .find(|(_, item)| Some(item.id) == id)
+            .map(|(position, item)| (position, item.clone()));
         if let Some((position, item)) = found {
             self.store.splice(position, 1, &[glib::BoxedAnyObject::new(item)]);
         }
     }
 
     fn scroll_to_cursor(&self, ids: &[u64]) {
-        let Some(cursor) = self.cursor.get() else { return };
-        let position = ids.iter().position(|id| *id == cursor).and_then(|position| u32::try_from(position).ok());
-        if let Some(position) = position {
+        if let Some(position) = self.cursor_position(ids).and_then(|position| u32::try_from(position).ok()) {
             self.list.scroll_to(position, gtk::ListScrollFlags::NONE, None);
         }
     }
@@ -581,7 +580,7 @@ fn screenshots(app: &Weak<App>, call: &str, images: &[ToolImage]) -> gtk::Widget
     strip.set_halign(gtk::Align::Start);
     strip.set_margin_start(26);
     strip.set_margin_top(4);
-    for (index, image) in images.iter().enumerate() {
+    for (index, image) in (0_u32..).zip(images) {
         let shown = match image {
             ToolImage::Shown { thumbnail } => thumb_button(thumbnail, 240, 160, gtk::ContentFit::Contain),
             ToolImage::NotLoaded => Some(
@@ -598,14 +597,12 @@ fn screenshots(app: &Weak<App>, call: &str, images: &[ToolImage]) -> gtk::Widget
             strip.append(&label);
             continue;
         };
-        let (weak, call) = (Weak::clone(app), call.to_string());
-        button.connect_clicked(move |_| {
-            let Some(app) = weak.upgrade() else { return };
-            let Some(thread) = app.state.borrow().selected.clone() else { return };
-            let request = app.ask(crate::app::Target::MessageImage);
-            let (call, index) = (call.clone(), u32::try_from(index).unwrap_or(0));
+        let call = call.to_string();
+        button.connect_clicked(on_thread(app, move |app, thread| {
+            let request = app.core.request();
+            let call = call.clone();
             app.core.run(|studio| studio.load_tool_image(request, thread, call, index));
-        });
+        }));
         strip.append(&button);
     }
     strip.upcast()
@@ -668,16 +665,14 @@ fn user_widget(
     if !thumbnails.is_empty() {
         let strip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         strip.set_halign(gtk::Align::End);
-        for (index, thumbnail) in thumbnails.iter().enumerate() {
+        for (index, thumbnail) in (0_u32..).zip(thumbnails) {
             let Some(button) = thumb_button(thumbnail, 72, 72, gtk::ContentFit::Cover) else { continue };
-            let (weak, entry) = (Weak::clone(app), entry.map(str::to_string));
-            button.connect_clicked(move |_| {
-                let (Some(app), Some(entry)) = (weak.upgrade(), entry.clone()) else { return };
-                let Some(thread) = app.state.borrow().selected.clone() else { return };
-                let request = app.ask(crate::app::Target::MessageImage);
-                let index = u32::try_from(index).unwrap_or(0);
+            let entry = entry.map(str::to_string);
+            button.connect_clicked(on_thread(app, move |app, thread| {
+                let Some(entry) = entry.clone() else { return };
+                let request = app.core.request();
                 app.core.run(|studio| studio.load_message_image(request, thread, entry, index));
-            });
+            }));
             strip.append(&button);
         }
         column.append(&strip);
@@ -696,14 +691,11 @@ fn user_widget(
     actions.append(&copy);
     if let Some(entry) = entry {
         let edit = icons::flat(icons::EDIT, "Edit from Here");
-        let weak = Weak::clone(app);
         let entry = entry.to_string();
-        edit.connect_clicked(move |_| {
-            let Some(app) = weak.upgrade() else { return };
-            let Some(thread) = app.state.borrow().selected.clone() else { return };
+        edit.connect_clicked(on_thread(app, move |app, thread| {
             let entry = entry.clone();
             app.core.run(|studio| studio.edit_from_here(thread, entry));
-        });
+        }));
         actions.append(&edit);
     }
     column.append(&actions);
@@ -725,18 +717,14 @@ fn assistant_widget(
     column.add_css_class("ls-assistant");
     let mut has_text = false;
     for (index, block) in blocks.iter().enumerate() {
-        let (Block::Thinking { text } | Block::Text { text }) = block;
-        if text.trim().is_empty() {
-            continue;
-        }
         match block {
-            Block::Thinking { .. } => {
+            Block::Thinking { text } => {
                 let key = id | THINKING_KEY;
                 let open = expanded.contains(&key);
                 let preview = if streaming && !has_text {
                     Cow::Borrowed("Thinking")
                 } else {
-                    let first = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim();
+                    let first = text.trim().lines().next().unwrap_or_default().trim_end();
                     Cow::Owned(format!("Thought · {first}"))
                 };
                 let (button, _, _) = toggle_row(app, key, &preview, open, "ls-summary");
@@ -749,7 +737,7 @@ fn assistant_widget(
                     column.append(&label);
                 }
             }
-            Block::Text { .. } => {
+            Block::Text { text } => {
                 has_text = true;
                 let view = views
                     .try_borrow_mut()
@@ -762,7 +750,7 @@ fn assistant_widget(
         let label = wrapped_label(&format::escape(error));
         label.add_css_class("error");
         column.append(&label);
-    } else if !has_text && !streaming && blocks.iter().all(|block| matches!(block, Block::Text { .. })) {
+    } else if blocks.is_empty() && !streaming {
         let label = gtk::Label::new(Some("(empty response)"));
         label.add_css_class("dim-label");
         label.set_xalign(0.0);
@@ -935,28 +923,35 @@ fn minimap(list: &gtk::ListView, scroller: &gtk::ScrolledWindow) -> (gtk::Box, g
     column.set_margin_top(8);
     column.set_margin_bottom(70);
     column.set_margin_end(18);
-    for (icon, tooltip, forward) in [(icons::UP, "Previous Message", false), (icons::DOWN, "Next Message", true)] {
-        let button = icons::flat(icon, tooltip);
-        button.add_css_class("ls-minimap-button");
-        let (target, scroll) = (list.clone(), scroller.clone());
-        button.connect_clicked(move |_| {
-            let (users, count) = user_positions(&target);
-            let current = current_position(&scroll, count);
-            let next = if forward {
-                users.iter().find(|index| f64::from(**index) > current + 0.5)
-            } else {
-                users.iter().rev().find(|index| f64::from(**index) < current - 0.5)
-            };
-            if let Some(index) = next {
-                target.scroll_to(*index, gtk::ListScrollFlags::NONE, None);
-            }
-        });
-        if forward {
-            column.append(&area);
-        }
-        column.append(&button);
-    }
+    let previous = step_button(list, scroller, icons::UP, "Previous Message", |users, current| {
+        users.iter().rev().copied().find(|index| f64::from(*index) < current - 0.5)
+    });
+    let next = step_button(list, scroller, icons::DOWN, "Next Message", |users, current| {
+        users.iter().copied().find(|index| f64::from(*index) > current + 0.5)
+    });
+    column.append(&previous);
+    column.append(&area);
+    column.append(&next);
     (column, area)
+}
+
+fn step_button(
+    list: &gtk::ListView,
+    scroller: &gtk::ScrolledWindow,
+    icon: &str,
+    tooltip: &str,
+    pick: fn(&[u32], f64) -> Option<u32>,
+) -> gtk::Button {
+    let button = icons::flat(icon, tooltip);
+    button.add_css_class("ls-minimap-button");
+    let (target, scroll) = (list.clone(), scroller.clone());
+    button.connect_clicked(move |_| {
+        let (users, count) = user_positions(&target);
+        if let Some(index) = pick(&users, current_position(&scroll, count)) {
+            target.scroll_to(index, gtk::ListScrollFlags::NONE, None);
+        }
+    });
+    button
 }
 
 fn install_keys(app: &Weak<App>, list: &gtk::ListView) {

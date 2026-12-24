@@ -51,8 +51,6 @@ pub enum Target {
     DiffBases,
     GotoFile,
     HashPulls,
-    Skills,
-    MessageImage,
     CommitFiles,
     TerminalCopy,
     TerminalChat,
@@ -115,9 +113,8 @@ pub struct App {
     pub saved_accels: RefCell<Option<SavedAccels>>,
     pub history: RefCell<(Vec<String>, usize)>,
     pub navigating: Cell<bool>,
-    pub interactive: Cell<bool>,
+    pub wizard_due: Cell<bool>,
     pub force_steer: Cell<bool>,
-    pub wizard_shown: Cell<bool>,
     pub local: LocalPage,
     pub usage: UsagePage,
     pub pulls: PullsPage,
@@ -273,9 +270,8 @@ impl App {
                 saved_accels: RefCell::new(None),
                 history: RefCell::new((Vec::new(), 0)),
                 navigating: Cell::new(false),
-                interactive: Cell::new(false),
+                wizard_due: Cell::new(false),
                 force_steer: Cell::new(false),
-                wizard_shown: Cell::new(false),
                 local,
                 usage,
                 hero,
@@ -383,10 +379,8 @@ impl App {
                 let mut state = self.state.borrow_mut();
                 if state.selected.as_deref() == Some(thread.as_str()) {
                     let info = crate::state::continued(info, state.info.as_ref());
-                    let start = |info: Option<&local_studio_core::ThreadInfo>| {
-                        info.filter(|info| info.busy).and_then(|info| info.run_started_at)
-                    };
-                    dirty.sidebar |= start(state.info.as_ref()) != start(Some(&info));
+                    let shown = state.info.as_ref().and_then(|info| info.run_started_at);
+                    dirty.sidebar |= shown != info.run_started_at;
                     state.info = Some(info);
                     dirty.header = true;
                     dirty.composer = true;
@@ -403,23 +397,14 @@ impl App {
             }
             Update::Subagents { thread, agents } => {
                 let focused = self.state.borrow().selected.as_deref() == Some(thread.as_str());
-                let running = agents.iter().filter(|agent| agent.running).count();
                 self.state.borrow_mut().subagents.insert(thread, agents);
                 if focused {
-                    self.header.set_agents(running);
+                    self.header.render_agents(&self.state.borrow());
                     self.refresh_showing(Surface::Agents);
                 }
             }
-            Update::Skills { request, skills } => {
-                if self.take_request(&request) == Some(Target::Skills) {
-                    self.composer.extras.skills_loaded(skills);
-                }
-            }
-            Update::MessageImage { request, mime_type: _, data } => {
-                if self.take_request(&request) == Some(Target::MessageImage) {
-                    crate::images::show(self, &data);
-                }
-            }
+            Update::Skills { request: _, skills } => self.composer.extras.skills_loaded(skills),
+            Update::MessageImage { request: _, mime_type: _, data } => crate::images::show(self, &data),
             Update::Queue { thread, queued } => {
                 let mut state = self.state.borrow_mut();
                 if state.selected.as_deref() == Some(thread.as_str()) {
@@ -452,9 +437,8 @@ impl App {
                 dirty.settings = true;
             }
             Update::Commands { request, commands } => {
-                if self.take_request(&request) == Some(Target::Commands) {
-                    self.composer.extras.commands_loaded(commands);
-                }
+                self.take_request(&request);
+                self.composer.extras.commands_loaded(commands);
             }
             Update::Branches { request, branches, total } => match self.take_request(&request) {
                 Some(Target::Branches) => self.branches.loaded(&branches, total),
@@ -464,19 +448,17 @@ impl App {
                 _ => {}
             },
             Update::Files { request, entries } => {
-                if self.take_request(&request) == Some(Target::Files) {
-                    self.panel.files.loaded(entries);
-                }
+                self.take_request(&request);
+                self.panel.files.loaded(entries);
             }
             Update::FileContent { request, path, content } => {
-                if self.take_request(&request) == Some(Target::Preview) {
-                    self.panel.files.preview(&path, &content);
-                }
+                self.take_request(&request);
+                self.panel.files.preview(&path, &content);
             }
             Update::SearchResults { request, results } => match self.take_request(&request) {
                 Some(Target::Mentions) => self.composer.extras.mentions_loaded(&request, &results),
-                Some(Target::ProjectSearch) => self.search.loaded(&request, results),
-                Some(Target::GotoFile) => self.goto.loaded(&request, results),
+                Some(Target::ProjectSearch) => self.search.loaded(results),
+                Some(Target::GotoFile) => self.goto.loaded(results),
                 _ => {}
             },
             Update::PullRequests { request, pulls } => match self.take_request(&request) {
@@ -491,9 +473,8 @@ impl App {
                 _ => {}
             },
             Update::Devices { request, devices } => {
-                if self.take_request(&request) == Some(Target::Devices) {
-                    self.panel.devices.loaded(&devices);
-                }
+                self.take_request(&request);
+                self.panel.devices.loaded(&devices);
             }
             Update::ThreadSearch { hits, .. } => {
                 self.sidebar.search_loaded(hits);
@@ -558,9 +539,7 @@ impl App {
             }
             Update::TerminalFrame { terminal, frame } => self.drawer.frame(&terminal, frame),
             Update::TerminalText { request, terminal: _, text } => {
-                if let Some(target @ (Target::TerminalCopy | Target::TerminalChat)) = self.take_request(&request) {
-                    Drawer::text_arrived(self, target, &text);
-                }
+                Drawer::text_arrived(self, self.take_request(&request), &text);
             }
             Update::TerminalExited { terminal, code } => self.drawer.exited(&terminal, code),
             Update::Usage { request: _, report } => {
@@ -603,8 +582,7 @@ impl App {
             }
             Update::Settings { settings } => {
                 self.apply_settings(&settings);
-                let onboard =
-                    self.interactive.get() && !settings.onboarding_completed && !self.wizard_shown.replace(true);
+                let onboard = !settings.onboarding_completed && self.wizard_due.take();
                 self.state.borrow_mut().settings = settings;
                 if onboard {
                     gtk::glib::idle_add_local_once(upgrading(Rc::downgrade(self), crate::wizard::present));
@@ -630,11 +608,8 @@ impl App {
                 dirty.header = true;
                 crate::project::refresh(self);
             }
-            Update::ProjectSettings { project, settings, effective } => {
-                let mut state = self.state.borrow_mut();
-                state.project_settings.insert(project.clone(), settings);
-                state.effective.insert(project, effective);
-                drop(state);
+            Update::ProjectSettings { project, settings, effective: _ } => {
+                self.state.borrow_mut().project_settings.insert(project, settings);
                 crate::project::refresh(self);
                 dirty.composer = true;
             }
@@ -655,9 +630,8 @@ impl App {
                 dirty.settings = true;
             }
             Update::ProviderModels { request, base_url, models } => {
-                if self.take_request(&request) == Some(Target::Provider) {
-                    crate::providers::discovered(&request, &base_url, models);
-                }
+                self.take_request(&request);
+                crate::providers::discovered(&request, &base_url, models);
             }
             Update::RequestDone { request, message } => match self.take_request(&request) {
                 Some(Target::Provider) => crate::providers::done(self, &request, &message),
@@ -828,17 +802,10 @@ impl App {
         self.render_pending();
         self.composer.reset();
         self.core.run(|studio| studio.select_thread(thread.clone()));
-        let running = thread.as_deref().map_or(0, |id| {
-            self.state
-                .borrow()
-                .subagents
-                .get(id)
-                .map_or(0, |agents| agents.iter().filter(|agent| agent.running).count())
-        });
-        self.header.set_agents(running);
+        self.header.render_agents(&self.state.borrow());
         self.render(Dirty::all());
-        let unread = thread.as_deref().and_then(|id| self.state.borrow().row(id).map(|row| row.unread));
-        if let (Some(thread), Some(true)) = (thread, unread) {
+        let unread = thread.filter(|id| self.state.borrow().row(id).is_some_and(|row| row.unread));
+        if let Some(thread) = unread {
             self.core.run(|studio| studio.mark_unread(thread, false));
         }
     }
@@ -875,6 +842,11 @@ impl App {
         let request = self.core.request();
         self.requests.borrow_mut().insert(request.clone(), target);
         request
+    }
+
+    pub fn ask_newest(&self, target: Target) -> String {
+        self.requests.borrow_mut().retain(|_, asked| *asked != target);
+        self.ask(target)
     }
 
     fn take_request(&self, request: &str) -> Option<Target> {
@@ -1145,6 +1117,16 @@ fn upgrading(weak: Weak<App>, action: impl Fn(&Rc<App>)) -> impl Fn() {
             action(&app);
         }
     }
+}
+
+pub fn on_thread(weak: &Weak<App>, action: impl Fn(&App, String) + 'static) -> impl Fn(&gtk::Button) + 'static {
+    let run = upgrading(Weak::clone(weak), move |app| {
+        let thread = app.state.borrow().selected.clone();
+        if let Some(thread) = thread {
+            action(app, thread);
+        }
+    });
+    move |_| run()
 }
 
 fn sidebar_handle(split: &adw::OverlaySplitView) -> gtk::Box {

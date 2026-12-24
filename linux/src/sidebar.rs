@@ -358,22 +358,23 @@ impl Sidebar {
         self.scroll_to_cursor();
     }
 
-    fn position_of(&self, thread: &str) -> Option<u32> {
+    fn find<R>(&self, thread: Option<&str>, read: impl FnOnce(&Entry) -> R) -> Option<(u32, R)> {
+        let thread = thread?;
         let entries = self.entries.try_borrow().ok()?;
-        entries.iter().position(|entry| entry_thread(entry) == Some(thread)).and_then(|index| u32::try_from(index).ok())
+        (0..)
+            .zip(entries.iter())
+            .find(|(_, entry)| entry_thread(entry) == Some(thread))
+            .map(|(position, entry)| (position, read(entry)))
     }
 
     fn refresh_row(&self, thread: Option<&str>) {
-        let Some(position) = thread.and_then(|thread| self.position_of(thread)) else { return };
-        let entry = self.entries.try_borrow().ok().and_then(|entries| entries.get(position as usize).cloned());
-        if let Some(entry) = entry {
+        if let Some((position, entry)) = self.find(thread, Entry::clone) {
             self.store.splice(position, 1, &[glib::BoxedAnyObject::new(entry)]);
         }
     }
 
     fn scroll_to_cursor(&self) {
-        let cursor = self.cursor.borrow();
-        if let Some(position) = cursor.as_deref().and_then(|thread| self.position_of(thread)) {
+        if let Some((position, ())) = self.find(self.cursor.borrow().as_deref(), |_| ()) {
             self.list.scroll_to(position, gtk::ListScrollFlags::NONE, None);
         }
     }
@@ -505,7 +506,6 @@ impl Sidebar {
         let visible: Vec<&ThreadRow> = state
             .threads
             .iter()
-            .filter(|row| !row.archived)
             .filter(|row| state.filter.is_none() || row.project == state.filter)
             .filter(|row| query.is_empty() || folded(&row.title).contains(&*query))
             .collect();
@@ -1079,7 +1079,6 @@ fn thread_widget(app: &Weak<App>, card: &Card) -> gtk::Widget {
             badge.add_css_class(match PullState::of(&pull.state) {
                 PullState::Merged => "merged",
                 PullState::Closed => "closed",
-                PullState::Draft => "draft",
                 PullState::Open | PullState::Other => "open",
             });
             badge.set_tooltip_text(Some(&format!("{} · {}", pull.title, state_label(&pull.state))));
@@ -1095,7 +1094,7 @@ fn thread_widget(app: &Weak<App>, card: &Card) -> gtk::Widget {
         }
         column.append(&bottom);
     }
-    if let Some(note) = row.note.as_deref().filter(|note| !note.is_empty()) {
+    if let Some(note) = row.note.as_deref() {
         column.set_tooltip_text(Some(note));
     }
     column.upcast()

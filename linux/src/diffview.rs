@@ -482,8 +482,8 @@ impl DiffView {
         for file in files.iter() {
             let open = !collapsed.contains(&file.path);
             let name = match &file.old_path {
-                Some(old) if old != &file.path => Cow::Owned(format!("{old} → {}", file.path)),
-                _ => Cow::Borrowed(file.path.as_str()),
+                Some(old) => Cow::Owned(format!("{old} → {}", file.path)),
+                None => Cow::Borrowed(file.path.as_str()),
             };
             let header = format!(
                 "{} {name}   +{} −{}  {}\n",

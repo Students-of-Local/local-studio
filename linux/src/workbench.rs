@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::glib;
 
 use crate::app::App;
 use crate::drawer::Layout;
@@ -11,7 +11,6 @@ use crate::panels::Surface;
 type AppAction = fn(&Rc<App>);
 type StringAction = fn(&Rc<App>, String);
 
-#[expect(clippy::too_many_lines, reason = "one workbench layout built in place")]
 pub fn install(app: &Rc<App>) {
     let plain: [(&str, AppAction); 12] = [
         ("terminal-new", |app| app.drawer.add(app, Layout::SideBySide)),
@@ -48,16 +47,7 @@ pub fn install(app: &Rc<App>) {
             });
         }),
     ];
-    for (name, activate) in plain {
-        let action = gio::SimpleAction::new(name, None);
-        let weak = Rc::downgrade(app);
-        action.connect_activate(move |_, _| {
-            if let Some(app) = weak.upgrade() {
-                activate(&app);
-            }
-        });
-        app.window.add_action(&action);
-    }
+    crate::actions::add_actions(app, &plain);
     let strings: [(&str, StringAction); 7] = [
         ("run-script", |app, id| {
             let project = {
@@ -93,15 +83,7 @@ pub fn install(app: &Rc<App>) {
         ("open-in", |app, id| open_in(app, &id)),
     ];
     for (name, activate) in strings {
-        let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
-        let weak = Rc::downgrade(app);
-        action.connect_activate(move |_, parameter| {
-            let (Some(app), Some(value)) = (weak.upgrade(), parameter.and_then(glib::Variant::get::<String>)) else {
-                return;
-            };
-            activate(&app, value);
-        });
-        app.window.add_action(&action);
+        crate::actions::add_string_action(app, name, activate);
     }
     for (action, accel) in [
         ("win.close-tab", "<Control>w"),
@@ -112,32 +94,22 @@ pub fn install(app: &Rc<App>) {
     ] {
         app.application.set_accels_for_action(action, &[accel]);
     }
+    install_launcher_keys(app);
+}
+
+fn install_launcher_keys(app: &Rc<App>) {
     let keys = gtk::EventControllerKey::new();
     let weak = Rc::downgrade(app);
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         let Some(app) = weak.upgrade() else { return glib::Propagation::Proceed };
-        if !modifiers.is_empty() || !app.panel.root.is_visible() {
+        if !modifiers.is_empty() || !app.panel.launcher_visible() || crate::keyboard::editing(&app) {
             return glib::Propagation::Proceed;
         }
-        let focus = gtk::prelude::GtkWindowExt::focus(&app.window);
-        let editable = focus.is_some_and(|widget| {
-            widget.is::<gtk::Text>()
-                || (widget.is::<gtk::TextView>() && !widget.has_css_class("ls-markdown"))
-                || widget.has_css_class("ls-terminal")
-        });
-        if editable {
-            return glib::Propagation::Proceed;
-        }
-        let Some(letter) = key.to_unicode().map(|letter| letter.to_ascii_lowercase()) else {
+        let Some(kind) = key.to_unicode().and_then(|letter| Surface::from_letter(letter.to_ascii_lowercase())) else {
             return glib::Propagation::Proceed;
         };
-        if app.panel.launcher_visible() {
-            if let Some(kind) = Surface::from_letter(letter) {
-                app.open_surface(kind);
-                return glib::Propagation::Stop;
-            }
-        }
-        glib::Propagation::Proceed
+        app.open_surface(kind);
+        glib::Propagation::Stop
     });
     app.window.add_controller(keys);
 }

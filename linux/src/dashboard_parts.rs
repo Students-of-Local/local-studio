@@ -161,7 +161,7 @@ impl Hero {
         self.value.set_label(value.unwrap_or("—"));
         self.unit.set_label(unit);
         self.unit.set_visible(!unit.is_empty());
-        self.hint.set_label(if hint.is_empty() { " " } else { hint });
+        self.hint.set_label(hint);
     }
 }
 
@@ -182,7 +182,10 @@ pub fn figure_grid(hero: &Hero, chart_title: &gtk::Label, sparkline: &Sparkline,
     grid
 }
 
-fn summary_row(title: &str) -> (gtk::Box, gtk::Label) {
+pub fn summary_row(rows: &gtk::Box, title: &str) -> gtk::Label {
+    if rows.first_child().is_some() {
+        rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    }
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     row.set_margin_top(8);
     row.set_margin_bottom(8);
@@ -193,59 +196,42 @@ fn summary_row(title: &str) -> (gtk::Box, gtk::Label) {
     value.set_ellipsize(pango::EllipsizeMode::End);
     row.append(&name);
     row.append(&value);
-    (row, value)
+    rows.append(&row);
+    value
 }
 
 pub struct TokenSummary {
     pub root: gtk::Box,
-    since: gtk::Label,
+    pub rows: gtk::Box,
     total: gtk::Label,
     split: gtk::Label,
     week: gtk::Label,
     busiest: gtk::Label,
     active: gtk::Label,
-    extra: Vec<gtk::Label>,
 }
 
 impl TokenSummary {
-    pub fn build(extra: &[&str]) -> Self {
-        let since = label("Tokens", &["dim-label", "ls-dash-label"]);
+    pub fn build() -> Self {
         let total = label("—", &["ls-dash-total"]);
         total.set_ellipsize(pango::EllipsizeMode::End);
         let split = label(" ", &["dim-label", "ls-dash-label"]);
         split.set_wrap(true);
         let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
         rows.set_margin_top(26);
-        let add = |title: &str| {
-            if rows.first_child().is_some() {
-                rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-            }
-            let (row, value) = summary_row(title);
-            rows.append(&row);
-            value
-        };
-        let week = add("Last 7 days");
-        let busiest = add("Busiest day");
-        let active = add("Active days");
-        let extra = extra.iter().map(|title| add(title)).collect();
+        let week = summary_row(&rows, "Last 7 days");
+        let busiest = summary_row(&rows, "Busiest day");
+        let active = summary_row(&rows, "Active days");
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.set_margin_top(2);
+        root.set_margin_top(34);
         root.set_size_request(244, -1);
         root.set_hexpand(false);
-        root.append(&since);
         root.append(&total);
         root.append(&split);
         root.append(&rows);
-        Self { root, since, total, split, week, busiest, active, extra }
-    }
-
-    pub fn move_since(&self) {
-        self.since.set_visible(false);
-        self.root.set_margin_top(34);
+        Self { root, rows, total, split, week, busiest, active }
     }
 
     pub fn set(&self, tokens: Option<&TokenHistory>, empty: &str) {
-        self.since.set_label(&since_text(tokens));
         let Some(tokens) = tokens else {
             for label in [&self.total, &self.week, &self.busiest, &self.active] {
                 label.set_label("—");
@@ -277,12 +263,6 @@ impl TokenSummary {
             numbers::count(tokens.active_days.into()),
             numbers::count(tokens.tracked_days.into())
         ));
-    }
-
-    pub fn set_extra(&self, index: usize, value: Option<&str>) {
-        if let Some(label) = self.extra.get(index) {
-            label.set_label(value.unwrap_or("—"));
-        }
     }
 }
 

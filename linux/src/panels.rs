@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
 use adw::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, gio};
 
 use crate::app::App;
 use crate::diffview::DiffView;
@@ -130,21 +130,6 @@ impl Panel {
             button.set_size_request(260, -1);
             launcher.append(&button);
         }
-        let keys = gtk::EventControllerKey::new();
-        let weak = Weak::clone(&app);
-        keys.connect_key_pressed(move |_, key, _, modifiers| {
-            if !modifiers.is_empty() {
-                return glib::Propagation::Proceed;
-            }
-            let Some(app) = weak.upgrade() else { return glib::Propagation::Proceed };
-            let Some(letter) = key.to_unicode().map(|letter| letter.to_ascii_lowercase()) else {
-                return glib::Propagation::Proceed;
-            };
-            let Some(kind) = Surface::from_letter(letter) else { return glib::Propagation::Proceed };
-            app.open_surface(kind);
-            glib::Propagation::Stop
-        });
-        launcher.add_controller(keys);
 
         let diff = DiffView::new(&app);
         let files = FilesSurface::new(&app);
@@ -235,11 +220,10 @@ impl Panel {
     }
 
     pub fn showing(&self, kind: Surface) -> bool {
-        self.root.is_visible() && self.active.get() == canonical(kind)
+        self.root.is_visible() && self.active.get() == Some(kind)
     }
 
     pub fn show(&self, kind: Surface) {
-        let Some(kind) = canonical(kind) else { return };
         self.root.set_visible(true);
         if !self.open.borrow().contains(&kind) {
             self.open.borrow_mut().push(kind);
@@ -308,14 +292,9 @@ impl Panel {
     pub fn step_tab(&self, offset: isize) {
         let next = {
             let open = self.open.borrow();
-            let count = open.len();
-            if count == 0 {
-                return;
-            }
-            let current =
-                self.active.get().and_then(|active| open.iter().position(|kind| *kind == active)).unwrap_or(0);
-            let next = (current + count).checked_add_signed(offset).map_or(0, |next| next % count);
-            open.get(next).copied()
+            let current = self.active.get().and_then(|active| self.index_of(active)).unwrap_or(0);
+            let target = (current + open.len()).checked_add_signed(offset);
+            target.and_then(|target| open.iter().copied().cycle().nth(target))
         };
         let Some(next) = next else { return };
         self.root.set_visible(true);
@@ -370,10 +349,6 @@ impl Panel {
             Surface::Browser | Surface::Terminal => {}
         }
     }
-}
-
-fn canonical(kind: Surface) -> Option<Surface> {
-    (kind != Surface::Terminal).then_some(kind)
 }
 
 fn tab_menu(kind: Surface) -> gio::Menu {

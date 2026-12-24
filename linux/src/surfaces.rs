@@ -81,9 +81,7 @@ impl FilesSurface {
         let root = gtk::Stack::new();
         root.add_named(&tree, Some("tree"));
         root.add_named(&file, Some("file"));
-        let weak = Weak::clone(app);
-        up.connect_clicked(move |_| {
-            let Some(app) = weak.upgrade() else { return };
+        crate::providers::clicked(&up, app, |app| {
             let parent = app
                 .panel
                 .files
@@ -92,7 +90,7 @@ impl FilesSurface {
                 .as_deref()
                 .and_then(|dir| dir.rsplit_once('/'))
                 .map_or(String::new(), |(parent, _)| parent.to_owned());
-            app.panel.files.navigate(&app, &parent);
+            app.panel.files.navigate(app, &parent);
         });
         let stack = root.clone();
         back.connect_clicked(move |_| stack.set_visible_child_name("tree"));

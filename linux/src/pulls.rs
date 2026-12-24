@@ -195,30 +195,23 @@ pub enum PullState {
     Open,
     Merged,
     Closed,
-    Draft,
     Other,
 }
 
 impl PullState {
     pub fn of(state: &str) -> Self {
-        [("open", Self::Open), ("merged", Self::Merged), ("closed", Self::Closed), ("draft", Self::Draft)]
+        [("open", Self::Open), ("merged", Self::Merged), ("closed", Self::Closed)]
             .into_iter()
             .find(|(name, _)| state.eq_ignore_ascii_case(name))
             .map_or(Self::Other, |(_, known)| known)
     }
 }
 
-#[derive(Clone, Copy)]
-enum Filter {
-    Only(PullState),
-    All,
-}
-
-const FILTERS: [(&str, &str, Filter); 4] = [
-    ("open", "Open", Filter::Only(PullState::Open)),
-    ("merged", "Merged", Filter::Only(PullState::Merged)),
-    ("closed", "Closed", Filter::Only(PullState::Closed)),
-    ("all", "All", Filter::All),
+const FILTERS: [(&str, &str, Option<PullState>); 4] = [
+    ("open", "Open", Some(PullState::Open)),
+    ("merged", "Merged", Some(PullState::Merged)),
+    ("closed", "Closed", Some(PullState::Closed)),
+    ("all", "All", None),
 ];
 
 #[expect(clippy::disallowed_methods, reason = "a pull request state is shown in sentence case")]
@@ -232,7 +225,7 @@ fn state_pill(state: &str) -> gtk::Label {
     label.add_css_class(match PullState::of(state) {
         PullState::Open => "status-done",
         PullState::Merged => "status-woke",
-        PullState::Closed | PullState::Draft | PullState::Other => "status-failed",
+        PullState::Closed | PullState::Other => "status-failed",
     });
     label.set_valign(gtk::Align::Center);
     label
@@ -346,15 +339,11 @@ impl PullsPage {
 
     fn render(&self) {
         let active = self.filter.active_name();
-        let filter = FILTERS.iter().find(|(name, ..)| active.as_deref() == Some(*name)).map(|(.., filter)| *filter);
+        let only = FILTERS.iter().find(|(name, ..)| active.as_deref() == Some(*name)).and_then(|(.., only)| *only);
         self.list.remove_all();
         let pulls = self.pulls.borrow();
         let mut shown = Vec::new();
-        for pull in pulls.iter().filter(|pull| match filter {
-            Some(Filter::All) => true,
-            Some(Filter::Only(state)) => PullState::of(&pull.state) == state,
-            None => false,
-        }) {
+        for pull in pulls.iter().filter(|pull| only.is_none_or(|only| PullState::of(&pull.state) == only)) {
             self.list.append(&pull_row(pull));
             shown.push(pull.number);
         }

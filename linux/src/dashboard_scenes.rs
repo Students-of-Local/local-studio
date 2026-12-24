@@ -97,12 +97,12 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             });
             let snapshot = LocalSnapshot { controllers: vec![mac, engine_machine()], ..LocalSnapshot::default() };
             app.apply(vec![local(snapshot), Update::LocalDashboard { dashboard: idle_dashboard() }]);
-            app.local.select(if scene == "local-elsewhere" { POD_URL } else { SERVER_URL });
+            app.local.select(app, if scene == "local-elsewhere" { POD_URL } else { SERVER_URL });
             return;
         }
         _ => app.apply(vec![local(snapshot(pod())), Update::LocalDashboard { dashboard: dashboard() }]),
     }
-    app.local.select(POD_URL);
+    app.local.select(app, POD_URL);
 }
 
 fn engine_machine() -> LocalController {

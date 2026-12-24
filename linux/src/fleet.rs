@@ -187,7 +187,7 @@ impl Inner {
     fn machines_group(self: &Rc<Self>, state: &State) -> adw::PreferencesGroup {
         let snapshot = state.local.as_ref();
         let group = adw::PreferencesGroup::builder().title("Machines").build();
-        let scan = gtk::Button::with_label(if self.scanning.get() { "Scanning…" } else { "Scan Tailnet" });
+        let scan = gtk::Button::with_label("Scan Tailnet");
         scan.add_css_class("flat");
         let weak = Rc::downgrade(self);
         scan.connect_clicked(move |button| {
@@ -280,11 +280,11 @@ impl Inner {
         endpoint: &LocalEndpoint,
     ) -> adw::ActionRow {
         let port = endpoint.port;
-        let state = match endpoint.state {
-            LocalEngineState::Loaded if endpoint.stale => " · not confirmed recently",
-            LocalEngineState::Loaded => "",
-            LocalEngineState::Empty => " · no model loaded",
-            LocalEngineState::Unreachable => " · not answering",
+        let (state, error) = match endpoint.state {
+            LocalEngineState::Loaded if endpoint.stale => (" · not confirmed recently", endpoint.error.as_deref()),
+            LocalEngineState::Loaded => ("", None),
+            LocalEngineState::Empty => (" · no model loaded", endpoint.error.as_deref()),
+            LocalEngineState::Unreachable => (" · not answering", endpoint.error.as_deref()),
         };
         let mut subtitle = String::new();
         if endpoint.controller_id.is_empty() {
@@ -293,17 +293,11 @@ impl Inner {
             write!(subtitle, ":{port}").ok();
         }
         subtitle.push_str(state);
-        if let Some(error) =
-            endpoint.error.as_deref().filter(|_| endpoint.state != LocalEngineState::Loaded || endpoint.stale)
-        {
+        if let Some(error) = error {
             subtitle.push_str(" · ");
             subtitle.push_str(error);
         }
-        let title = if endpoint.models.is_empty() {
-            format::escape("No models listed")
-        } else {
-            format::escape(&endpoint.models.join(", "))
-        };
+        let title = format::escape(&crate::dashboard_engines::models(endpoint));
         let endpoint_row = adw::ActionRow::builder().title(title).subtitle(format::escape(&subtitle)).build();
         endpoint_row.add_suffix(&crate::skills::optimize_button(&self.app, current, controller, endpoint));
         if endpoint.state != LocalEngineState::Loaded || endpoint.controller_id.is_empty() {
@@ -368,11 +362,8 @@ impl Inner {
     }
 
     fn loader(self: &Rc<Self>, controller: &LocalController) -> Option<adw::ComboRow> {
-        let ready: Vec<_> = controller
-            .recipes
-            .iter()
-            .filter(|recipe| controller.reachable && recipe.fits && recipe.blocked.is_none())
-            .collect();
+        let ready: Vec<_> =
+            controller.recipes.iter().filter(|recipe| recipe.fits && recipe.blocked.is_none()).collect();
         let first = ready.first()?;
         let names = gtk::StringList::new(&[]);
         for recipe in &ready {
@@ -652,11 +643,7 @@ fn facts(controller: &LocalController) -> Vec<adw::ActionRow> {
         rows.push(
             adw::ActionRow::builder()
                 .title("Hardware")
-                .subtitle(format::escape(&format!(
-                    "{} · {} CPUs",
-                    if hardware.gpu_summary.is_empty() { "No GPU" } else { &hardware.gpu_summary },
-                    hardware.cpus
-                )))
+                .subtitle(format::escape(&format!("{} · {} CPUs", hardware.gpu_summary, hardware.cpus)))
                 .build(),
         );
     }
@@ -729,7 +716,7 @@ fn usage_group(usage: Option<&LocalUsage>) -> adw::PreferencesGroup {
         &format!("{} measured", format::tokens(usage.measured_requests)),
     ));
     group.add(&metrics);
-    let chart = chart_card("Daily processed tokens", &usage.daily, false);
+    let chart = chart_card("Daily processed tokens", &usage.daily);
     chart.set_margin_top(10);
     group.add(&chart);
     let list = gtk::ListBox::new();

@@ -173,7 +173,7 @@ impl SettingsDialog {
             state.distills,
             state.daemon.as_ref().map(|daemon| daemon.socket.as_str()).unwrap_or_default()
         );
-        if *self.inner.providers_shown.borrow() == shown && !self.inner.providers.borrow().is_empty() {
+        if *self.inner.providers_shown.borrow() == shown {
             return;
         }
         self.inner.providers_shown.replace(shown);
@@ -187,12 +187,7 @@ impl SettingsDialog {
             .build();
         let refresh = gtk::Button::builder().label("Refresh Providers").valign(gtk::Align::Center).build();
         refresh.add_css_class("flat");
-        let weak = Weak::clone(app);
-        refresh.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.core.run(local_studio_core::Studio::load_providers);
-            }
-        });
+        crate::providers::clicked(&refresh, app, |app| app.core.run(local_studio_core::Studio::load_providers));
         group.set_header_suffix(Some(&refresh));
         if let Some(daemon) = &state.daemon {
             let mut subtitle = String::new();
@@ -227,8 +222,8 @@ impl SettingsDialog {
         for provider in usable {
             let hidden = state.hidden.iter().filter(|key| key.provider == provider.id).count();
             let count = crate::providers::models_text(provider.model_count);
-            let subtitle = if hidden > 0 { Cow::Owned(format!("{count} · {hidden} hidden")) } else { count };
-            let row = adw::ExpanderRow::builder().title(format::escape(&provider.name)).subtitle(&*subtitle).build();
+            let subtitle = if hidden > 0 { format!("{count} · {hidden} hidden") } else { count };
+            let row = adw::ExpanderRow::builder().title(format::escape(&provider.name)).subtitle(subtitle).build();
             let mut models = state.models.iter().filter(|model| model.provider == provider.id).peekable();
             if models.peek().is_none() {
                 row.add_row(&adw::ActionRow::builder().title("No models in the catalog.").build());
@@ -273,12 +268,9 @@ impl SettingsDialog {
             let customized = binding.shortcut != binding.default_shortcut;
             let record = icons::flat(icons::KEYBOARD, &format!("Record Shortcut for {}", binding.title));
             record.set_valign(gtk::Align::Center);
-            let weak = Weak::clone(app);
             let (command, title) = (binding.command.clone(), binding.title.clone());
-            record.connect_clicked(move |_| {
-                if let Some(app) = weak.upgrade() {
-                    crate::commands::record_shortcut(&app, command.clone(), &title);
-                }
+            crate::providers::clicked(&record, app, move |app| {
+                crate::commands::record_shortcut(app, command.clone(), &title);
             });
             row.add_suffix(&record);
             let (icon, tooltip, next) = if customized {
@@ -289,13 +281,10 @@ impl SettingsDialog {
             let button = icons::flat(icon, &tooltip);
             button.set_valign(gtk::Align::Center);
             button.set_sensitive(customized || binding.shortcut.is_some());
-            let weak = Weak::clone(app);
             let command = binding.command.clone();
-            button.connect_clicked(move |_| {
-                if let Some(app) = weak.upgrade() {
-                    let (command, next) = (command.clone(), next.clone());
-                    app.core.run(|studio| studio.set_keybinding(command, next));
-                }
+            crate::providers::clicked(&button, app, move |app| {
+                let (command, next) = (command.clone(), next.clone());
+                app.core.run(|studio| studio.set_keybinding(command, next));
             });
             row.add_suffix(&button);
             group.add(&row);
@@ -395,12 +384,6 @@ fn read<R>(app: &Weak<App>, get: impl FnOnce(&Settings) -> R) -> R {
     }
 }
 
-fn set_subtitle(row: &impl IsA<adw::ActionRow>, subtitle: &str) {
-    if !subtitle.is_empty() {
-        row.set_subtitle(subtitle);
-    }
-}
-
 fn switch(
     group: &adw::PreferencesGroup,
     app: &Weak<App>,
@@ -409,8 +392,7 @@ fn switch(
     get: fn(&Settings) -> bool,
     set: fn(&mut Settings, bool),
 ) {
-    let row = adw::SwitchRow::builder().title(title).active(read(app, get)).build();
-    set_subtitle(&row, subtitle);
+    let row = adw::SwitchRow::builder().title(title).subtitle(subtitle).active(read(app, get)).build();
     let weak = Weak::clone(app);
     row.connect_active_notify(move |row| {
         let active = row.is_active();
@@ -428,8 +410,7 @@ fn combo(
     get: impl Fn(&Settings) -> usize,
     set: impl Fn(&mut Settings, usize) + 'static,
 ) {
-    let row = adw::ComboRow::builder().title(title).model(&gtk::StringList::new(options)).build();
-    set_subtitle(&row, subtitle);
+    let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(options)).build();
     row.set_selected(u32::try_from(read(app, &get)).unwrap_or(0));
     let weak = Weak::clone(app);
     row.connect_selected_notify(move |row| {
@@ -474,7 +455,7 @@ fn spin(
 ) {
     let row = adw::SpinRow::with_range(f64::from(range.0), f64::from(range.1), f64::from(range.2));
     row.set_title(title);
-    set_subtitle(&row, subtitle);
+    row.set_subtitle(subtitle);
     row.set_value(f64::from(read(app, get)));
     let weak = Weak::clone(app);
     row.connect_value_notify(move |row| {

@@ -12,15 +12,16 @@ pub fn present(app: &Rc<App>) {
     let dialog = adw::Dialog::builder().title("Welcome").content_width(560).content_height(520).can_close(true).build();
     let carousel = adw::Carousel::builder().allow_scroll_wheel(false).allow_mouse_drag(false).vexpand(true).build();
     let state = app.state.borrow();
-    let connected = matches!(state.connection, Some(Connection::Ready));
+    let (status, class) = if matches!(state.connection, Some(Connection::Ready)) {
+        ("Connected to the Eukhe daemon", "serving")
+    } else {
+        ("Starting the Eukhe daemon…", "loading")
+    };
     carousel.append(&page(
         icons::COMPUTER,
         "Welcome to Local Studio",
         "Local Studio runs coding agents on your machines. Threads live in the Eukhe daemon, so they keep working while this window is closed.",
-        &status_row(
-            if connected { "Connected to the Eukhe daemon" } else { "Starting the Eukhe daemon…" },
-            connected,
-        ),
+        &status_row(status, class),
     ));
     let providers = adw::PreferencesGroup::new();
     let ready = state.providers.iter().any(|provider| provider.configured);
@@ -29,12 +30,13 @@ pub fn present(app: &Rc<App>) {
             .title(format::escape(&provider.name))
             .subtitle(format!("{} models", provider.model_count))
             .build();
-        let label = gtk::Label::new(Some(if provider.configured { "Ready" } else { "Not set up" }));
-        label.add_css_class("ls-pill");
-        if provider.configured {
-            label.add_css_class("status-done");
-        }
-        label.set_valign(gtk::Align::Center);
+        let label = if provider.configured {
+            let pill = crate::pages::pill("Ready");
+            pill.add_css_class("status-done");
+            pill
+        } else {
+            crate::pages::pill("Not set up")
+        };
         row.add_suffix(&label);
         providers.add(&row);
     }
@@ -199,13 +201,13 @@ fn page(icon: &str, title: &str, body: &str, content: &impl IsA<gtk::Widget>) ->
     column
 }
 
-fn status_row(text: &str, ok: bool) -> gtk::Box {
+fn status_row(text: &str, class: &str) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     row.set_halign(gtk::Align::Center);
     row.set_margin_top(12);
     let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     dot.add_css_class("ls-dot");
-    dot.add_css_class(if ok { "serving" } else { "loading" });
+    dot.add_css_class(class);
     dot.set_valign(gtk::Align::Center);
     row.append(&dot);
     row.append(&gtk::Label::new(Some(text)));

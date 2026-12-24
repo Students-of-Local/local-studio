@@ -163,16 +163,15 @@ impl Extras {
             self.close();
             return;
         };
-        let kind = trigger.kind;
-        self.trigger.replace(Some(trigger));
-        let stored = self.trigger.borrow();
-        let query = stored.as_ref().map_or("", |trigger| trigger.query.as_str());
+        let mut stored = self.trigger.borrow_mut();
+        let trigger = stored.insert(trigger);
+        let query = trigger.query.as_str();
         let (project, root) = {
             let state = app.state.borrow();
             (state.current_project().map(str::to_owned), state.workspace_dir().map(str::to_owned))
         };
         let key = project.as_deref().unwrap_or_default();
-        match kind {
+        match trigger.kind {
             Kind::Command => {
                 if stale(&self.commands_key, key) {
                     let request = app.ask(Target::Commands);
@@ -182,7 +181,7 @@ impl Extras {
             }
             Kind::Skill => {
                 if stale(&self.skills_key, key) {
-                    let request = app.ask(Target::Skills);
+                    let request = app.core.request();
                     app.core.run(|studio| studio.list_skills(request, project));
                 }
                 self.show_skills(query);
@@ -284,10 +283,12 @@ impl Extras {
     }
 
     pub fn mentions_loaded(&self, request: &str, hits: &[SearchHit]) {
-        let open = self.trigger.borrow().as_ref().is_some_and(|trigger| trigger.kind == Kind::Mention);
-        if !open || *self.pending.borrow() != request {
-            return;
+        if *self.pending.borrow() == request {
+            self.refresh(Kind::Mention, |extras, _| extras.show_mentions(hits));
         }
+    }
+
+    fn show_mentions(&self, hits: &[SearchHit]) {
         let items = hits
             .iter()
             .take(MENU_LIMIT)
@@ -354,11 +355,15 @@ impl Extras {
             }
             self.list.append(&row);
         }
-        if let Some(first) = self.list.row_at_index(0) {
-            self.list.select_row(Some(&first));
-        }
+        self.select(0);
         self.items.replace(items);
         self.menu.set_visible(true);
+    }
+
+    fn select(&self, index: i32) {
+        if let Some(row) = self.list.row_at_index(index) {
+            self.list.select_row(Some(&row));
+        }
     }
 
     fn close(&self) {
@@ -371,23 +376,15 @@ impl Extras {
         if self.menu.is_visible() {
             let current = self.list.selected_row().map_or(0, |row| row.index());
             match key {
-                gdk::Key::Down | gdk::Key::Up => {
-                    let next = if key == gdk::Key::Down { current + 1 } else { (current - 1).max(0) };
-                    if let Some(row) = self.list.row_at_index(next) {
-                        self.list.select_row(Some(&row));
-                    }
-                    return glib::Propagation::Stop;
-                }
+                gdk::Key::Down => self.select(current + 1),
+                gdk::Key::Up => self.select((current - 1).max(0)),
                 gdk::Key::Tab | gdk::Key::Return | gdk::Key::KP_Enter if !self.items.borrow().is_empty() => {
                     self.accept(app, usize::try_from(current).unwrap_or(0));
-                    return glib::Propagation::Stop;
                 }
-                gdk::Key::Escape => {
-                    self.close();
-                    return glib::Propagation::Stop;
-                }
+                gdk::Key::Escape => self.close(),
                 _ => return glib::Propagation::Proceed,
             }
+            return glib::Propagation::Stop;
         }
         if !matches!(key, gdk::Key::Up | gdk::Key::Down) {
             return glib::Propagation::Proceed;
@@ -415,9 +412,6 @@ impl Extras {
 
     fn accept(&self, app: &Rc<App>, index: usize) {
         let Some(start) = self.trigger.borrow().as_ref().map(|trigger| trigger.start) else { return };
-        if index >= self.items.borrow().len() {
-            return;
-        }
         let Some(item) = self.items.take().into_iter().nth(index) else { return };
         let view = app.composer.view();
         let buffer = view.buffer();
@@ -554,10 +548,8 @@ fn stale(seen: &RefCell<Option<String>>, key: &str) -> bool {
     seen.replace(Some(key.to_owned())).as_deref() != Some(key)
 }
 
-fn remove_at<T>(items: &mut Vec<T>, index: usize) {
-    if index < items.len() {
-        items.remove(index);
-    }
+pub fn remove_at<T>(items: &mut Vec<T>, index: usize) -> Option<T> {
+    (index < items.len()).then(|| items.remove(index))
 }
 
 fn skill_source(source: local_studio_core::SkillSource) -> &'static str {

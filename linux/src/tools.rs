@@ -4,7 +4,7 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 
-use crate::app::App;
+use crate::app::{on_thread, App};
 use crate::format;
 use crate::icons;
 use crate::picker::{Picker, Row, Spec};
@@ -90,14 +90,7 @@ impl Tools {
         let meter = gtk::MenuButton::builder().child(&face).popover(&popover).tooltip_text("Context Window").build();
         meter.add_css_class("flat");
         meter.set_visible(false);
-        let weak = Weak::clone(app);
-        compact.connect_clicked(move |_| {
-            let Some(app) = weak.upgrade() else { return };
-            let thread = app.state.borrow().selected.clone();
-            if let Some(thread) = thread {
-                app.core.run(|studio| studio.compact(thread));
-            }
-        });
+        compact.connect_clicked(on_thread(app, |app, thread| app.core.run(|studio| studio.compact(thread))));
 
         let stash = stash_picker(app);
         let entries: Vec<String> = prefs::get("stash")
@@ -151,10 +144,7 @@ impl Tools {
     }
 
     fn restore(&self, app: &Rc<App>, index: usize) {
-        let entry = {
-            let mut entries = self.entries.borrow_mut();
-            (index < entries.len()).then(|| entries.remove(index))
-        };
+        let entry = crate::extras::remove_at(&mut self.entries.borrow_mut(), index);
         let Some(entry) = entry else { return };
         let current = app.composer.text();
         if !current.trim().is_empty() {
@@ -173,10 +163,7 @@ impl Tools {
     }
 
     fn discard(&self, index: usize) {
-        let removed = {
-            let mut entries = self.entries.borrow_mut();
-            (index < entries.len()).then(|| entries.remove(index))
-        };
+        let removed = crate::extras::remove_at(&mut self.entries.borrow_mut(), index);
         if removed.is_some() {
             self.save();
         }
@@ -231,7 +218,7 @@ fn stash_picker(app: &Weak<App>) -> Picker {
             }
         }
     });
-    picker.set_icon(Some(icons::SAVE));
+    picker.set_icon(icons::SAVE);
     icons::describe(&picker.button, spec.tooltip);
     let weak = Weak::clone(app);
     picker.connect_remove(move |id| {

@@ -65,6 +65,7 @@ pub struct UsageView {
     sparkline: Sparkline,
     figures: [FigureView; 6],
     summary: TokenSummary,
+    lifetime_cost: gtk::Label,
     heatmap: Heatmap,
     table: gtk::Box,
 }
@@ -85,12 +86,7 @@ impl UsageView {
         let mut periods = Vec::new();
         for period in PERIODS {
             let button = parts::button(&gtk::Label::new(Some(period_names(period).0)), false);
-            let weak = Weak::clone(app);
-            button.connect_clicked(move |_| {
-                if let Some(app) = weak.upgrade() {
-                    app.usage.set_period(&app, period);
-                }
-            });
+            crate::providers::clicked(&button, app, move |app| app.usage.set_period(app, period));
             buttons.append(&button);
             periods.push((period, button));
         }
@@ -114,8 +110,8 @@ impl UsageView {
         left.set_hexpand(true);
         left.append(&header);
         left.append(&grid);
-        let summary = TokenSummary::build(&["Lifetime cost"]);
-        summary.move_since();
+        let summary = TokenSummary::build();
+        let lifetime_cost = parts::summary_row(&summary.rows, "Lifetime cost");
         let heatmap = Heatmap::build();
         let table = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let footnote = label(FOOTNOTE, &["dim-label", "ls-dash-small"]);
@@ -128,7 +124,20 @@ impl UsageView {
         root.append(&parts::hairline(36, 34));
         root.append(&table);
         root.append(&footnote);
-        Self { root, heading, detail, periods, hero, chart_title, sparkline, figures, summary, heatmap, table }
+        Self {
+            root,
+            heading,
+            detail,
+            periods,
+            hero,
+            chart_title,
+            sparkline,
+            figures,
+            summary,
+            lifetime_cost,
+            heatmap,
+            table,
+        }
     }
 
     pub fn fill(&self, report: &UsageReport, metric: Metric, selected: UsagePeriod) {
@@ -154,7 +163,7 @@ impl UsageView {
             view.set(figure);
         }
         self.summary.set(Some(&report.lifetime), "Counted from saved agent sessions as models answer.");
-        self.summary.set_extra(0, Some(&numbers::cost(report.lifetime_cost_usd)));
+        self.lifetime_cost.set_label(&numbers::cost(report.lifetime_cost_usd));
         self.fill_table(report, metric);
     }
 

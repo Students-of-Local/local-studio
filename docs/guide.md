@@ -74,7 +74,7 @@ decisions in `spec/README.md` before you claim a law holds.
    `.swift`, `.ts`, `.mjs`, `.nu`, `.lean`). Laws are proven only with Anneal; a new smoke only
    for a new boundary (process, protocol, file format), else extend a smoke function.
 5. Least maintenance: reuse Eukhe, ACP adapters, existing crates; copy no project's code in.
-   One change per PR, rebased on main.
+   One change per commit, landed with `nu gate.nu land`.
 6. Build the real binaries and use the app. Commit with a one-line message (pre-commit runs
    `nu gate.nu fast`).
 7. A change users can see also updates the user pages in `docs/users/` (start at
@@ -226,6 +226,9 @@ rejected).
   takes no skip: without cargo-anneal a commit that touches `decide/` is rejected.
 - `nu gate.nu push`, pre-push, each pushed tip: also `controller-test`, `linux-clippy`,
   `linux-build`, `macos`, `smokes`, `selftest`.
+- `nu gate.nu land`: waits for its turn on this machine, fetches, rebases on origin/main and pushes
+  `HEAD` to main, so pre-push judges the commit that lands. A conflict stops it: resolve it,
+  `git rebase --continue`, land again. Never push with `--no-verify`.
 - `nu gate.nu full`: every check on `HEAD`, comments since `gate.nu:SINCE`; then names what no
   check runs (`gate.nu:unwired`): the core smokes not in `gate.nu:SMOKES`, the GUI smokes and
   snapshots, `linux/bundle.nu`, `release.nu` and the release workflow, `computer_smoke` off Linux.

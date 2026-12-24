@@ -669,7 +669,7 @@ def runs []: nothing -> list<string> {
     ps --long | each { |run| $"($run.pid) ($run.start_time | format date '%s')" }
 }
 
-def lock [slot: path, --wait] {
+def lock [slot: path] {
     mkdir $slot
     let file = ($slot | path join "lock")
     let mine = ($slot | path join $"lock.($nu.pid)")
@@ -684,12 +684,8 @@ def lock [slot: path, --wait] {
         }
         let holder = (do $held)
         if ($holder | is-not-empty) and $holder in (runs) {
-            if not $wait {
-                rm -f $mine
-                error make { msg: $"gate run ($holder | split row ' ' | first) is using ($slot); wait for it to finish" }
-            }
             if not $told {
-                print $"WAITING for gate run ($holder | split row ' ' | first) to finish its check: every gate run takes ($slot), one at a time"
+                print $"WAITING for gate run ($holder | split row ' ' | first) to finish: gate runs take ($slot) one at a time"
                 $told = true
             }
             $failed = 0
@@ -751,7 +747,7 @@ def judge [mode: string, label: string, repo: path, rev: string, base: string, s
         let start = (date now)
         let locked = $entry.lane in $LOCKED
         if $locked {
-            lock --wait (builder)
+            lock (builder)
         }
         let result = (try { check $entry.name (if $locked { $ctx | update tree (materialize $repo $ctx.build $tree) } else { $ctx }) } catch { |failure| { status: fail, note: $failure.msg } })
         if $locked {
@@ -1179,6 +1175,15 @@ def "main push" [remote?: string, url?: string, --accept-skip: string = ""] {
     }
 }
 
+def "main land" [] {
+    let turn = (builder | path join "land")
+    lock $turn
+    ^git fetch origin main
+    ^git rebase origin/main
+    ^git -c core.hooksPath=.githooks push origin HEAD:main
+    rm -f ($turn | path join "lock")
+}
+
 def "main full" [--accept-skip: string = "", --runner] {
     let repo = (repository)
     scrub
@@ -1541,7 +1546,7 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
 }
 
 def main [] {
-    print "nu gate.nu install | fast | push [--accept-skip a,b] | full [--accept-skip a,b] [--runner] | selftest [plant ...] | settings [--check] | runner install [--name n] [--agent dir] | runner check"
+    print "nu gate.nu install | fast | push [--accept-skip a,b] | land | full [--accept-skip a,b] [--runner] | selftest [plant ...] | settings [--check] | runner install [--name n] [--agent dir] | runner check"
     for law in ($LAWS | columns) {
         print $"law ($law): ($LAWS | get $law)"
     }

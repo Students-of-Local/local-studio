@@ -34,6 +34,10 @@ export def pins [repo: path]: nothing -> record<archive: string, archive_sha256:
     }
 }
 
+def download [url: string, file: path] {
+    ^curl --fail --location --silent --show-error --speed-limit 1000 --speed-time 60 --output $file $url
+}
+
 export def pin [repo: path] {
     let pinned = (tag $repo)
     let version = ($pinned | str replace "eukhe-v" "")
@@ -42,7 +46,7 @@ export def pin [repo: path] {
         $platforms | each { |name|
             let stem = $"eukhe-($version)-($name)"
             let archive = ($scratch | path join $"($stem).tar.gz")
-            http get --raw $"https://github.com/gildrb/eukhe/releases/download/($pinned)/($stem).tar.gz" | save $archive
+            download $"https://github.com/gildrb/eukhe/releases/download/($pinned)/($stem).tar.gz" $archive
             ^gh attestation verify $archive --repo gildrb/eukhe
             [$"(open --raw $archive | hash sha256)  ($stem).tar.gz" $"(^tar -xzOf $archive eukhe | hash sha256)  ($stem)/eukhe"]
         } | flatten
@@ -79,7 +83,7 @@ def fetch [repo: path, cache: path]: nothing -> path {
         let url = $"https://github.com/gildrb/eukhe/releases/download/($pinned)/($pin.archive)"
         let download = (mktemp --tmpdir-path $cache $"($pin.archive).XXXXXX")
         print -e $"fetching ($url)"
-        http get --raw $url | save -f $download
+        download $url $download
         $download
     }
     let actual = (open --raw $source | hash sha256)

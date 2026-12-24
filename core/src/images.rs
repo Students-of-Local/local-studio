@@ -1,11 +1,19 @@
 use std::io::Cursor;
 
+use base64::alphabet::STANDARD;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use base64::Engine as _;
 use image::{ImageFormat, ImageReader};
 
 use crate::model::ImageThumbnail;
 
 const THUMBNAIL_EDGE: u32 = 512;
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64: GeneralPurpose = GeneralPurpose::new(
+    &STANDARD,
+    GeneralPurposeConfig::new()
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
 
 pub(crate) fn thumbnail(mime_type: &str, encoded: &str) -> Option<ImageThumbnail> {
     let bytes = decode_base64(encoded)?;
@@ -28,22 +36,8 @@ pub(crate) fn thumbnail(mime_type: &str, encoded: &str) -> Option<ImageThumbnail
 }
 
 pub(crate) fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(encoded.len() / 4 * 3);
-    let mut buffer = 0u32;
-    let mut bits = 0u32;
-    for byte in encoded.bytes() {
-        let value = match byte {
-            b'=' => break,
-            b' ' | b'\n' | b'\r' | b'\t' => continue,
-            _ => (0u32..).zip(BASE64).find(|&(_, &candidate)| candidate == byte).map(|(value, _)| value)?,
-        };
-        buffer = (buffer << 6) | value;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            let [low, ..] = (buffer >> bits).to_le_bytes();
-            out.push(low);
-        }
-    }
-    Some(out)
+    BASE64
+        .decode(encoded)
+        .or_else(|_| BASE64.decode(encoded.split_ascii_whitespace().flat_map(str::bytes).collect::<Vec<u8>>()))
+        .ok()
 }

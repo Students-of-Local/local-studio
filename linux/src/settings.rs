@@ -519,11 +519,16 @@ const fn lss_wanted(state: Option<LssUse>) -> bool {
     matches!(state, Some(LssUse::On | LssUse::Installing))
 }
 
+struct ModelRow {
+    title: &'static str,
+    subtitle: &'static str,
+    unset: &'static str,
+}
+
 fn model_combo(
     group: &adw::PreferencesGroup,
     app: &Rc<App>,
-    title: &str,
-    subtitle: &str,
+    row: &ModelRow,
     models: &[ModelOption],
     get: fn(&Settings) -> (Option<&str>, Option<&str>),
     set: fn(&mut Settings, Option<String>, Option<String>),
@@ -531,14 +536,14 @@ fn model_combo(
     let keys: Rc<[(String, String)]> = models.iter().map(|model| (model.provider.clone(), model.id.clone())).collect();
     let names: Vec<String> = models.iter().map(|model| format!("{} · {}", model_name(model), model.provider)).collect();
     let mut refs = Vec::with_capacity(names.len() + 1);
-    refs.push("Automatic");
+    refs.push(row.unset);
     refs.extend(names.iter().map(String::as_str));
     let lookup = Rc::clone(&keys);
     combo(
         group,
         app,
-        title,
-        subtitle,
+        row.title,
+        row.subtitle,
         &refs,
         move |settings| {
             let (provider, model) = get(settings);
@@ -565,8 +570,7 @@ fn general_page(
     model_combo(
         &defaults,
         app,
-        "Default model",
-        "Used for new threads",
+        &ModelRow { title: "Default model", subtitle: "Used for new threads", unset: "Automatic" },
         &state.models,
         |settings| (settings.default_provider.as_deref(), settings.default_model.as_deref()),
         |settings, provider, model| {
@@ -902,13 +906,32 @@ fn general_page(
     model_combo(
         &generation,
         app,
-        "Text generation model",
-        "Titles, commit messages and pull requests",
+        &ModelRow {
+            title: "Text generation model",
+            subtitle: "Titles, commit messages and pull requests",
+            unset: "Automatic",
+        },
         &state.models,
         |settings| (settings.text_generation_provider.as_deref(), settings.text_generation_model.as_deref()),
         |settings, provider, model| {
             settings.text_generation_provider = provider;
             settings.text_generation_model = model;
+        },
+    );
+    let swarms = group(&page, "Swarms");
+    model_combo(
+        &swarms,
+        app,
+        &ModelRow {
+            title: "Worker model",
+            subtitle: "Runs the parts of a /swarm request. The thread's own model leads and checks them.",
+            unset: "None",
+        },
+        &state.models,
+        |settings| (settings.swarm_worker_provider.as_deref(), settings.swarm_worker_model.as_deref()),
+        |settings, provider, model| {
+            settings.swarm_worker_provider = provider;
+            settings.swarm_worker_model = model;
         },
     );
     group(&page, "About").add(version);
@@ -1225,8 +1248,7 @@ fn source_control_page(app: &Rc<App>, state: &State) -> adw::PreferencesPage {
     model_combo(
         &writing,
         app,
-        "Source control writer model",
-        "",
+        &ModelRow { title: "Source control writer model", subtitle: "", unset: "Automatic" },
         &state.models,
         |settings| (settings.source_control_provider.as_deref(), settings.source_control_model.as_deref()),
         |settings, provider, model| {

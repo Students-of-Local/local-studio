@@ -479,6 +479,8 @@ struct AgentsSurfaceView: View {
 
     var body: some View {
         let agents = panels.agents
+        let swarms = panels.swarms
+        let held = Set(swarms.flatMap(\.agents).compactMap(\.child))
         VStack(spacing: 0) {
             PanelToolbar {
                 Text("Subagents")
@@ -490,12 +492,15 @@ struct AgentsSurfaceView: View {
                     .foregroundStyle(Theme.secondaryText)
                     .monospacedDigit()
             }
-            if agents.isEmpty {
-                PanelMessage(symbol: "person.2.fill", title: "No subagents in this thread yet.", detail: "Agents the assistant starts during a turn appear here while they run.")
+            if agents.isEmpty, swarms.isEmpty {
+                PanelMessage(symbol: "person.2.fill", title: "No subagents in this thread yet.", detail: "Type /swarm and a request to start some. Agents the assistant starts during a turn appear here too.")
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(agents, id: \.id) { agent in
+                        ForEach(swarms, id: \.id) { run in
+                            SwarmCard(run: run, agents: agents, panels: panels)
+                        }
+                        ForEach(agents.filter { !held.contains($0.id) }, id: \.id) { agent in
                             AgentRow(
                                 agent: agent,
                                 expanded: panels.expandedAgents.contains(agent.id),

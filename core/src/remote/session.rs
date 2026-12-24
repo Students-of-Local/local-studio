@@ -571,6 +571,7 @@ impl Session {
             | Update::ComputerSwitch { .. }
             | Update::BrowserUse { .. }
             | Update::LssUse { .. }
+            | Update::Swarms { .. }
             | Update::Branches { .. }
             | Update::TurnDiff { .. }
             | Update::Files { .. }

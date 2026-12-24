@@ -358,12 +358,18 @@ pub struct AgentsSurface {
     pub root: gtk::ScrolledWindow,
     list: gtk::ListBox,
     status: gtk::Label,
+    swarms: crate::swarm::Swarms,
 }
 
 impl AgentsSurface {
     pub fn new() -> Self {
-        let (root, list, status) = status_list("No subagents in this thread yet.");
-        Self { root, list, status }
+        let (root, list, status) =
+            status_list("No subagents in this thread yet. Type /swarm and a request to start some.");
+        let swarms = crate::swarm::Swarms::new();
+        if let Some(column) = list.parent().and_downcast::<gtk::Box>() {
+            column.prepend(&swarms.root);
+        }
+        Self { root, list, status, swarms }
     }
 
     pub fn render(&self, app: &std::rc::Rc<App>) {
@@ -371,8 +377,11 @@ impl AgentsSurface {
         let state = app.state.borrow();
         let thread = state.selected.as_ref();
         let agents = thread.and_then(|thread| state.subagents.get(thread)).map_or(&[][..], Vec::as_slice);
+        let runs = thread.and_then(|thread| state.swarms.get(thread)).map_or(&[][..], Vec::as_slice);
+        self.swarms.render(app, thread, runs, agents);
         let now = format::now_ms();
-        for agent in agents {
+        let alone: Vec<_> = agents.iter().filter(|agent| !crate::swarm::holds(runs, &agent.id)).collect();
+        for agent in &alone {
             let (label, class) = if agent.running {
                 ("Working", "status-working")
             } else {
@@ -435,8 +444,8 @@ impl AgentsSurface {
             row.add_row(&text);
             self.list.append(&row);
         }
-        self.list.set_visible(!agents.is_empty());
-        self.status.set_visible(agents.is_empty());
+        self.list.set_visible(!alone.is_empty());
+        self.status.set_visible(alone.is_empty() && runs.is_empty());
     }
 }
 

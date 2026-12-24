@@ -189,6 +189,8 @@ final class StudioStore {
             conversation.setSkills(request: request, skills: skills)
         case .subagents(let thread, let agents):
             workspace.setSubagents(thread: thread, agents: agents)
+        case .swarms(let thread, let runs):
+            workspace.setSwarms(thread: thread, runs: runs)
         case .messageImage(let request, let mimeType, let data):
             requests.settle(request)
             conversation.setMessageImage(request: request, mimeType: mimeType, data: data)

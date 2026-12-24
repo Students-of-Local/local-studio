@@ -212,6 +212,7 @@ impl Fold for View {
             | Update::Commands { .. }
             | Update::Skills { .. }
             | Update::Subagents { .. }
+            | Update::Swarms { .. }
             | Update::MessageImage { .. }
             | Update::ComputerUse { .. }
             | Update::ComputerBar { .. }

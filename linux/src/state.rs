@@ -89,6 +89,7 @@ pub struct State {
     pub daemon: Option<DaemonInfo>,
     pub kernel: Option<KernelState>,
     pub subagents: HashMap<String, Vec<Subagent>>,
+    pub swarms: HashMap<String, Vec<local_studio_core::SwarmRun>>,
     pub providers: Vec<ProviderStatus>,
     pub archived: Vec<ThreadRow>,
     pub git: HashMap<String, GitStatus>,

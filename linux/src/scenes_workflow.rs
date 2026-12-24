@@ -20,6 +20,13 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             app.apply(vec![Update::Subagents { thread: FOCUSED.to_string(), agents: subagents() }]);
             app.panel.show(Surface::Agents);
         }
+        "68-swarm-running" | "69-swarm-failed" => {
+            let running = scene == "68-swarm-running";
+            conversation(app, running);
+            let thread = FOCUSED.to_string();
+            app.apply(vec![Update::Swarms { thread, runs: vec![crate::swarm::sample(running)] }]);
+            app.panel.show(Surface::Agents);
+        }
         "40-fast-mode" => {
             conversation(app, false);
             let info = app.state.borrow().info.clone();

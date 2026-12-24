@@ -53,6 +53,7 @@ use crate::search;
 use crate::session::{self, Lane, LiveState};
 use crate::skills::{self, Resources};
 use crate::store::{self, Store, StoredProject, ThreadFlags};
+use crate::swarm::{self, SwarmRun, SwarmState};
 use crate::threads::{self, ChildRow, Facts, GitHead, InboxPrefs, RosterRow, SavedRow};
 use crate::transcript::{self, Transcript};
 use crate::updates;
@@ -79,6 +80,8 @@ const RELINK_ATTEMPTS: u32 = 20;
 const PROBE_TIMEOUT_MS: u64 = 5_000;
 const KILL_TIMEOUT_MS: u64 = 15_000;
 const INDEX_INLINE_BYTES: usize = 256 * 1024;
+const SWARM_PERIOD: Duration = Duration::from_secs(2);
+const SWARM_GUIDE: &str = "swarm.md";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -325,6 +328,13 @@ pub(crate) enum Command {
     CancelSubagent {
         thread: String,
         child: String,
+    },
+    CancelSwarm {
+        thread: String,
+        run: String,
+    },
+    RefreshSwarms {
+        thread: String,
     },
     LoadMessageImage {
         request: String,
@@ -735,6 +745,10 @@ impl Studio {
         self.send_command(Command::CancelSubagent { thread, child });
     }
 
+    pub fn cancel_swarm(&self, thread: String, run: String) {
+        self.send_command(Command::CancelSwarm { thread, run });
+    }
+
     pub fn load_message_image(&self, request: String, thread: String, entry: String, index: u32) {
         self.send_command(Command::LoadMessageImage { request, thread, entry, index });
     }
@@ -916,6 +930,30 @@ struct RlmChild {
     answer_preview: Option<String>,
 }
 
+#[derive(Deserialize, Default)]
+struct ChildModels<'a> {
+    #[serde(borrow)]
+    children: Vec<ChildModel<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChildModel<'a> {
+    #[serde(borrow)]
+    id: Option<&'a str>,
+    #[serde(borrow)]
+    session_name: Option<&'a str>,
+    #[serde(borrow)]
+    model: Option<&'a str>,
+}
+
+impl ChildModels<'_> {
+    fn named(&self, name: &str) -> Option<swarm::Child> {
+        let child = self.children.iter().find(|child| child.session_name == Some(name))?;
+        Some(swarm::Child { id: child.id?.to_owned(), model: child.model.map(str::to_owned) })
+    }
+}
+
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum ChildStatus {
@@ -1095,6 +1133,8 @@ struct Thread {
     reopen: bool,
     resources: Option<Resources>,
     rlm_children: Vec<Subagent>,
+    swarms: Vec<SwarmRun>,
+    swarm_due: bool,
     computer_noticed: bool,
     text: Option<Arc<str>>,
 }
@@ -1681,6 +1721,19 @@ impl Actor {
                 };
                 self.report(result);
                 self.refresh_subagents(&thread).await;
+            }
+            Command::CancelSwarm { thread, run } => {
+                let result = self.cancel_swarm(&thread, run).await;
+                self.report(result);
+                self.refresh_subagents(&thread).await;
+            }
+            Command::RefreshSwarms { thread } => {
+                if let Some(known) = self.threads.get_mut(&thread) {
+                    known.swarm_due = false;
+                }
+                if self.read_children(&thread).await {
+                    self.emit_subagents(&thread);
+                }
             }
             Command::ReadThread { thread, answer } => self.read_thread(&thread, answer),
             Command::LoadMessageImage { request, thread, entry, index } => {
@@ -2465,7 +2518,9 @@ impl Actor {
             return Err("Write a message first.".to_owned());
         }
         let active = self.ensure_open(id).await?;
-        let message = if message.starts_with('/') || message.contains('$') {
+        let message = if let Some(request) = swarm::request(&message) {
+            self.swarm_brief(id, request)?
+        } else if message.starts_with('/') || message.contains('$') {
             self.expand(id, &active, &message).await
         } else {
             message
@@ -3545,15 +3600,99 @@ impl Actor {
     }
 
     async fn refresh_subagents(&mut self, id: &str) {
-        let Some(active) = self.live_active(id).map(str::to_owned) else { return };
-        let command = DaemonCommand::GetRlmChildren { id: None, active_session_id: active, rest: daemon::no_rest() };
-        if let Ok(data) = self.call(command).await {
-            let children = read::<ChildrenReply>(&data).children.into_iter().filter_map(RlmChild::subagent).collect();
-            if let Some(thread) = self.threads.get_mut(id) {
-                thread.rlm_children = children;
-            }
+        if self.live_active(id).is_none() {
+            return;
         }
+        self.read_children(id).await;
         self.emit_subagents(id);
+    }
+
+    async fn read_children(&mut self, id: &str) -> bool {
+        let Some(active) = self.live_active(id).map(str::to_owned) else { return false };
+        let command =
+            DaemonCommand::GetRlmChildren { id: None, active_session_id: active.clone(), rest: daemon::no_rest() };
+        let Ok(data) = self.call(command).await else { return false };
+        let children = read::<ChildrenReply>(&data).children.into_iter().filter_map(RlmChild::subagent).collect();
+        if let Some(thread) = self.threads.get_mut(id) {
+            thread.rlm_children = children;
+        }
+        self.refresh_swarms(id, active, &read::<ChildModels<'_>>(&data)).await
+    }
+
+    async fn refresh_swarms(&mut self, id: &str, active: String, children: &ChildModels<'_>) -> bool {
+        let known = self
+            .client
+            .as_ref()
+            .is_some_and(|client| client.supports_server_capability(DaemonServerCapability::WorkflowActivity.as_str()));
+        if !known {
+            return false;
+        }
+        let command = DaemonCommand::WorkflowActivity { id: None, active_session_id: active, rest: daemon::no_rest() };
+        let read = self.call(command).await.and_then(|data| swarm::runs(&data, |name| children.named(name)));
+        let runs = match read {
+            Ok(runs) => runs,
+            Err(error) => {
+                self.mailbox.notice(NoticeLevel::Warning, error);
+                return false;
+            }
+        };
+        let running = runs.iter().any(|run| run.state == SwarmState::Running);
+        let Some(thread) = self.threads.get_mut(id) else { return false };
+        let due = running && !thread.swarm_due;
+        thread.swarm_due |= running;
+        let changed = thread.swarms != runs;
+        if changed {
+            thread.swarms = runs;
+            self.emit_swarms(id);
+        }
+        if due {
+            self.later(SWARM_PERIOD, Command::RefreshSwarms { thread: id.to_owned() });
+        }
+        changed
+    }
+
+    fn emit_swarms(&self, id: &str) {
+        let runs = self.threads.get(id).map(|thread| thread.swarms.clone()).unwrap_or_default();
+        self.mailbox.push(Update::Swarms { thread: id.to_owned(), runs });
+    }
+
+    async fn cancel_swarm(&self, id: &str, run: String) -> Result<(), String> {
+        let active = self.live_active(id).ok_or("That thread is not open.")?.to_owned();
+        let command =
+            DaemonCommand::WorkflowCancel { id: None, active_session_id: active, run_id: run, rest: daemon::no_rest() };
+        self.call(command).await.map(drop)
+    }
+
+    fn swarm_brief(&self, id: &str, request: &str) -> Result<String, String> {
+        if request.is_empty() {
+            return Err("Write what the swarm should do after /swarm.".to_owned());
+        }
+        let settings = self.workspace.effective_settings(self.thread_project(id));
+        let worker = settings
+            .swarm_worker_provider
+            .zip(settings.swarm_worker_model)
+            .map(|(provider, model)| ModelKey { provider, model })
+            .ok_or("Choose a swarm worker model in Settings › General first.")?;
+        let listed =
+            |option: &ModelOption| option.configured && option.provider == worker.provider && option.id == worker.model;
+        if self.models.is_empty() {
+            return Err("The models are still loading. Send this again in a moment.".to_owned());
+        }
+        if !self.models.iter().any(listed) {
+            return Err(format!(
+                "The swarm worker model {}/{} is not available. Choose another in Settings › General.",
+                worker.provider, worker.model
+            ));
+        }
+        let lead = self
+            .threads
+            .get(id)
+            .and_then(|thread| thread.live.as_ref()?.state.model.as_ref())
+            .map(|model| ModelKey { provider: model.provider.clone(), model: model.id.clone() })
+            .ok_or("This thread has no model to lead a swarm.")?;
+        let guide = self.data_dir.join(SWARM_GUIDE);
+        std::fs::write(&guide, swarm::GUIDE).map_err(|error| format!("write {}: {error}", guide.display()))?;
+        Ok(swarm::brief(request, &guide, &worker, &lead))
     }
 
     fn live_agents(&self, id: &str) -> u32 {
@@ -4034,6 +4173,9 @@ impl Actor {
                 if let Err(error) = self.attach(&id, active).await {
                     self.mailbox.notice(NoticeLevel::Error, error);
                 }
+            }
+            SessionEvent::ToolExecutionEnd { tool_name, .. } if tool_name == swarm::TOOL => {
+                self.refresh_subagents(&id).await;
             }
             _ => {}
         }

@@ -84,6 +84,7 @@ impl Fold for Watch {
             | Update::DaemonDefault { .. }
             | Update::Commands { .. }
             | Update::Subagents { .. }
+            | Update::Swarms { .. }
             | Update::MessageImage { .. }
             | Update::Notification { .. }
             | Update::ComputerUse { .. }

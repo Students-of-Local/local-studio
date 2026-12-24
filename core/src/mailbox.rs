@@ -69,9 +69,10 @@ fn audience(update: &Update) -> Audience<'_> {
         | Update::Notification { .. }
         | Update::Notice { .. } => Audience::Everyone,
         Update::Thread { thread, .. } | Update::Transcript { thread, .. } => Audience::Watching(thread),
-        Update::Queue { thread, .. } | Update::Subagents { thread, .. } | Update::ComputerUse { thread, .. } => {
-            Audience::GuiAndWatching(thread)
-        }
+        Update::Queue { thread, .. }
+        | Update::Subagents { thread, .. }
+        | Update::Swarms { thread, .. }
+        | Update::ComputerUse { thread, .. } => Audience::GuiAndWatching(thread),
         Update::ThreadStarted { draft: request, .. }
         | Update::WorktreeSetup { thread: request, .. }
         | Update::Suggestion { composer: request, .. }

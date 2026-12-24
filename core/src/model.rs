@@ -491,6 +491,7 @@ pub enum Update {
     Commands { request: String, commands: Vec<SlashCommand> },
     Skills { request: String, skills: Vec<SkillEntry> },
     Subagents { thread: String, agents: Vec<Subagent> },
+    Swarms { thread: String, runs: Vec<crate::swarm::SwarmRun> },
     MessageImage { request: String, mime_type: String, data: Vec<u8> },
     Notification { thread: String, kind: NotificationKind, title: String, body: String },
     ComputerUse { thread: String, state: ComputerUse },

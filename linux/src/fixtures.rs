@@ -28,7 +28,7 @@ pub fn scenes() -> Vec<&'static str> {
     all
 }
 
-pub const SCENES: [&str; 67] = [
+pub const SCENES: [&str; 69] = [
     "01-empty",
     "02-new-thread",
     "03-conversation",
@@ -96,6 +96,8 @@ pub const SCENES: [&str; 67] = [
     "65-settings-phone",
     "66-pair-phone",
     "67-update-available",
+    "68-swarm-running",
+    "69-swarm-failed",
 ];
 
 pub const FOCUSED: &str = "t-sidebar";

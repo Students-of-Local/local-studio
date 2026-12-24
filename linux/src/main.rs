@@ -54,6 +54,7 @@ mod snapshot;
 mod sound;
 mod state;
 mod surfaces;
+mod swarm;
 mod terminal;
 mod theme;
 mod themes;

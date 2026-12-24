@@ -11,20 +11,23 @@ use crate::session::{Loose, Text};
 #[derive(Clone, Copy)]
 enum AppCommand {
     Guide,
+    Swarm,
 }
 
 impl AppCommand {
-    const ALL: [Self; 1] = [Self::Guide];
+    const ALL: [Self; 2] = [Self::Guide, Self::Swarm];
 
     const fn name(self) -> &'static str {
         match self {
             Self::Guide => "guide",
+            Self::Swarm => crate::swarm::COMMAND,
         }
     }
 
     const fn description(self) -> &'static str {
         match self {
             Self::Guide => "Give this thread the Local Studio guide, then your text",
+            Self::Swarm => "Split your text among smaller workers, with a challenger and an inspector",
         }
     }
 }

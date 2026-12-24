@@ -179,6 +179,7 @@ impl Fold for Watch {
             | Update::Commands { .. }
             | Update::Skills { .. }
             | Update::Subagents { .. }
+            | Update::Swarms { .. }
             | Update::MessageImage { .. }
             | Update::Notification { .. }
             | Update::ComputerUse { .. }

@@ -451,6 +451,18 @@ impl App {
                     self.refresh_showing(Surface::Agents);
                 }
             }
+            Update::Swarms { thread, runs } => {
+                let focused = self.state.borrow().selected.as_deref() == Some(thread.as_str());
+                let started = crate::swarm::started(self.state.borrow().swarms.get(&thread), &runs);
+                self.state.borrow_mut().swarms.insert(thread, runs);
+                if focused {
+                    if started {
+                        self.panel.show(Surface::Agents);
+                    } else {
+                        self.refresh_showing(Surface::Agents);
+                    }
+                }
+            }
             Update::Skills { request, skills } => {
                 if self.take_request(&request) == Some(Target::Skills) {
                     self.composer.extras.skills_loaded(skills);

@@ -37,6 +37,14 @@ final class WorkspaceStore {
         panels.subagentsChanged(thread: thread)
     }
 
+    private(set) var swarms: [String: [SwarmRun]] = [:]
+
+    func setSwarms(thread: String, runs: [SwarmRun]) {
+        let known = Set((swarms[thread] ?? []).map(\.id))
+        swarms[thread] = runs
+        panels.swarmsChanged(thread: thread, started: runs.contains { $0.state == .running && !known.contains($0.id) })
+    }
+
     func setBranches(request: String, branches: [Branch], total: UInt32) {
         guard case .branches(let model) = routes.removeValue(forKey: request) else {
             self.branches[request] = branches
@@ -311,6 +319,11 @@ final class PanelState {
         return workspace?.subagents[thread] ?? []
     }
 
+    var swarms: [SwarmRun] {
+        guard let thread else { return [] }
+        return workspace?.swarms[thread] ?? []
+    }
+
     var liveAgentCount: Int {
         guard let thread else { return 0 }
         return inbox?.threads.first { $0.id == thread }.map { Int($0.liveAgents) } ?? agents.filter(\.running).count
@@ -327,7 +340,25 @@ final class PanelState {
 
     func subagentsChanged(thread: String) {
         guard thread == self.thread else { return }
-        let running = Set(agents.filter(\.running).map(\.id))
+        settleCancelling()
+    }
+
+    func cancelSwarm(_ run: String) {
+        guard let thread, !cancelling.contains(run) else { return }
+        cancelling.insert(run)
+        workspace?.command { $0.cancelSwarm(thread: thread, run: run) }
+    }
+
+    func swarmsChanged(thread: String, started: Bool) {
+        guard thread == self.thread else { return }
+        settleCancelling()
+        if started {
+            reveal(.agents)
+        }
+    }
+
+    private func settleCancelling() {
+        let running = agents.filter(\.running).map(\.id) + swarms.filter { $0.state == .running }.map(\.id)
         cancelling.formIntersection(running)
     }
 

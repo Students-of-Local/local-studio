@@ -39,6 +39,20 @@ private struct GeneralSettingsForm: View {
                     }
                 }
             }
+            SettingsSection(.swarms, footer: "Runs the parts of a /swarm request. The thread's own model leads and checks them.") {
+                SettingRow(.swarmWorker) {
+                    ModelChoicePicker(
+                        title: SettingKey.swarmWorker.title, models: store.conversation.models,
+                        provider: settings.swarmWorkerProvider, model: settings.swarmWorkerModel,
+                        automatic: "None"
+                    ) { key in
+                        pages.update {
+                            $0.swarmWorkerProvider = key?.provider
+                            $0.swarmWorkerModel = key?.model
+                        }
+                    }
+                }
+            }
             SettingsSection(.about) {
                 SettingRow(.version) {
                     LabeledContent(SettingKey.version.title, value: StudioPaths.version)

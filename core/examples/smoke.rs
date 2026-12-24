@@ -135,6 +135,7 @@ impl Fold for View {
             | Update::Thread { .. }
             | Update::DaemonDefault { .. }
             | Update::Subagents { .. }
+            | Update::Swarms { .. }
             | Update::ComputerUse { .. }
             | Update::ComputerBar { .. }
             | Update::ComputerSwitch { .. }

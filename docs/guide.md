@@ -137,6 +137,12 @@ bundled controller. `Studio` calls include `start_thread`, `start_threads` (fan-
 - Browser use (`spec/browser.md` BR1): `core/src/browser.rs` adds the `browser/` package (a
   pinned `@playwright/mcp`) to Eukhe with `eukhe mcp add` (`Studio::set_browser_use`); the core
   reports `Update::BrowserUse`. Linux has the switch in Settings › General; macOS has none.
+- Swarms (`spec/swarm.md` SWM1 to SWM3): `/swarm <request>` sends the thread's model the request
+  and the path of `core/src/swarm.md`, which tells it to run Eukhe's `workflow` tool with workers
+  on the model of Settings › General › Swarms. `core/src/studio.rs:swarm_brief` refuses it without
+  that model. The core reads Eukhe's runs every 2 s while one runs and reports `Update::Swarms`
+  (`core/src/swarm.rs:SwarmRun`); `Studio::cancel_swarm` stops one. Linux draws them in
+  `linux/src/swarm.rs`, macOS in `macos/Sources/Features/Panels/SwarmViews.swift`.
 - Local Studio Search (`spec/lss.md` LSS1): `core/src/lss.rs` downloads the pinned `lss` release,
   checks it and adds its MCP server to Eukhe (`Studio::set_lss_use`); the core reports
   `Update::LssUse`. `core/src/mcp.rs:Servers` adds and removes servers for it and for browser
@@ -288,7 +294,7 @@ does (`gate.nu:run-smoke`), stops its daemon and cleans up. It judges no commit.
   and `bun`; it takes an address of this machine other than loopback, and its host name.
 - `--example distill_smoke`: SKD1-3. `--example optimize_smoke`: OPT2-3, port 18091 free, `bun`.
 - `--example browser_smoke`: BR1, `bun` and a Chromium on `PATH`, or its path as the argument.
-- `--example lss_smoke`: LSS1, `bun` and the network.
+- `--example swarm_smoke`: SWM1-3. `--example lss_smoke`: LSS1, `bun` and the network.
 - `--example update_smoke`: UPD1, UPD2: a real turn runs on while the app folder is replaced by a
   signed release from a stub on 127.0.0.1.
 - `--example computer_smoke`: CU2, CU4, CU5, CU8, Linux only. Its Stop step needs Eukhe v0.10.103

@@ -301,6 +301,7 @@ impl Fold for Watch {
             | Update::Commands { .. }
             | Update::Skills { .. }
             | Update::Subagents { .. }
+            | Update::Swarms { .. }
             | Update::Notification { .. }
             | Update::BrowserUse { .. }
             | Update::LssUse { .. }

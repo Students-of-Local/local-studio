@@ -71,6 +71,7 @@ enum SettingsGroup: Hashable {
     case keyboard
     case confirmations
     case textGeneration
+    case swarms
     case about
     case diagnostics
     case legacy
@@ -118,6 +119,7 @@ enum SettingsGroup: Hashable {
         case .keyboard: Entry("Keyboard", .general)
         case .confirmations: Entry("Confirmations", .general)
         case .textGeneration: Entry("Text Generation", .general)
+        case .swarms: Entry("Swarms", .general)
         case .about: Entry("About", .general)
         case .diagnostics: Entry("Diagnostics", .general)
         case .legacy: Entry("Legacy", .general)
@@ -166,6 +168,7 @@ enum SettingKey: CaseIterable {
     case vimKeys
     case confirmUnpin, confirmArchive, confirmDelete, quitShortcut
     case textGenerationModel
+    case swarmWorker
     case version
     case dataFolder, pythonKernel
     case contextMeter
@@ -230,6 +233,7 @@ enum SettingKey: CaseIterable {
         case .confirmDelete: Entry(.confirmations, "Confirm before deleting", "dialog prompt")
         case .quitShortcut: Entry(.confirmations, "Quit shortcut", "cmd q hold")
         case .textGenerationModel: Entry(.textGeneration, "Text generation model", "titles commit messages")
+        case .swarmWorker: Entry(.swarms, "Worker model", "swarm small agents challenger inspector")
         case .version: Entry(.about, "Version", "about update")
         case .dataFolder: Entry(.diagnostics, "Data folder", "logs finder reveal storage")
         case .pythonKernel: Entry(.diagnostics, "Python kernel", "python ipython runtime install fetch eukhe")

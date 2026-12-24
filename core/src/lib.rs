@@ -18,6 +18,7 @@ mod session;
 mod skills;
 mod store;
 mod studio;
+mod swarm;
 mod threads;
 mod transcript;
 mod updates;
@@ -43,6 +44,7 @@ pub use optimize::{optimizer_availability, OptimizeGoal, OptimizeOutcome, Optimi
 pub use remote::{Pairing, RemoteDevice, RemoteState, RemoteTunnel};
 pub use scratch::{check_scratch_agent, stored_keys_empty};
 pub use studio::{DaemonLaunch, Studio, StudioConfig, StudioError, Waker};
+pub use swarm::{SwarmAgent, SwarmAgentStatus, SwarmPhase, SwarmPhaseState, SwarmRun, SwarmState};
 pub use updates::{AppUpdate, ReleaseSigner, ReleaseSource};
 pub use workspace::model::*;
 pub use workspace::{endpoint_presets, now_ms, terminal_preview};

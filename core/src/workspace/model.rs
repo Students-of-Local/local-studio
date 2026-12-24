@@ -899,7 +899,15 @@ pub struct RegistryVariant {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct LocalDownload {
     pub recipe: String,
-    pub state: String,
+    pub state: DownloadState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum DownloadState {
+    Downloading,
+    Downloaded,
+    Failed { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -14,6 +14,7 @@ const BUCKET_MINUTES = 5;
 const BUCKETS = (24 * 60) / BUCKET_MINUTES;
 const RATE_WINDOW_MS = 16_000;
 const TTFT_WINDOW = 60;
+const KEEP_MS = 24 * 60 * MINUTE;
 const storePath = join(home, "telemetry.json");
 
 type Kind = "vllm" | "sglang" | "llamacpp";
@@ -99,6 +100,8 @@ export const makeTelemetry = () => {
   const counters = new Map<string, Counters>(Object.entries(stored.counters));
   const sortedDays = () => [...days].sort(([a], [b]) => a.localeCompare(b));
   let recent = new Map<string, { at: number; generation: number }[]>();
+  const started = Date.now();
+  const sampled = new Map<string, number>();
   const loaded = new Map<string, string | null>();
   let current: Minute | null = null;
   let live: { engines: { ep: Endpoint; reading: Reading | null }[]; decode: number | null } = { engines: [], decode: null };
@@ -147,7 +150,9 @@ export const makeTelemetry = () => {
         if (!r.counters) continue;
         const key = engineKey(ep);
         const prev = counters.get(key);
+        const watched = at - (sampled.get(key) ?? 0) <= BUCKET_MINUTES * MINUTE;
         counters.set(key, r.counters);
+        sampled.set(key, at);
         if (prev) {
           const d = {
             generation: delta(r.counters.generation, prev.generation),
@@ -155,10 +160,12 @@ export const makeTelemetry = () => {
             ttftSum: delta(r.counters.ttftSum, prev.ttftSum),
             ttftCount: delta(r.counters.ttftCount, prev.ttftCount),
           };
-          minute.generation += d.generation;
-          minute.prompt += d.prompt;
-          minute.ttftSum += d.ttftSum;
-          minute.ttftCount += d.ttftCount;
+          if (watched) {
+            minute.generation += d.generation;
+            minute.prompt += d.prompt;
+            minute.ttftSum += d.ttftSum;
+            minute.ttftCount += d.ttftCount;
+          }
           const today = days.get(day) ?? [0, 0];
           days.set(day, [today[0] + d.prompt, today[1] + d.generation]);
         }
@@ -168,7 +175,11 @@ export const makeTelemetry = () => {
         decode = (decode ?? 0) + (at > first.at && r.counters.generation >= first.generation ? ((r.counters.generation - first.generation) * 1000) / (at - first.at) : 0);
       }
       minute.running = Math.max(minute.running, running);
-      for (const key of counters.keys()) if (!eps.some((e) => key.startsWith(`${e.port}:`))) counters.delete(key);
+      for (const key of counters.keys())
+        if (at - (sampled.get(key) ?? started) > KEEP_MS) {
+          counters.delete(key);
+          sampled.delete(key);
+        }
       recent = next;
       live = { engines, decode };
     });

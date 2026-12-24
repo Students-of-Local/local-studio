@@ -61,11 +61,11 @@ export const makeJobs = (deps: Deps) => {
       const name = `local-studio-${id}`;
       const weights = weightsOf(l).map((w) => {
         if (w.layout === "hub") {
-          const marker = join(hfHome, "hub", `models--${w.repo.replace("/", "--")}`, "snapshots", w.revision);
-          return { w, hub: true, mount: `${hfHome}:${w.at}`, marker, into: [] };
+          const dir = join(hfHome, "hub", `models--${w.repo.replace("/", "--")}`, "snapshots", w.revision);
+          return { w, hub: true, mount: `${join(hfHome, "hub")}:${w.at}/hub:ro`, dir, into: [] };
         }
-        const host = join(cfg.modelsDir, `${w.repo.split("/")[1] ?? w.repo}-${w.revision.slice(0, 8)}`);
-        return { w, hub: false, mount: `${host}:${w.at}:ro`, marker: join(host, ".local-studio-verified"), into: ["--local-dir", host] };
+        const dir = join(cfg.modelsDir, `${w.repo.split("/")[1] ?? w.repo}-${w.revision.slice(0, 8)}`);
+        return { w, hub: false, mount: `${dir}:${w.at}:ro`, dir, into: ["--local-dir", dir] };
       });
       const configFile = l.config ? { path: join(home, "runs", id, basename(l.config.at)), at: l.config.at, text: l.config.text } : null;
       const ep = [l.entrypoint ?? []].flat();
@@ -92,15 +92,17 @@ export const makeJobs = (deps: Deps) => {
 
   const download = (id: string, p: Plan, signal: AbortSignal) =>
     Effect.gen(function* () {
-      for (const { w, hub, marker, into } of p.weights) {
-        if (signal.aborted || existsSync(marker)) continue;
-        if (!Bun.which("hf")) return `weights ${w.repo}@${w.revision.slice(0, 8)} are missing and the hf CLI is not installed`;
+      for (const { w, dir, into } of p.weights) {
+        if (signal.aborted) return null;
+        if (!Bun.which("hf")) {
+          if (existsSync(dir)) continue;
+          return `weights ${w.repo}@${w.revision.slice(0, 8)} are missing and the hf CLI is not installed`;
+        }
         update(id, { phase: "downloading", message: `downloading ${w.repo}@${w.revision.slice(0, 8)}` });
         const files = Array.isArray(w.files) ? w.files.map(String) : typeof w.files === "string" && w.files ? [w.files] : [];
-        const r = yield* exec(["hf", "download", w.repo, ...files, "--revision", w.revision, ...into], 24 * 3600_000, { signal, env: { HF_HOME: hfHome } });
+        const r = yield* exec(["hf", "download", "--revision", w.revision, ...into, "--", w.repo, ...files], 24 * 3600_000, { signal, env: { HF_HOME: hfHome } });
         if (signal.aborted) return null;
         if (r.code !== 0) return `download of ${w.repo} failed: ${lastLine(r)}`;
-        if (!hub) writeFileSync(marker, `${w.repo}@${w.revision}\n`);
       }
       return null;
     });
@@ -194,12 +196,14 @@ export const makeJobs = (deps: Deps) => {
         update(id, { phase: "stopped", message: null });
         return jobs.get(id)!;
       })),
-    reconcile: Effect.gen(function* () {
+    reconcile: lock.withPermit(Effect.gen(function* () {
       for (const j of active()) {
-        const running = (yield* exec(["docker", "inspect", "-f", "{{.State.Running}}", j.container], 10_000)).stdout.startsWith("true");
-        if (!running) update(j.id, { phase: "failed", message: j.phase === "ready" ? "container is no longer running" : "controller restarted before the job finished" });
-        else if (j.phase !== "ready") track(j.id, (signal) => settle(j.id, j.container, j.port, signal));
+        if (aborts.has(j.id)) continue;
+        const r = yield* exec(["docker", "inspect", "-f", "{{.State.Running}}", j.container], 10_000);
+        if (r.stdout.startsWith("true")) {
+          if (j.phase !== "ready") track(j.id, (signal) => settle(j.id, j.container, j.port, signal));
+        } else if (r.code === 0 || /no such/i.test(r.stderr)) update(j.id, { phase: "failed", message: j.phase === "ready" ? "container is no longer running" : "controller restarted before the job finished" });
       }
-    }),
+    })),
   };
 };

@@ -13,7 +13,9 @@ import type { Entry } from "./registry.ts";
 const TARGET = "0xSero/local-ai-registry";
 const VERSION = "local-ai-registry/v1";
 const SECRET = /(token|secret|password|passwd|api[_-]?key|authorization|credential|cookie|session)/i;
-const SECRET_FLAGS = new Set(["--api-key", "--hf-token", "--token", "--admin-api-key"]);
+const SECRET_FLAG = /^-(hft|-(.*[-_])?(token|secret|password|api[-_]key))$/i;
+const SECRET_PAIR = /((?:\b\w*(?:token|secret|password|api_key)|--[\w-]*(?:token|secret|password|api[-_]key))=|(?:-hft|--(?:[\w-]*[-_])?(?:token|secret|password|api[-_]key))\s+)("[^"]*"|'[^']*'|[^\s"']+)/gi;
+const SECRET_SHAPE = /\b(?:hf_|sk-|gh[pousr]_|github_pat_)[\w-]{16,}/g;
 const ENV_KEEP = /^(VLLM|SGLANG|NCCL|CUDA|PYTORCH|TORCH|OMP|HF_HUB_ENABLE|SAFETENSORS|FLASHINFER|LLAMA|GGML|MLX)/;
 const ENGINES: [RegExp, string][] = [[/sglang/, "sglang"], [/vllm/, "vllm"], [/llama-server|llama\.cpp|llama_cpp/, "llama.cpp"], [/mlx_vlm|mlx-vlm/, "mlx-vlm"], [/mlx_lm|mlx-lm/, "mlx-lm"], [/tabby/, "tabbyapi"], [/exllama/, "exllamav3"], [/ollama/, "ollama"]];
 const PRECISION = /(nvfp4|mxfp4|mxfp8|fp8|int4|int8|w4a16|w8a8|awq|gptq|fp16|bf16|\d(?:\.\d+)?bpw|\d+bit|i?q\d_[a-z0-9_]+)$/i;
@@ -27,6 +29,15 @@ const flag = (argv: string[], names: string[]) => {
     if (names.includes(k)) return v ?? argv[i + 1] ?? null;
   }
   return null;
+};
+const redact = (argv: string[]) => {
+  let secret = false;
+  return argv.map((a) => {
+    if (!a.startsWith("-")) return secret ? "[redacted]" : a;
+    const [name = "", value] = a.split(/=(.*)/s);
+    secret = SECRET_FLAG.test(name) && value === undefined;
+    return SECRET_FLAG.test(name) && value !== undefined ? `${name}=[redacted]` : a;
+  });
 };
 export const secretValues = (keys: string[]) => [...keys, ...Object.entries(process.env).flatMap(([k, v]) => (v && v.length >= 12 && secretKey(k) ? [v] : []))];
 const sources = (at: string) => ({ sources: [{ kind: "local-studio", url: "https://github.com/sybil-solutions/local-studio", captured_at: at }], captured_at: at });
@@ -77,6 +88,8 @@ export const scrub = (value: unknown, secrets: string[], found: Set<string>): un
       [/\b(?:10|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}\b/g, "private addresses", "[redacted-host]"],
       ...hosts.map((h): [string, string, string] => [h, "hostnames", "[redacted-host]"]),
       ...secrets.filter((x) => x.length >= 8).map((x): [string, string, string] => [x, "credential values", "[redacted]"]),
+      [SECRET_SHAPE, "credential values", "[redacted]"],
+      [SECRET_PAIR, "credential values", "$1[redacted]"],
     ];
     let out = s;
     for (const [re, label, sub] of rules) {
@@ -118,7 +131,7 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | undefine
     const at = now();
     const prov = sources(at);
     const o: Observed = yield* observe(ep, entry);
-    const argv = o.argv.map((a, i) => (SECRET_FLAGS.has(o.argv[i - 1] ?? "") ? "[redacted]" : a));
+    const argv = redact(o.argv);
     const text = `${o.image ?? ""} ${argv.join(" ")}`.toLowerCase();
     const engine = ENGINES.find(([re]) => re.test(text))?.[1] ?? null;
     const served = ep.models[0]!;
@@ -232,7 +245,7 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | undefine
       facts: { params: { state: "known", reason: "parsed-from-repository-name", provenance: prov } },
       downloads: { last_30d: downloadCount, all_time: null, captured_at: at, source: "huggingface-api" },
     };
-    const found = new Set<string>();
+    const found = new Set(argv.some((a, i) => a !== o.argv[i]) ? ["credential values"] : []);
     const parts = [
       { name: "model", id: modelId, fresh: newModel, record: model },
       { name: "model-instance", id: instanceId, fresh: !existing, record: instance },

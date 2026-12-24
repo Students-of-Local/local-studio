@@ -51,7 +51,7 @@ curl -fsSL "$RELEASE/local-studio-controller-$T" -o "$B.tmp" && chmod 755 "$B.tm
 umask 077 && printf '%s\\n' "$CFG" > "$D/config.json"
 if [ "$(uname -s)" = Linux ]; then
   mkdir -p "$HOME/.config/systemd/user"
-  printf '[Unit]\\nDescription=Local Studio controller\\n[Service]\\nEnvironment=LOCAL_STUDIO_CONTROLLER_HOST=%s\\nExecStart=%s\\nRestart=always\\n[Install]\\nWantedBy=default.target\\n' "$HOST" "$B" > "$HOME/.config/systemd/user/local-studio-controller.service"
+  printf '[Unit]\\nDescription=Local Studio controller\\n[Service]\\nEnvironment=LOCAL_STUDIO_CONTROLLER_HOST=%s\\nExecStart=%s\\nRestart=always\\nRestartSec=5\\n[Install]\\nWantedBy=default.target\\n' "$HOST" "$B" > "$HOME/.config/systemd/user/local-studio-controller.service"
   loginctl enable-linger "$(id -un)" 2>/dev/null || true
   export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   if systemctl --user daemon-reload 2>/dev/null; then systemctl --user enable local-studio-controller && systemctl --user restart local-studio-controller

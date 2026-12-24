@@ -80,7 +80,7 @@ All routes except `/api/health` require the fleet key.
 
 Registry launches use pinned container images and weight revisions on free matching NVIDIA GPUs, on ports 18100–18299. They never evict running engines.
 
-The registry backs captured fleet configurations up next to the catalog. They are listed but stay read-only, as do host-specific, privileged and multi-machine launches; the API says why instead of quietly rewriting them. Missing weights or scripts are reported, never invented. Cancelling a request is forwarded to the engine, but an engine that ignores client disconnects (the tested SGLang build, for example) may keep generating. `auto` ranks successful requests these controllers have observed, not an engine's earlier traffic.
+The registry backs captured fleet configurations up next to the catalog. They are listed but stay read-only, as do host-specific and multi-machine launches and any launch whose Docker options are not on the short list in `controller/src/registry.ts:ALLOWED_FLAGS`; the API says why instead of quietly rewriting them. Missing weights or scripts are reported, never invented. Cancelling a request is forwarded to the engine, but an engine that ignores client disconnects (the tested SGLang build, for example) may keep generating. `auto` ranks successful requests these controllers have observed, not an engine's earlier traffic.
 
 `GET /api/registry` reads `data/registry` from the same checkout. It matches each machine's GPUs, or an Apple Silicon chip and its unified memory, to registry hardware records within 1 GB, groups recipes by Hugging Face repository, and keeps one variant per hardware, engine, format and precision. `GET /api/registry/records/<id>` returns the full recipe, model instance, model and hardware records, and `POST /api/registry/download` runs `hf download` at the pinned revision on that machine.
 
@@ -130,5 +130,5 @@ Every 5 seconds the controller reads `nvidia-smi` (memory, power draw and limit,
 | KV cache      | `kv_cache_usage_perc` (or `gpu_cache_usage_perc`) / `token_usage` / `kv_cache_usage_ratio`; peak over 24 hours |
 | Tokens per day | `prompt_tokens_total` (read) and `generation_tokens_total` (written), per UTC day                |
 
-`telemetry.json` in the controller's data directory keeps per-minute figures for 24 hours, per-day token counts for 800 days, and the last counter values per engine process, so a controller restart counts what the engine produced meanwhile and an engine restart is not counted twice. Engines without `/metrics` (Ollama, LM Studio, ExLlama) show their GPUs but no engine figures.
+`telemetry.json` in the controller's data directory keeps per-minute figures for 24 hours, per-day token counts for 800 days, and the last counter values per engine process, so a controller restart counts what the engine produced meanwhile and an engine restart is not counted twice. Tokens produced while the controller was not watching for more than 5 minutes count for the day, not in the 24-hour chart. Engines without `/metrics` (Ollama, LM Studio, ExLlama) show their GPUs but no engine figures.
 

@@ -129,10 +129,10 @@ export const download = (lib: Library, id: string) =>
     const w = (yield* record(lib, id)).weights;
     if (!w) return yield* fail(409, "NO_WEIGHTS", "this record has no Hugging Face repository to download");
     if (!Bun.which("hf")) return yield* fail(409, "HF_MISSING", "the hf CLI is not installed on this machine");
-    if (downloads.get(w.repo) !== "downloading") {
-      downloads.set(w.repo, "downloading");
-      const argv = ["hf", "download", w.repo, ...flagArgs("--include", w.include), ...flagArgs("--revision", w.revision)];
-      yield* Effect.forkDetach(exec(argv, 24 * 3600_000).pipe(Effect.map((r) => downloads.set(w.repo, r.code === 0 ? "downloaded" : `failed: ${lastLine(r)}`))));
+    if (downloads.get(id) !== "downloading") {
+      downloads.set(id, "downloading");
+      const argv = ["hf", "download", ...flagArgs("--include", w.include), ...flagArgs("--revision", w.revision), "--", w.repo];
+      yield* Effect.forkDetach(exec(argv, 24 * 3600_000).pipe(Effect.map((r) => downloads.set(id, r.code === 0 ? "downloaded" : lastLine(r)))));
     }
     return { repo: w.repo, state: "downloading" };
   });

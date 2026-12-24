@@ -6,8 +6,8 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::glib;
 use local_studio_core::{
-    LocalAction, LocalController, LocalEndpoint, LocalEngineState, LocalMachineStatus, LocalRecord, LocalShare,
-    LocalSnapshot, LocalUsage,
+    DownloadState, LocalAction, LocalController, LocalEndpoint, LocalEngineState, LocalMachineStatus, LocalRecord,
+    LocalShare, LocalSnapshot, LocalUsage,
 };
 
 use crate::app::App;
@@ -234,18 +234,7 @@ impl Inner {
         if let Some(meter) = memory_meter(controller) {
             row.add_suffix(&meter);
         }
-        let key = controller.target.clone();
-        row.set_expanded(self.expanded.borrow().contains(&key));
-        let weak = Rc::downgrade(self);
-        row.connect_expanded_notify(move |row| {
-            let Some(fleet) = weak.upgrade() else { return };
-            let mut expanded = fleet.expanded.borrow_mut();
-            if row.is_expanded() {
-                expanded.insert(key.clone());
-            } else {
-                expanded.remove(&key);
-            }
-        });
+        self.keep_expanded(&row, controller.target.clone());
         for child in facts(controller) {
             row.add_row(&child);
         }
@@ -504,9 +493,10 @@ impl Inner {
                 .title(format::escape(&model.repo))
                 .subtitle(format!("{} variants · {fits} fit", model.variants.len()))
                 .build();
+            self.keep_expanded(&row, model.repo.clone());
             for variant in &model.variants {
-                let downloading = registry.downloads.iter().any(|download| download.recipe == variant.id);
-                row.add_row(&self.variant_row(&registry.controller, variant, downloading));
+                let download = registry.downloads.iter().find(|download| download.recipe == variant.id);
+                row.add_row(&self.variant_row(&registry.controller, variant, download.map(|download| &download.state)));
             }
             group.add(&row);
         }
@@ -526,11 +516,25 @@ impl Inner {
         self.registry.set_child(Some(&group));
     }
 
+    fn keep_expanded(self: &Rc<Self>, row: &adw::ExpanderRow, key: String) {
+        row.set_expanded(self.expanded.borrow().contains(&key));
+        let weak = Rc::downgrade(self);
+        row.connect_expanded_notify(move |row| {
+            let Some(fleet) = weak.upgrade() else { return };
+            let mut expanded = fleet.expanded.borrow_mut();
+            if row.is_expanded() {
+                expanded.insert(key.clone());
+            } else {
+                expanded.remove(&key);
+            }
+        });
+    }
+
     fn variant_row(
         self: &Rc<Self>,
         controller: &str,
         variant: &local_studio_core::RegistryVariant,
-        downloading: bool,
+        download: Option<&DownloadState>,
     ) -> adw::ActionRow {
         let mut detail = format!("{} × {}", variant.hardware_count, variant.hardware_id);
         for part in [&variant.format, &variant.precision].into_iter().flatten() {
@@ -540,6 +544,14 @@ impl Inner {
         if let Some(size) = variant.size_gb {
             write!(detail, " · {size:.0} GB").ok();
         }
+        if let Some(DownloadState::Failed { reason }) = download {
+            write!(detail, " · Download failed: {reason}").ok();
+        }
+        let (label, idle) = match download {
+            Some(DownloadState::Downloading) => ("Downloading…", false),
+            Some(DownloadState::Downloaded) => ("Downloaded", false),
+            Some(DownloadState::Failed { .. }) | None => ("Download", true),
+        };
         let child = adw::ActionRow::builder()
             .title(format::escape(&format!("{} · {}", variant.engine, variant.status)))
             .subtitle(format::escape(&detail))
@@ -557,10 +569,10 @@ impl Inner {
             act_on(&weak, LocalAction::Inspect { controller: target.clone(), record: record.clone() });
         });
         child.add_suffix(&inspect);
-        let download = gtk::Button::with_label(if downloading { "Downloading…" } else { "Download" });
+        let download = gtk::Button::with_label(label);
         download.add_css_class("flat");
         download.set_valign(gtk::Align::Center);
-        download.set_sensitive(!downloading);
+        download.set_sensitive(idle);
         let weak = Rc::downgrade(self);
         let (target, record) = (controller.to_string(), variant.id.clone());
         download.connect_clicked(move |button| {

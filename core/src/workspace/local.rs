@@ -18,9 +18,10 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use super::model::{
-    LocalAction, LocalController, LocalDownload, LocalEndpoint, LocalEngineState, LocalGpu, LocalHardware, LocalJob,
-    LocalMachineStatus, LocalModelUsage, LocalRecipe, LocalRecord, LocalRegistry, LocalRegistryMatch, LocalShare,
-    LocalSnapshot, LocalTailnet, LocalUsage, RegistryModel, RegistryVariant, Settings, TailnetDevice, UsageDay,
+    DownloadState, LocalAction, LocalController, LocalDownload, LocalEndpoint, LocalEngineState, LocalGpu,
+    LocalHardware, LocalJob, LocalMachineStatus, LocalModelUsage, LocalRecipe, LocalRecord, LocalRegistry,
+    LocalRegistryMatch, LocalShare, LocalSnapshot, LocalTailnet, LocalUsage, RegistryModel, RegistryVariant, Settings,
+    TailnetDevice, UsageDay,
 };
 use super::process;
 use super::time::{day_key, monday_of, now_ms, DAY_MS};
@@ -727,7 +728,20 @@ fn registry(controller: &str, all: bool, value: Registry) -> LocalRegistry {
                     .collect(),
             })
             .collect(),
-        downloads: value.downloads.0.into_iter().map(|(recipe, Lax(state))| LocalDownload { recipe, state }).collect(),
+        downloads: value
+            .downloads
+            .0
+            .into_iter()
+            .map(|(recipe, Lax(state))| LocalDownload { recipe, state: download_state(state) })
+            .collect(),
+    }
+}
+
+fn download_state(state: String) -> DownloadState {
+    match state.as_str() {
+        "downloading" => DownloadState::Downloading,
+        "downloaded" => DownloadState::Downloaded,
+        _ => DownloadState::Failed { reason: state },
     }
 }
 
@@ -1227,13 +1241,19 @@ impl Local {
         self.engines.place(&targets, &mut controllers).await;
         status::describe(&mut controllers, now_ms());
         let mut cached = self.cached.lock().await;
-        let refresh =
-            cached.registry.as_ref().is_none_or(|registry| registry.error.is_some() && registry.models.is_empty());
+        let refresh = cached.registry.as_ref().is_none_or(|registry| {
+            registry.error.is_some() && registry.models.is_empty()
+                || registry.downloads.iter().any(|download| download.state == DownloadState::Downloading)
+        });
         if refresh {
             let previous = cached.registry.take();
             let (controller, all) =
                 previous.as_ref().map_or(("", false), |registry| (registry.controller.as_str(), registry.all));
-            cached.registry = Some(self.load_registry(root, controller, all).await);
+            let loaded = self.load_registry(root, controller, all).await;
+            cached.registry = Some(match previous {
+                Some(previous) if loaded.error.is_some() && !previous.models.is_empty() => previous,
+                _ => loaded,
+            });
         }
         Ok(LocalSnapshot {
             controllers,

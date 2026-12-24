@@ -256,7 +256,7 @@ void loop(30 * 60_000, async () => {
   if (catalog.info.commit && catalog.info.commit !== library?.commit) library = await Effect.runPromise(loadLibrary(config.registry.dir, catalog.info.commit));
   console.log(`registry ${catalog.info.commit ?? "-"} ${catalog.recipes.size} recipes, ${catalog.archived.length} archived records, ${library?.rows.length ?? 0} indexed${catalog.info.error ? ` (${catalog.info.error})` : ""}`);
 });
-void Effect.runPromise(jobs.reconcile);
+void loop(10_000, () => Effect.runPromise(jobs.reconcile));
 void loop(10_000, () => Effect.runPromise(scanner.scan(excluded(), config.engineKeys)));
 void loop(5_000, () => Effect.runPromise(sample));
 void loop(5_000, () => graph.get());

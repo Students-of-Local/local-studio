@@ -381,7 +381,7 @@ enum PagesFixtures {
                     RegistryVariant(id: "glm-4.6-sglang-8xh100", status: "verified", engine: "sglang", hardwareId: "h100", hardwareCount: 8, format: "safetensors", precision: "fp8", sizeGb: 355, launchKind: "docker", evidence: true, recommended: false, fits: false),
                 ]),
             ],
-            downloads: [LocalDownload(recipe: "gpt-oss-20b-llamacpp-1x4090", state: "downloaded")]
+            downloads: [LocalDownload(recipe: "gpt-oss-20b-llamacpp-1x4090", state: .downloaded)]
         )
     }
 

@@ -56,7 +56,7 @@ struct LocalRegistrySection: View {
                         if inspecting == variant.id {
                             RecordView(
                                 record: pages.local?.record?.id == variant.id ? pages.local?.record : nil,
-                                downloading: pages.isPending(.download(variant.id)) || downloadState(variant.id) == "downloading"
+                                downloading: pages.isPending(.download(variant.id)) || downloadState(variant.id) == .downloading
                             ) { record in
                                 pages.perform(.download(controller: record.controller, record: record.id), pending: .download(record.id))
                             }
@@ -117,13 +117,13 @@ struct LocalRegistrySection: View {
 
     private func summary(_ model: RegistryModel) -> String {
         var text = model.variants.first.map(VariantRow.summarize) ?? ""
-        if let state = downloadState(model.repo) ?? model.variants.lazy.compactMap({ downloadState($0.id) }).first {
-            text += " · \(state)"
+        if let state = model.variants.lazy.compactMap({ downloadState($0.id) }).first {
+            text += " · \(state.label)"
         }
         return text
     }
 
-    private func downloadState(_ recipe: String) -> String? {
+    private func downloadState(_ recipe: String) -> DownloadState? {
         registry?.downloads.first { $0.recipe == recipe }?.state
     }
 
@@ -134,10 +134,20 @@ struct LocalRegistrySection: View {
     }
 }
 
+private extension DownloadState {
+    var label: String {
+        switch self {
+        case .downloading: "downloading"
+        case .downloaded: "downloaded"
+        case .failed(let reason): "download failed: \(reason)"
+        }
+    }
+}
+
 private struct VariantRow: View {
     let variant: RegistryVariant
     let inspecting: Bool
-    let download: String?
+    let download: DownloadState?
     let inspect: () -> Void
 
     static func summarize(_ variant: RegistryVariant) -> String {
@@ -162,7 +172,7 @@ private struct VariantRow: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             if let download {
-                Text(download)
+                Text(download.label)
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.secondaryText)
             }

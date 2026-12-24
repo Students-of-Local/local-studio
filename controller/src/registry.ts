@@ -119,7 +119,8 @@ const loadArchived = (dir: string, commit: string) =>
 
 const SHA = /^[0-9a-f]{40}$/;
 const OWNED_FLAGS = new Set(["--network", "--net", "--gpus", "--name", "--rm", "-d", "--detach", "-p", "--publish", "--label", "--entrypoint", "--restart"]);
-const BLOCKED_FLAGS = new Set(["--privileged", "-v", "--volume", "--mount", "--device", "--security-opt", "--pid", "--env-file"]);
+const ALLOWED_FLAGS = new Set(["--ipc", "--shm-size", "--ulimit", "--workdir", "-w", "--user", "-u", "--cpuset-cpus", "--memory", "--memory-swap", "--cap-drop"]);
+const allowedFlag = ([name, value]: string[]) => OWNED_FLAGS.has(name!) || (!!value && (ALLOWED_FLAGS.has(name!) || (name === "--cap-add" && value === "IPC_LOCK")));
 
 export const weightsOf = (l: Launch): Weight[] =>
   [l.weights].flat().flatMap((w) => Option.toArray(Schema.decodeUnknownOption(Weight)(w)));
@@ -142,20 +143,18 @@ export const archivedReason = (key: string, e: Entry): string | null => {
   if (p?.captured || p?.archived || p?.on === "captured" || key.includes("/archive")) return "archived captured configuration";
   if (l.kind === "host") return "host-specific launch, not a portable container";
   if (l.build) return "image is built from source";
-  if (!l.image?.includes("@sha256:")) return "image is not pinned by digest";
+  if (!/^\w\S*@sha256:[0-9a-f]{64}$/.test(l.image ?? "")) return "image is not pinned by digest";
   if (e.weights !== "baked-into-image" && !SHA.test(e.weights.split("@")[1] ?? "")) return "weights are not pinned";
   return null;
 };
 
 export const launchBlock = (e: Entry): string | null => {
   const l = e.launch;
-  const flags = flagsOf(l);
-  const bad = flags.map(([name]) => name).find((k) => !k.startsWith("-") || BLOCKED_FLAGS.has(k));
-  const flagEnv = flags.flatMap(([k, v]) => ((k === "-e" || k === "--env") && v ? v.split("=", 1) : []));
-  const env = forbiddenEngineEnv([...Object.keys(l.env), ...flagEnv]);
+  const bad = flagsOf(l).find((f) => !allowedFlag(f));
+  const env = forbiddenEngineEnv(Object.keys(l.env));
   if (l.backend && l.backend !== "nvidia") return `backend ${l.backend} is not supported by this controller`;
   if (l.machines > 1) return `needs ${l.machines} machines; multi-machine launch is not supported`;
-  if (bad) return `needs host option ${bad}`;
+  if (bad) return `needs Docker option ${bad.join(" ")}, which a recipe may not set`;
   if (env) return `sets ${env}, which disables CUDA graphs`;
   return l.setup ? `manual setup required: ${l.setup}` : null;
 };

@@ -338,7 +338,7 @@ fn advance(
         Phase::Typing => terminal_echo(app, phase),
         Phase::Chat => terminal_chat(app, phase),
         Phase::Keys => keys(app, phase, failed),
-        Phase::Unstarted => unstarted(app, phase),
+        Phase::Unstarted => unstarted(app, phase, failed),
         Phase::Distill
         | Phase::DistillForm
         | Phase::DistillRunning
@@ -689,13 +689,23 @@ fn keys(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
     app.composer.submit(app);
 }
 
-fn unstarted(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
+fn unstarted(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
     if app.state.borrow().selected.is_some() || !given_back(app) {
         return;
     }
     println!("ok   a thread that could not start returned its first prompt and attachment to the composer");
     let thread = app.state.borrow().threads.first().map(|row| row.id.clone());
     app.select_thread(thread);
+    app.composer.focus();
+    app.composer.view().buffer().insert_at_cursor(REJECTED);
+    app.undo.replace(Some(Rc::new(|_: &Rc<App>| {})));
+    WidgetExt::activate_action(&app.window, "win.undo", None).ok();
+    if app.composer.text() == REJECTED || app.undo.take().is_none() {
+        finish(app, phase, failed, false, "Ctrl+Z in the composer undid the last thread action, not the text");
+        return;
+    }
+    println!("ok   Ctrl+Z in the composer undid the text and left the last thread action alone");
+    app.composer.set_text("");
     phase.set(Phase::Distill);
     app.open_settings(Some("providers"));
 }

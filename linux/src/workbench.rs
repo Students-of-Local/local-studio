@@ -102,7 +102,7 @@ fn install_launcher_keys(app: &Rc<App>) {
     let weak = Rc::downgrade(app);
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         let Some(app) = weak.upgrade() else { return glib::Propagation::Proceed };
-        if !modifiers.is_empty() || !app.panel.launcher_visible() || crate::keyboard::editing(&app) {
+        if !modifiers.is_empty() || !app.panel.launcher_visible() || crate::keyboard::editing(&app).is_some() {
             return glib::Propagation::Proceed;
         }
         let Some(kind) = key.to_unicode().and_then(|letter| Surface::from_letter(letter.to_ascii_lowercase())) else {

@@ -130,7 +130,7 @@ fn install_panel_escape(app: &Rc<App>) {
     let weak = Rc::downgrade(app);
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         let Some(app) = weak.upgrade() else { return glib::Propagation::Proceed };
-        if key != gdk::Key::Escape || !plain(modifiers) || editing(&app) {
+        if key != gdk::Key::Escape || !plain(modifiers) || editing(&app).is_some() {
             return glib::Propagation::Proceed;
         }
         focus(&app, Region::Timeline);
@@ -139,9 +139,9 @@ fn install_panel_escape(app: &Rc<App>) {
     app.panel.root.add_controller(keys);
 }
 
-pub fn editing(app: &App) -> bool {
-    gtk::prelude::GtkWindowExt::focus(&app.window).is_some_and(|widget| {
-        widget.is::<gtk::Text>() || (widget.is::<gtk::TextView>() && !widget.has_css_class("ls-markdown"))
+pub fn editing(app: &App) -> Option<gtk::Widget> {
+    gtk::prelude::GtkWindowExt::focus(&app.window).filter(|widget| {
+        widget.is::<gtk::Text>() || widget.downcast_ref::<gtk::TextView>().is_some_and(gtk::TextView::is_editable)
     })
 }
 

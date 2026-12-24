@@ -13,6 +13,10 @@ type ThreadAction = fn(&Rc<App>, String);
 pub fn install(app: &Rc<App>) {
     let plain: [(&str, AppAction); 15] = [
         ("undo", |app| {
+            if let Some(field) = crate::keyboard::editing(app) {
+                field.activate_action("text.undo", None).ok();
+                return;
+            }
             let undo = app.undo.take();
             if let Some(undo) = undo {
                 undo(app);

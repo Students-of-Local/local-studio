@@ -451,7 +451,8 @@ impl Studio {
             utility: None,
             titles: HashMap::new(),
             last_rows: None,
-            protected: Vec::new(),
+            saved_list: SavedList::Unread,
+            protected: None,
             dirty: true,
             bundled: None,
             interactive: true,
@@ -1109,7 +1110,8 @@ struct Actor {
     utility: Option<String>,
     titles: HashMap<String, String>,
     last_rows: Option<Vec<ThreadRow>>,
-    protected: Vec<String>,
+    saved_list: SavedList,
+    protected: Option<Vec<String>>,
     dirty: bool,
     bundled: Option<String>,
     interactive: bool,
@@ -1163,6 +1165,12 @@ pub(crate) struct Fresh {
     model: Option<ModelKey>,
     thinking_level: Option<String>,
     computer: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SavedList {
+    Unread,
+    Read,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3542,6 +3550,7 @@ impl Actor {
         };
         match self.call(command).await {
             Ok(data) => {
+                self.saved_list = SavedList::Read;
                 self.saved = threads::saved_rows(&data).into_iter().map(|row| (row.id.clone(), row)).collect();
                 let now = now_ms();
                 for row in self.saved.values() {
@@ -4034,14 +4043,16 @@ impl Actor {
         }
         self.dirty = false;
         let rows = self.rows(false);
-        if self.last_rows.as_ref() != Some(&rows) {
+        if self.saved_list == SavedList::Read {
             let mut protected: Vec<String> = rows.iter().filter_map(|row| row.worktree.clone()).collect();
             protected.sort();
             protected.dedup();
-            if protected != self.protected {
+            if self.protected.as_ref() != Some(&protected) {
                 self.workspace.protect_worktrees(&protected);
-                self.protected = protected;
+                self.protected = Some(protected);
             }
+        }
+        if self.last_rows.as_ref() != Some(&rows) {
             let previous = self.last_rows.replace(rows.clone());
             self.index_rows(Some(previous.as_deref().unwrap_or_default()), None);
             self.mailbox.push_threads(rows);

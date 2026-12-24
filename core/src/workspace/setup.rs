@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::cleanup::canonical;
 use super::model::{ProjectScript, SetupStage, SetupStageState};
 use super::{git, process, Workspace};
 use crate::mailbox::Mailbox;
@@ -16,6 +17,7 @@ const TAIL_LINES: usize = 30;
 const TAIL_CHARS: usize = 4000;
 const PUSH_INTERVAL: Duration = Duration::from_millis(250);
 const KILL_GRACE: Duration = Duration::from_secs(2);
+const START_GRACE: Duration = Duration::from_mins(10);
 const LAST_OUTPUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,12 +31,23 @@ pub(crate) enum Outcome {
 pub(crate) struct Setups {
     controls: Mutex<HashMap<String, watch::Sender<Outcome>>>,
     pids: Mutex<HashMap<String, u32>>,
+    worktrees: Mutex<HashMap<String, (PathBuf, Option<Instant>)>>,
 }
 
 impl Setups {
     pub(crate) fn signal(&self, draft: &str, signal: Outcome) -> bool {
         let controls = self.controls.lock().unwrap_or_else(PoisonError::into_inner);
         controls.get(draft).is_some_and(|control| control.send(signal).is_ok())
+    }
+
+    fn prepare(&self, draft: &str, worktree: PathBuf) {
+        self.worktrees.lock().unwrap_or_else(PoisonError::into_inner).insert(draft.to_string(), (worktree, None));
+    }
+
+    pub(crate) fn preparing(&self, worktree: &Path) -> bool {
+        let mut worktrees = self.worktrees.lock().unwrap_or_else(PoisonError::into_inner);
+        worktrees.retain(|_, (_, ended)| ended.is_none_or(|at| at.elapsed() < START_GRACE));
+        worktrees.values().any(|(path, _)| path == worktree)
     }
 
     fn register(&self, draft: &str) -> watch::Receiver<Outcome> {
@@ -45,6 +58,9 @@ impl Setups {
 
     fn finish(&self, draft: &str) {
         self.controls.lock().unwrap_or_else(PoisonError::into_inner).remove(draft);
+        if let Some((_, ended)) = self.worktrees.lock().unwrap_or_else(PoisonError::into_inner).get_mut(draft) {
+            *ended = Some(Instant::now());
+        }
         self.untrack(draft);
     }
 
@@ -271,6 +287,7 @@ impl Workspace {
             progress.push(true, Some(error.clone()));
             self.inner.setups.finish(draft);
         })?;
+        self.inner.setups.prepare(draft, canonical(&worktree));
         progress.set(0, SetupStageState::Done);
         let early = *signal.borrow_and_update();
         if early != Outcome::Ready {

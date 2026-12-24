@@ -18,7 +18,7 @@ pub(super) fn canonical(path: &Path) -> PathBuf {
 impl Workspace {
     pub(crate) fn protect_worktrees(&self, paths: &[String]) {
         let canonical: Vec<PathBuf> = paths.iter().map(|path| canonical(Path::new(path))).collect();
-        *self.inner.protected.lock().unwrap_or_else(PoisonError::into_inner) = canonical;
+        *self.inner.protected.lock().unwrap_or_else(PoisonError::into_inner) = Some(canonical);
     }
 
     fn worktree_root(&self) -> PathBuf {
@@ -26,7 +26,8 @@ impl Workspace {
     }
 
     fn is_protected(&self, worktree: &Path) -> bool {
-        self.inner.protected.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|path| path == worktree)
+        let protected = self.inner.protected.lock().unwrap_or_else(PoisonError::into_inner);
+        protected.as_ref().is_none_or(|paths| paths.iter().any(|path| path == worktree))
     }
 
     fn owned_worktree(&self, worktree: &Path) -> Option<PathBuf> {
@@ -96,7 +97,10 @@ impl Workspace {
         git::last_activity_ms(worktree).await.is_some_and(|last| now_ms() - last > age_limit)
     }
 
-    async fn sweep(&self) -> Vec<PathBuf> {
+    async fn sweep(&self) -> Result<Vec<PathBuf>, String> {
+        if self.inner.protected.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
+            return Err("The thread list is not loaded yet.".to_string());
+        }
         let root = self.worktree_root();
         let candidates: Vec<PathBuf> = std::fs::read_dir(&root)
             .into_iter()
@@ -111,13 +115,14 @@ impl Workspace {
         let mut removed = Vec::new();
         for worktree in candidates {
             if !self.is_protected(&worktree)
+                && !self.inner.setups.preparing(&worktree)
                 && self.should_remove(&worktree).await
                 && self.remove_owned(&worktree).await.is_ok()
             {
                 removed.push(worktree);
             }
         }
-        removed
+        Ok(removed)
     }
 
     fn cleanup_enabled(&self) -> bool {
@@ -135,7 +140,7 @@ impl Workspace {
                 return;
             }
             if self.cleanup_enabled() {
-                let removed = self.sweep().await;
+                let removed = self.sweep().await.unwrap_or_default();
                 if !removed.is_empty() {
                     self.inner.mailbox.notice(
                         NoticeLevel::Info,
@@ -155,7 +160,7 @@ impl Workspace {
                 if !workspace.cleanup_enabled() {
                     return Err("Turn on a worktree cleanup rule in Settings → Storage first.".to_string());
                 }
-                let removed = workspace.sweep().await;
+                let removed = workspace.sweep().await?;
                 if removed.is_empty() {
                     return Ok("No worktrees matched the cleanup rules.".to_string());
                 }

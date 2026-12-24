@@ -177,9 +177,7 @@ struct ComposerView: View {
         let conversation = store.conversation
         switch next?.kind {
         case .command?:
-            if !conversation.commandsLoaded {
-                conversation.loadCommands(project: project)
-            }
+            conversation.loadCommands(project: project)
         case .skill?:
             conversation.loadSkills(project: project)
         case .pullRequest?:

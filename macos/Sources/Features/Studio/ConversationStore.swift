@@ -47,6 +47,7 @@ final class ConversationStore {
     @ObservationIgnored private var drafts: [String: ComposerDraft] = [:]
     private(set) var suggestion: Suggestion?
     @ObservationIgnored private(set) var commandsRequest: String?
+    @ObservationIgnored private var commandsProject: String??
     @ObservationIgnored private var sentPrompts: [String] = []
     private(set) var outgoing: [String: [OutgoingMessage]] = [:]
     @ObservationIgnored var onSendFailure: ((String) -> Void)?
@@ -557,11 +558,13 @@ final class ConversationStore {
     }
 
     func loadCommands(project: String?) {
-        guard commandsRequest == nil else { return }
+        guard commandsRequest == nil, commandsProject != .some(project) || !commandsLoaded else { return }
         let request = requests.issue { [weak self] _ in
             self?.commandsRequest = nil
+            self?.commandsLoaded = false
         }
         commandsRequest = request
+        commandsProject = .some(project)
         core.run { $0.listCommands(request: request, project: project) }
     }
 

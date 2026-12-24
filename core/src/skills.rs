@@ -10,23 +10,20 @@ use crate::session::{Loose, Text};
 
 #[derive(Clone, Copy)]
 enum AppCommand {
-    Model,
     Guide,
 }
 
 impl AppCommand {
-    const ALL: [Self; 2] = [Self::Model, Self::Guide];
+    const ALL: [Self; 1] = [Self::Guide];
 
     const fn name(self) -> &'static str {
         match self {
-            Self::Model => "model",
             Self::Guide => "guide",
         }
     }
 
     const fn description(self) -> &'static str {
         match self {
-            Self::Model => "Switch the response model for this thread",
             Self::Guide => "Give this thread the Local Studio guide, then your text",
         }
     }

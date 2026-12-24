@@ -47,6 +47,7 @@ enum Phase {
     Accepting,
     Workspace,
     Commands,
+    PickingModel,
     Terminal,
     Typing,
     Chat,
@@ -245,6 +246,7 @@ fn drive(
                 | Phase::DistillForget
                 | Phase::Ghost
                 | Phase::Accepting
+                | Phase::PickingModel
         ) {
             step(&app, &poll_phase, &poll_failed);
         }
@@ -308,7 +310,7 @@ fn advance(
         Phase::Ghost => ghost_drawn(app, phase, failed),
         Phase::Accepting => ghost_accepted(app, phase, failed),
         Phase::Workspace => {
-            let mention = app.composer.extras.has_suggestion("@notes.md");
+            let mention = app.composer.extras.offered("@notes.md") == 1;
             let file = app.panel.files.has_entry("notes.md");
             let hits = app.sidebar.hit_count() > 0;
             if mention && file && hits {
@@ -318,12 +320,19 @@ fn advance(
             }
         }
         Phase::Commands => {
-            if app.composer.extras.has_suggestion("/guide") {
+            if app.composer.extras.offered("/guide") == 1 {
                 println!("ok   the slash menu offers the core's /guide");
-                app.composer.set_text("");
-                phase.set(Phase::Terminal);
-                app.drawer.add(app, crate::drawer::Layout::SideBySide);
+                pick_model(app, phase, failed);
             }
+        }
+        Phase::PickingModel => {
+            let mapped = &gtk::prelude::WidgetExt::is_mapped;
+            let picker = descendant::<gtk::Popover>(app.composer.root.upcast_ref(), mapped);
+            let Some(picker) = picker else { return };
+            println!("ok   /model is offered once, leaves the composer empty and opens the model picker");
+            picker.popdown();
+            phase.set(Phase::Terminal);
+            app.drawer.add(app, crate::drawer::Layout::SideBySide);
         }
         Phase::Terminal => open_terminal(app, phase),
         Phase::Typing => terminal_echo(app, phase),
@@ -341,6 +350,22 @@ fn advance(
 
 fn button(root: &gtk::Widget, label: &str) -> Option<gtk::Button> {
     descendant::<gtk::Button>(root, &|found| found.is_mapped() && found.label().as_deref() == Some(label))
+}
+
+fn pick_model(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) {
+    app.composer.type_text(app, "/model");
+    let offered = app.composer.extras.offered("/model");
+    if offered != 1 {
+        finish(app, phase, failed, false, &format!("the slash menu offers /model {offered} times"));
+        return;
+    }
+    let taken = app.composer.extras.key(app, app.composer.view(), gtk::gdk::Key::Return);
+    let left = app.composer.text();
+    if taken == glib::Propagation::Proceed || !left.is_empty() {
+        finish(app, phase, failed, false, &format!("accepting /model left {left:?} in the composer"));
+        return;
+    }
+    phase.set(Phase::PickingModel);
 }
 
 fn undo(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>, project: &str) {

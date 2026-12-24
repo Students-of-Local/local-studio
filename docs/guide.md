@@ -112,7 +112,7 @@ bundled controller. `Studio` calls include `start_thread`, `start_threads` (fan-
   `core/src/studio.rs:STOP_GRACE` (5 s) gets its worker stopped (RUN2, within 20 s).
 - Transcript: `core/src/model.rs:ItemKind` (User, Assistant, Tool, TurnSummary, Notice,
   Compaction, RunReport). A reopened thread equals what streamed live (CNV2).
-- Slash commands: `core/src/skills.rs:AppCommand` (`/model`, `/guide`), session commands,
+- Slash commands: `core/src/skills.rs:AppCommand` (`/guide`), session commands,
   templates and `/skill:<name>`, expanded before sending into a `<skill ...>` block.
 - Run report and Undo are Eukhe's (CNV6, CNV7). A run that did something Undo cannot take back
   ends its turn with a report row naming those steps. Undo restores the whole project to the

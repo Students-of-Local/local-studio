@@ -27,11 +27,16 @@ struct Trigger {
     query: String,
 }
 
+enum Accept {
+    Insert(String),
+    PickModel,
+}
+
 struct Suggestion {
     title: String,
     detail: String,
     badge: Cow<'static, str>,
-    insert: String,
+    accept: Accept,
     file: Option<String>,
     context: Option<(String, String)>,
 }
@@ -124,8 +129,8 @@ impl Extras {
         }
     }
 
-    pub fn has_suggestion(&self, title: &str) -> bool {
-        self.items.borrow().iter().any(|item| item.title == title)
+    pub fn offered(&self, title: &str) -> usize {
+        self.items.borrow().iter().filter(|item| item.title == title).count()
     }
 
     pub fn has_attachments(&self) -> bool {
@@ -243,7 +248,7 @@ impl Extras {
                 title: format!("#{} {}", pull.number, pull.title),
                 detail: format!("{} → {} · {}", pull.head, pull.base, pull.url),
                 badge: Cow::Owned(crate::pulls::state_label(&pull.state)),
-                insert: format!("#{} ", pull.number),
+                accept: Accept::Insert(format!("#{} ", pull.number)),
                 file: None,
                 context: Some((
                     format!("PR #{}", pull.number),
@@ -267,7 +272,7 @@ impl Extras {
                 title: format!("${}", skill.name),
                 detail: skill.description.clone(),
                 badge: Cow::Borrowed(skill_source(skill.source)),
-                insert: format!("${} ", skill.name),
+                accept: Accept::Insert(format!("${} ", skill.name)),
                 file: None,
                 context: None,
             })
@@ -305,7 +310,7 @@ impl Extras {
                 title: format!("@{}", hit.relative),
                 detail: hit.preview.clone(),
                 badge: Cow::Borrowed(""),
-                insert: format!("@{} ", hit.relative),
+                accept: Accept::Insert(format!("@{} ", hit.relative)),
                 file: Some(hit.relative.clone()),
                 context: None,
             })
@@ -320,7 +325,7 @@ impl Extras {
             title: "/model".to_owned(),
             detail: "Switch response model for this thread".to_owned(),
             badge: Cow::Borrowed("App"),
-            insert: "/model ".to_owned(),
+            accept: Accept::PickModel,
             file: None,
             context: None,
         });
@@ -334,7 +339,7 @@ impl Extras {
                     local_studio_core::CommandKind::Skill => Cow::Borrowed("Skill"),
                     local_studio_core::CommandKind::Command => Cow::Owned(command.source.clone()),
                 },
-                insert: format!("/{} ", command.name),
+                accept: Accept::Insert(format!("/{} ", command.name)),
                 file: None,
                 context: None,
             });
@@ -427,7 +432,9 @@ impl Extras {
         let mut start = buffer.iter_at_offset(start);
         let mut end = buffer.iter_at_offset(buffer.cursor_position());
         buffer.delete(&mut start, &mut end);
-        buffer.insert(&mut start, &item.insert);
+        if let Accept::Insert(text) = &item.accept {
+            buffer.insert(&mut start, text);
+        }
         self.contexts.borrow_mut().extend(item.context);
         if let Some(file) = item.file {
             self.add_file(file);
@@ -435,6 +442,9 @@ impl Extras {
         self.close();
         self.render_chips();
         view.grab_focus();
+        if let Accept::PickModel = item.accept {
+            app.composer.open_model();
+        }
     }
 
     fn add_file(&self, file: String) {

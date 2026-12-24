@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -114,6 +115,7 @@ pub struct App {
     pub editors: Editors,
     pub saved_accels: RefCell<Option<SavedAccels>>,
     pub history: RefCell<(Vec<String>, usize)>,
+    draft_folder: RefCell<Option<String>>,
     pub wizard_due: Cell<bool>,
     pub force_steer: Cell<bool>,
     pub local: LocalPage,
@@ -272,6 +274,7 @@ impl App {
                 editors,
                 saved_accels: RefCell::new(None),
                 history: RefCell::new((Vec::new(), 0)),
+                draft_folder: RefCell::new(None),
                 wizard_due: Cell::new(false),
                 force_steer: Cell::new(false),
                 local,
@@ -806,11 +809,28 @@ impl App {
         if dirty.header || dirty.page {
             self.panel.follow(self);
         }
+        if dirty.header {
+            self.ask_draft_status();
+        }
         if dirty.settings {
             let dialog = self.settings.borrow().clone();
             if let Some(dialog) = dialog {
                 dialog.refresh(self);
             }
+        }
+    }
+
+    fn ask_draft_status(&self) {
+        let dir = {
+            let state = self.state.borrow();
+            state.workspace_dir().filter(|_| state.selected.is_none()).map(str::to_owned)
+        };
+        if *self.draft_folder.borrow() == dir {
+            return;
+        }
+        self.draft_folder.replace(dir.clone());
+        if let Some(dir) = dir.filter(|dir| Path::new(dir).is_dir()) {
+            self.core.run(|studio| studio.git_status(dir));
         }
     }
 

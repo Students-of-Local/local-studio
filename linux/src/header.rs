@@ -211,7 +211,7 @@ impl Header {
         );
         self.chevron.set_visible(menu.is_some());
         self.crumb.set_menu_model(menu.as_ref());
-        let status = state.git_status().or_else(|| state.current_project().and_then(|project| state.git.get(project)));
+        let status = state.git_status();
         let branch = status.and_then(|status| {
             let mut line = status.branch.clone()?;
             let counts =

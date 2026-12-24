@@ -289,9 +289,7 @@ impl Actor {
         let controller = snapshot
             .controllers
             .iter()
-            .find(|controller| {
-                controller.target == target.controller || controller.id.as_deref() == Some(&target.controller)
-            })
+            .find(|controller| controller.target == target.controller)
             .ok_or_else(|| format!("No controller {}.", target.controller))?;
         let endpoint = controller
             .endpoints

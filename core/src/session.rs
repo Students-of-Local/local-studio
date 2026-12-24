@@ -129,7 +129,7 @@ impl Lane {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Context {
+pub(crate) struct Context {
     tokens: u64,
     context_window: u64,
 }
@@ -312,10 +312,6 @@ impl LiveState {
     }
 }
 
-pub(crate) fn context_usage<'a>(value: impl Deserializer<'a>) -> Option<ContextUsage> {
-    Context::deserialize(value).ok().as_ref().map(ContextUsage::from)
-}
-
 pub(crate) fn model_options<'a>(
     data: impl Deserializer<'a, Error = serde_json::Error>,
 ) -> anyhow::Result<(Vec<ModelOption>, Vec<String>)> {
@@ -344,10 +340,6 @@ pub(crate) fn model_options<'a>(
         })
         .collect();
     Ok((options, catalog.models_json_errors))
-}
-
-pub(crate) fn model_ref<'a>(value: impl Deserializer<'a>) -> Option<ModelRef> {
-    WireModel::deserialize(value).ok().as_ref().map(ModelRef::from)
 }
 
 fn replace<T: PartialEq>(slot: &mut T, value: T) -> bool {

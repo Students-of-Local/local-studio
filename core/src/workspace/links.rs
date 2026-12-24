@@ -10,21 +10,17 @@ use super::{git, process, Workspace};
 
 const FRESH: Duration = Duration::from_secs(120);
 
+#[derive(Default)]
 struct Entry {
     fetched: Option<Instant>,
     pull: Option<PullRequest>,
     loading: bool,
 }
 
+#[derive(Default)]
 pub(crate) struct Links {
     cache: Mutex<HashMap<(String, String), Entry>>,
     changed: watch::Sender<u64>,
-}
-
-impl Default for Links {
-    fn default() -> Self {
-        Self { cache: Mutex::new(HashMap::new()), changed: watch::Sender::new(0) }
-    }
 }
 
 impl Links {
@@ -48,7 +44,7 @@ impl Workspace {
         let key = (dir.to_string(), branch.to_string());
         let (pull, stale) = {
             let mut cache = self.inner.links.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            let entry = cache.entry(key.clone()).or_insert(Entry { fetched: None, pull: None, loading: false });
+            let entry = cache.entry(key.clone()).or_default();
             let stale = !entry.loading && entry.fetched.is_none_or(|at| at.elapsed() > FRESH);
             if stale {
                 entry.loading = true;
@@ -84,7 +80,7 @@ impl Workspace {
             let found = git::branch_pull_request_list(Path::new(&key.0), &key.1).await;
             let changed = {
                 let mut cache = workspace.inner.links.cache.lock().unwrap_or_else(PoisonError::into_inner);
-                let entry = cache.entry(key).or_insert(Entry { fetched: None, pull: None, loading: false });
+                let entry = cache.entry(key).or_default();
                 entry.loading = false;
                 entry.fetched = Some(Instant::now());
                 found.is_ok_and(|pull| {

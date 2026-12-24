@@ -11,7 +11,7 @@ use crate::model::{NoticeLevel, Update};
 const SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
 const FIRST_SWEEP: Duration = Duration::from_secs(120);
 
-fn canonical(path: &Path) -> PathBuf {
+pub(super) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 

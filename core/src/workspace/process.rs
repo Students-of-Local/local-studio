@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::LazyLock;
@@ -21,10 +22,7 @@ impl Output {
         let text = self.stderr.trim();
         let text = if text.is_empty() { self.stdout.trim() } else { text };
         if text.is_empty() {
-            return format!(
-                "exited with status {}",
-                self.code.map_or_else(|| "unknown".to_string(), |code| code.to_string())
-            );
+            return exit_text(self.code);
         }
         let mut failure = String::with_capacity(text.len());
         for line in text.lines().filter(|line| !line.trim().is_empty()).take(6) {
@@ -35,6 +33,10 @@ impl Output {
         }
         failure
     }
+}
+
+pub(crate) fn exit_text(code: Option<i32>) -> String {
+    format!("exited with status {}", code.map_or_else(|| "unknown".to_string(), |code| code.to_string()))
 }
 
 pub(crate) fn signal_pid_group(signal: &str, pid: u32) {
@@ -63,11 +65,7 @@ pub(crate) fn stop_group(child: &mut std::process::Child, grace: Duration) {
 }
 
 pub(crate) fn own_group(command: &mut std::process::Command) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    command.process_group(0);
     set_search_path(command);
 }
 

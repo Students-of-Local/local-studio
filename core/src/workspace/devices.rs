@@ -201,11 +201,6 @@ impl Devices {
     }
 
     pub(crate) async fn shutdown(&self, device: &str) -> Result<String, String> {
-        if let Some(avd) = device.strip_prefix(AVD_PREFIX) {
-            let child = self.emulators.lock().unwrap_or_else(PoisonError::into_inner).remove(avd);
-            stop_child(child.ok_or_else(|| format!("{avd} is not running."))?).await?;
-            return Ok(format!("Stopped {}", avd.replace('_', " ")));
-        }
         let found = self.find(device).await?;
         match found.platform {
             DevicePlatform::IosSimulator => {

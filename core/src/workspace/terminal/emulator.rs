@@ -34,21 +34,6 @@ const ATTRIBUTES: DeviceAttributes = DeviceAttributes {
     tertiary: TertiaryDeviceAttributes { unit_id: 0 },
 };
 
-const PLAIN: TerminalStyle = TerminalStyle {
-    foreground: TerminalColor::Default,
-    background: TerminalColor::Default,
-    underline_color: TerminalColor::Default,
-    underline: TerminalUnderline::None,
-    bold: false,
-    italic: false,
-    faint: false,
-    blink: false,
-    inverse: false,
-    invisible: false,
-    strikethrough: false,
-    overline: false,
-};
-
 #[derive(Default)]
 struct Effects {
     bell: Cell<bool>,
@@ -224,13 +209,12 @@ impl Emulator {
         };
         let mods = mods(input.mods);
         let text = input.text.as_deref().filter(|text| !text.is_empty() && text.chars().all(printable));
-        let consumed = if text.is_some() && mods.contains(Mods::SHIFT) { Mods::SHIFT } else { Mods::empty() };
         let key = keys::key(input.code);
         self.key_event
             .set_action(action)
             .set_key(key)
             .set_mods(mods)
-            .set_consumed_mods(consumed)
+            .set_consumed_mods(Mods::SHIFT)
             .set_composing(input.composing)
             .set_unshifted_codepoint(char::from_u32(input.unshifted).unwrap_or('\0'))
             .set_utf8(text.map(str::to_owned));
@@ -239,7 +223,7 @@ impl Emulator {
         self.key_encoder.set_macos_option_as_alt(key::OptionAsAlt::True);
         let mut out = Vec::with_capacity(64);
         self.key_encoder.encode_to_vec(&self.key_event, &mut out)?;
-        if out.is_empty() && key == Key::Unidentified && !input.composing && action != key::Action::Release {
+        if out.is_empty() && key == Key::Unidentified {
             out.extend_from_slice(text.unwrap_or_default().as_bytes());
         }
         if !out.is_empty() {
@@ -565,7 +549,7 @@ fn row_record(
             CellWide::SpacerTail | CellWide::SpacerHead => continue,
         };
         let wide = width == 2;
-        let mut style = if cell.has_styling()? { style(cell.style()?) } else { PLAIN };
+        let mut style = style(cell.style()?);
         let count = cell.graphemes_len()?;
         let cluster: &[char] = if count == 0 {
             match raw.content_tag()? {

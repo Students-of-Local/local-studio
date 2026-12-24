@@ -123,6 +123,7 @@ struct Doc {
     words: Box<[(Word, Fields)]>,
 }
 
+#[derive(Default)]
 struct Group {
     name: Arc<str>,
     words: Vec<Arc<str>>,
@@ -223,12 +224,7 @@ impl Index {
     }
 
     fn join(&mut self, id: &str, name: &str, slot: Slot, moved: bool) {
-        let Some(group) = self.groups.get_mut(id) else {
-            let group =
-                Group { name: Arc::from(name), words: tokens(&fold(name)).map(Arc::from).collect(), slots: vec![slot] };
-            self.groups.insert(Arc::from(id), group);
-            return;
-        };
+        let group = self.groups.entry(Arc::from(id)).or_default();
         if *group.name != *name {
             group.name = Arc::from(name);
             group.words = tokens(&fold(name)).map(Arc::from).collect();
@@ -298,14 +294,12 @@ impl Index {
     }
 
     fn compact(&mut self) {
-        let docs = std::mem::take(&mut self.docs);
-        self.docs = docs.into_iter().flatten().map(Some).collect();
+        self.docs.retain(Option::is_some);
         self.postings.iter_mut().for_each(Vec::clear);
         self.groups.values_mut().for_each(|group| group.slots.clear());
         self.by_thread.clear();
         self.tallies.clear();
-        for (at, doc) in self.docs.iter().enumerate() {
-            let (Some(doc), Ok(slot)) = (doc, u32::try_from(at).map(Slot)) else { continue };
+        for (slot, doc) in (0..).map(Slot).zip(self.docs.iter().flatten()) {
             self.by_thread.insert(Arc::clone(&doc.thread), slot);
             for &(word, fields) in &doc.words {
                 post(&mut self.postings, word, slot, fields);
@@ -360,15 +354,15 @@ impl Index {
             }
         }
         let rounds = u8::try_from(terms.len()).unwrap_or(u8::MAX);
-        let mut ranked: Vec<(u32, i64, Slot)> = Vec::with_capacity(touched.len());
+        let mut ranked: Vec<(u32, i64, Slot, &Doc)> = Vec::with_capacity(touched.len());
         for slot in touched {
             let Some(tally) = self.tallies.get_mut(slot.at()) else { continue };
             let done = std::mem::take(tally);
             if let (true, Some(doc)) = (done.terms == rounds, self.docs.get(slot.at()).and_then(Option::as_ref)) {
-                ranked.push((done.total, doc.recency, slot));
+                ranked.push((done.total, doc.recency, slot, doc));
             }
         }
-        let order = |left: &(u32, i64, Slot), right: &(u32, i64, Slot)| {
+        let order = |left: &(u32, i64, Slot, &Doc), right: &(u32, i64, Slot, &Doc)| {
             (Reverse(left.0), Reverse(left.1), left.2 .0).cmp(&(Reverse(right.0), Reverse(right.1), right.2 .0))
         };
         if ranked.len() > limit {
@@ -376,19 +370,18 @@ impl Index {
             ranked.truncate(limit);
         }
         ranked.sort_unstable_by(order);
-        self.keep(matched);
+        let previous = std::mem::replace(&mut self.matches, matched);
+        self.matches.extend(previous);
+        self.matches.truncate(MATCH_CACHE);
         let wanted: Vec<&[(Word, Fit)]> =
             self.matches.iter().take(terms.len()).map(|found| found.words.as_slice()).collect();
         ranked
             .into_iter()
-            .filter_map(|(_, _, slot)| {
-                let doc = self.docs.get(slot.at()).and_then(Option::as_ref)?;
-                Some(Found {
-                    thread: &doc.thread,
-                    title: &doc.title,
-                    project: doc.project.as_deref(),
-                    snippet: snippet_for(doc, &self.vocabulary, &wanted),
-                })
+            .map(|(_, _, _, doc)| Found {
+                thread: &doc.thread,
+                title: &doc.title,
+                project: doc.project.as_deref(),
+                snippet: snippet_for(doc, &self.vocabulary, &wanted),
             })
             .collect()
     }
@@ -407,12 +400,6 @@ impl Index {
             cached.seen = known;
         }
         cached
-    }
-
-    fn keep(&mut self, used: Vec<Matches>) {
-        let previous = std::mem::replace(&mut self.matches, used);
-        self.matches.extend(previous);
-        self.matches.truncate(MATCH_CACHE);
     }
 }
 

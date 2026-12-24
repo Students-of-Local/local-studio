@@ -8,12 +8,11 @@ pub(crate) const OBSERVE: &str = "computer_observe";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tool {
     Windows,
-    Observe,
-    Act,
+    Drive,
 }
 
 const TOOLS: [(&str, Tool); 3] =
-    [("computer_windows", Tool::Windows), (OBSERVE, Tool::Observe), ("computer_act", Tool::Act)];
+    [("computer_windows", Tool::Windows), (OBSERVE, Tool::Drive), ("computer_act", Tool::Drive)];
 
 impl Tool {
     pub(crate) fn parse(name: &str) -> Option<Self> {
@@ -21,13 +20,13 @@ impl Tool {
     }
 
     pub(crate) fn drives(self) -> bool {
-        matches!(self, Self::Observe | Self::Act)
+        matches!(self, Self::Drive)
     }
 
     pub(crate) fn target(self, args: &Args<'_>) -> Option<String> {
         match self {
             Self::Windows => args.named.named(),
-            Self::Observe | Self::Act => args.window.get()?.named(),
+            Self::Drive => args.window.get()?.named(),
         }
     }
 }

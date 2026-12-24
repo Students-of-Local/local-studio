@@ -53,7 +53,7 @@ fn unbracket(host: &str) -> &str {
     host.trim_start_matches('[').trim_end_matches(']')
 }
 
-fn bare_host(url: &Url) -> &str {
+pub(super) fn bare_host(url: &Url) -> &str {
     unbracket(url.host_str().unwrap_or_default())
 }
 
@@ -114,9 +114,9 @@ impl Engines {
         let files = providers::read_files(agent);
         files
             .customs()
-            .filter(|(_, entry)| entry.api() != Some(ProviderApi::Anthropic))
-            .filter_map(|(id, entry)| {
-                let base = normalize(entry.base_url()?).to_string();
+            .filter(|(_, _, entry)| entry.api() != Some(ProviderApi::Anthropic))
+            .filter_map(|(id, base_url, entry)| {
+                let base = normalize(base_url).to_string();
                 let url = Url::parse(&base).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
                 if !private_host(&url) || gateways.iter().any(|gateway| base.starts_with(gateway)) {
                     return None;

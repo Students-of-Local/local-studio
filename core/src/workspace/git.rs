@@ -75,8 +75,8 @@ pub(crate) async fn status(project: &Path) -> Result<GitStatus, String> {
         } else if let Some(value) = line.strip_prefix("# branch.upstream ") {
             upstream = Some(value.to_string());
         } else if let Some((plus, minus)) = line.strip_prefix("# branch.ab ").and_then(|value| value.split_once(' ')) {
-            ahead = plus.strip_prefix('+').and_then(|count| count.parse().ok()).unwrap_or(0);
-            behind = minus.strip_prefix('-').and_then(|count| count.parse().ok()).unwrap_or(0);
+            ahead = plus.trim_start_matches('+').parse().unwrap_or(0);
+            behind = minus.trim_start_matches('-').parse().unwrap_or(0);
         } else if !line.starts_with('#') {
             changed = changed.saturating_add(1);
         }
@@ -369,8 +369,7 @@ pub(crate) async fn generated_message(project: &Path, style: WritingStyle) -> Re
 }
 
 async fn uses_conventional_commits(project: &Path) -> bool {
-    let Ok(log) = git(project, &["log", "-20", "--format=%s"], QUICK).await else { return false };
-    let subjects: Vec<&str> = log.lines().filter(|line| !line.trim().is_empty()).collect();
+    let subjects = recent_subjects(project, "-20").await;
     let conventional = subjects
         .iter()
         .filter(|subject| {
@@ -539,6 +538,10 @@ pub(crate) async fn branch_pull_request(project: &Path, branch: &str) -> Option<
     gh::<GhPull>(project, &["pr", "view", branch, "--json", PR_FIELDS], QUICK).await.ok().map(GhPull::into_pull)
 }
 
+fn last_url(out: &str) -> Option<&str> {
+    out.lines().map(str::trim).rfind(|line| line.starts_with("http"))
+}
+
 pub(crate) async fn create_pull_request(
     project: &Path,
     title: &str,
@@ -555,7 +558,7 @@ pub(crate) async fn create_pull_request(
         args.push("--draft");
     }
     let out = run_ok("gh", &args, project, NETWORK).await?;
-    let url = out.lines().rev().map(str::trim).find(|line| line.starts_with("http")).unwrap_or(branch.as_str());
+    let url = last_url(&out).unwrap_or(branch.as_str());
     gh::<GhPull>(project, &["pr", "view", url, "--json", PR_FIELDS], SLOW).await.map(GhPull::into_pull)
 }
 
@@ -629,7 +632,7 @@ pub(crate) async fn publish_repository(project: &Path, name: &str, private: bool
         NETWORK,
     )
     .await?;
-    let url = out.lines().map(str::trim).rfind(|line| line.starts_with("http")).unwrap_or(name);
+    let url = last_url(&out).unwrap_or(name);
     Ok(format!("Published {url}"))
 }
 
@@ -743,7 +746,7 @@ pub(crate) async fn clone_project(url: &str, parent: &Path) -> Result<PathBuf, S
 pub(crate) async fn worktree_main(worktree: &Path) -> Option<PathBuf> {
     let common = git(worktree, &["rev-parse", "--path-format=absolute", "--git-common-dir"], QUICK).await.ok()?;
     let common = PathBuf::from(common.trim());
-    (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf)).flatten()
+    common.parent().filter(|_| common.ends_with(".git")).map(Path::to_path_buf)
 }
 
 pub(crate) async fn is_clean(worktree: &Path) -> bool {
@@ -772,8 +775,7 @@ pub(crate) async fn last_activity_ms(worktree: &Path) -> Option<i64> {
 }
 
 pub(crate) async fn current_branch(worktree: &Path) -> Option<String> {
-    let out = git(worktree, &["symbolic-ref", "--quiet", "--short", "HEAD"], QUICK).await.ok()?;
-    Some(out.trim().to_string()).filter(|branch| !branch.is_empty())
+    git(worktree, &["symbolic-ref", "--quiet", "--short", "HEAD"], QUICK).await.ok().map(|out| out.trim().to_string())
 }
 
 pub(crate) async fn remove_clean_worktree(main: &Path, worktree: &Path) -> Result<(), String> {
@@ -800,8 +802,8 @@ pub(crate) async fn staged_summary(project: &Path) -> Result<String, String> {
     Ok(format!("{}\n{patch}", stat.trim()))
 }
 
-pub(crate) async fn recent_subjects(project: &Path) -> Vec<String> {
-    git(project, &["log", "-15", "--format=%s"], QUICK)
+pub(crate) async fn recent_subjects(project: &Path, count: &str) -> Vec<String> {
+    git(project, &["log", count, "--format=%s"], QUICK)
         .await
         .map(|log| log.lines().filter(|line| !line.trim().is_empty()).map(str::to_string).collect())
         .unwrap_or_default()

@@ -142,10 +142,6 @@ impl Terminals {
         entry.messages.send(message).map_err(|refused| (refused.0, "The terminal has closed.".to_string()))
     }
 
-    pub(crate) fn write(&self, terminal: &str, data: Vec<u8>) -> Result<(), String> {
-        self.send(terminal, Message::Write(data)).map_err(|(_, reason)| reason)
-    }
-
     pub(crate) fn close(&self, terminal: &str) -> Result<(), String> {
         let entry = self.open.lock().unwrap_or_else(PoisonError::into_inner).remove(terminal);
         let Some(mut entry) = entry else { return Err(unknown(terminal)) };

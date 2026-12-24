@@ -331,9 +331,7 @@ pub(crate) fn highlight_code_lines(
             let mut segments = Vec::new();
             parser.line(&buffer, &mut segments);
             if let Some(last) = segments.last_mut() {
-                if last.text.ends_with('\n') {
-                    last.text.pop();
-                }
+                last.text.pop();
                 if last.text.is_empty() {
                     segments.pop();
                 }

@@ -88,50 +88,19 @@ pub(crate) fn availability(
     optimizer_availability(bundled, controller.local, endpoint.state, !endpoint.models.is_empty())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scheme {
-    Http,
-    Https,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BaseUrl<'a> {
-    scheme: Scheme,
-    rest: &'a str,
-}
-
-impl<'a> BaseUrl<'a> {
-    pub(crate) fn parse(address: &'a str) -> Result<Self, String> {
-        let (scheme, rest) = match address.split_once("://") {
-            None => (Scheme::Http, address),
-            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => (Scheme::Http, rest),
-            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => (Scheme::Https, rest),
-            Some((scheme, _)) => return Err(format!("The endpoint address {address} is not http ({scheme}).")),
-        };
-        Ok(Self { scheme, rest })
-    }
-}
-
-impl std::fmt::Display for BaseUrl<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let scheme = match self.scheme {
-            Scheme::Http => "http",
-            Scheme::Https => "https",
-        };
-        write!(formatter, "{scheme}://{}", self.rest)
-    }
-}
-
-impl Serialize for BaseUrl<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+fn base_url(address: &str) -> Result<String, String> {
+    match address.split_once("://") {
+        None => Ok(format!("http://{address}")),
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => Ok(format!("http://{rest}")),
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => Ok(format!("https://{rest}")),
+        Some((scheme, _)) => Err(format!("The endpoint address {address} is not http ({scheme}).")),
     }
 }
 
 #[derive(Serialize)]
 pub(crate) struct BenchConfig<'a> {
     name: &'a str,
-    base_url: BaseUrl<'a>,
+    base_url: String,
     model: &'a str,
     concurrency: u32,
     prefill_lengths: [u32; 2],
@@ -140,11 +109,11 @@ pub(crate) struct BenchConfig<'a> {
 impl<'a> BenchConfig<'a> {
     pub(crate) fn new(
         name: &'a str,
-        endpoint: &'a LocalEndpoint,
+        endpoint: &LocalEndpoint,
         model: &'a str,
         goal: OptimizeGoal,
     ) -> Result<Self, String> {
-        let base_url = BaseUrl::parse(&endpoint.address)?;
+        let base_url = base_url(&endpoint.address)?;
         Ok(Self { name, base_url, model, concurrency: goal.concurrency(), prefill_lengths: [4096, 16384] })
     }
 }

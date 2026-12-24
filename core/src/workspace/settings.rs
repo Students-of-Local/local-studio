@@ -1,6 +1,5 @@
-use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -106,9 +105,6 @@ fn push_title_case(out: &mut String, segment: &str) {
 
 const COMMAND_TITLES: &[(&str, &str)] = &[
     ("thread.copyReference", "Pull Request: Copy Link or Thread ID"),
-    ("usage.cost", "Usage: Cost"),
-    ("usage.tokens", "Usage: Tokens"),
-    ("usage.limits", "Usage: Limits"),
     ("usage.period.day", "Usage: Period: Past 24h"),
     ("usage.period.week", "Usage: Period: 7 days"),
     ("usage.period.month", "Usage: Period: 30 days"),
@@ -231,15 +227,13 @@ pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> (T, Optio
     parsed.map_or_else(|problem| (T::default(), Some(problem)), |value| (value, None))
 }
 
-pub(crate) fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+pub(crate) fn save_json<T: Serialize>(dir: &Path, file: &str, value: &T) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let file_name = path.file_name().map_or(Cow::Borrowed("settings"), |name| name.to_string_lossy());
-    let temporary: PathBuf = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let path = dir.join(file);
+    let temporary = path.with_file_name(format!(".{file}.{}.tmp", std::process::id()));
     std::fs::write(&temporary, bytes).map_err(|error| format!("could not write {}: {error}", temporary.display()))?;
-    std::fs::rename(&temporary, path).map_err(|error| {
+    std::fs::rename(&temporary, &path).map_err(|error| {
         let _ = std::fs::remove_file(&temporary);
         format!("could not save {}: {error}", path.display())
     })

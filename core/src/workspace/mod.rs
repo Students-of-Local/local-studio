@@ -107,15 +107,12 @@ impl Workspace {
         let (loaded, settings_error) = settings::load_json::<Settings>(&data_dir.join("settings.json"));
         let (overrides, keybindings_error) =
             settings::load_json::<BTreeMap<String, Option<String>>>(&data_dir.join("keybindings.json"));
-        for error in [settings_error, keybindings_error].into_iter().flatten() {
+        let (project_file, projects_error) =
+            settings::load_json::<ProjectFile>(&data_dir.join("project-workspace.json"));
+        for error in [settings_error, keybindings_error, projects_error].into_iter().flatten() {
             mailbox.notice(NoticeLevel::Warning, error);
         }
         let loaded = settings::sanitize(loaded);
-        let (project_file, projects_error) =
-            settings::load_json::<ProjectFile>(&data_dir.join("project-workspace.json"));
-        if let Some(error) = projects_error {
-            mailbox.notice(NoticeLevel::Warning, error);
-        }
         mailbox.push(Update::Settings { settings: loaded.clone() });
         mailbox.push(Update::Keybindings { bindings: settings::keybindings(&overrides) });
         let (notify, notifications) = mpsc::unbounded_channel();
@@ -181,6 +178,9 @@ impl Workspace {
     }
 
     pub(crate) fn record_turn_files(&self, thread: String, turn: u64, files: Vec<String>) {
+        if files.is_empty() {
+            return;
+        }
         let touched: Vec<String> = self
             .inner
             .projects
@@ -258,11 +258,7 @@ impl Workspace {
         T: Send + 'static,
         R: FnOnce(String, T) -> Update + Send + 'static,
     {
-        self.answer(
-            request,
-            async move { tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())? },
-            |request, value| vec![reply(request, value)],
-        );
+        self.answer(request, blocking(work), |request, value| vec![reply(request, value)]);
     }
 
     async fn status_update(&self, project: &str) -> Result<Update, String> {
@@ -360,13 +356,15 @@ impl Workspace {
         );
     }
 
-    fn turn_paths(&self, project: &str, thread: &str, turn: Option<u64>) -> Vec<String> {
-        let root = Path::new(project).canonicalize().unwrap_or_else(|_| PathBuf::from(project));
+    fn turn_paths(
+        &self,
+        project: &str,
+        thread: &str,
+        pick: impl FnOnce(&BTreeMap<u64, Vec<String>>) -> Option<&Vec<String>>,
+    ) -> Vec<String> {
+        let root = cleanup::canonical(Path::new(project));
         let turns = self.inner.turn_files.lock().unwrap_or_else(PoisonError::into_inner);
-        let files = turns.get(thread).and_then(|by_turn| match turn {
-            Some(turn) => by_turn.get(&turn),
-            None => by_turn.values().next_back(),
-        });
+        let files = turns.get(thread).and_then(pick);
         files
             .into_iter()
             .flatten()
@@ -397,11 +395,11 @@ impl Workspace {
                         git::diff_against(root, Some(&base), None, whitespace).await
                     }
                     DiffScope::LatestTurn { thread } => {
-                        let paths = workspace.turn_paths(&project, &thread, None);
+                        let paths = workspace.turn_paths(&project, &thread, |turns| turns.values().next_back());
                         git::diff_against(root, None, Some(&paths), whitespace).await
                     }
                     DiffScope::Turn { thread, turn } => {
-                        let paths = workspace.turn_paths(&project, &thread, Some(turn));
+                        let paths = workspace.turn_paths(&project, &thread, |turns| turns.get(&turn));
                         git::diff_against(root, None, Some(&paths), whitespace).await
                     }
                 }
@@ -612,16 +610,16 @@ impl Workspace {
     pub(crate) fn open_terminal(&self, request: String, project: String, cols: u16, rows: u16) {
         let workspace = self.clone();
         let scrollback = self.setting(|settings| settings.terminal_scrollback);
-        self.inner.runtime.spawn_blocking(move || {
-            let inner = &workspace.inner;
-            let opened = files::root(&project).and_then(|root| {
-                let launch = Launch { cwd: &root, cols, rows, scrollback };
-                inner.terminals.open(&inner.mailbox, request.clone(), &launch)
-            });
-            if let Err(message) = opened {
-                workspace.push(Update::RequestFailed { request, message });
-            }
+        self.inner.runtime.spawn_blocking(move || workspace.start_terminal(request, &project, cols, rows, scrollback));
+    }
+
+    fn start_terminal(&self, request: String, project: &str, cols: u16, rows: u16, scrollback: u32) -> Option<String> {
+        let inner = &self.inner;
+        let opened = files::root(project).and_then(|root| {
+            let launch = Launch { cwd: &root, cols, rows, scrollback };
+            inner.terminals.open(&inner.mailbox, request.clone(), &launch)
         });
+        opened.map_err(|message| self.push(Update::RequestFailed { request, message })).ok()
     }
 
     pub(crate) fn write_terminal(&self, terminal: &str, data: Vec<u8>) {
@@ -715,34 +713,16 @@ impl Workspace {
         self.inner.runtime.spawn(async move {
             let settings = settings::sanitize(settings);
             let _guard = workspace.inner.save_lock.lock().await;
-            let path = workspace.inner.data_dir.join("settings.json");
-            let saved = tokio::task::spawn_blocking(move || {
-                let result = settings::save_json(&path, &settings);
-                (settings, result)
-            })
-            .await;
-            let settings = match saved {
-                Ok((settings, result)) => {
-                    if let Err(message) = result {
-                        workspace.error(message);
-                    }
-                    settings
-                }
-                Err(error) => return workspace.error(error.to_string()),
-            };
+            workspace.save("settings.json", settings.clone()).await;
             workspace.inner.settings.send_replace(settings.clone());
             workspace.push(Update::Settings { settings });
             workspace.push_overridden_projects();
         });
     }
 
-    async fn save<T: Serialize + Send + 'static>(&self, file: &str, value: T) {
-        let path = self.inner.data_dir.join(file);
-        let result = tokio::task::spawn_blocking(move || settings::save_json(&path, &value))
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|result| result);
-        if let Err(message) = result {
+    async fn save<T: Serialize + Send + 'static>(&self, file: &'static str, value: T) {
+        let dir = self.inner.data_dir.clone();
+        if let Err(message) = blocking(move || settings::save_json(&dir, file, &value)).await {
             self.error(message);
         }
     }
@@ -777,11 +757,19 @@ impl Workspace {
     }
 }
 
+fn nonblank(text: Option<String>) -> Option<String> {
+    text.map(trimmed).filter(|text| !text.is_empty())
+}
+
 fn trimmed(mut text: String) -> String {
     text.truncate(text.trim_end().len());
     let start = text.len() - text.trim_start().len();
     text.drain(..start);
     text
+}
+
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())?
 }
 
 fn done(request: String, (status, message): (Update, String)) -> Vec<Update> {

@@ -9,7 +9,7 @@ use super::diff;
 use super::git::{GhPull, PR_FIELDS};
 use super::model::{PrCheck, PrComment, PrEvent, PullRequestDetail};
 use super::process::run_ok;
-use crate::transcript::truncate;
+use crate::transcript::{first_line, truncate};
 
 const SLOW: Duration = Duration::from_secs(60);
 const DETAIL_FIELDS: &str = "body,author,createdAt,comments,reviews,commits,mergedAt,mergedBy,closedAt";
@@ -153,8 +153,7 @@ fn lower(value: Option<&Cow<'_, str>>) -> String {
 }
 
 fn summary(body: &str) -> String {
-    let line = body.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
-    truncate(line, EVENT_TEXT_CHARS)
+    truncate(first_line(body).unwrap_or_default(), EVENT_TEXT_CHARS)
 }
 
 fn check(value: &Check<'_>) -> PrCheck {

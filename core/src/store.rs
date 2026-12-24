@@ -163,7 +163,7 @@ impl Store {
 }
 
 pub(crate) fn data_dir(explicit: Option<&str>) -> Result<PathBuf, String> {
-    if let Some(explicit) = explicit.filter(|value| !value.is_empty()) {
+    if let Some(explicit) = explicit {
         return Ok(PathBuf::from(explicit));
     }
     if let Some(value) = std::env::var_os("LOCAL_STUDIO_DATA_DIR").filter(|value| !value.is_empty()) {

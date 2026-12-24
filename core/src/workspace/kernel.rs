@@ -26,11 +26,6 @@ impl Default for Kernel {
     }
 }
 
-enum Check {
-    Ready(String),
-    Missing,
-}
-
 impl Workspace {
     pub(crate) fn start_kernel(&self, program: Option<PathBuf>) {
         self.inner.kernel.program.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&program);
@@ -42,8 +37,8 @@ impl Workspace {
                 return;
             };
             match check(&program).await {
-                Ok(Check::Ready(python)) => workspace.set_kernel(KernelState::Installed { python }),
-                Ok(Check::Missing) => workspace.run_kernel_install(&program).await,
+                Ok(Some(python)) => workspace.set_kernel(KernelState::Installed { python }),
+                Ok(None) => workspace.run_kernel_install(&program).await,
                 Err(reason) => workspace.set_kernel(KernelState::Unavailable { reason }),
             }
         });
@@ -138,7 +133,7 @@ impl Workspace {
     }
 }
 
-async fn check(program: &Path) -> Result<Check, String> {
+async fn check(program: &Path) -> Result<Option<String>, String> {
     let output = tokio::time::timeout(CHECK_TIMEOUT, command(program, &["kernel", "install", "--check"]).output())
         .await
         .map_err(|_elapsed| "Checking the Python kernel timed out.".to_string())?
@@ -146,10 +141,10 @@ async fn check(program: &Path) -> Result<Check, String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let line = stdout.lines().next().unwrap_or_default().trim();
     if output.status.success() {
-        return Ok(ready(line).map_or(Check::Missing, |python| Check::Ready(python.to_string())));
+        return Ok(ready(line).map(str::to_string));
     }
     if line.starts_with("not fetched") {
-        return Ok(Check::Missing);
+        return Ok(None);
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     let lines: Vec<String> =
@@ -165,7 +160,7 @@ fn command(program: &Path, args: &[&str]) -> Command {
 }
 
 fn ready(line: &str) -> Option<&str> {
-    line.trim().strip_prefix("ready: ").map(str::trim).filter(|python| !python.is_empty())
+    line.strip_prefix("ready: ").map(str::trim)
 }
 
 fn failure(lines: &[String], code: Option<i32>) -> String {
@@ -178,7 +173,7 @@ fn failure(lines: &[String], code: Option<i32>) -> String {
         separator = "\n";
     }
     if text.is_empty() {
-        format!("eukhe exited with status {}", code.map_or_else(|| "unknown".to_string(), |code| code.to_string()))
+        format!("eukhe {}", process::exit_text(code))
     } else {
         text
     }

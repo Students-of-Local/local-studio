@@ -30,10 +30,6 @@ impl AppCommand {
             Self::Guide => "Give this thread the Local Studio guide, then your text",
         }
     }
-
-    fn parse(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|command| command.name() == name)
-    }
 }
 
 const SESSION_COMMANDS: [(&str, &str); 6] = [
@@ -183,7 +179,7 @@ impl Resources {
 
     pub(crate) fn expand(&self, text: &str) -> String {
         if let Some((name, args)) = parse_slash_command(text) {
-            let expanded = if matches!(AppCommand::parse(&name), Some(AppCommand::Guide)) {
+            let expanded = if name == AppCommand::Guide.name() {
                 Some(with_args(guide_block(), &args))
             } else if let Some(skill) = name.strip_prefix("skill:") {
                 self.skill_block(skill).map(|block| with_args(block, &args))

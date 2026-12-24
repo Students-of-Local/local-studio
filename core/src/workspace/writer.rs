@@ -49,26 +49,25 @@ fn first_filled(texts: [&str; 4]) -> String {
 }
 
 impl Workspace {
-    async fn write_text(&self, settings: &Settings, prompt: String) -> Option<String> {
-        let (provider, model) = writer_model(settings)?;
+    async fn write_text(&self, provider: Option<&str>, model: &str, prompt: String) -> Option<String> {
         let reply = self.inner.text.one_shot(prompt, provider, Some(model)).await.ok()?;
         Some(clean_reply(&reply)).filter(|text| !text.is_empty()).map(str::to_string)
     }
 
     pub(crate) async fn generated_commit_message(&self, project: &Path) -> Option<String> {
         let settings = self.current_settings();
-        writer_model(&settings)?;
+        let (provider, model) = writer_model(&settings)?;
         git::stage_all(project).await.ok()?;
         let changes = git::staged_summary(project).await.ok()?;
         if changes.trim().is_empty() {
             return None;
         }
-        let recent = git::recent_subjects(project).await;
+        let recent = git::recent_subjects(project, "-15").await;
         let prompt = format!(
             "Write a git commit message for the staged changes below.\n{}\nReply with only the commit message: a subject line under 72 characters, optionally followed by a blank line and a short body.\n\nStaged changes:\n{changes}",
             style_rules(&settings, &recent)
         );
-        self.write_text(&settings, prompt).await
+        self.write_text(provider, model, prompt).await
     }
 
     pub(crate) async fn pull_request_text(&self, project: &Path, title: &str, body: &str) -> (String, String) {
@@ -76,7 +75,8 @@ impl Workspace {
         let template = settings.follow_pr_templates.then(|| git::pull_request_template(project)).flatten();
         let (summary, last_subject) = git::branch_summary(project).await;
         let (title, body) = (title.trim(), body.trim());
-        let reply = if title.is_empty() || body.is_empty() {
+        let writer = writer_model(&settings).filter(|_| title.is_empty() || body.is_empty());
+        let reply = if let Some((provider, model)) = writer {
             let mut prompt = format!(
                 "Write a pull request for the branch below.\n{}\nReply with the title on the first line, then a blank line, then the description in Markdown.\n",
                 style_rules(&settings, &[])
@@ -85,7 +85,7 @@ impl Workspace {
                 let _ = write!(prompt, "\nFill in this pull request template for the description:\n{template}\n");
             }
             let _ = write!(prompt, "\nCommits and changes:\n{summary}");
-            self.write_text(&settings, prompt).await.unwrap_or_default()
+            self.write_text(provider, model, prompt).await.unwrap_or_default()
         } else {
             String::new()
         };

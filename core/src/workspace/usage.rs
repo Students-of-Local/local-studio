@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer};
 use super::history::{self, DayTokens, HEATMAP_DAYS};
 use super::model::{UsageBucket, UsageByModel, UsageLimit, UsagePeriod, UsageReport};
 use super::time::{days_since_epoch, DAY_MS};
+use super::wire::Lax;
 use crate::daemon::{no_rest, DaemonQuery};
 use crate::session::{Loose, Text};
 
@@ -52,21 +53,21 @@ struct Row<'a> {
     #[serde(default)]
     deleted_descendant_usage: Loose<RowSpend>,
     #[serde(borrow, default)]
-    model: Loose<RowModel<'a>>,
+    model: Lax<RowModel<'a>>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RowSpend {
     #[serde(default)]
-    input_tokens: Loose<u64>,
+    input_tokens: Lax<u64>,
     #[serde(default)]
-    output_tokens: Loose<u64>,
+    output_tokens: Lax<u64>,
     #[serde(default)]
-    cost: Loose<f64>,
+    cost: Lax<f64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct RowModel<'a> {
     #[serde(borrow, default)]
@@ -83,7 +84,7 @@ struct QuotaState<'a> {
     #[serde(default)]
     is_quota_parked: Loose<bool>,
     #[serde(borrow, default)]
-    model: Loose<ParkedModel<'a>>,
+    model: Lax<ParkedModel<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -95,7 +96,7 @@ struct Park<'a> {
     resume_at: Text<'a>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct ParkedModel<'a> {
     #[serde(borrow, default)]
     provider: Text<'a>,
@@ -148,7 +149,7 @@ fn limits(summaries: &[Loose<QuotaState<'_>>]) -> Vec<UsageLimit> {
         let provider = park
             .map(|park| &park.provider)
             .filter(|provider| provider.present())
-            .map_or_else(|| summary.model.get().and_then(|model| model.provider.get()), Text::get);
+            .map_or_else(|| summary.model.0.provider.get(), Text::get);
         let resets_at = park.and_then(|park| park.resume_at.get()).and_then(timestamp_to_ms);
         let entry = parked.entry(provider.unwrap_or("unknown")).or_insert(None);
         *entry = (*entry).max(resets_at);
@@ -183,10 +184,10 @@ impl Spend {
 fn row_spend(value: &Loose<RowSpend>) -> Option<Spend> {
     let value = value.get()?;
     Some(Spend {
-        read: value.input_tokens.value().unwrap_or(0),
+        read: value.input_tokens.0,
         cache_read: 0,
-        written: value.output_tokens.value().unwrap_or(0),
-        cost: value.cost.value().unwrap_or(0.0),
+        written: value.output_tokens.0,
+        cost: value.cost.0,
         requests: 0,
     })
 }
@@ -391,10 +392,8 @@ impl Ledger {
 }
 
 fn row_model<'r>(row: &'r Row<'_>) -> (&'r str, &'r str) {
-    let model = row.model.get();
-    let provider = model.and_then(|model| model.provider.get()).unwrap_or("unknown");
-    let id = model.and_then(|model| model.model_id.get()).unwrap_or("unknown");
-    (provider, id)
+    let model = &row.model.0;
+    (model.provider.get().unwrap_or("unknown"), model.model_id.get().unwrap_or("unknown"))
 }
 
 struct Tally<'a> {

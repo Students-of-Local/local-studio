@@ -57,7 +57,7 @@ struct Shown {
 }
 
 struct Engine {
-    path: PathBuf,
+    dir: PathBuf,
     counts: Counts,
     shown: HashMap<String, Shown>,
     dirty: bool,
@@ -76,11 +76,11 @@ struct Scan {
 
 pub(crate) fn spawn(data_dir: &Path, mailbox: Arc<Mailbox>, settings: watch::Receiver<Settings>) -> mpsc::Sender<Ask> {
     let (asks, receiver) = mpsc::channel();
-    let path = data_dir.join(FILE);
+    let dir = data_dir.to_path_buf();
     let notices = Arc::clone(&mailbox);
     if let Err(error) = std::thread::Builder::new()
         .name("local-studio-autocomplete".to_owned())
-        .spawn(move || run(&path, &mailbox, &settings, &receiver))
+        .spawn(move || run(&dir, &mailbox, &settings, &receiver))
     {
         notices.notice(NoticeLevel::Warning, format!("Autocomplete did not start: {error}"));
     }
@@ -97,8 +97,9 @@ fn load(path: &Path) -> Result<Counts, Unreadable> {
     serde_json::from_slice(&bytes).map_err(broken)
 }
 
-fn run(path: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, receiver: &mpsc::Receiver<Ask>) {
-    let counts = match load(path) {
+fn run(dir: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, receiver: &mpsc::Receiver<Ask>) {
+    let path = dir.join(FILE);
+    let counts = match load(&path) {
         Ok(counts) => Some(counts),
         Err(Unreadable::Broken(problem)) => {
             mailbox.notice(NoticeLevel::Warning, format!("Autocomplete starts over: {problem}"));
@@ -116,7 +117,7 @@ fn run(path: &Path, mailbox: &Mailbox, settings: &watch::Receiver<Settings>, rec
         }
     };
     let mut engine = counts.map(|counts| {
-        let mut engine = Engine { path: path.to_path_buf(), counts, shown: HashMap::new(), dirty: false };
+        let mut engine = Engine { dir: dir.to_path_buf(), counts, shown: HashMap::new(), dirty: false };
         engine.bound();
         engine
     });
@@ -166,9 +167,7 @@ fn prose(piece: &str) -> bool {
     let core = piece
         .trim_start_matches(['(', '[', '"', '\''])
         .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '"', '\'']);
-    !core.contains("://")
-        && !core.starts_with("www.")
-        && core.chars().count() <= 32
+    core.chars().count() <= 32
         && core.chars().all(|character| word_char(character) || character == '-')
         && !core
             .chars()
@@ -193,7 +192,7 @@ fn scan(text: &str) -> Scan {
         code = false;
         for piece in line.split_whitespace() {
             let ticks = piece.matches('`').count();
-            if code || ticks > 0 || !prose(piece) {
+            if code || !prose(piece) {
                 code ^= ticks % 2 == 1;
                 tokens.push(Token::Gap);
                 continue;
@@ -424,7 +423,7 @@ impl Engine {
             return;
         }
         self.counts.version = VERSION;
-        if let Err(error) = save_json(&self.path, &self.counts) {
+        if let Err(error) = save_json(&self.dir, FILE, &self.counts) {
             mailbox.notice(NoticeLevel::Warning, format!("Autocomplete could not save what it learned: {error}"));
         } else {
             self.dirty = false;

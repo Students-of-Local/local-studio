@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::prelude::{Engine as _, BASE64_STANDARD};
 use decide::{Phase, Report, Run, Seen};
 use eukhe_client::daemon_client::{DaemonClient, DaemonClientEvent, RequestRejected, LONG_RUNNING_REQUEST_TIMEOUT_MS};
 use eukhe_client::saved_sessions;
@@ -388,7 +389,7 @@ impl Studio {
         let store = Store::open(&data_dir).map_err(|error| StudioError::Config { message: format!("{error:#}") })?;
         let home = eukhe_types::platform::home_dir()
             .ok_or_else(|| StudioError::Config { message: "HOME is not set".to_string() })?;
-        let session_dir = config.session_dir.filter(|value| !value.is_empty()).map(PathBuf::from);
+        let session_dir = config.session_dir.map(PathBuf::from);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("local-studio-core")
@@ -403,7 +404,7 @@ impl Studio {
         let query = DaemonQuery::new(client_watch.clone(), session_dir.clone());
         let home = home.to_string_lossy().into_owned();
         let text = TextGen::new(client_watch, session_dir.clone(), home.clone());
-        let controller_main = config.controller_main.filter(|value| !value.is_empty()).map(PathBuf::from);
+        let controller_main = config.controller_main.map(PathBuf::from);
         let (commands, receiver) = mpsc::unbounded_channel();
         let workspace = Workspace::new(
             runtime.handle().clone(),
@@ -835,9 +836,9 @@ struct ForkState {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-struct FreshState {
-    #[serde(default, deserialize_with = "model_ref")]
-    model: Option<ModelRef>,
+struct FreshState<'a> {
+    #[serde(borrow, default)]
+    model: session::Loose<session::WireModel<'a>>,
     thinking_level: Option<String>,
 }
 
@@ -850,18 +851,8 @@ struct StreamingReply {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct StatsReply {
-    #[serde(default, deserialize_with = "context_usage")]
-    context_usage: Option<ContextUsage>,
-}
-
-#[expect(clippy::unnecessary_wraps, reason = "serde's deserialize_with signature; an unreadable model reads as none")]
-fn model_ref<'de, D: Deserializer<'de>>(model: D) -> Result<Option<ModelRef>, D::Error> {
-    Ok(session::model_ref(model))
-}
-
-#[expect(clippy::unnecessary_wraps, reason = "serde's deserialize_with signature; an unreadable usage reads as none")]
-fn context_usage<'de, D: Deserializer<'de>>(usage: D) -> Result<Option<ContextUsage>, D::Error> {
-    Ok(session::context_usage(usage))
+    #[serde(default)]
+    context_usage: session::Loose<session::Context>,
 }
 
 #[derive(Deserialize, Default)]
@@ -905,7 +896,7 @@ enum ChildStatus {
 #[serde(rename_all = "camelCase")]
 struct SideQuestion<'a> {
     #[serde(borrow)]
-    id: Option<&'a str>,
+    id: &'a str,
     status: Option<QuestionStatus>,
     #[serde(borrow)]
     answer: Option<&'a str>,
@@ -1002,11 +993,14 @@ async fn read_and_close(client: &DaemonClient, active: String) -> Result<Fresh, 
     let tool = call(client, access_command(&active)).await;
     let kill = DaemonCommand::Kill { id: None, active_session_id: active, rest: daemon::no_rest() };
     let killed = call(client, kill).await;
-    let state: FreshState = read(&state?);
+    let state = state?;
+    let state: FreshState<'_> = read(&state);
     let tool: ToolReply = read(&tool?);
     killed?;
     let model = state
         .model
+        .get()
+        .map(ModelRef::from)
         .filter(|model| !model.provider.is_empty())
         .map(|model| ModelKey { provider: model.provider, model: model.id });
     Ok(Fresh { model, thinking_level: state.thinking_level, computer: tool.tool_definition.is_some() })
@@ -1193,10 +1187,8 @@ impl Actor {
         let launch = self.launch.clone();
         self.bundled =
             tokio::task::spawn_blocking(move || daemon::bundled_version(launch.as_ref())).await.ok().flatten();
-        let mut events: Option<mpsc::UnboundedReceiver<DaemonClientEvent>> = None;
+        let (_, mut events) = mpsc::unbounded_channel::<DaemonClientEvent>();
         let mut retry_at = Some(Instant::now());
-        let mut settings_open = true;
-        let mut pulls_open = true;
         let mut timer = tokio::time::interval(TIMER_PERIOD);
         loop {
             if retry_at.is_some_and(|at| at <= Instant::now()) {
@@ -1211,7 +1203,7 @@ impl Actor {
                 .await
                 {
                     Ok((client, receiver)) => {
-                        events = Some(receiver);
+                        events = receiver;
                         retry_at = None;
                         self.interactive = false;
                         self.connected(client).await;
@@ -1233,30 +1225,23 @@ impl Actor {
                     }
                     command => self.handle(command).await,
                 },
-                Some(event) = async { events.as_mut()?.recv().await } => {
+                Some(event) = events.recv() => {
                     self.event(event).await;
                     for _ in 0..EVENT_BURST {
-                        let Some(receiver) = events.as_mut() else { break };
-                        let Ok(event) = receiver.try_recv() else { break };
+                        let Ok(event) = events.try_recv() else { break };
                         self.event(event).await;
                     }
                 }
                 () = reader_died(self.client.as_ref()) => {
-                    events = None;
+                    events = mpsc::unbounded_channel().1;
                     self.disconnected();
                     retry_at = Some(Instant::now() + RECONNECT_DELAY);
                 }
                 () = wait_until(retry_at) => {}
                 () = wait_until(self.notice_due) => self.notice_due = None,
                 _ = timer.tick() => self.on_timer(),
-                changed = self.settings.changed(), if settings_open => {
-                    settings_open = changed.is_ok();
-                    self.dirty = true;
-                }
-                changed = self.pull_requests.changed(), if pulls_open => {
-                    pulls_open = changed.is_ok();
-                    self.dirty = true;
-                }
+                _ = self.settings.changed() => self.dirty = true,
+                _ = self.pull_requests.changed() => self.dirty = true,
             }
             self.flush();
         }
@@ -1273,10 +1258,7 @@ impl Actor {
         if client.supports_server_capability(DaemonServerCapability::AgentRoster.as_str()) {
             match client.request_ok(DaemonCommand::RosterSubscribe { id: None, rest: daemon::no_rest() }).await {
                 Ok(data) => {
-                    #[expect(
-                        clippy::disallowed_types,
-                        reason = "roster entries go to threads::child_row and threads::roster_row, which read them"
-                    )]
+                    #[expect(clippy::disallowed_types, reason = "threads::listed reads each roster entry")]
                     let roster = read::<RosterReply<Value>>(&data).roster;
                     self.roster_changed(&roster, &[], true, false);
                 }
@@ -1286,17 +1268,21 @@ impl Actor {
         self.client = Some(client.clone());
         self.refresh_saved().await;
         self.flush();
-        let mut reopen: Vec<String> =
-            self.threads.iter().filter(|(_, thread)| thread.reopen).map(|(id, _)| id.clone()).collect();
+        let mut reopen: Vec<String> = self
+            .threads
+            .iter_mut()
+            .filter(|(_, thread)| thread.reopen)
+            .map(|(id, thread)| {
+                thread.reopen = false;
+                id.clone()
+            })
+            .collect();
         for watched in self.mailbox.all_watched() {
             if !reopen.contains(&watched) {
                 reopen.push(watched);
             }
         }
         for id in reopen {
-            if let Some(thread) = self.threads.get_mut(&id) {
-                thread.reopen = false;
-            }
             let opened = self.ensure_open(&id).await;
             self.report(opened);
         }
@@ -1357,11 +1343,9 @@ impl Actor {
                 self.state_file = StateFile::Behind;
             }
         }
-        if self.client.is_some() {
-            for (id, thread) in &self.threads {
-                if thread.unsure() {
-                    self.itself.send(Command::Verify { thread: id.clone(), attempt: 0, relink: false }).ok();
-                }
+        for (id, thread) in &self.threads {
+            if thread.unsure() {
+                self.itself.send(Command::Verify { thread: id.clone(), attempt: 0, relink: false }).ok();
             }
         }
         self.dirty = true;
@@ -1552,9 +1536,8 @@ impl Actor {
                 self.flag(&thread, |flags, _| flags.auto_settle_disabled = !enabled);
             }
             Command::RegenerateTitle { thread } => {
-                if let Err(error) = self.regenerate_title(&thread).await {
-                    self.mailbox.notice(NoticeLevel::Error, format!("Could not regenerate the title: {error}"));
-                }
+                let result = self.regenerate_title(&thread).await;
+                self.report(result.map_err(|error| format!("Could not regenerate the title: {error}")));
             }
             Command::TitleGenerated { thread, result } => {
                 self.take_title(&thread, result.as_deref().map_err(String::as_str));
@@ -1592,9 +1575,8 @@ impl Actor {
                 });
             }
             Command::RestartThread { thread } => {
-                if let Err(error) = self.restart_thread(&thread).await {
-                    self.mailbox.notice(NoticeLevel::Error, format!("Could not restart the thread: {error}"));
-                }
+                let result = self.restart_thread(&thread).await;
+                self.report(result.map_err(|error| format!("Could not restart the thread: {error}")));
             }
             Command::CancelSubagent { thread, child } => {
                 let result = match self.live_active(&thread) {
@@ -1664,11 +1646,11 @@ impl Actor {
     }
 
     fn edit_project(&mut self, project: &str, change: impl FnOnce(&mut StoredProject)) {
-        let Some(path) = self.store.project_id(project) else {
+        let path = self.store.project_id(project);
+        let Some(known) = self.store.projects.iter_mut().find(|known| Some(&known.path) == path.as_ref()) else {
             self.mailbox.notice(NoticeLevel::Error, format!("Unknown project {project}."));
             return;
         };
-        let Some(known) = self.store.projects.iter_mut().find(|known| known.path == path) else { return };
         change(known);
         self.projects_changed();
     }
@@ -1713,17 +1695,14 @@ impl Actor {
         if std::mem::replace(&mut self.state_file, StateFile::Written) == StateFile::Written {
             return;
         }
-        if let Err(error) = self.store.save() {
-            self.mailbox.notice(NoticeLevel::Error, format!("Could not save Local Studio state: {error:#}"));
-        }
+        self.report(self.store.save().map_err(|error| format!("Could not save Local Studio state: {error:#}")));
     }
 
     fn note_user_at(&mut self, id: &str, at: Option<i64>) {
-        let Some(at) = at else { return };
-        if self.store.activity_at(id).is_some_and(|known| known >= at) {
+        if at <= self.store.activity_at(id) {
             return;
         }
-        self.store.update(id, |flags| flags.activity_at = Some(at));
+        self.store.update(id, |flags| flags.activity_at = at);
         self.save();
         self.dirty = true;
     }
@@ -1754,25 +1733,24 @@ impl Actor {
         if let Some(update) = self.computer_bar() {
             self.mailbox.push(update);
         }
-        let opened = match thread {
-            Some(id) => self.focus(viewer, id).await,
-            None => None,
-        };
+        if let Some(id) = &thread {
+            self.focus(viewer, id).await;
+        }
         if let Some(previous) = previous {
             self.release(&previous).await;
         }
-        if let Some(id) = opened {
+        if let Some(id) = thread {
             self.refresh_subagents(&id).await;
         }
     }
 
-    async fn focus(&mut self, viewer: ViewerId, id: String) -> Option<String> {
+    async fn focus(&mut self, viewer: ViewerId, id: &str) {
         let unseen = self
             .store
-            .flags(&id)
+            .flags(id)
             .is_some_and(|flags| flags.unread || flags.done_at.is_some() || flags.woke_at.is_some());
         if unseen {
-            self.store.update(&id, |flags| {
+            self.store.update(id, |flags| {
                 flags.unread = false;
                 flags.done_at = None;
                 flags.woke_at = None;
@@ -1780,20 +1758,8 @@ impl Actor {
             self.save();
             self.dirty = true;
         }
-        self.client.as_ref()?;
-        let open = self.live_active(&id).is_some();
-        match self.ensure_open(&id).await {
-            Ok(_) => {
-                if open {
-                    self.emit_focus(&id, Some(viewer));
-                }
-                Some(id)
-            }
-            Err(error) => {
-                self.mailbox.notice(NoticeLevel::Error, error);
-                None
-            }
-        }
+        self.emit_focus(id, Some(viewer));
+        self.reopen_focused(id).await;
     }
 
     fn emit_focus(&mut self, id: &str, only: Option<ViewerId>) {
@@ -1848,23 +1814,23 @@ impl Actor {
                 .collect();
         };
         let previous = self.computer.get(id);
-        let next = match thread.live.as_ref() {
-            Some(live) => match live.transcript.driving() {
-                Some((call, target)) => {
-                    let since = match previous {
-                        Some(ComputerUse::Driving { call: known, since, .. }) if known == call => *since,
-                        _ => now_ms(),
-                    };
-                    ComputerUse::Driving {
-                        call: call.to_string(),
-                        label: computer::label(target.as_deref()),
-                        since,
-                        screen: live.transcript.latest_screen().cloned(),
-                    }
+        if thread.reopen {
+            return Vec::new();
+        }
+        let driving = thread.live.as_ref().and_then(|live| live.transcript.driving().map(|driving| (live, driving)));
+        let next = match driving {
+            Some((live, (call, target))) => {
+                let since = match previous {
+                    Some(ComputerUse::Driving { call: known, since, .. }) if known == call => *since,
+                    _ => now_ms(),
+                };
+                ComputerUse::Driving {
+                    call: call.to_string(),
+                    label: computer::label(target.as_deref()),
+                    since,
+                    screen: live.transcript.latest_screen().cloned(),
                 }
-                None => ComputerUse::Idle,
-            },
-            None if thread.reopen => return Vec::new(),
+            }
             None => ComputerUse::Idle,
         };
         let mut batch = Vec::new();
@@ -2175,9 +2141,11 @@ impl Actor {
             shown: HashMap::new(),
             computer,
         });
+        let entries = entries_command(&attach.active_session_id);
+        let access = access_command(&attach.active_session_id);
         self.by_active.insert(attach.active_session_id, id.to_owned());
         self.note_user_at(id, last_user_at);
-        for turn in settled.into_iter().filter(|turn| !turn.files.is_empty()) {
+        for turn in settled {
             self.workspace.record_turn_files(id.to_string(), turn.turn, turn.files);
         }
         if self.settle_run(id) {
@@ -2188,18 +2156,15 @@ impl Actor {
         if focused {
             self.emit_focus(id, None);
         }
-        if let Some(active) = self.live_active(id) {
-            let client = self.client()?;
-            let access = tokio::spawn({
-                let client = client.clone();
-                let command = access_command(active);
-                async move { client.request_ok(command).await.map(|data| read::<ToolReply>(&data)) }
-            });
-            let entries = client.request_ok(entries_command(active)).await.map(|data| read::<ForkMessages>(&data));
-            let access = access.await.map_err(anyhow::Error::from).and_then(std::convert::identity);
-            self.take_entries(id, entries.map_err(|error| format!("{error:#}")), focused);
-            self.take_computer_access(id, access.map_err(|error| format!("{error:#}")));
-        }
+        let client = self.client()?;
+        let access = tokio::spawn({
+            let client = client.clone();
+            async move { client.request_ok(access).await.map(|data| read::<ToolReply>(&data)) }
+        });
+        let entries = client.request_ok(entries).await.map(|data| read::<ForkMessages>(&data));
+        let access = access.await.map_err(anyhow::Error::from).and_then(std::convert::identity);
+        self.take_entries(id, entries.map_err(|error| format!("{error:#}")), focused);
+        self.take_computer_access(id, access.map_err(|error| format!("{error:#}")));
         self.dirty = true;
         Ok(())
     }
@@ -2223,10 +2188,9 @@ impl Actor {
             .into_iter()
             .filter_map(|message| Some((message.entry_id?, message.text.unwrap_or_default())))
             .collect();
-        let focused = self.mailbox.watched(id);
         let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) else { return };
         let ops = live.transcript.set_entries(entries);
-        if emit && focused {
+        if emit {
             for op in ops {
                 self.mailbox.push(Update::Transcript { thread: id.to_string(), op });
             }
@@ -2237,12 +2201,13 @@ impl Actor {
         if self.mailbox.watched(id) {
             return;
         }
-        let Some(thread) = self.threads.get(id) else { return };
+        let Some(thread) = self.threads.get_mut(id) else { return };
         let Some(live) = thread.live.as_ref() else { return };
         if thread.working() || live.state.queue.len() > 0 || self.titles.values().any(|title| title == id) {
             return;
         }
         let active = live.active.clone();
+        thread.live = None;
         self.by_active.remove(&active);
         let detach = DaemonCommand::Detach {
             id: None,
@@ -2252,9 +2217,6 @@ impl Actor {
         };
         if let Err(error) = self.call(detach).await {
             self.mailbox.notice(NoticeLevel::Warning, error);
-        }
-        if let Some(thread) = self.threads.get_mut(id) {
-            thread.live = None;
         }
     }
 
@@ -2363,15 +2325,13 @@ impl Actor {
 
     async fn create_at(&mut self, new: NewSession<'_>) -> Result<String, String> {
         let NewSession { draft, cwd, project, fan_out, prompt, chosen, mut extras } = new;
-        if let Some(model) = &chosen.model {
-            extras.skills.extend(
-                self.store
-                    .distills
-                    .iter()
-                    .filter(|run| run.capable() && run.student == *model)
-                    .map(|run| run.skill_dir().to_string_lossy().into_owned()),
-            );
-        }
+        extras.skills.extend(
+            self.store
+                .distills
+                .iter()
+                .filter(|run| chosen.model.as_ref() == Some(&run.student) && run.capable())
+                .map(|run| run.skill_dir().to_string_lossy().into_owned()),
+        );
         let client = self.client()?;
         let created = saved_sessions::create_resident(client, None, wire(self.session_config(&cwd, &extras))?)
             .await
@@ -2425,20 +2385,17 @@ impl Actor {
             let images: Vec<PromptImage<'_>> = prompt
                 .images
                 .iter()
-                .map(|image| PromptImage { data: images::encode_base64(&image.data), mime_type: &image.mime_type })
+                .map(|image| PromptImage { data: BASE64_STANDARD.encode(&image.data), mime_type: &image.mime_type })
                 .collect();
             Some(wire(images)?)
         };
-        let delivery = match delivery {
-            Delivery::Default => match self.workspace.effective_settings(self.thread_project(id)).follow_up_behavior {
-                FollowUpBehavior::Queue => Delivery::Queue,
-                FollowUpBehavior::Steer => Delivery::Steer,
-            },
-            explicit => explicit,
-        };
         let behavior = match delivery {
+            Delivery::Queue => StreamingBehavior::FollowUp,
             Delivery::Steer => StreamingBehavior::Steer,
-            Delivery::Queue | Delivery::Default => StreamingBehavior::FollowUp,
+            Delivery::Default => match self.workspace.effective_settings(self.thread_project(id)).follow_up_behavior {
+                FollowUpBehavior::Queue => StreamingBehavior::FollowUp,
+                FollowUpBehavior::Steer => StreamingBehavior::Steer,
+            },
         };
         if skills::is_session_command(&message) {
             let input = PromptInput { images, ..prompt_input(behavior) };
@@ -2451,23 +2408,18 @@ impl Actor {
             })?;
             return Ok(());
         }
-        let before = self
-            .threads
-            .get(id)
-            .map(|thread| (thread.run, thread.failed_at, thread.sent, thread.run_started_at))
-            .unwrap_or_default();
-        if let Some(thread) = self.threads.get_mut(id) {
-            let seen = match thread.live.as_ref() {
-                Some(live) if live.state.busy => Seen::SentWhileBusy,
-                live => {
-                    thread.sent = Sent { at: now_ms(), after: live.and_then(|live| live.transcript.last_user_at()) };
-                    thread.run_started_at = None;
-                    Seen::Sent
-                }
-            };
-            thread.step(seen);
-            thread.run_started_at = thread.run_started_at.or(Some(now_ms()));
-        }
+        let thread = self.threads.entry(id.to_owned()).or_default();
+        let before = (thread.run, thread.failed_at, thread.sent, thread.run_started_at);
+        let seen = match thread.live.as_ref() {
+            Some(live) if live.state.busy => Seen::SentWhileBusy,
+            live => {
+                thread.sent = Sent { at: now_ms(), after: live.and_then(|live| live.transcript.last_user_at()) };
+                thread.run_started_at = None;
+                Seen::Sent
+            }
+        };
+        thread.step(seen);
+        thread.run_started_at = thread.run_started_at.or(Some(now_ms()));
         self.emit_info(id);
         self.store.update(id, |flags| {
             flags.settled_at = None;
@@ -2902,7 +2854,7 @@ impl Actor {
         let Some(active) = self.live_active(id).map(str::to_owned) else { return };
         let command = DaemonCommand::GetSessionStats { id: None, active_session_id: active, rest: daemon::no_rest() };
         let Ok(stats) = self.call(command).await else { return };
-        let context = read::<StatsReply>(&stats).context_usage;
+        let context = read::<StatsReply>(&stats).context_usage.get().map(ContextUsage::from);
         let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) else { return };
         if live.state.context != context {
             live.state.context = context;
@@ -3527,9 +3479,9 @@ impl Actor {
             .nth(from_end)
             .ok_or_else(|| "That message is no longer in the conversation.".to_owned())?;
         let UserContent::Blocks(blocks) = content else { return Err("That message has no images.".to_owned()) };
-        let image = nth_image(blocks, index).ok_or_else(|| "That image is not in the message.".to_owned())?;
+        let image = nth_image(&blocks, index).ok_or_else(|| "That image is not in the message.".to_owned())?;
         let bytes = images::decode_base64(&image.data).ok_or_else(|| "The image data is unreadable.".to_owned())?;
-        Ok((image.mime_type, bytes))
+        Ok((image.mime_type.clone(), bytes))
     }
 
     async fn tool_image(&mut self, id: &str, call: &str, index: u32) -> Result<(String, Vec<u8>), String> {
@@ -3551,11 +3503,11 @@ impl Actor {
                 | AgentMessage::CompactionSummary(_) => None,
             })
             .ok_or_else(|| "That tool call is no longer in the conversation.".to_owned())?;
-        let image = nth_image(content, index).ok_or_else(|| "That image is not in the tool result.".to_owned())?;
+        let image = nth_image(&content, index).ok_or_else(|| "That image is not in the tool result.".to_owned())?;
         let bytes = images::decode_base64(&image.data)
             .filter(|bytes| !bytes.is_empty())
             .ok_or_else(|| "The image data is unreadable.".to_owned())?;
-        let loaded = transcript::tool_image(&image);
+        let loaded = transcript::tool_image(image);
         let shown =
             self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()?.transcript.show_image(call, at, loaded));
         let mut batch = Vec::new();
@@ -3564,7 +3516,7 @@ impl Actor {
         }
         batch.extend(self.computer_use(id));
         self.mailbox.push_all(batch);
-        Ok((image.mime_type, bytes))
+        Ok((image.mime_type.clone(), bytes))
     }
 
     async fn refresh_saved(&mut self) {
@@ -3599,17 +3551,14 @@ impl Actor {
         }
     }
 
-    #[expect(
-        clippy::disallowed_types,
-        reason = "roster entries go to threads::child_row and threads::roster_row, which read them"
-    )]
+    #[expect(clippy::disallowed_types, reason = "threads::listed reads each roster entry")]
     fn roster_changed(&mut self, changed: &[Value], removed: &[String], resync: bool, transitions: bool) {
-        let children_before = self.children.len();
         let mut children_changed = false;
         if resync {
             for row in std::mem::take(&mut self.roster).into_values() {
                 self.row_gone(&row);
             }
+            children_changed = !self.children.is_empty();
             self.children.clear();
         }
         for agent in removed {
@@ -3618,15 +3567,18 @@ impl Actor {
         }
         for entry in changed {
             let Some(agent) = read::<AgentRef>(entry).agent_id else { continue };
-            if let Some(child) = threads::child_row(&agent, entry) {
-                self.drop_row(&agent);
-                children_changed |= self.children.get(&agent) != Some(&child);
-                self.children.insert(agent, child);
-                continue;
-            }
-            let Some(row) = threads::roster_row(entry) else {
-                self.drop_row(&agent);
-                continue;
+            let row = match threads::listed(&agent, entry) {
+                Some(threads::Listed::Child(child)) => {
+                    self.drop_row(&agent);
+                    children_changed |= self.children.get(&agent) != Some(&child);
+                    self.children.insert(agent, child);
+                    continue;
+                }
+                Some(threads::Listed::Thread(row)) => row,
+                None => {
+                    self.drop_row(&agent);
+                    continue;
+                }
             };
             if row.active_session_id.is_some() && row.active_session_id == self.utility {
                 continue;
@@ -3679,7 +3631,7 @@ impl Actor {
             }
         }
         self.push_daemon();
-        if children_changed || children_before != self.children.len() {
+        if children_changed {
             for id in self.mailbox.all_watched() {
                 self.emit_subagents(&id);
             }
@@ -3724,7 +3676,7 @@ impl Actor {
                 .and_then(|live| live.transcript.last_answer())
                 .map(threads::clean_title)
                 .unwrap_or_default();
-            (NotificationKind::TurnDone, transcript::truncate(&answer, BODY_LIMIT))
+            (NotificationKind::TurnDone, answer)
         };
         self.mailbox.push(Update::Notification { thread: id.to_string(), kind, title, body });
         self.dirty = true;
@@ -3826,7 +3778,6 @@ impl Actor {
     }
 
     async fn title_answered(&mut self, event: SideQuestion<'_>) {
-        let Some(request) = event.id else { return };
         let ended = match event.status {
             Some(QuestionStatus::Running) => return,
             Some(QuestionStatus::Complete) => Ok(event.answer.unwrap_or_default()),
@@ -3834,7 +3785,7 @@ impl Actor {
             Some(QuestionStatus::Error) => Err("error"),
             None => Err(""),
         };
-        let Some(id) = self.titles.remove(request) else { return };
+        let Some(id) = self.titles.remove(event.id) else { return };
         self.take_title(&id, ended.map_err(|status| event.error_message.unwrap_or(status)));
         self.release(&id).await;
     }
@@ -3921,7 +3872,7 @@ impl Actor {
             });
             self.save();
         }
-        for turn in settled.into_iter().filter(|turn| !turn.files.is_empty()) {
+        for turn in settled {
             self.workspace.record_turn_files(id.clone(), turn.turn, turn.files);
         }
         if let Some(error) = failure {
@@ -3952,7 +3903,7 @@ impl Actor {
                 thread.run_started_at = None;
             }
         }
-        self.fetch_entries(id, true).await;
+        self.fetch_entries(id, self.mailbox.watched(id)).await;
         if finished {
             self.report_end(id, false);
         }
@@ -4090,15 +4041,14 @@ impl Actor {
         let Some(rows) = self.last_rows.as_deref() else { return };
         let all = std::mem::take(&mut self.reindex_all);
         let retext = std::mem::take(&mut self.retext);
-        let changed = previous.is_some();
-        let previous = previous.unwrap_or_default();
-        let before: HashMap<&str, &ThreadRow> = previous.iter().map(|row| (row.id.as_str(), row)).collect();
+        let before: Option<HashMap<&str, &ThreadRow>> =
+            previous.map(|previous| previous.iter().map(|row| (row.id.as_str(), row)).collect());
         let now: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
         let entries = rows
             .iter()
             .filter(|row| {
                 all || retext.contains(&row.id)
-                    || (changed && before.get(row.id.as_str()).is_none_or(|old| *old != *row))
+                    || before.as_ref().is_some_and(|known| known.get(row.id.as_str()).is_none_or(|old| *old != *row))
             })
             .map(|row| Entry {
                 thread: &row.id,
@@ -4218,9 +4168,8 @@ fn coalesce(
     if mode == ResponseStreaming::Token {
         return Some(op);
     }
-    let (item, insert) = match &mut op {
-        TranscriptOp::Insert { item, .. } => (item, true),
-        TranscriptOp::Update { item, .. } => (item, false),
+    let item = match &mut op {
+        TranscriptOp::Insert { item, .. } | TranscriptOp::Update { item, .. } => item,
         TranscriptOp::Reset { .. } => return Some(op),
     };
     let ItemKind::Assistant { blocks, streaming: true, .. } = &mut item.kind else {
@@ -4228,7 +4177,7 @@ fn coalesce(
         return Some(op);
     };
     let visible = visible(mode, std::mem::take(blocks));
-    if !insert && shown.get(&item.id) == Some(&visible) {
+    if shown.get(&item.id) == Some(&visible) {
         return None;
     }
     shown.insert(item.id, visible.clone());
@@ -4262,7 +4211,7 @@ impl RlmChild {
 }
 
 fn clean_generated_title(answer: &str) -> Option<String> {
-    let line = answer.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let line = transcript::first_line(answer)?;
     let line = line.trim_start_matches(['#', '*', '-', '>', ' ']);
     let line = line.strip_prefix("Title:").unwrap_or(line).trim();
     let mut title = String::with_capacity(line.len());
@@ -4283,14 +4232,8 @@ fn clean_generated_title(answer: &str) -> Option<String> {
     Some(char_prefix(title, GENERATED_TITLE_LIMIT).trim_end().to_owned())
 }
 
-fn nth_image(blocks: Vec<UserContentBlock>, index: u32) -> Option<ImageContent> {
-    blocks
-        .into_iter()
-        .filter_map(|block| match block {
-            UserContentBlock::Image(image) => Some(image),
-            UserContentBlock::Text(_) | UserContentBlock::Raw(_) => None,
-        })
-        .nth(usize::try_from(index).unwrap_or(usize::MAX))
+fn nth_image(blocks: &[UserContentBlock], index: u32) -> Option<&ImageContent> {
+    transcript::images_in(blocks).nth(usize::try_from(index).unwrap_or(usize::MAX))
 }
 
 fn loaded_image(request: String, (mime_type, data): (String, Vec<u8>)) -> Update {

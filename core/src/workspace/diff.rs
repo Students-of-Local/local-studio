@@ -173,12 +173,9 @@ fn take_quoted(text: &str) -> (String, &str) {
     let mut bytes = Vec::new();
     let mut chars = text.char_indices().skip(1).peekable();
     while let Some((index, character)) = chars.next() {
-        let character = match (character, character == '\\') {
-            ('"', _) => {
-                return (String::from_utf8_lossy(&bytes).into_owned(), text.get(index + 1..).unwrap_or_default())
-            }
-            (_, false) => character,
-            (_, true) => match chars.next() {
+        let character = match character {
+            '"' => return (String::from_utf8_lossy(&bytes).into_owned(), text.get(index + 1..).unwrap_or_default()),
+            '\\' => match chars.next() {
                 None => break,
                 Some((_, digit @ '0'..='7')) => {
                     let digits = std::iter::once(digit).chain(
@@ -191,6 +188,7 @@ fn take_quoted(text: &str) -> (String, &str) {
                 }
                 Some((_, escaped)) => unescape(escaped),
             },
+            plain => plain,
         };
         bytes.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
     }

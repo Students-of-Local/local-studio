@@ -113,7 +113,7 @@ struct AssistantParts<'a> {
 }
 
 impl Transcript {
-    pub(crate) fn reset(&mut self, messages: &[AgentMessage], run_open: bool) -> TranscriptOp {
+    pub(crate) fn reset(&mut self, messages: &[AgentMessage], run_open: bool) {
         self.items.clear();
         self.streaming = None;
         self.turn = 0;
@@ -155,7 +155,6 @@ impl Transcript {
         for report in self.ledger_reports() {
             self.report(&report, run_open, None);
         }
-        TranscriptOp::Reset { items: self.items.clone() }
     }
 
     pub(crate) fn ledger<'a>(&mut self, state: impl Deserializer<'a>) {
@@ -279,11 +278,9 @@ impl Transcript {
             .iter()
             .enumerate()
             .rev()
-            .filter(|(_, item)| matches!(item.kind, ItemKind::User { .. }))
+            .filter_map(|(index, item)| Some((index, item.kind.user_text()?)))
             .zip(entries.into_iter().rev())
-            .take_while(|((_, item), (_, text))| {
-                matches!(&item.kind, ItemKind::User { text: shown, .. } if shown.trim() == text.trim())
-            })
+            .take_while(|((_, shown), (_, text))| shown.trim() == text.trim())
             .map(|((index, _), (entry, _))| (index, entry))
             .collect();
         let mut ops = Vec::new();
@@ -630,17 +627,13 @@ impl Transcript {
     }
 
     fn adopt_partial(&mut self, last: &AssistantMessage) {
-        let Some(index) = self.items.iter().rposition(|item| matches!(item.kind, ItemKind::Assistant { .. })) else {
-            return;
-        };
-        self.streaming = Some(index);
-        if let Some(ItemKind::Assistant { streaming, .. }) = self
-            .items
-            .get_mut(index)
-            .map(|item| &mut item.kind)
-            .filter(|_| matches!(last.stop_reason, StopReason::Stop))
-        {
-            *streaming = true;
+        let newest = self.items.iter_mut().enumerate().rev().find_map(|(index, item)| {
+            let ItemKind::Assistant { streaming, .. } = &mut item.kind else { return None };
+            Some((index, streaming))
+        });
+        if let Some((index, streaming)) = newest {
+            self.streaming = Some(index);
+            *streaming = matches!(last.stop_reason, StopReason::Stop);
         }
     }
 
@@ -707,10 +700,7 @@ impl Transcript {
 
     pub(crate) fn driving(&self) -> Option<(&str, Option<String>)> {
         self.items.iter().rev().find_map(|item| {
-            let ItemKind::Tool {
-                call_id, name, kind: ToolKind::Computer, state: ToolState::Running, arguments, ..
-            } = &item.kind
-            else {
+            let ItemKind::Tool { call_id, name, state: ToolState::Running, arguments, .. } = &item.kind else {
                 return None;
             };
             Tool::parse(name)
@@ -721,14 +711,8 @@ impl Transcript {
 
     pub(crate) fn drove_since(&self, at: i64) -> Option<String> {
         self.items.iter().rev().find_map(|item| {
-            let ItemKind::Tool {
-                name,
-                kind: ToolKind::Computer,
-                state: ToolState::Succeeded,
-                arguments,
-                started_at: Some(started),
-                ..
-            } = &item.kind
+            let ItemKind::Tool { name, state: ToolState::Succeeded, arguments, started_at: Some(started), .. } =
+                &item.kind
             else {
                 return None;
             };
@@ -775,10 +759,8 @@ impl Transcript {
     fn place(&mut self, index: usize, turn: u64, kind: ItemKind, created_at: Option<i64>) -> TranscriptOp {
         self.next_id += 1;
         let item = Item { id: self.next_id, turn, created_at, kind };
-        let index = index.min(self.items.len());
         self.items.insert(index, item.clone());
-        let len = self.items.len();
-        if let Some(streaming) = self.streaming.as_mut().filter(|streaming| **streaming >= index && index + 1 < len) {
+        if let Some(streaming) = self.streaming.as_mut().filter(|streaming| **streaming >= index) {
             *streaming += 1;
         }
         TranscriptOp::Insert { index: to_u64(index), item }
@@ -814,25 +796,18 @@ pub(crate) fn classify(name: &str, args: &Args<'_>) -> ToolKind {
 }
 
 pub(crate) fn summarize(name: &str, args: &Args<'_>) -> String {
-    let first_line = |value: &str| value.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned);
-    let code = args.code.trimmed();
-    let intent = || args.i.trimmed().map(str::to_owned);
     let summary = match name {
-        "bash" => args.script.trimmed().and_then(first_line),
+        "bash" => args.script.trimmed().and_then(first_line).map(str::to_owned),
         "read" | "write" => args.path.trimmed().map(str::to_owned),
         "edit" => args.input.trimmed().and_then(edited_paths),
         "grep" => args.pattern.trimmed().map(str::to_owned),
         "glob" => args.pattern.trimmed().or_else(|| args.path.trimmed()).map(str::to_owned),
         "python" | "ipython" => {
-            if code.is_some_and(|code| code.contains("rlm.spawn")) {
-                intent()
-            } else {
-                code.and_then(first_line)
-            }
+            args.code.trimmed().filter(|code| !code.contains("rlm.spawn")).and_then(first_line).map(str::to_owned)
         }
         _ => Tool::parse(name).and_then(|tool| tool.target(args)),
     };
-    let summary = summary.or_else(intent).unwrap_or_default();
+    let summary = summary.or_else(|| args.i.trimmed().map(str::to_owned)).unwrap_or_default();
     truncate(&summary, SUMMARY_LIMIT)
 }
 
@@ -913,6 +888,10 @@ fn count_lines(diff: &str) -> (u32, u32) {
         }
     }
     (additions, deletions)
+}
+
+pub(crate) fn first_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| !line.is_empty())
 }
 
 pub(crate) fn truncate(text: &str, limit: usize) -> String {
@@ -1013,7 +992,7 @@ fn tool_images(content: &[UserContentBlock]) -> Vec<ToolImage> {
     images_in(content).map(tool_image).collect()
 }
 
-fn images_in(content: &[UserContentBlock]) -> impl Iterator<Item = &ImageContent> {
+pub(crate) fn images_in(content: &[UserContentBlock]) -> impl Iterator<Item = &ImageContent> {
     content.iter().filter_map(|block| match block {
         UserContentBlock::Image(image) => Some(image),
         UserContentBlock::Text(_) | UserContentBlock::Raw(_) => None,

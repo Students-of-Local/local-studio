@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::iter::Peekable;
 use std::path::Path;
 use std::str::Chars;
@@ -8,9 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::git::slug;
 use super::model::{ProjectScript, ProjectSettings, Settings};
-use super::terminal::Launch;
-use super::{files, trimmed, Workspace};
-use crate::model::{NoticeLevel, Update};
+use super::{blocking, files, trimmed, Workspace};
+use crate::model::Update;
 use crate::session::{Loose, Text};
 
 const PROJECT_FILE: &str = "local-studio.json";
@@ -40,10 +40,9 @@ pub(crate) fn effective(mut settings: Settings, overrides: &ProjectSettings) -> 
 }
 
 pub(crate) fn sanitize_overrides(mut overrides: ProjectSettings) -> ProjectSettings {
-    let clean = |value: Option<String>| value.map(trimmed).filter(|text| !text.is_empty());
-    overrides.default_provider = clean(overrides.default_provider);
-    overrides.default_model = clean(overrides.default_model);
-    overrides.default_thinking_level = clean(overrides.default_thinking_level);
+    overrides.default_provider = super::nonblank(overrides.default_provider);
+    overrides.default_model = super::nonblank(overrides.default_model);
+    overrides.default_thinking_level = super::nonblank(overrides.default_thinking_level);
     overrides
 }
 
@@ -54,27 +53,25 @@ fn binding_key(key: &str) -> String {
 
 pub(crate) fn sanitize_scripts(scripts: Vec<ProjectScript>) -> Vec<ProjectScript> {
     let mut kept: Vec<ProjectScript> = Vec::with_capacity(scripts.len().min(MAX_SCRIPTS));
-    for mut script in scripts {
-        if kept.len() == MAX_SCRIPTS {
-            break;
-        }
-        script.name = trimmed(script.name);
-        script.command = trimmed(script.command);
-        if script.name.is_empty() || script.command.is_empty() {
-            continue;
-        }
-        script.icon = script.icon.map(trimmed).filter(|icon| !icon.is_empty());
+    let named = scripts
+        .into_iter()
+        .map(|script| ProjectScript { name: trimmed(script.name), command: trimmed(script.command), ..script })
+        .filter(|script| !script.name.is_empty() && !script.command.is_empty())
+        .take(MAX_SCRIPTS);
+    for mut script in named {
+        script.icon = super::nonblank(script.icon);
         script.keybinding = script.keybinding.as_deref().map(binding_key).filter(|key| !key.is_empty());
         let source = Some(script.id.trim()).filter(|id| !id.is_empty()).unwrap_or(script.name.as_str());
-        let mut base = slug(source);
-        base.make_ascii_lowercase();
-        let mut id = None;
+        let mut id = slug(source);
+        id.make_ascii_lowercase();
+        let stem = id.len();
         let mut suffix = 2;
-        while kept.iter().any(|other| other.id.as_str() == id.as_deref().unwrap_or(base.as_str())) {
-            id = Some(format!("{base}-{suffix}"));
+        while kept.iter().any(|other| other.id == id) {
+            id.truncate(stem);
+            let _ = write!(id, "-{suffix}");
             suffix += 1;
         }
-        script.id = id.unwrap_or(base);
+        script.id = id;
         kept.push(script);
     }
     kept
@@ -285,8 +282,7 @@ impl Workspace {
             request,
             async move {
                 let root = files::root(&project)?;
-                let imported =
-                    tokio::task::spawn_blocking(move || import(&root)).await.map_err(|error| error.to_string())??;
+                let imported = blocking(move || import(&root)).await?;
                 let count = imported.len();
                 let existing = workspace.read_project(&project, |entry| entry.scripts.clone());
                 let merged = merge_imported(existing, imported);
@@ -301,7 +297,6 @@ impl Workspace {
         let workspace = self.clone();
         let scrollback = self.setting(|settings| settings.terminal_scrollback);
         self.inner.runtime.spawn_blocking(move || {
-            let inner = &workspace.inner;
             let found = workspace.read_project(&project, |entry| {
                 entry.scripts.iter().find(|candidate| candidate.id == script).map(|found| found.command.clone())
             });
@@ -309,20 +304,11 @@ impl Workspace {
                 workspace.push(Update::RequestFailed { request, message: format!("Unknown project script {script}.") });
                 return;
             };
-            let opened = files::root(&project).and_then(|root| {
-                let launch = Launch { cwd: &root, cols: 120, rows: 32, scrollback };
-                inner.terminals.open(&inner.mailbox, request.clone(), &launch)
-            });
-            opened.map_or_else(
-                |message| workspace.push(Update::RequestFailed { request, message }),
-                |terminal| {
-                    let mut line = command.into_bytes();
-                    line.push(b'\n');
-                    if let Err(message) = inner.terminals.write(&terminal, line) {
-                        inner.mailbox.notice(NoticeLevel::Error, message);
-                    }
-                },
-            );
+            if let Some(terminal) = workspace.start_terminal(request, &project, 120, 32, scrollback) {
+                let mut line = command.into_bytes();
+                line.push(b'\n');
+                workspace.write_terminal(&terminal, line);
+            }
         });
     }
 }

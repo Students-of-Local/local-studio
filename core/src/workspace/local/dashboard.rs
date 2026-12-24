@@ -4,7 +4,7 @@ use eukhe_types::calendar::parse_date_days;
 use reqwest::Method;
 use serde::Deserialize;
 
-use super::{port_of, small, texts, time_of, whole, Endpoint, Lax, Local};
+use super::{memory_use, port_of, small, texts, time_of, whole, without_vendor, Endpoint, Lax, Local};
 use crate::session::Loose;
 use crate::workspace::history::{self, DayTokens};
 use crate::workspace::model::{LocalDashboard, LocalEngineTelemetry, LocalGpuTelemetry, Settings, TokenHistory};
@@ -12,7 +12,6 @@ use crate::workspace::time::now_ms;
 
 const HISTORY_EVERY: Duration = Duration::from_secs(60);
 const TELEMETRY_TIMEOUT: Duration = Duration::from_secs(8);
-const MIB: u64 = 1024 * 1024;
 
 pub(crate) struct DashboardWatch {
     controller: String,
@@ -127,7 +126,7 @@ struct History {
 #[serde(rename_all = "camelCase")]
 struct Decode {
     #[serde(default)]
-    step_seconds: Loose<i64>,
+    step_seconds: Lax<i64>,
     #[serde(default)]
     values: Lax<Vec<Loose<f64>>>,
     #[serde(default)]
@@ -145,8 +144,7 @@ struct Day {
 }
 
 fn short_name(name: &str) -> String {
-    let name = name.strip_prefix("NVIDIA ").unwrap_or(name);
-    let name = name.strip_prefix("GeForce ").unwrap_or(name);
+    let name = without_vendor(name);
     name.replace(" Blackwell Workstation Edition", " Blackwell").replace(" Workstation Edition", "")
 }
 
@@ -184,14 +182,13 @@ fn dashboard(controller: &str, live: &Telemetry, history: &History, now: i64) ->
             gpu_name.push_str(&gpu.name);
         }
     }
-    let vram: u64 = gpus.iter().map(|gpu| gpu.memory_total_mib).sum::<u64>() * MIB;
     let memory = &live.memory.0;
-    let (memory_used_bytes, memory_total_bytes) = if vram > 0 {
-        (gpus.iter().map(|gpu| gpu.memory_used_mib).sum::<u64>() * MIB, vram)
-    } else {
-        let total = memory.total_bytes.0;
-        (total.saturating_sub(memory.free_bytes.0), total)
-    };
+    let (memory_used_bytes, memory_total_bytes, _) = memory_use(
+        gpus.iter().map(|gpu| gpu.memory_used_mib).sum(),
+        gpus.iter().map(|gpu| gpu.memory_total_mib).sum(),
+        memory.total_bytes.0,
+        memory.free_bytes.0,
+    );
     let running = whole(&current.running);
     let decode_tps = current.decode_tps.value();
     let decode = &history.decode.0;
@@ -228,7 +225,7 @@ fn dashboard(controller: &str, live: &Telemetry, history: &History, now: i64) ->
         memory_total_bytes,
         decode_series: decode.values.0.iter().filter_map(Loose::value).collect(),
         decode_series_start_ms: time_of(&decode.start).unwrap_or(0),
-        decode_series_step_ms: decode.step_seconds.value().map_or(0, |seconds| seconds * 1000),
+        decode_series_step_ms: decode.step_seconds.0 * 1000,
         tokens: token_history(&history.days.0, now),
         generated_at_ms: time_of(&live.generated_at).unwrap_or(now),
     }

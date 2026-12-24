@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use eukhe_types::incident::timestamp_to_ms;
+use percent_encoding::{utf8_percent_encode, AsciiSet, PercentEncode, NON_ALPHANUMERIC};
 use reqwest::{Method, StatusCode, Url};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,7 @@ const FORGET_MS: i64 = 10 * 60_000;
 const ACTION_TIMEOUT: Duration = Duration::from_secs(180);
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_GRACE: Duration = Duration::from_secs(3);
+const MIB: u64 = 1024 * 1024;
 
 fn texts(list: &Lax<Vec<Loose<String>>>) -> Vec<String> {
     list.0.iter().filter_map(Loose::get).cloned().collect()
@@ -74,7 +76,7 @@ struct Snapshot {
     #[serde(default)]
     jobs: Lax<Vec<Lax<WireJob>>>,
     #[serde(default)]
-    controller: Loose<ControllerInfo>,
+    controller: Lax<ControllerInfo>,
 }
 
 #[derive(Deserialize, Default)]
@@ -311,12 +313,12 @@ struct WireDevice {
     #[serde(default)]
     os: Lax<String>,
     #[serde(default)]
-    controller: Loose<DeviceController>,
+    controller: Lax<DeviceController>,
     #[serde(default)]
     linked: Lax<bool>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct DeviceController {
     #[serde(default)]
     url: Loose<String>,
@@ -336,7 +338,7 @@ struct Record {
     #[serde(default)]
     command: Loose<String>,
     #[serde(default)]
-    weights: Loose<Weights>,
+    weights: Lax<Weights>,
     #[serde(default)]
     recipe: Loose<Shown>,
     #[serde(default)]
@@ -347,7 +349,7 @@ struct Record {
     hardware: Loose<Shown>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Weights {
     #[serde(default)]
     repo: Loose<String>,
@@ -401,10 +403,10 @@ struct ControllerConfig {
 #[derive(Deserialize, Default)]
 struct Failure {
     #[serde(default)]
-    error: Loose<FailureDetail>,
+    error: Lax<FailureDetail>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct FailureDetail {
     #[serde(default)]
     message: Loose<String>,
@@ -500,6 +502,20 @@ fn tokens_of(usage: &[Lax<UsageRow>], since: &str, until: &str) -> u64 {
         .sum()
 }
 
+fn without_vendor(name: &str) -> &str {
+    let name = name.strip_prefix("NVIDIA ").unwrap_or(name);
+    name.strip_prefix("GeForce ").unwrap_or(name)
+}
+
+fn memory_use(used_mib: u64, total_mib: u64, host_total: u64, host_free: u64) -> (u64, u64, &'static str) {
+    let vram = total_mib * MIB;
+    if vram > 0 {
+        (used_mib * MIB, vram, "VRAM")
+    } else {
+        (host_total.saturating_sub(host_free), host_total, "Memory")
+    }
+}
+
 fn hardware(value: &WireHardware) -> LocalHardware {
     let gpus: Vec<LocalGpu> = value
         .gpus
@@ -517,32 +533,22 @@ fn hardware(value: &WireHardware) -> LocalHardware {
     let cpus = small(&value.cpus);
     let memory_total_bytes = value.mem_total_bytes.0;
     let memory_free_bytes = value.mem_free_bytes.0;
-    let vram: u64 = gpus.iter().map(|gpu| gpu.memory_total_mib).sum::<u64>() * 1024 * 1024;
-    let (memory_used_bytes, memory_capacity_bytes, memory_label) = if vram > 0 {
-        (gpus.iter().map(|gpu| gpu.memory_used_mib).sum::<u64>() * 1024 * 1024, vram, "VRAM")
-    } else {
-        (memory_total_bytes.saturating_sub(memory_free_bytes), memory_total_bytes, "Memory")
-    };
+    let (memory_used_bytes, memory_capacity_bytes, memory_label) = memory_use(
+        gpus.iter().map(|gpu| gpu.memory_used_mib).sum(),
+        gpus.iter().map(|gpu| gpu.memory_total_mib).sum(),
+        memory_total_bytes,
+        memory_free_bytes,
+    );
     let mut names: Vec<String> = Vec::with_capacity(gpus.len());
     for gpu in &gpus {
-        let name = gpu.name.strip_prefix("NVIDIA ").unwrap_or(&gpu.name);
-        let name = name.strip_prefix("GeForce ").unwrap_or(name);
+        let name = without_vendor(&gpu.name);
         let name = name.replace(" Blackwell Workstation Edition", "").replace(" Workstation Edition", "");
         if !names.contains(&name) {
             names.push(name);
         }
     }
-    let mut gpu_summary = String::new();
-    let mut shown = names.iter();
-    if let Some(first) = shown.next() {
-        let _ = write!(gpu_summary, "{}× {first}", gpus.len());
-        for name in shown {
-            gpu_summary.push_str(" / ");
-            gpu_summary.push_str(name);
-        }
-    } else {
-        let _ = write!(gpu_summary, "{cpus} CPUs");
-    }
+    let gpu_summary =
+        if names.is_empty() { format!("{cpus} CPUs") } else { format!("{}× {}", gpus.len(), names.join(" / ")) };
     LocalHardware {
         cpus,
         memory_total_bytes,
@@ -591,29 +597,28 @@ fn endpoint(value: &WireEndpoint, host: &str, memory: &Memory, now: i64) -> Loca
 }
 
 enum JobPhase {
-    Ready,
-    Stopped,
+    Settled,
     Failed,
-    Other,
+    Running,
 }
 
 impl JobPhase {
     fn of(phase: &str) -> Self {
         match phase {
-            "ready" => Self::Ready,
-            "stopped" => Self::Stopped,
+            "ready" | "stopped" => Self::Settled,
             "failed" => Self::Failed,
-            _ => Self::Other,
+            _ => Self::Running,
         }
     }
 }
 
 fn job(value: &WireJob) -> Option<LocalJob> {
     let phase = &value.phase.0;
-    let kind = JobPhase::of(phase);
-    if matches!(kind, JobPhase::Ready | JobPhase::Stopped) {
-        return None;
-    }
+    let failed = match JobPhase::of(phase) {
+        JobPhase::Settled => return None,
+        JobPhase::Failed => true,
+        JobPhase::Running => false,
+    };
     let progress = value.progress.value();
     let message = value.message.get().filter(|message| !message.is_empty()).cloned();
     let mut detail = String::with_capacity(phase.len());
@@ -628,7 +633,7 @@ fn job(value: &WireJob) -> Option<LocalJob> {
         id: value.id.0.clone(),
         recipe_id: value.recipe_id.0.clone(),
         port: port_of(&value.port),
-        failed: matches!(kind, JobPhase::Failed),
+        failed,
         phase: phase.clone(),
         progress,
         message,
@@ -826,7 +831,7 @@ fn controller(
         note: None,
         elsewhere: None,
         error,
-        version: current.and_then(|snapshot| snapshot.controller.get()).and_then(|info| info.version.get().cloned()),
+        version: current.and_then(|snapshot| snapshot.controller.0.version.get().cloned()),
         hardware,
         endpoints,
         jobs,
@@ -844,35 +849,27 @@ fn tailnet(value: Tailnet) -> LocalTailnet {
             .devices
             .0
             .into_iter()
-            .map(|Lax(device)| {
-                let controller = device.controller.into_value();
-                let (controller_url, controller_name) = controller
-                    .map_or((None, None), |controller| (controller.url.into_value(), controller.name.into_value()));
-                TailnetDevice {
-                    name: device.name.0,
-                    ip: device.ip.0,
-                    os: device.os.0,
-                    controller_url,
-                    controller_name,
-                    linked: device.linked.0,
-                }
+            .map(|Lax(device)| TailnetDevice {
+                name: device.name.0,
+                ip: device.ip.0,
+                os: device.os.0,
+                controller_url: device.controller.0.url.into_value(),
+                controller_name: device.controller.0.name.into_value(),
+                linked: device.linked.0,
             })
             .collect(),
     }
 }
 
 fn record(controller: &str, id: &str, value: Record) -> LocalRecord {
-    let weights = value.weights.into_value();
-    let (weights_repo, weights_revision, weights_include) = weights.map_or((None, None, None), |weights| {
-        (weights.repo.into_value(), weights.revision.into_value(), weights.include.into_value())
-    });
+    let weights = value.weights.0;
     LocalRecord {
         controller: controller.to_string(),
         id: id.to_string(),
         command: value.command.into_value(),
-        weights_repo,
-        weights_revision,
-        weights_include,
+        weights_repo: weights.repo.into_value(),
+        weights_revision: weights.revision.into_value(),
+        weights_include: weights.include.into_value(),
         recipe_json: pretty(&value.recipe),
         model_instance_json: pretty(&value.model_instance),
         model_json: pretty(&value.model),
@@ -898,16 +895,10 @@ fn share(controller: &str, port: u16, value: Share) -> LocalShare {
     }
 }
 
-fn encode_segment(segment: &str) -> String {
-    let mut encoded = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            let _ = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded
+const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+
+fn encode_segment(segment: &str) -> PercentEncode<'_> {
+    utf8_percent_encode(segment, PATH_SEGMENT)
 }
 
 fn controller_script(configured: Option<&Path>) -> Option<PathBuf> {
@@ -922,14 +913,8 @@ fn controller_script(configured: Option<&Path>) -> Option<PathBuf> {
 }
 
 fn is_loopback(url: &Url) -> bool {
-    url.host_str().is_some_and(|host| {
-        host == "localhost"
-            || host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|address| address.is_loopback())
-    })
+    let host = engines::bare_host(url);
+    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|address| address.is_loopback())
 }
 
 fn parsed<T: DeserializeOwned + Default>(body: &[u8]) -> T {
@@ -1007,12 +992,8 @@ impl Local {
             return Err("The Local controller needs the fleet key. Set it in Settings → Local.".to_string());
         }
         if !status.is_success() {
-            let failure: Failure = parsed(&body);
-            let message = failure
-                .error
-                .into_value()
-                .and_then(|error| error.message.into_value())
-                .unwrap_or_else(|| format!("Local controller error {status}"));
+            let Failure { error: Lax(detail) } = parsed(&body);
+            let message = detail.message.into_value().unwrap_or_else(|| format!("Local controller error {status}"));
             return Err(message);
         }
         Ok(parsed(&body))
@@ -1141,12 +1122,14 @@ impl Local {
         let mut tasks = JoinSet::new();
         for (index, link) in graph.controllers.0.iter().enumerate().filter(|(_, link)| link.0.reachable.0) {
             let link = &link.0;
-            let local = link.local.0;
-            let parsed = if local { Ok(root.base.clone()) } else { Url::parse(&link.url.0) };
-            let Ok(base) = parsed else { continue };
+            let (base, own) = if link.local.0 {
+                (root.base.clone(), Some(Arc::clone(&graph)))
+            } else {
+                let Ok(base) = Url::parse(&link.url.0) else { continue };
+                (base, None)
+            };
             let endpoint = Endpoint { base, key: root.key.as_ref().map(Arc::clone) };
             let client = self.client.clone();
-            let own = local.then(|| Arc::clone(&graph));
             tasks.spawn(async move {
                 let fetch = |path: &'static str, timeout: Duration| {
                     let client = client.clone();

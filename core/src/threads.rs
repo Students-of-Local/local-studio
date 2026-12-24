@@ -51,6 +51,11 @@ pub(crate) struct ChildRow {
     pub(crate) agent: Subagent,
 }
 
+pub(crate) enum Listed {
+    Child(ChildRow),
+    Thread(RosterRow),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InboxPrefs {
     pub(crate) working_section: bool,
@@ -241,8 +246,16 @@ pub(crate) fn saved_rows<'a>(data: impl Deserializer<'a>) -> Vec<SavedRow> {
         .collect()
 }
 
-pub(crate) fn roster_row<'a>(entry: impl Deserializer<'a>) -> Option<RosterRow> {
-    let entry = Entry::deserialize(entry).ok().filter(|entry| !entry.summary.child())?;
+pub(crate) fn listed<'a>(agent_id: &str, entry: impl Deserializer<'a>) -> Option<Listed> {
+    let entry = Entry::deserialize(entry).ok()?;
+    if entry.summary.child() {
+        Some(Listed::Child(child_row(agent_id, &entry)))
+    } else {
+        roster_row(&entry).map(Listed::Thread)
+    }
+}
+
+fn roster_row(entry: &Entry<'_>) -> Option<RosterRow> {
     let summary = &entry.summary;
     let (provider, model) = provider_and_id(&summary.model);
     Some(RosterRow {
@@ -267,11 +280,10 @@ pub(crate) fn roster_row<'a>(entry: impl Deserializer<'a>) -> Option<RosterRow> 
     })
 }
 
-pub(crate) fn child_row<'a>(agent_id: &str, entry: impl Deserializer<'a>) -> Option<ChildRow> {
-    let entry = Entry::deserialize(entry).ok().filter(|entry| entry.summary.child())?;
+fn child_row(agent_id: &str, entry: &Entry<'_>) -> ChildRow {
     let summary = &entry.summary;
     let tokens = |pick: fn(&Usage) -> Option<u64>| summary.usage.get().and_then(pick).unwrap_or(0);
-    Some(ChildRow {
+    ChildRow {
         parent_session_id: summary.parent_session_id.filled().map(str::to_owned),
         parent_active_session_id: summary.parent_active_session_id.filled().map(str::to_owned),
         agent: Subagent {
@@ -298,11 +310,11 @@ pub(crate) fn child_row<'a>(agent_id: &str, entry: impl Deserializer<'a>) -> Opt
             model: summary.model.get().map(|model| ModelRef::from(model).id),
             answer: None,
         },
-    })
+    }
 }
 
 pub(crate) fn clean_title(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    let line = crate::transcript::first_line(text).unwrap_or_default();
     crate::transcript::truncate(line, TITLE_LIMIT)
 }
 
@@ -373,16 +385,15 @@ pub(crate) fn row(
     let snoozed = flags.snoozed_until.filter(|until| *until > now);
     let auto_settled_at = (prefs.auto_settle_inactive
         && status == ThreadStatus::Idle
-        && !flags.auto_settle_disabled
         && flags.unsettled_at.is_none_or(|at| at < facts.activity_at))
     .then(|| facts.activity_at.saturating_add(i64::from(prefs.auto_settle_inactive_days).saturating_mul(DAY_MS)))
     .filter(|at| *at <= now);
     let merged_at = (prefs.auto_settle_merged
-        && !flags.auto_settle_disabled
         && flags.unsettled_at.is_none()
         && facts.pull_request.as_ref().is_some_and(|pull| pull.state.eq_ignore_ascii_case("merged")))
     .then_some(facts.activity_at);
-    let settled_at = flags.settled_at.or(merged_at).or(auto_settled_at);
+    let automatic = if flags.auto_settle_disabled { None } else { merged_at.or(auto_settled_at) };
+    let settled_at = flags.settled_at.or(automatic);
     let (shelf, updated_at, key) = flags
         .pin_order
         .map(|order| (Shelf::Pinned, facts.activity_at, -order))

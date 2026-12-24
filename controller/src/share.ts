@@ -44,12 +44,12 @@ const observe = (ep: Endpoint, entry: Entry | undefined) =>
       const [image, digest] = (entry.launch.image ?? "").split("@");
       return { argv: [...entry.launch.args], image: image || null, digest: digest ?? null, env: { ...entry.launch.env } };
     }
-    const id = (yield* exec(["docker", "ps", "-q", "--filter", `publish=${ep.port}`], 10_000)).stdout.split("\n")[0]?.trim();
+    const id = (yield* exec(["docker", "ps", "-q", "--filter", `publish=${ep.port}`], 10_000)).stdout.split("\n")[0]!.trim();
     const cfg = id ? decodeJson(Schema.Struct({ Image: Schema.String, Entrypoint: Schema.NullOr(Schema.Array(Schema.String)), Cmd: Schema.NullOr(Schema.Array(Schema.String)), Env: Schema.NullOr(Schema.Array(Schema.String)) }), (yield* exec(["docker", "inspect", "-f", "{{json .Config}}", id], 10_000)).stdout) : undefined;
     if (cfg) {
       const digests = decodeJson(Schema.Array(Schema.String), (yield* exec(["docker", "image", "inspect", "-f", "{{json .RepoDigests}}", cfg.Image], 10_000)).stdout) ?? [];
       const env = Object.fromEntries((cfg.Env ?? []).map((e) => e.split(/=(.*)/s) as [string, string]).filter(([k]) => ENV_KEEP.test(k) && !secretKey(k)));
-      return { argv: [...(cfg.Entrypoint ?? []), ...(cfg.Cmd ?? [])], image: cfg.Image.split("@")[0] ?? null, digest: digests[0]?.split("@")[1] ?? null, env };
+      return { argv: [...(cfg.Entrypoint ?? []), ...(cfg.Cmd ?? [])], image: cfg.Image.split("@")[0]!, digest: digests[0]?.split("@")[1] ?? null, env };
     }
     const ps = ep.pid ? (yield* exec(["ps", "-ww", "-o", "command=", "-p", String(ep.pid)], 5_000)).stdout.trim() : "";
     return { argv: ps.split(/\s+/).filter(Boolean), image: null, digest: null, env: {} };
@@ -69,7 +69,7 @@ const probe = (ep: Endpoint, model: string, key: string | undefined) =>
   }).pipe(Effect.orElseSucceed(() => null));
 
 export const scrub = (value: unknown, secrets: string[], found: Set<string>): unknown => {
-  const hosts = [NodeOS.hostname(), NodeOS.hostname().split(".")[0] ?? ""].filter((h) => h.length > 4 && !/^local/i.test(h));
+  const hosts = [NodeOS.hostname(), NodeOS.hostname().split(".")[0]!].filter((h) => h.length > 4 && !/^local/i.test(h));
   const str = (s: string) => {
     const rules: [RegExp | string, string, string][] = [
       [NodeOS.homedir(), "home directory paths", "~"],
@@ -110,7 +110,7 @@ export const validate = (lib: Library, name: string, record: unknown): string[] 
   }
   const v = ajv.getSchema(`https://local-ai-registry.dev/schema/${name}.schema.json`);
   if (!v) return [`${name}: the registry has no ${name} schema`];
-  return v(record) ? [] : v.errors!.map((e) => `${name}${e.instancePath || "/"}: ${e.message ?? "invalid"}`);
+  return v(record) ? [] : v.errors!.map((e) => `${name}${e.instancePath || "/"}: ${e.message}`);
 };
 
 export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | undefined, matches: LocalRegistryMatch[], secrets: string[], key: string | undefined) =>
@@ -121,7 +121,7 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | undefine
     const argv = o.argv.map((a, i) => (SECRET_FLAGS.has(o.argv[i - 1] ?? "") ? "[redacted]" : a));
     const text = `${o.image ?? ""} ${argv.join(" ")}`.toLowerCase();
     const engine = ENGINES.find(([re]) => re.test(text))?.[1] ?? null;
-    const served = ep.models[0] ?? "";
+    const served = ep.models[0]!;
     const servedName = /^[/~]/.test(served) ? served.slice(served.lastIndexOf("/") + 1) : served || null;
     let repo: string | null = null;
     let revision = flag(argv, ["--revision"]);
@@ -150,7 +150,7 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | undefine
     const ctx = Number(flag(argv, ["--max-model-len", "--context-length", "--ctx-size", "-c", "--max-kv-size", "--max-seq-len"]) ?? advertised) || null;
     const measured = served ? yield* probe(ep, served, key) : null;
     const repoName = repo?.split("/")[1] ?? "model";
-    precision ??= PRECISION.exec(repoName)?.[1]?.toLowerCase() ?? flag(argv, ["--quantization", "-q"]);
+    precision ??= PRECISION.exec(repoName)?.[0].toLowerCase() ?? flag(argv, ["--quantization", "-q"]);
     const existing = [...lib.instances.values()].find((i) => i.repository.toLowerCase() === repo?.toLowerCase() && (!precision || i.weights.precision?.toLowerCase() === precision.toLowerCase()));
     const { model_id: modelId, id: instanceId } = existing ?? {
       model_id: slug(repoName.replace(/[-_.](gguf|mlx|awq|gptq|fp8|nvfp4|int4|int8|w4a16|bf16|fp16|exl3|\d+bit|\d(\.\d+)?bpw)\b.*$/i, "")),

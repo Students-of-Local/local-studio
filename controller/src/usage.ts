@@ -42,7 +42,7 @@ export const observeUsage = (contentType: string, anthropic: boolean) => {
     push: (bytes: Uint8Array) => feed(decoder.decode(bytes, { stream: true })),
     finish: (): number | null => {
       feed(decoder.decode());
-      if (!streaming) parse(buffer);
+      parse(buffer);
       const input = values.prompt_tokens ?? values.input_tokens;
       const output = values.completion_tokens ?? values.output_tokens;
       if (invalid || !complete) return null;

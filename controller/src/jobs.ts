@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { LocalJob, type LocalRunRequest } from "./contracts.ts";
@@ -29,9 +30,7 @@ export const makeJobs = (deps: Deps) => {
   const lock = Semaphore.makeUnsafe(1);
   const save = () => writeJson(jobsPath, [...jobs.values()]);
   const update = (id: string, patch: Partial<LocalJob>) => {
-    const j = jobs.get(id);
-    if (!j) return;
-    jobs.set(id, { ...j, ...patch, updatedAt: now() });
+    jobs.set(id, { ...jobs.get(id)!, ...patch, updatedAt: now() });
     save();
   };
   const active = () => [...jobs.values()].filter((j) => ACTIVE.has(j.phase));
@@ -47,7 +46,7 @@ export const makeJobs = (deps: Deps) => {
       const block = launchBlock(entry);
       if (block) return yield* fail(409, "RECIPE_BLOCKED", block);
       const l = entry.launch;
-      const image = l.image ?? "";
+      const image = l.image!;
       const { cards } = l;
       const free = deps.freeGpus(entry.card);
       const gpus = req.gpus ? [...req.gpus] : free.slice(0, cards);
@@ -69,7 +68,7 @@ export const makeJobs = (deps: Deps) => {
         return { w, hub: false, mount: `${host}:${w.at}:ro`, marker: join(host, ".local-studio-verified"), into: ["--local-dir", host] };
       });
       const configFile = l.config ? { path: join(home, "runs", id, basename(l.config.at)), at: l.config.at, text: l.config.text } : null;
-      const ep = Array.isArray(l.entrypoint) ? [...l.entrypoint] : l.entrypoint ? [l.entrypoint] : [];
+      const ep = [l.entrypoint ?? []].flat();
       const argv = [
         "docker", "run", "-d", "--name", name,
         "--label", `${LABEL}.controller=${cfg.id}`, "--label", `${LABEL}.job=${id}`,
@@ -85,7 +84,7 @@ export const makeJobs = (deps: Deps) => {
         image,
         ...ep.slice(1),
         ...l.args,
-        ...(req.args ?? []),
+        ...req.args,
       ];
       return { image, gpus, port, name, argv, weights, configFile };
     });
@@ -117,7 +116,7 @@ export const makeJobs = (deps: Deps) => {
           return `engine exited (${s.stdout.trim()}): ${`${logs.stdout}${logs.stderr}`.trim().slice(-1500)}`;
         }
         const r = yield* Effect.option(fetchJson(`http://127.0.0.1:${port}/v1/models`, 3_000));
-        if (r._tag === "Some" && r.value.status === 200) return null;
+        if (r.pipe(Option.exists((a) => a.status === 200))) return null;
         yield* Effect.sleep("5 seconds");
       }
       return "engine did not become ready in time";
@@ -193,7 +192,7 @@ export const makeJobs = (deps: Deps) => {
           if (r.code !== 0) return yield* fail(500, "STOP_FAILED", r.stderr.trim().slice(0, 300));
         }
         update(id, { phase: "stopped", message: null });
-        return jobs.get(id) ?? j;
+        return jobs.get(id)!;
       })),
     reconcile: Effect.gen(function* () {
       for (const j of active()) {

@@ -37,7 +37,7 @@ export const saveJson = (path: string, value: unknown, label: string): void => {
 export const makeUsage = () => {
   const counts = new Map(Object.entries(readJson(usagePath, Schema.Record(Schema.String, Schema.Struct(usageFields)), {})));
   return {
-    record: (model: string, tokens: number | null = null) => {
+    record: (model: string, tokens: number | null) => {
       const c: Omit<LocalUsage, "model"> = counts.get(model) ?? { requests: 0, lastAt: null };
       const lastAt = now();
       const day = lastAt.slice(0, 10);
@@ -154,27 +154,27 @@ export interface Route {
 }
 
 export const liveModels = (local: (LocalEndpoint & { base: string })[], g: Graph): Map<string, Route[]> => {
-  const out = new Map<string, Route[]>();
-  const add = (ep: LocalEndpoint, base: string, peer: string | null, depth: number) => {
-    if (ep.live) for (const m of ep.models) out.set(m, [...(out.get(m) ?? []), { endpoint: ep, base, peer, depth }]);
-  };
-  for (const ep of local) add(ep, ep.base, null, 0);
-  for (const n of g.nodes) for (const ep of n.node.endpoints) add(ep, n.url, n.url, n.depth);
-  return out;
+  const served: Route[] = [
+    ...local.map((endpoint) => ({ endpoint, base: endpoint.base, peer: null, depth: 0 })),
+    ...g.nodes.flatMap((n) => n.node.endpoints.map((endpoint) => ({ endpoint, base: n.url, peer: n.url, depth: n.depth }))),
+  ];
+  const live = served.filter((r) => r.endpoint.live).flatMap((r) => r.endpoint.models.map((model) => ({ ...r, model })));
+  return Map.groupBy(live, (r) => r.model);
 };
 
 export const graphUsage = (local: LocalUsage[], g: Graph): Map<string, LocalUsage> => {
-  const total = new Map<string, Required<LocalUsage>>();
-  for (const u of [local, ...g.nodes.map((n) => n.node.usage)].flat()) {
-    const previous: Required<LocalUsage> = total.get(u.model) ?? { model: u.model, requests: 0, lastAt: null, measuredRequests: 0, tokens: {} };
-    const tokens = { ...previous.tokens };
-    for (const [day, count] of Object.entries(u.tokens ?? {})) tokens[day] = (tokens[day] ?? 0) + count;
-    total.set(u.model, { model: u.model, requests: previous.requests + u.requests,
-      lastAt: [previous.lastAt, u.lastAt].filter((at): at is string => !!at).sort().at(-1) ?? null,
-      measuredRequests: previous.measuredRequests + (u.measuredRequests ?? 0), tokens,
-    });
-  }
-  return total;
+  const byModel = Map.groupBy([local, ...g.nodes.map((n) => n.node.usage)].flat(), (u) => u.model);
+  return new Map([...byModel].map(([model, rows]): [string, LocalUsage] => {
+    const tokens: Record<string, number> = {};
+    for (const [day, count] of rows.flatMap((u) => Object.entries(u.tokens ?? {}))) tokens[day] = (tokens[day] ?? 0) + count;
+    return [model, {
+      model,
+      requests: rows.reduce((sum, u) => sum + u.requests, 0),
+      lastAt: rows.map((u) => u.lastAt).filter((at): at is string => !!at).sort().at(-1) ?? null,
+      measuredRequests: rows.reduce((sum, u) => sum + (u.measuredRequests ?? 0), 0),
+      tokens,
+    }];
+  }));
 };
 
 export const pickAuto = (live: Map<string, Route[]>, usage: Map<string, LocalUsage>): string | null => {

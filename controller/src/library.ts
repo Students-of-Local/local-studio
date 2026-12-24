@@ -79,7 +79,7 @@ const downloads = new Map<string, string>();
 const rank = (v: LocalRegistryVariant) => [Number(!v.fits), Number(!v.recommended), Number(v.status !== "validated"), Number(!v.evidence), v.sizeGb ?? 1e9];
 const byRank = (a: LocalRegistryVariant, b: LocalRegistryVariant) => {
   const [x, y] = [rank(a), rank(b)];
-  return x.reduce((d, v, i) => d || v - (y[i] ?? 0), 0);
+  return x.reduce((d, v, i) => d || v - y[i]!, 0);
 };
 
 export const browse = (lib: Library, matches: LocalRegistryMatch[], all: boolean): LocalRegistry => {
@@ -93,8 +93,9 @@ export const browse = (lib: Library, matches: LocalRegistryMatch[], all: boolean
     .sort((a, b) => byRank(a[1], b[1]));
   const alike = Map.groupBy(variants, ([repo, v]) => [repo.toLowerCase(), v.hardwareId, v.engine, v.format, v.precision].join("|"));
   const best = [...alike.values()].map((same) => same[0]!);
-  const models = [...Map.groupBy(best, ([repo]) => repo)].map(([repo, vs]) => ({ repo, variants: vs.map(([, v]) => v) })).sort((a, b) => byRank(a.variants[0]!, b.variants[0]!) || a.repo.localeCompare(b.repo));
-  return { commit: lib.commit, error: null, matches, total: models.length, models: all ? models : models.flatMap((m) => (m.variants[0]?.fits ? [{ ...m, variants: m.variants.filter((v) => v.fits) }] : [])), downloads: Object.fromEntries(downloads) };
+  const shown = best.filter(([, v]) => all || v.fits);
+  const models = [...Map.groupBy(shown, ([repo]) => repo)].map(([repo, vs]) => ({ repo, variants: vs.map(([, v]) => v) })).sort((a, b) => byRank(a.variants[0]!, b.variants[0]!) || a.repo.localeCompare(b.repo));
+  return { commit: lib.commit, error: null, matches, total: new Set(best.map(([repo]) => repo)).size, models, downloads: Object.fromEntries(downloads) };
 };
 
 const ggufInclude = (i: Instance) => {

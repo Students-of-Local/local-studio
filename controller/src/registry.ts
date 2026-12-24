@@ -78,10 +78,11 @@ const reference = (id: string, model: string, card: string, engine: string, card
 export const blobs = (dir: string, commit: string, root: string, pattern: RegExp) =>
   Effect.gen(function* () {
     const ls = yield* exec(["git", "-C", dir, "ls-tree", "-r", commit, "--", root], 30_000);
-    const oids = ls.stdout.split("\n").flatMap((l) => {
-      const m = /^\d+ blob ([0-9a-f]+)\t(.+)$/.exec(l);
-      return m?.[1] && pattern.test(m[2] ?? "") ? [m[1]] : [];
-    });
+    const oids = ls.stdout
+      .split("\n")
+      .flatMap((l) => [...l.matchAll(/^\d+ blob ([0-9a-f]+)\t(.+)$/g)])
+      .filter((m) => pattern.test(m[2]!))
+      .map((m) => m[1]!);
     if (!oids.length) return [];
     const buf = Buffer.from((yield* exec(["git", "-C", dir, "cat-file", "--batch"], 120_000, { stdin: `${oids.join("\n")}\n` })).stdout);
     const out: string[] = [];
@@ -150,7 +151,7 @@ export const launchBlock = (e: Entry): string | null => {
   const l = e.launch;
   const flags = flagsOf(l);
   const bad = flags.map(([name]) => name).find((k) => !k.startsWith("-") || BLOCKED_FLAGS.has(k));
-  const flagEnv = flags.flatMap(([k, v]) => ((k === "-e" || k === "--env") && v ? [v.split("=")[0] ?? ""] : []));
+  const flagEnv = flags.flatMap(([k, v]) => ((k === "-e" || k === "--env") && v ? v.split("=", 1) : []));
   const env = forbiddenEngineEnv([...Object.keys(l.env), ...flagEnv]);
   if (l.backend && l.backend !== "nvidia") return `backend ${l.backend} is not supported by this controller`;
   if (l.machines > 1) return `needs ${l.machines} machines; multi-machine launch is not supported`;
@@ -179,7 +180,7 @@ export const toLocalRecipe = (key: string, e: Entry, gpus: readonly LocalGpu[]):
   const policy = archivedReason(key, e) ?? launchBlock(e);
   const blocked = policy ?? (free < cards ? `needs ${cards} free ${e.card} GPU(s), ${free} free` : null);
   const fits = policy === null && rig.length >= cards;
-  return { id: key, model: e.model, card: e.card, engine: e.engine.split("@")[0] ?? e.engine, cards, ctx: e.launch.ctx, tps: e.proof[0]?.tps ?? null, fits, blocked };
+  return { id: key, model: e.model, card: e.card, engine: e.engine.split("@")[0]!, cards, ctx: e.launch.ctx, tps: e.proof[0]?.tps ?? null, fits, blocked };
 };
 
 export const loadCatalog = (c: Config["registry"]): Effect.Effect<Catalog> =>

@@ -20,7 +20,7 @@ export interface GatewayDeps {
   local: () => Endpoint[];
   usage: () => LocalUsage[];
   graph: ReturnType<typeof makeGraph>;
-  record: (model: string, tokens?: number | null) => void;
+  record: (model: string, tokens: number | null) => void;
 }
 
 const apiError = (status: number, type: string, message: string): Response => Response.json({ error: { type, code: type, message } }, { status });
@@ -147,7 +147,7 @@ export const passthrough = async (d: GatewayDeps, req: Request, path: string): P
   const usage = res.ok && !r.peer ? observeUsage(res.headers.get("content-type") ?? "", path === "/v1/messages") : null;
   if (!res.body) {
     release();
-    if (usage) d.record(model);
+    if (usage) d.record(model, null);
     return new Response(null, { status: res.status, statusText: res.statusText, headers: out });
   }
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({

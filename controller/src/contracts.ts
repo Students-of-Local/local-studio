@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 export const LOCAL_STUDIO_CONTROLLER_HEADER = "x-local-studio-controller";
@@ -189,7 +190,7 @@ export const EngineArgs = Schema.Array(Schema.String);
 
 export const LocalRunRequest = Schema.Struct({
   gpus: Schema.optionalKey(Schema.Array(Schema.Number)),
-  args: Schema.optionalKey(EngineArgs),
+  args: EngineArgs.pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
   dryRun: Schema.optionalKey(Schema.Boolean),
   replace: Schema.optionalKey(Schema.Boolean),
 });

@@ -78,8 +78,8 @@ const delta = (cur: number, prev: number): number => (cur >= prev ? cur - prev :
 
 const add = (a: number, b: number): number => a + b;
 
-const fold = (values: readonly (number | null)[], f: (a: number, b: number) => number): number | null =>
-  values.reduce<number | null>((s, v) => (v === null ? s : f(s ?? 0, v)), null);
+const fold = (values: readonly (number | null)[], f: (a: number, b: number) => number, start: number): number | null =>
+  values.reduce<number | null>((s, v) => (v === null ? s : f(s ?? start, v)), null);
 
 const elapsedSeconds = (s: string): number | null => {
   const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(s.trim());
@@ -98,7 +98,7 @@ export const makeTelemetry = () => {
   const days = new Map<string, [number, number]>(Object.entries(stored.days).map(([d, v]) => [d, [v[0], v[1]]]));
   const counters = new Map<string, Counters>(Object.entries(stored.counters));
   const sortedDays = () => [...days].sort(([a], [b]) => a.localeCompare(b));
-  const recent = new Map<string, { at: number; generation: number }[]>();
+  let recent = new Map<string, { at: number; generation: number }[]>();
   const loaded = new Map<string, string | null>();
   let current: Minute | null = null;
   let live: { engines: { ep: Endpoint; reading: Reading | null }[]; decode: number | null } = { engines: [], decode: null };
@@ -139,14 +139,13 @@ export const makeTelemetry = () => {
       const day = new Date(at).toISOString().slice(0, 10);
       let decode: number | null = null;
       let running = 0;
-      const seen = new Set<string>();
+      const next: typeof recent = new Map();
       for (const { ep, reading: r } of engines) {
         if (!r) continue;
         minute.kv = Math.max(minute.kv, r.kv ?? 0);
         running += r.running ?? 0;
         if (!r.counters) continue;
         const key = engineKey(ep);
-        seen.add(key);
         const prev = counters.get(key);
         counters.set(key, r.counters);
         if (prev) {
@@ -164,13 +163,13 @@ export const makeTelemetry = () => {
           days.set(day, [today[0] + d.prompt, today[1] + d.generation]);
         }
         const history = [...(recent.get(key) ?? []), { at, generation: r.counters.generation }].filter((s) => at - s.at <= RATE_WINDOW_MS);
-        recent.set(key, history);
-        const first = history[0];
-        decode = (decode ?? 0) + (first && at > first.at && r.counters.generation >= first.generation ? ((r.counters.generation - first.generation) * 1000) / (at - first.at) : 0);
+        next.set(key, history);
+        const first = history[0]!;
+        decode = (decode ?? 0) + (at > first.at && r.counters.generation >= first.generation ? ((r.counters.generation - first.generation) * 1000) / (at - first.at) : 0);
       }
       minute.running = Math.max(minute.running, running);
       for (const key of counters.keys()) if (!eps.some((e) => key.startsWith(`${e.port}:`))) counters.delete(key);
-      for (const key of recent.keys()) if (!seen.has(key)) recent.delete(key);
+      recent = next;
       live = { engines, decode };
     });
 
@@ -179,13 +178,13 @@ export const makeTelemetry = () => {
       const at = Date.now();
       const window = [...minutes.filter((m) => m.t > at - 24 * 60 * MINUTE), ...(current ? [current] : [])];
       const readings = live.engines.map((e) => e.reading).filter((r): r is Reading => r !== null);
-      const sum = (f: (r: Reading) => number | null) => fold(readings.map(f), add);
-      const kvNow = fold(readings.map((r) => r.kv), Math.max);
+      const sum = (f: (r: Reading) => number | null) => fold(readings.map(f), add, 0);
+      const kvNow = fold(readings.map((r) => r.kv), Math.max, 0);
       const ttft = (ms: Minute[]) => {
         const count = ms.reduce((s, m) => s + m.ttftCount, 0);
         return count > 0 ? (ms.reduce((s, m) => s + m.ttftSum, 0) / count) * 1000 : null;
       };
-      const best = window.filter((m) => m.ttftCount > 0).map((m) => (m.ttftSum / m.ttftCount) * 1000);
+      const best = fold(window.map((m) => ttft([m])), Math.min, Infinity);
       const peak = (f: (m: Minute) => number) => (readings.length > 0 ? Math.max(0, ...window.map(f)) : null);
       const engines = yield* Effect.forEach(live.engines, ({ ep, reading: r }) =>
         Effect.map(loadedAt(ep, jobs), (loadedAt) => ({ port: ep.port, models: [...ep.models], kind: r?.kind ?? null, loadedAt })),
@@ -203,7 +202,7 @@ export const makeTelemetry = () => {
         peaks: {
           running: peak((m) => m.running),
           kvPercent: peak((m) => m.kv),
-          ttftBestMs: best.length ? Math.min(...best) : null,
+          ttftBestMs: best,
         },
         gpus: gpus.map(({ uuid: _uuid, busy: _busy, ...g }) => g),
         memory: { totalBytes: totalmem(), freeBytes: freemem() },

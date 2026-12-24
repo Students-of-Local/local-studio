@@ -96,10 +96,14 @@ const containersOf = (pid: number | null): string[] => {
   }
 };
 
+const serving = (p: number) => {
+  const ep = scanner.current().find((e) => e.port === p && e.live);
+  return ep ? Effect.succeed(ep) : fail(404, "NOT_RUNNING", `nothing is serving on port ${p}`);
+};
+
 const unload = (p: number) =>
   Effect.gen(function* () {
-    const ep = scanner.current().find((e) => e.port === p && e.live);
-    if (!ep) return yield* fail(404, "NOT_RUNNING", `nothing is serving on port ${p}`);
+    const ep = yield* serving(p);
     if (ep.jobId) return yield* jobs.stop(ep.jobId);
     const published = (yield* exec(["docker", "ps", "-q", "--filter", `publish=${p}`], 10_000)).stdout.split("\n").filter(Boolean);
     const ids = [...published, ...containersOf(ep.pid)];
@@ -115,7 +119,7 @@ const unload = (p: number) =>
 
 const load = (recipeId: string, req: LocalRunRequest) =>
   Effect.gen(function* () {
-    const forbidden = forbiddenEngineArg(req.args ?? []);
+    const forbidden = forbiddenEngineArg(req.args);
     if (forbidden) return yield* fail(400, "FORBIDDEN_ARG", `${forbidden} is never passed to an engine`);
     if (req.replace && !req.dryRun) {
       for (const ep of scanner.current().filter((e) => e.live)) yield* unload(ep.port);
@@ -133,8 +137,7 @@ const matches = (l: Library) => Effect.map(detect(rawGpus), (d) => matchHardware
 
 const share = (port: number) =>
   Effect.gen(function* () {
-    const ep = scanner.current().find((e) => e.port === port && e.live);
-    if (!ep) return yield* fail(404, "NOT_RUNNING", `nothing is serving on port ${port}`);
+    const ep = yield* serving(port);
     const job = jobs.list().find((j) => j.id === ep.jobId);
     const l = yield* lib();
     const preview = yield* previewShare(l, ep, job && catalog.recipes.get(job.recipeId), yield* matches(l), secretValues([config.fleetKey, ...Object.values(config.engineKeys), ...Object.values(config.access ?? {}).flatMap((a) => [a.id, a.secret])]), config.engineKeys[String(port)]);

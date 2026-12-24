@@ -1,6 +1,7 @@
 #!/usr/bin/env nu
 
 use eukhe.nu
+use skill-pins.nu
 
 const ZERO = "0000000000000000000000000000000000000000"
 const SINCE = "9997e4c1831142a259a258701fb25c42d443af95"
@@ -578,6 +579,40 @@ def unwired [tree: path]: nothing -> string {
     ] | compact | str join ", "
 }
 
+def on-display [tree: path, scratch: path, command: list<string>]: nothing -> list<string> {
+    let session = ($scratch | path join "run")
+    mkdir ($scratch | path join "home") $session
+    ^chmod 700 $session
+    let bus = 'exec dbus-run-session --config-file="$(dirname "$(readlink -f "$(command -v dbus-daemon)")")/../share/dbus-1/session.conf" -- "$@"'
+    [
+        "nix" "develop" $"path:($tree | path join 'linux')" "-c"
+        "env" $"HOME=($scratch | path join 'home')" $"XDG_RUNTIME_DIR=($session)" "GDK_BACKEND=x11" "GSK_RENDERER=cairo"
+        "xvfb-run" "-a" "-s" "-screen 0 1600x1000x24" "sh" "-c" $bus "sh" ...$command
+    ]
+}
+
+def build-examples [ctx: record, chosen: list<string>]: nothing -> record {
+    verdict [{ dir: $ctx.tree, env: { CARGO_TARGET_DIR: $ctx.build }, run: ["cargo" "build" "--locked" "-p" "local-studio-core" ...$chosen] }]
+}
+
+def run-smoke [ctx: record, binary: path, name: string, extra: list<string>]: nothing -> record {
+    let examples = ($ctx.build | path join "debug" "examples")
+    let scratch = (mktemp --directory --tmpdir-path (home) "smoke.XXXXXX")
+    let run = [($examples | path join $name) $binary $scratch ...$extra]
+    let ran = (sh $examples {} (if $name == $COMPUTER { on-display $ctx.tree $scratch $run } else { $run }))
+    for socket in (glob ($scratch | path join "**" "d.sock")) {
+        sh $examples {} [($examples | path join "smoke") "--stop" $socket]
+    }
+    let left = (sweep $scratch)
+    if not $ran.ok {
+        return { status: fail, note: $"($name)\n($ran.text)" }
+    }
+    if $left.held {
+        return { status: fail, note: $"($name)\n($scratch) cannot be removed after the smoke and its daemon stopped \(AGENTS.md: stop the daemon after, and leave no scratch): ($left.note)" }
+    }
+    { status: pass, note: (if ($left.note | is-not-empty) { $"($name): ($left.note)" } else { "" }), text: $ran.text }
+}
+
 def check-smokes [ctx: record]: nothing -> record {
     if ($env.EUKHE_BIN? | is-not-empty) {
         let pinned = (eukhe tag $ctx.tree | str replace "eukhe-v" "")
@@ -594,42 +629,20 @@ def check-smokes [ctx: record]: nothing -> record {
     if $desktop and (which nix | is-empty) {
         return { status: skip, note: $"nix is not on PATH, and ($COMPUTER) drives a GTK app on the X server, D-Bus and AT-SPI bus of the linux/ dev shell" }
     }
-    let cargo = { CARGO_TARGET_DIR: $ctx.build }
-    let built = (verdict [{ dir: $ctx.tree, env: $cargo, run: ["cargo" "build" "--locked" "-p" "local-studio-core" "--examples"] }])
+    let built = (build-examples $ctx ["--examples"])
     if $built.status != pass {
         return $built
     }
     let binary = (eukhe binary $ctx.tree ($ctx.target | path join "eukhe"))
-    let examples = ($ctx.build | path join "debug" "examples")
-    let bus = 'exec dbus-run-session --config-file="$(dirname "$(readlink -f "$(command -v dbus-daemon)")")/../share/dbus-1/session.conf" -- "$@"'
     mut notes = []
     for name in ((if $desktop { [$COMPUTER] } else { [] }) | append $SMOKES) {
-        let scratch = (mktemp --directory --tmpdir-path (home) "smoke.XXXXXX")
-        let run = [($examples | path join $name) $binary $scratch]
-        let ran = if $name == $COMPUTER {
-            let session = ($scratch | path join "run")
-            mkdir ($scratch | path join "home") $session
-            ^chmod 700 $session
-            let display = ["env" $"HOME=($scratch | path join 'home')" $"XDG_RUNTIME_DIR=($session)" "GDK_BACKEND=x11" "GSK_RENDERER=cairo" "xvfb-run" "-a" "-s" "-screen 0 1600x1000x24" "sh" "-c" $bus "sh"]
-            sh $examples {} ["nix" "develop" $"path:($ctx.tree | path join 'linux')" "-c" ...$display ...$run]
-        } else {
-            sh $examples {} $run
+        let ran = (run-smoke $ctx $binary $name [])
+        if $ran.status != pass {
+            return $ran
         }
-        for socket in (glob ($scratch | path join "**" "d.sock")) {
-            sh $examples {} [($examples | path join "smoke") "--stop" $socket]
-        }
-        let left = (sweep $scratch)
-        if not $ran.ok {
-            return { status: fail, note: $"($name)\n($ran.text)" }
-        }
-        if $left.held {
-            return { status: fail, note: $"($name)\n($scratch) cannot be removed after the smoke and its daemon stopped \(AGENTS.md: stop the daemon after, and leave no scratch): ($left.note)" }
-        }
-        if ($left.note | is-not-empty) {
-            $notes = ($notes | append $"($name): ($left.note)")
-        }
+        $notes = ($notes | append $ran.note)
     }
-    { status: pass, note: ($notes | str join "\n") }
+    { status: pass, note: ($notes | compact --empty | str join "\n") }
 }
 
 def check-selftest [ctx: record]: nothing -> record {
@@ -1183,6 +1196,50 @@ def "main land" [] {
     rm -f ($turn | path join "lock")
 }
 
+def smoke-arguments [ctx: record, name: string, given: list<string>]: nothing -> list<string> {
+    match $name {
+        "browser_smoke" => {
+            let installed = (verdict [{ dir: ($ctx.tree | path join "browser"), env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" }, run: ["bun" "install" "--frozen-lockfile"] }])
+            if $installed.status != pass {
+                error make { msg: $installed.note }
+            }
+            let browser = (which chromium chromium-browser google-chrome | get path.0?)
+            if ($given | is-empty) and $browser == null {
+                error make { msg: "browser_smoke drives a Chromium: put chromium, chromium-browser or google-chrome on PATH, or name one after browser_smoke" }
+            }
+            $given | default --empty [$browser]
+        }
+        "optimize_smoke" => ($given | default --empty [(skill-pins fetch $ctx.tree ($ctx.target | path join "skills"))])
+        _ => $given
+    }
+}
+
+def "main smoke" [name: string, ...given: string] {
+    let repo = (repository)
+    let index = (mktemp --tmpdir "gate-index.XXXXXX")
+    cp -f (^git rev-parse --path-format=absolute --git-path index | str trim) $index
+    let id = (with-env { GIT_INDEX_FILE: $index } { ^git add --all; ^git write-tree | str trim })
+    rm $index
+    scrub
+    let target = (target)
+    let build = ($target | path join "gate")
+    lock (builder)
+    mkdir (home)
+    let ctx = { tree: (materialize $repo $build $id), target: $target, build: $build }
+    let extra = (smoke-arguments $ctx $name $given)
+    let built = (build-examples $ctx ([$name "smoke" "provider_stub"] | uniq | each { |example| [--example $example] } | flatten))
+    let ran = if $built.status != pass { $built } else {
+        run-smoke $ctx (eukhe binary $ctx.tree ($target | path join "eukhe")) $name $extra
+    }
+    rm -f (builder | path join "lock")
+    print ($"($ran.text? | default '')($ran.note)" | str trim)
+    if $ran.status != pass {
+        print $"FAIL ($name) on the working copy \(tree ($id | str substring 0..<10))"
+        exit 1
+    }
+    print $"PASS ($name) on the working copy \(tree ($id | str substring 0..<10)): no commit is judged"
+}
+
 def "main full" [--accept-skip: string = "", --runner] {
     let repo = (repository)
     scrub
@@ -1545,7 +1602,7 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
 }
 
 def main [] {
-    print "nu gate.nu install | fast | push [--accept-skip a,b] | land | full [--accept-skip a,b] [--runner] | selftest [plant ...] | settings [--check] | runner install [--name n] [--agent dir] | runner check"
+    print "nu gate.nu install | fast | push [--accept-skip a,b] | land | smoke <name> [argument ...] | full [--accept-skip a,b] [--runner] | selftest [plant ...] | settings [--check] | runner install [--name n] [--agent dir] | runner check"
     for law in ($LAWS | columns) {
         print $"law ($law): ($LAWS | get $law)"
     }

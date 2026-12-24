@@ -229,6 +229,7 @@ rejected).
 - `nu gate.nu land`: waits for its turn on this machine, fetches, rebases on origin/main and pushes
   `HEAD` to main, so pre-push judges the commit that lands. A conflict stops it: resolve it,
   `git rebase --continue`, land again. Never push with `--no-verify`.
+- `nu gate.nu smoke <name>`: a tool, not a judge: one smoke on the working copy (§8).
 - `nu gate.nu full`: every check on `HEAD`, comments since `gate.nu:SINCE`; then names what no
   check runs (`gate.nu:unwired`): the core smokes not in `gate.nu:SMOKES`, the GUI smokes and
   snapshots, `linux/bundle.nu`, `release.nu` and the release workflow, `computer_smoke` off Linux.
@@ -264,9 +265,10 @@ takes pull requests; other workflows run on push, dispatch or call. Never approv
 
 Smokes drive the real core, the real daemon and (all but `local_smoke`) the real model,
 anthropic/claude-haiku-5-5 at thinking low, and end with a usage report of real tokens and cost
-(`core/examples/support/real_model.rs:check_usage`). Each takes the release `eukhe`
-(`<target>/eukhe/<tag>/eukhe` after an app build) and `LOCAL_STUDIO_SMOKE_AGENT=<creds dir>`:
-`cargo run -p local-studio-core --example smoke -- <eukhe> <scratch>`.
+(`core/examples/support/real_model.rs:check_usage`). Run one with
+`LOCAL_STUDIO_SMOKE_AGENT=<creds dir> nu gate.nu smoke <name> [argument ...]`: it builds the
+working copy, runs that example with the pinned `eukhe` on a scratch dir of its own as the gate
+does (`gate.nu:run-smoke`), stops its daemon and cleans up. It judges no commit.
 
 - `--example smoke`: tool call, reply, reopen (CNV1-3), run report and Undo (CNV6-7), restarts
   (DUR2), commands, `/guide`, images, fan-out, autocomplete (AC1-3).
@@ -275,16 +277,14 @@ anthropic/claude-haiku-5-5 at thinking low, and end with a usage report of real 
   `--example order_smoke`: ORD1, ORD2. `--example stuck_smoke`: RUN2-4.
   `--example search_smoke`: SRCH1-3. `--example remote_smoke`: REM1-10, a phone and a host in one
   process on a real thread.
-- `providers_smoke` (PRV1-3) starts its sibling `provider_stub`, so build the examples
-  (`cargo build -p local-studio-core --examples`) and run it from `<target>/debug/examples/`.
-  `local_smoke` (LOC1-2) needs no login, port 18091 free and `bun`.
-- `--example browser_smoke -- <eukhe> <scratch> <chromium>` (BR1): `bun install` in `browser/`
-  first, with `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`.
-- `--example update_smoke -- <eukhe> <scratch>` (UPD1, UPD2): a real turn runs on while the app
-  folder is replaced by a signed release from a stub on 127.0.0.1.
-- `core/examples/computer_smoke.rs` (CU2, CU4, CU5, CU8): Linux, inside `nix develop ./linux`,
-  under xvfb-run and dbus-run-session. Its Stop step needs Eukhe v0.10.103 or later, which
-  releases and flushes a key a cancelled `type` step left down.
+- `--example providers_smoke`: PRV1-3. `--example local_smoke`: LOC1-2, no login, port 18091 free
+  and `bun`; it takes an address of this machine other than loopback, and its host name.
+- `--example distill_smoke`: SKD1-3. `--example optimize_smoke`: OPT2-3, port 18091 free, `bun`.
+- `--example browser_smoke`: BR1, `bun` and a Chromium on `PATH`, or its path as the argument.
+- `--example update_smoke`: UPD1, UPD2: a real turn runs on while the app folder is replaced by a
+  signed release from a stub on 127.0.0.1.
+- `--example computer_smoke`: CU2, CU4, CU5, CU8, Linux only. Its Stop step needs Eukhe v0.10.103
+  or later, which releases and flushes a key a cancelled `type` step left down.
 
 Stop a scratch daemon: `cargo run -p local-studio-core --example smoke -- --stop <socket>`.
 Assert what a correct app always shows, never model wording; when a smoke fails a correct build,
@@ -341,7 +341,7 @@ nu gate.nu fast
 nu gate.nu selftest guide-cites-gone guide-cites-renamed
 nu gate.nu full --accept-skip macos
 cd decide && cargo anneal verify --request anneal.json
-cargo run -p local-studio-core --example smoke -- <eukhe> <scratch>
+nu gate.nu smoke smoke    # any smoke of core/examples, on the working copy
 cargo run -p local-studio-core --example smoke -- --stop <socket>
 nu eukhe.nu    # the pinned Eukhe and the newest release
 systemctl --user start eukhe-update; journalctl --user -u eukhe-update

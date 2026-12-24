@@ -251,14 +251,26 @@ fn judged(session: &mut Session, id: &str, data: &Path, socket: &Path) -> anyhow
     Ok(state)
 }
 
-fn cancel(session: &mut Session) -> anyhow::Result<()> {
-    let id = session.distill("distill-slow", SLOW_TASK)?;
-    session.pump("teacher working", |watch| {
-        watch
-            .distill(&id)
-            .and_then(|distill| distill.teacher_thread.as_deref())
-            .is_some_and(|thread| watch.working(thread))
+fn teacher_working(session: &mut Session, request: &str) -> anyhow::Result<(String, String)> {
+    let id = session.distill(request, SLOW_TASK)?;
+    let teacher = session.take("teacher working", Watch::STEP, |session| {
+        let watch = &session.view;
+        let teacher = watch.distill(&id)?.teacher_thread.as_ref()?;
+        watch.working(teacher).then(|| teacher.clone())
     })?;
+    Ok((id, teacher))
+}
+
+fn delete_teacher(session: &mut Session) -> anyhow::Result<()> {
+    let (id, teacher) = teacher_working(session, "distill-deleted")?;
+    session.studio.delete_thread(teacher);
+    session.pump_within("a distill whose teacher thread is deleted ends as Failed", CANCEL, |watch| {
+        watch.distill(&id).is_some_and(|distill| matches!(distill.phase, DistillPhase::Failed { .. }))
+    })
+}
+
+fn cancel(session: &mut Session) -> anyhow::Result<()> {
+    let (id, _) = teacher_working(session, "distill-slow")?;
     session.studio.cancel_distill(id.clone());
     session.pump_within("cancel takes every thread off", CANCEL, |watch| {
         watch.distill(&id).is_some_and(|distill| {
@@ -275,6 +287,7 @@ fn first_run(config: StudioConfig, agent: &Path, data: &Path, socket: &Path) -> 
         let state = judged(session, &id, data, socket)?;
         no_report(session, &state)?;
         cancel(session)?;
+        delete_teacher(session)?;
         ensure!(tree(&agent.join("skills"))? == skills, "agent/skills changed");
         println!("ok   contained: agent/skills unchanged");
         Ok(state)

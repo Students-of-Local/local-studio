@@ -171,7 +171,23 @@ impl Actor {
         std::fs::canonicalize(&root).unwrap_or(root)
     }
 
-    pub(super) async fn skill_run_ended(&mut self, thread: &str, failed: bool) {
+    pub(super) async fn settle_skill_runs(&mut self) {
+        if self.client.is_none() {
+            return;
+        }
+        let ended: Vec<String> = self
+            .skill_roles
+            .keys()
+            .filter(|id| self.threads.get(*id).is_none_or(|thread| !thread.run.owed()))
+            .cloned()
+            .collect();
+        for id in ended {
+            let failed = self.threads.get(&id).is_none_or(|thread| thread.failed_at.is_some());
+            self.skill_run_ended(&id, failed).await;
+        }
+    }
+
+    async fn skill_run_ended(&mut self, thread: &str, failed: bool) {
         let Some(role) = self.skill_roles.remove(thread) else { return };
         match role {
             SkillRole::Teacher { distill, round } => self.teacher_ended(&distill, round, failed).await,

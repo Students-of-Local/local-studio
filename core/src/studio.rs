@@ -358,10 +358,6 @@ pub(crate) enum Command {
         request: String,
         target: OptimizeTarget,
     },
-    SkillRunEnded {
-        thread: String,
-        failed: bool,
-    },
     Shutdown {
         done: std::sync::mpsc::Sender<()>,
     },
@@ -1241,6 +1237,7 @@ impl Actor {
                         retry_at = Some(Instant::now() + RECONNECT_DELAY);
                     }
                 }
+                self.settle_skill_runs().await;
                 self.flush();
                 continue;
             }
@@ -1270,6 +1267,7 @@ impl Actor {
                 _ = self.settings.changed() => self.dirty = true,
                 _ = self.pull_requests.changed() => self.dirty = true,
             }
+            self.settle_skill_runs().await;
             self.flush();
         }
     }
@@ -1647,7 +1645,6 @@ impl Actor {
             Command::CancelDistill { id } => self.cancel_distill(&id).await,
             Command::ForgetDistill { id } => self.forget_distill(&id).await,
             Command::OptimizeInference { request, target } => self.optimize_inference(request, target).await,
-            Command::SkillRunEnded { thread, failed } => self.skill_run_ended(&thread, failed).await,
             Command::Shutdown { done } => self.stop(&done).await,
         }
     }
@@ -2141,7 +2138,7 @@ impl Actor {
         let mut transcript = Transcript::default();
         transcript.ledger(&attach.snapshot.state);
         transcript.reset(&attach.snapshot.messages, state.busy);
-        let failed = transcript::ended_in_error(&attach.snapshot.messages);
+        let failed = !state.busy && transcript::ended_in_error(&attach.snapshot.messages);
         let settled = transcript.take_settled();
         let thread = self.threads.entry(id.to_string()).or_default();
         thread.title = None;
@@ -2184,6 +2181,8 @@ impl Actor {
         if self.settle_run(id) {
             self.report_end(id, failed);
             self.note_text(id);
+        } else if failed && self.skill_roles.contains_key(id) {
+            self.threads.entry(id.to_owned()).or_default().failed_at = Some(now_ms());
         }
         let focused = self.mailbox.watched(id);
         if focused {
@@ -3630,7 +3629,7 @@ impl Actor {
                 && matches!(self.step(&id, Seen::RosterIdle), Report::Finished)
                 && transitions
             {
-                self.run_finished(&id, row.failed);
+                self.report_end(&id, row.failed);
             }
             let flipped = was_running != row.running;
             let stopped = was_running && !row.running;
@@ -3665,9 +3664,6 @@ impl Actor {
     }
 
     fn report_end(&mut self, id: &str, failed: bool) {
-        if self.skill_roles.contains_key(id) {
-            self.itself.send(Command::SkillRunEnded { thread: id.to_owned(), failed }).ok();
-        }
         let Some(thread) = self.threads.get_mut(id) else { return };
         if thread.failed_at.is_none() {
             thread.failed_at = failed.then(now_ms);

@@ -114,11 +114,8 @@ impl Workspace {
             .collect();
         let mut removed = Vec::new();
         for worktree in candidates {
-            if !self.is_protected(&worktree)
-                && !self.inner.setups.preparing(&worktree)
-                && self.should_remove(&worktree).await
-                && self.remove_owned(&worktree).await.is_ok()
-            {
+            let free = || !self.inner.setups.reserved(&worktree) && !self.is_protected(&worktree);
+            if free() && self.should_remove(&worktree).await && free() && self.remove_owned(&worktree).await.is_ok() {
                 removed.push(worktree);
             }
         }

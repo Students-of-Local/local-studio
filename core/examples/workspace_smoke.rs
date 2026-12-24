@@ -517,6 +517,7 @@ fn first_run(harness: &mut Harness, repo: &Path, port: u16, fixtures: &Path) -> 
     for step in [thread_links_and_forge, text_generation_and_cleanup] {
         step(harness, &project, fixtures)?;
     }
+    sweep_spares_a_start(harness, &project)?;
     cleanup_on_delete(harness)?;
     worktree_default_without_git(harness, &repo.with_file_name("plain"))?;
     local(harness, port)
@@ -575,6 +576,45 @@ fn project_scripts_and_settings(harness: &mut Harness, project: &str) -> anyhow:
 
 type SetupStop = fn(&Studio, &str);
 
+fn slow_setup(harness: &mut Harness, project: &str, on: bool) -> anyhow::Result<()> {
+    let mut scripts = std::mem::take(&mut harness.view.project_scripts)
+        .into_iter()
+        .rev()
+        .find_map(|(owner, scripts)| (owner == project).then_some(scripts))
+        .context("no scripts were shown for the project")?;
+    scripts.retain(|script| script.id != "slow");
+    if on {
+        scripts.push(ProjectScript {
+            id: "slow".to_string(),
+            name: "Slow".to_string(),
+            command: "echo slow-started; sleep 60".to_string(),
+            icon: None,
+            keybinding: None,
+            run_on_worktree_setup: true,
+            wait_for_setup: true,
+        });
+    }
+    harness.studio.set_project_scripts(project.to_owned(), scripts);
+    harness.pump("slow setup script saved or removed", |view| {
+        view.project_scripts.last().is_some_and(|(_, scripts)| scripts.iter().any(|script| script.id == "slow") == on)
+    })
+}
+
+fn slow_start(harness: &mut Harness, project: &str, draft: &str, branch: &str) -> anyhow::Result<PathBuf> {
+    harness.studio.start_thread(
+        draft.to_string(),
+        Some(project.to_owned()),
+        prompt("Reply with only the word local."),
+        thread_settings(WorktreeChoice::NewWorktree { branch: branch.to_string(), base: Some("main".into()) }),
+    );
+    harness.pump("slow setup script running", |view| {
+        view.setups.iter().any(|(owner, stages, _, _)| {
+            owner == draft && stages.iter().any(|stage| stage.output_tail.contains("slow-started"))
+        })
+    })?;
+    Ok(Path::new(&std::env::var("LOCAL_STUDIO_DATA_DIR")?).join("worktrees/repo").join(branch.replace('/', "-")))
+}
+
 fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     harness.studio.start_thread(
         "setup-draft".to_string(),
@@ -593,52 +633,24 @@ fn worktree_setup(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
     })?;
     harness.started("setup-draft")?;
 
-    let mut scripts = harness.view.project_scripts.pop().map(|(_, scripts)| scripts).unwrap_or_default();
-    scripts.push(ProjectScript {
-        id: "slow".to_string(),
-        name: "Slow".to_string(),
-        command: "echo slow-started; sleep 60".to_string(),
-        icon: None,
-        keybinding: None,
-        run_on_worktree_setup: true,
-        wait_for_setup: true,
-    });
-    harness.studio.set_project_scripts(project.to_owned(), scripts);
-    harness.pump("slow setup script saved", |view| {
-        view.project_scripts.last().is_some_and(|(_, scripts)| scripts.iter().any(|script| script.id == "slow"))
-    })?;
+    slow_setup(harness, project, true)?;
     let stops: [(&str, &str, SetupStop, &str, bool); 2] = [
         ("cancel-draft", "smoke/cancel", Studio::cancel_worktree_setup, "setup cancelled", true),
         ("local-draft", "smoke/local", Studio::skip_worktree_setup, "work locally skips the setup", false),
     ];
     for (draft, branch, stop, step, cancel) in stops {
-        harness.studio.start_thread(
-            draft.to_string(),
-            Some(project.to_owned()),
-            prompt("Reply with only the word local."),
-            thread_settings(WorktreeChoice::NewWorktree { branch: branch.to_string(), base: Some("main".into()) }),
-        );
-        harness.pump("slow setup script running", |view| {
-            view.setups.iter().any(|(owner, stages, _, _)| {
-                owner == draft && stages.iter().any(|stage| stage.output_tail.contains("slow-started"))
-            })
-        })?;
+        let worktree = slow_start(harness, project, draft, branch)?;
         stop(&harness.studio, draft);
         harness.pump(step, |view| {
             view.setups.iter().any(|(owner, _, done, error)| {
                 owner == draft && *done && (error.as_deref().is_some_and(|text| text.contains("cancelled")) == cancel)
             })
         })?;
-        let worktree =
-            Path::new(&std::env::var("LOCAL_STUDIO_DATA_DIR")?).join("worktrees/repo").join(branch.replace('/', "-"));
         ensure!(!worktree.exists(), "{} should be removed", worktree.display());
     }
     harness.started("local-draft")?;
     ensure!(!harness.started.contains_key("cancel-draft"), "cancelled draft never started");
-    let mut scripts = harness.view.project_scripts.pop().map(|(_, scripts)| scripts).unwrap_or_default();
-    scripts.retain(|script| script.id != "slow");
-    harness.studio.set_project_scripts(project.to_owned(), scripts);
-    Ok(())
+    slow_setup(harness, project, false)
 }
 
 fn worktree_status(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
@@ -752,6 +764,20 @@ fn text_generation_and_cleanup(harness: &mut Harness, project: &str, fixtures: &
     ensure!(message.contains("smoke-worktree"), "the unchanged smoke/worktree is removed: {message}");
     ensure!(!message.contains("smoke-setup"), "worktrees of open threads are protected: {message}");
     Ok(())
+}
+
+fn sweep_spares_a_start(harness: &mut Harness, project: &str) -> anyhow::Result<()> {
+    slow_setup(harness, project, true)?;
+    let worktree = slow_start(harness, project, "swept-draft", "smoke/swept")?;
+    let request = harness.request();
+    harness.studio.cleanup_worktrees(request.clone());
+    harness.answer("worktree retention sweep during a setup", &request)?;
+    ensure!(worktree.is_dir(), "the sweep removed {} while its thread was being started", worktree.display());
+    harness.studio.cancel_worktree_setup("swept-draft");
+    harness.pump("the setup kept by the sweep cancelled", |view| {
+        view.setups.iter().any(|(owner, _, done, _)| owner == "swept-draft" && *done)
+    })?;
+    slow_setup(harness, project, false)
 }
 
 fn cleanup_on_delete(harness: &mut Harness) -> anyhow::Result<()> {

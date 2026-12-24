@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
@@ -17,7 +17,6 @@ const TAIL_LINES: usize = 30;
 const TAIL_CHARS: usize = 4000;
 const PUSH_INTERVAL: Duration = Duration::from_millis(250);
 const KILL_GRACE: Duration = Duration::from_secs(2);
-const START_GRACE: Duration = Duration::from_mins(10);
 const LAST_OUTPUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +30,7 @@ pub(crate) enum Outcome {
 pub(crate) struct Setups {
     controls: Mutex<HashMap<String, watch::Sender<Outcome>>>,
     pids: Mutex<HashMap<String, u32>>,
-    worktrees: Mutex<HashMap<String, (PathBuf, Option<Instant>)>>,
+    worktrees: Mutex<Vec<Weak<Path>>>,
 }
 
 impl Setups {
@@ -40,14 +39,16 @@ impl Setups {
         controls.get(draft).is_some_and(|control| control.send(signal).is_ok())
     }
 
-    fn prepare(&self, draft: &str, worktree: PathBuf) {
-        self.worktrees.lock().unwrap_or_else(PoisonError::into_inner).insert(draft.to_string(), (worktree, None));
+    fn reserve(&self, worktree: PathBuf) -> Arc<Path> {
+        let worktree = Arc::from(worktree);
+        self.worktrees.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&worktree));
+        worktree
     }
 
-    pub(crate) fn preparing(&self, worktree: &Path) -> bool {
+    pub(crate) fn reserved(&self, worktree: &Path) -> bool {
         let mut worktrees = self.worktrees.lock().unwrap_or_else(PoisonError::into_inner);
-        worktrees.retain(|_, (_, ended)| ended.is_none_or(|at| at.elapsed() < START_GRACE));
-        worktrees.values().any(|(path, _)| path == worktree)
+        worktrees.retain(|held| held.strong_count() > 0);
+        worktrees.iter().filter_map(Weak::upgrade).any(|held| canonical(&held) == worktree)
     }
 
     fn register(&self, draft: &str) -> watch::Receiver<Outcome> {
@@ -58,9 +59,6 @@ impl Setups {
 
     fn finish(&self, draft: &str) {
         self.controls.lock().unwrap_or_else(PoisonError::into_inner).remove(draft);
-        if let Some((_, ended)) = self.worktrees.lock().unwrap_or_else(PoisonError::into_inner).get_mut(draft) {
-            *ended = Some(Instant::now());
-        }
         self.untrack(draft);
     }
 
@@ -265,7 +263,7 @@ impl Workspace {
         project: &Path,
         branch: &str,
         base: Option<&str>,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<Arc<Path>, String> {
         let project_key = project.to_string_lossy();
         let scripts: Vec<ProjectScript> = self.read_project(&project_key, |entry| {
             entry.scripts.iter().filter(|script| script.run_on_worktree_setup).cloned().collect()
@@ -287,7 +285,7 @@ impl Workspace {
             progress.push(true, Some(error.clone()));
             self.inner.setups.finish(draft);
         })?;
-        self.inner.setups.prepare(draft, canonical(&worktree));
+        let worktree = self.inner.setups.reserve(worktree);
         progress.set(0, SetupStageState::Done);
         let early = *signal.borrow_and_update();
         if early != Outcome::Ready {
@@ -310,7 +308,7 @@ impl Workspace {
             progress,
             signal,
             project: project.to_path_buf(),
-            worktree: worktree.clone(),
+            worktree: Arc::clone(&worktree),
         };
         self.inner.runtime.spawn(run.run(ready));
         outcome.await.unwrap_or(Outcome::Ready).prepared(project, worktree)
@@ -324,10 +322,10 @@ impl Outcome {
         matches!(self, Self::Cancelled).then(|| CANCELLED.to_string())
     }
 
-    fn prepared(self, project: &Path, worktree: PathBuf) -> Result<PathBuf, String> {
+    fn prepared(self, project: &Path, worktree: Arc<Path>) -> Result<Arc<Path>, String> {
         match self {
             Self::Ready => Ok(worktree),
-            Self::Local => Ok(project.to_path_buf()),
+            Self::Local => Ok(Arc::from(project)),
             Self::Cancelled => Err(CANCELLED.to_string()),
         }
     }
@@ -340,7 +338,7 @@ struct SetupRun {
     progress: Progress,
     signal: watch::Receiver<Outcome>,
     project: PathBuf,
-    worktree: PathBuf,
+    worktree: Arc<Path>,
 }
 
 impl SetupRun {

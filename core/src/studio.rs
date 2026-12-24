@@ -165,6 +165,10 @@ pub(crate) enum Command {
     StartThread {
         launch: Launch,
     },
+    StartIn {
+        launch: Launch,
+        worktree: Arc<Path>,
+    },
     StartThreads {
         draft: String,
         project: Option<String>,
@@ -1450,6 +1454,12 @@ impl Actor {
                 }
             }
             Command::StartThread { launch } => self.launch(vec![launch]).await,
+            Command::StartIn { launch, worktree } => {
+                self.start_thread(launch, worktree.to_string_lossy().into_owned()).await;
+                let rows = self.rows(false);
+                self.protect_worktrees(&rows);
+                drop(worktree);
+            }
             Command::StartThreads { draft, project, prompt, settings, models, learn } => {
                 let launch = Launch { draft, project, prompt, settings, fan_out: None, learn };
                 self.launch(fan_out(launch, models)).await;
@@ -2288,13 +2298,11 @@ impl Actor {
         }
         let (workspace, mailbox, itself) = (self.workspace.clone(), Arc::clone(&self.mailbox), self.itself.clone());
         tokio::spawn(async move {
-            for (mut launch, project, branch, base) in waiting {
+            for (launch, project, branch, base) in waiting {
                 let project = Path::new(&project);
                 match workspace.prepare_worktree(&launch.draft, project, &branch, base.as_deref()).await {
-                    Ok(path) => {
-                        launch.settings.worktree =
-                            WorktreeChoice::Existing { path: path.to_string_lossy().into_owned() };
-                        itself.send(Command::StartThread { launch }).ok();
+                    Ok(worktree) => {
+                        itself.send(Command::StartIn { launch, worktree }).ok();
                     }
                     Err(message) => mailbox.push(Update::RequestFailed { request: launch.draft, message }),
                 }

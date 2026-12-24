@@ -243,18 +243,22 @@ Bun.serve({
   },
 });
 
-const loop = async (ms: number, f: () => Promise<unknown>) => {
+const loop = async (ms: number | (() => number), f: () => Promise<unknown>) => {
   for (;;) {
     await f().catch((e) => console.error(String(e)));
-    await Bun.sleep(ms);
+    await Bun.sleep(typeof ms === "number" ? ms : ms());
   }
 };
 
 console.log(`local-controller ${config.id} listening on ${host}:${port}`);
-void loop(30 * 60_000, async () => {
-  catalog = await Effect.runPromise(loadCatalog(config.registry));
+const refresh = async (fetchRemote: boolean) => {
+  catalog = await Effect.runPromise(loadCatalog(config.registry, fetchRemote));
   if (catalog.info.commit && catalog.info.commit !== library?.commit) library = await Effect.runPromise(loadLibrary(config.registry.dir, catalog.info.commit));
   console.log(`registry ${catalog.info.commit ?? "-"} ${catalog.recipes.size} recipes, ${catalog.archived.length} archived records, ${library?.rows.length ?? 0} indexed${catalog.info.error ? ` (${catalog.info.error})` : ""}`);
+};
+void loop(() => (catalog.info.commit ? 30 * 60_000 : 30_000), async () => {
+  if (!library) await refresh(false);
+  await refresh(true);
 });
 void loop(10_000, () => Effect.runPromise(jobs.reconcile));
 void loop(10_000, () => Effect.runPromise(scanner.scan(excluded(), config.engineKeys)));

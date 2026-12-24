@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -118,6 +118,7 @@ const loadArchived = (dir: string, commit: string) =>
   });
 
 const SHA = /^[0-9a-f]{40}$/;
+const REMOTE_MS = 30 * 60_000;
 const OWNED_FLAGS = new Set(["--network", "--net", "--gpus", "--name", "--rm", "-d", "--detach", "-p", "--publish", "--label", "--entrypoint", "--restart"]);
 const ALLOWED_FLAGS = new Set(["--ipc", "--shm-size", "--ulimit", "--workdir", "-w", "--user", "-u", "--cpuset-cpus", "--memory", "--memory-swap", "--cap-drop"]);
 const allowedFlag = ([name, value]: string[]) => OWNED_FLAGS.has(name!) || (!!value && (ALLOWED_FLAGS.has(name!) || (name === "--cap-add" && value === "IPC_LOCK")));
@@ -182,16 +183,19 @@ export const toLocalRecipe = (key: string, e: Entry, gpus: readonly LocalGpu[]):
   return { id: key, model: e.model, card: e.card, engine: e.engine.split("@")[0]!, cards, ctx: e.launch.ctx, tps: e.proof[0]?.tps ?? null, fits, blocked };
 };
 
-export const loadCatalog = (c: Config["registry"]): Effect.Effect<Catalog> =>
+export const loadCatalog = (c: Config["registry"], fetchRemote: boolean): Effect.Effect<Catalog> =>
   Effect.gen(function* () {
     const empty = (error: string, commit: string | null = null): Catalog => ({ info: { commit, error }, cards: {}, recipes: new Map(), archived: [] });
     const git = (args: string[], ms: number) => exec(["git", "-C", c.dir, ...args], ms);
     if (!existsSync(join(c.dir, ".git"))) {
       mkdirSync(dirname(c.dir), { recursive: true });
-      const r = yield* exec(["git", "clone", "--no-checkout", c.url, c.dir], 180_000);
+      const fresh = `${c.dir}.partial`;
+      rmSync(fresh, { recursive: true, force: true });
+      const r = yield* exec(["git", "clone", "--no-checkout", c.url, fresh], REMOTE_MS);
       if (r.code !== 0) return empty(`clone failed: ${lastLine(r)}`);
-    } else if (!SHA.test(c.ref)) {
-      yield* git(["fetch", "--prune", "origin"], 60_000);
+      renameSync(fresh, c.dir);
+    } else if (fetchRemote && !SHA.test(c.ref)) {
+      yield* git(["fetch", "--prune", "origin"], REMOTE_MS);
     }
     const rev = yield* git(["rev-parse", "--verify", "--quiet", `${c.ref}^{commit}`], 10_000);
     if (rev.code !== 0) return empty(`ref ${c.ref} not found`);

@@ -6,8 +6,8 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use local_studio_core::{
     browser_use_reason, BrowserUse, ChatWidth, ColorScheme, DiffColors, DiffLayout, FollowUpBehavior, KernelState,
-    Keybinding, LinkTarget, MergeMethod, ModelOption, NewThreadWorkspace, NotificationMode, ResponseStreaming,
-    SendShortcut, Settings, ThreadRow, TimeFormat, WritingStyle,
+    Keybinding, MergeMethod, ModelOption, NewThreadWorkspace, NotificationMode, ResponseStreaming, SendShortcut,
+    Settings, ThreadRow, TimeFormat, WritingStyle,
 };
 
 use crate::app::App;
@@ -1120,16 +1120,6 @@ fn appearance_page(app: &Rc<App>) -> adw::PreferencesPage {
         |settings, value| {
             settings.word_wrap = value;
         },
-    );
-    let integrations = group(&page, "Integrations");
-    choice(
-        &integrations,
-        app,
-        "Open links in",
-        "",
-        &[("System browser", LinkTarget::System), ("Local Studio", LinkTarget::App)],
-        |settings| settings.open_links_in,
-        |settings, value| settings.open_links_in = value,
     );
     page
 }

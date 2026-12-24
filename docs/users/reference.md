@@ -194,7 +194,7 @@ Open with Cmd+,.
 - L: General (project defaults, computer use, browser use, organization, behavior incl.
   notifications and autocomplete, keyboard/vim, projects, confirmations, text generation,
   about/version, legacy, diagnostics/Python kernel), Appearance (theme, interface, SnapShots,
-  typography, open links), Keybindings, Providers (incl. Skill Distill), Source Control,
+  typography), Keybindings, Providers (incl. Skill Distill), Source Control,
   Storage, Local, Phone, Archive.
 - M: General, Appearance, Keybindings, SnapShots, Providers (incl. Skill Distill), Local,
   Connections (Eukhe daemon), Phone, Project, Source Control, Storage, Archive.

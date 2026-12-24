@@ -30,7 +30,7 @@ pub use self::time::now_ms;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -76,6 +76,8 @@ struct Inner {
     watcher: GitWatcher,
     watch_lock: tokio::sync::Mutex<()>,
     pull_requests: Mutex<HashMap<String, HashMap<String, CachedPullRequest>>>,
+    status_reads: AtomicU64,
+    status_shown: Mutex<HashMap<String, u64>>,
     providers: Mutex<providers::ProviderState>,
     providers_lock: tokio::sync::Mutex<()>,
     stopped: AtomicBool,
@@ -135,6 +137,8 @@ impl Workspace {
             watcher: GitWatcher::new(notify),
             watch_lock: tokio::sync::Mutex::new(()),
             pull_requests: Mutex::new(HashMap::new()),
+            status_reads: AtomicU64::new(1),
+            status_shown: Mutex::new(HashMap::new()),
             providers: Mutex::new(providers::ProviderState::default()),
             providers_lock: tokio::sync::Mutex::new(()),
             stopped: AtomicBool::new(false),
@@ -249,7 +253,8 @@ impl Workspace {
         self.answer(request, blocking(work), |request, value| vec![reply(request, value)]);
     }
 
-    async fn status_update(&self, project: &str) -> Result<Update, String> {
+    async fn read_status(&self, project: &str) -> Result<(), String> {
+        let read = self.inner.status_reads.fetch_add(1, Ordering::SeqCst);
         let mut status = git::status(Path::new(project)).await?;
         if let (Some(branch), Some(_)) = (&status.branch, &status.upstream) {
             if let Some((pull, head)) = self.pull_request_for(project, branch).await {
@@ -260,7 +265,13 @@ impl Workspace {
             }
         }
         self.refresh_links_for(project, PULL_REQUEST_TTL);
-        Ok(Update::GitStatus { project: project.to_string(), status })
+        let mut shown = self.inner.status_shown.lock().unwrap_or_else(PoisonError::into_inner);
+        let newest = shown.entry(project.to_string()).or_default();
+        if *newest < read {
+            *newest = read;
+            self.push(Update::GitStatus { project: project.to_string(), status });
+        }
+        Ok(())
     }
 
     async fn pull_request_for(&self, project: &str, branch: &str) -> Option<(PullRequest, String)> {
@@ -294,9 +305,8 @@ impl Workspace {
     pub(crate) fn git_status(&self, project: String) {
         let workspace = self.clone();
         self.inner.runtime.spawn(async move {
-            match workspace.status_update(&project).await {
-                Ok(update) => workspace.push(update),
-                Err(message) => workspace.error(format!("Git status for {project}: {message}")),
+            if let Err(message) = workspace.read_status(&project).await {
+                workspace.error(format!("Git status for {project}: {message}"));
             }
         });
     }
@@ -325,8 +335,9 @@ impl Workspace {
         }
     }
 
-    async fn status_done(&self, project: &str, message: String) -> Result<(Update, String), String> {
-        Ok((self.status_update(project).await?, message))
+    async fn status_done(&self, project: &str, message: String) -> Result<String, String> {
+        self.read_status(project).await?;
+        Ok(message)
     }
 
     pub(crate) fn list_branches(&self, request: String, project: String, query: String, limit: u32) {
@@ -448,9 +459,10 @@ impl Workspace {
                 let (title, body) = workspace.pull_request_text(Path::new(&project), &title, &body).await;
                 let pull = git::create_pull_request(Path::new(&project), &title, &body, draft).await?;
                 workspace.forget_pull_requests(&project);
-                Ok((workspace.status_update(&project).await?, pull))
+                workspace.read_status(&project).await?;
+                Ok(pull)
             },
-            |request, (status, pull)| vec![status, Update::PullRequests { request, pulls: vec![pull] }],
+            |request, pull| vec![Update::PullRequests { request, pulls: vec![pull] }],
         );
     }
 
@@ -773,6 +785,6 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
     tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())?
 }
 
-fn done(request: String, (status, message): (Update, String)) -> Vec<Update> {
-    vec![status, Update::RequestDone { request, message }]
+fn done(request: String, message: String) -> Vec<Update> {
+    vec![Update::RequestDone { request, message }]
 }

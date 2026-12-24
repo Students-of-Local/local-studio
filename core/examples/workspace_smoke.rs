@@ -334,7 +334,11 @@ const PR_TEMPLATE: &str = "## Summary\n\n## Testing\n";
 
 const FAKE_GH: &str = r#"#!/bin/sh
 case "$1 $2" in
-  "pr view") view="$FAKE_GH_DIR/pr-view-$3.json"; [ -f "$view" ] || view="$FAKE_GH_DIR/pr-view.json"; cat "$view" ;;
+  "pr view")
+    if mv "$FAKE_GH_DIR/hold-$3" "$FAKE_GH_DIR/held-$3" 2>/dev/null; then
+      while [ -e "$FAKE_GH_DIR/held-$3" ]; do sleep 0.1; done
+    fi
+    view="$FAKE_GH_DIR/pr-view-$3.json"; [ -f "$view" ] || view="$FAKE_GH_DIR/pr-view.json"; cat "$view" ;;
   "pr diff") cat "$FAKE_GH_DIR/pr-diff.patch" ;;
   "pr list") case "$*" in *"--head watched"*) cat "$FAKE_GH_DIR/pr-list.json" ;; *) echo "[]" ;; esac ;;
   "pr checkout") git checkout --quiet -B "pr-$3" ;;
@@ -902,7 +906,28 @@ fn missing_upstream(harness: &mut Harness, fixtures: &Path) -> anyhow::Result<()
     delete_on_remote()?;
     git(&clone, &["commit", "--quiet", "--allow-empty", "-m", "Second"])?;
     harness.studio.git_status(path.clone());
-    harness.pump("only the commit made after the merge is ahead", |view| ahead(view, 1))
+    harness.pump("only the commit made after the merge is ahead", |view| ahead(view, 1))?;
+    late_status(harness, fixtures, &clone)
+}
+
+fn late_status(harness: &mut Harness, fixtures: &Path, clone: &Path) -> anyhow::Result<()> {
+    let path = clone.to_string_lossy().into_owned();
+    git_each(clone, &[&["checkout", "--quiet", "-b", "late"], &["push", "--quiet", "-u", "origin", "late"]])?;
+    std::fs::write(fixtures.join("hold-late"), "")?;
+    let held = fixtures.join("held-late");
+    harness.studio.git_status(path.clone());
+    harness.take("an old status read waits for gh", View::STEP, |_| held.exists().then_some(()))?;
+    git(clone, &["commit", "--quiet", "--allow-empty", "-m", "Third"])?;
+    let newest = |view: &View| {
+        view.status(&path).is_some_and(|status| status.branch.as_deref() == Some("late") && status.ahead == 1)
+    };
+    harness.studio.git_status(path.clone());
+    harness.pump("a newer status read shows the commit", newest)?;
+    std::fs::remove_file(&held)?;
+    harness.settle(Duration::from_secs(3))?;
+    ensure!(newest(&harness.view), "the old status read replaced the newer one: {:?}", harness.view.status(&path));
+    println!("ok   the old status read, finished last, changes nothing");
+    Ok(())
 }
 
 fn devices(harness: &mut Harness) -> anyhow::Result<()> {

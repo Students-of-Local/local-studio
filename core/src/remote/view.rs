@@ -22,6 +22,8 @@ pub(super) struct View {
     open: Option<Open>,
 }
 
+pub(super) struct Told(Vec<wire::Row>);
+
 struct Open {
     thread: String,
     cwd: Option<String>,
@@ -48,8 +50,13 @@ fn wide(value: usize) -> u64 {
 }
 
 impl View {
-    pub(super) fn new(claimed_rows: Option<u64>) -> Self {
-        Self { rows: None, claimed_rows, open: None }
+    pub(super) fn new(claimed_rows: Option<u64>, told: Option<Told>) -> Self {
+        let rows = told.map(|Told(rows)| rows).filter(|rows| claimed_rows == Some(mark(rows)));
+        Self { claimed_rows: claimed_rows.filter(|_| rows.is_none()), rows, open: None }
+    }
+
+    pub(super) fn told(self) -> Option<Told> {
+        self.rows.map(Told)
     }
 
     pub(super) fn open(&mut self, thread: Option<String>, have: Option<Have>) {

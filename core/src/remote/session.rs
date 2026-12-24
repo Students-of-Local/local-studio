@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::time::{sleep_until, Instant};
 
-use super::view::{self, Seek, View};
+use super::view::{self, Seek, Told, View};
 use crate::mailbox::{Mailbox, ViewerId};
 use crate::model::{Delivery, ImageAttachment, PromptDraft, ThreadSettings, UndoOutcome, Update, WorktreeChoice};
 use crate::search;
@@ -141,6 +141,7 @@ pub(super) struct Session {
     bell: Arc<Bell>,
     ledger: Ledger,
     view: View,
+    told: Option<Told>,
     pages: (mpsc::UnboundedSender<Down>, mpsc::UnboundedReceiver<Down>),
     projects: HashSet<String>,
     folders: HashMap<String, String>,
@@ -170,6 +171,7 @@ impl Session {
             bell,
             ledger: Ledger::open(ledger),
             view: View::default(),
+            told: None,
             pages: mpsc::unbounded_channel(),
             projects: HashSet::new(),
             folders: HashMap::new(),
@@ -222,9 +224,11 @@ impl Session {
                 Step::Attach(Some(attach)) => {
                     if line.is_none() {
                         presence(true);
+                    } else {
+                        self.unlink();
                     }
                     self.updates(&mut Vec::new());
-                    self.view = View::new(attach.rows);
+                    self.view = View::new(attach.rows, self.told.take());
                     self.select(None);
                     self.command(Command::Join { viewer: self.viewer });
                     line = Some(Line {
@@ -240,8 +244,7 @@ impl Session {
                 Step::Up(Ok(None)) => downs.push(Down::Pong),
                 Step::Up(Err(_)) => {
                     line = None;
-                    self.view = View::default();
-                    self.select(None);
+                    self.unlink();
                     presence(false);
                 }
                 Step::Rang => {
@@ -269,12 +272,16 @@ impl Session {
                 open.silent_at += started.elapsed();
                 if !sent {
                     line = None;
-                    self.view = View::default();
-                    self.select(None);
+                    self.unlink();
                     presence(false);
                 }
             }
         }
+    }
+
+    fn unlink(&mut self) {
+        self.told = std::mem::take(&mut self.view).told();
+        self.select(None);
     }
 
     fn command(&self, command: Command) {

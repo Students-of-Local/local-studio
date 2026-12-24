@@ -28,12 +28,7 @@ const gpus = (): LocalGpu[] => {
   return rawGpus.map(({ uuid: _uuid, ...g }) => ({ ...g, card: matchCard(catalog, g.name, g.memoryTotalMiB), busy: g.busy || reserved.has(g.index) }));
 };
 
-const byCard = (all: boolean): Map<string, number[]> => {
-  const out = new Map<string, number[]>();
-  for (const g of gpus()) if (g.card && (all || !g.busy)) out.set(g.card, [...(out.get(g.card) ?? []), g.index]);
-  return out;
-};
-const freeGpus = () => byCard(false);
+const freeGpus = (card: string): number[] => gpus().filter((g) => g.card === card && !g.busy).map((g) => g.index);
 
 const jobs = makeJobs({ config: () => config, catalog: () => catalog, freeGpus, listening: () => Effect.map(listeners, (ls) => new Set((ls ?? []).map((l) => l.port))) });
 const scanner = makeScanner(config.id, (p) => jobs.jobPort(p));
@@ -88,16 +83,16 @@ const snapshot = async (): Promise<LocalSnapshot> => {
 };
 
 const recipes = (archived: boolean): LocalRecipes => {
-  const all = byCard(true);
-  const list = [...catalog.recipes].map(([k, e]) => toLocalRecipe(k, e, freeGpus(), all));
-  return { recipes: archived ? [...list, ...catalog.archived].filter((r) => r.cards <= (all.get(r.card)?.length ?? 0)) : list };
+  const rig = gpus();
+  const list = [...catalog.recipes].map(([k, e]) => toLocalRecipe(k, e, rig));
+  return { recipes: archived ? [...list, ...catalog.archived].filter((r) => r.cards <= rig.filter((g) => g.card === r.card).length) : list };
 };
 
-const containerOf = (pid: number | null): string | null => {
+const containersOf = (pid: number | null): string[] => {
   try {
-    return pid ? (/([0-9a-f]{64})/.exec(readFileSync(`/proc/${pid}/cgroup`, "utf8"))?.[1] ?? null) : null;
+    return pid ? (/[0-9a-f]{64}/.exec(readFileSync(`/proc/${pid}/cgroup`, "utf8")) ?? []) : [];
   } catch {
-    return null;
+    return [];
   }
 };
 
@@ -107,7 +102,7 @@ const unload = (p: number) =>
     if (!ep) return yield* fail(404, "NOT_RUNNING", `nothing is serving on port ${p}`);
     if (ep.jobId) return yield* jobs.stop(ep.jobId);
     const published = (yield* exec(["docker", "ps", "-q", "--filter", `publish=${p}`], 10_000)).stdout.split("\n").filter(Boolean);
-    const ids = [...published, containerOf(ep.pid)].filter((id): id is string => !!id);
+    const ids = [...published, ...containersOf(ep.pid)];
     const pid = ep.pid;
     if (ids.length) {
       const r = yield* exec(["docker", "stop", "-t", "30", ...ids], 90_000);
@@ -125,7 +120,7 @@ const load = (recipeId: string, req: LocalRunRequest) =>
     if (req.replace && !req.dryRun) {
       for (const ep of scanner.current().filter((e) => e.live)) yield* unload(ep.port);
       const entry = catalog.recipes.get(recipeId);
-      for (let i = 0; entry && i < 60 && (freeGpus().get(entry.card)?.length ?? 0) < (entry.launch.cards ?? 1); i++) {
+      for (let i = 0; entry && i < 60 && freeGpus(entry.card).length < entry.launch.cards; i++) {
         yield* Effect.sleep("2 seconds");
         rawGpus = yield* readGpus;
       }
@@ -140,9 +135,9 @@ const share = (port: number) =>
   Effect.gen(function* () {
     const ep = scanner.current().find((e) => e.port === port && e.live);
     if (!ep) return yield* fail(404, "NOT_RUNNING", `nothing is serving on port ${port}`);
-    const recipeId = jobs.list().find((j) => j.id === ep.jobId)?.recipeId;
+    const job = jobs.list().find((j) => j.id === ep.jobId);
     const l = yield* lib();
-    const preview = yield* previewShare(l, ep, (recipeId && catalog.recipes.get(recipeId)) || null, yield* matches(l), secretValues([config.fleetKey, ...Object.values(config.engineKeys), ...Object.values(config.access ?? {}).flatMap((a) => [a.id, a.secret])]), config.engineKeys[String(port)]);
+    const preview = yield* previewShare(l, ep, job && catalog.recipes.get(job.recipeId), yield* matches(l), secretValues([config.fleetKey, ...Object.values(config.engineKeys), ...Object.values(config.access ?? {}).flatMap((a) => [a.id, a.secret])]), config.engineKeys[String(port)]);
     shares.set(port, { preview, at: Date.now() });
     return preview;
   });
@@ -151,7 +146,8 @@ const publish = (req: LocalShareRequest) =>
   Effect.gen(function* () {
     const cached = shares.get(req.port);
     if (!cached || Date.now() - cached.at > 15 * 60_000) return yield* fail(409, "PREVIEW_REQUIRED", "preview the share first");
-    if (cached.preview.blockers.length || cached.preview.issues.length) return yield* fail(409, "SHARE_BLOCKED", [...cached.preview.blockers, ...cached.preview.issues].join("; "));
+    const refusals = [...cached.preview.blockers, ...cached.preview.issues];
+    if (refusals.length) return yield* fail(409, "SHARE_BLOCKED", refusals.join("; "));
     if (!req.dryRun && !req.confirm) return yield* fail(400, "CONFIRMATION_REQUIRED", "sharing needs explicit confirmation");
     return yield* createPr(cached.preview, req.dryRun === true);
   });
@@ -182,45 +178,45 @@ const saved = <A>(next: typeof config, result: A) => {
 const handle = async (req: Request): Promise<Response> => {
   const url = new URL(req.url);
   const p = url.pathname;
-  const post = req.method === "POST";
-  const match = (re: RegExp) => (post ? re.exec(p)?.[1] : undefined);
-  if (req.method === "GET" && p === "/api/health") return json({ ok: true, id: config.id, name: config.name, version: VERSION, api: 2 });
+  const route = `${req.method} ${p}`;
+  const match = (re: RegExp) => re.exec(route)?.[1];
+  if (route === "GET /api/health") return json({ ok: true, id: config.id, name: config.name, version: VERSION, api: 2 });
   if (!authorized(req)) return json({ error: { code: "UNAUTHORIZED", message: "fleet key required" } }, 401);
-  if (req.method === "GET" && (p === "/v1/models" || p === "/models")) return listModels(gw);
-  if (post && /^\/v1\/(chat\/completions|completions|messages|responses)$/.test(p)) return passthrough(gw, req, p);
+  if (route === "GET /v1/models" || route === "GET /models") return listModels(gw);
+  if (/^POST \/v1\/(chat\/completions|completions|messages|responses)$/.test(route)) return passthrough(gw, req, p);
   if (req.headers.get(HOP_HEADER)) return json({ error: { code: "NOT_FOUND", message: p } }, 404);
-  if (req.method === "GET" && p === "/api/node") return json(selfNode());
-  if (req.method === "GET" && p === "/api/snapshot") return json(await snapshot());
-  if (req.method === "GET" && p === "/api/telemetry") return json(await Effect.runPromise(telemetry.view(rawGpus, jobs.list(), url.searchParams.get("history") === "1")));
-  if (req.method === "GET" && p === "/api/recipes") return json(recipes(url.searchParams.get("archived") === "1"));
-  if (req.method === "GET" && p === "/api/tailnet") return json(await Effect.runPromise(scanTailnet(new Set((await graph.get()).links.map((l) => normUrl(l.url))))));
-  if (req.method === "GET" && p === "/api/registry") return json(await run(Effect.gen(function* () {
+  if (route === "GET /api/node") return json(selfNode());
+  if (route === "GET /api/snapshot") return json(await snapshot());
+  if (route === "GET /api/telemetry") return json(await Effect.runPromise(telemetry.view(rawGpus, jobs.list(), url.searchParams.get("history") === "1")));
+  if (route === "GET /api/recipes") return json(recipes(url.searchParams.get("archived") === "1"));
+  if (route === "GET /api/tailnet") return json(await Effect.runPromise(scanTailnet(new Set((await graph.get()).links.map((l) => normUrl(l.url))))));
+  if (route === "GET /api/registry") return json(await run(Effect.gen(function* () {
     const l = yield* lib();
     return browse(l, yield* matches(l), url.searchParams.get("all") === "1");
   })));
-  const recordId = req.method === "GET" ? /^\/api\/registry\/records\/([^/]+)$/.exec(p)?.[1] : undefined;
+  const recordId = match(/^GET \/api\/registry\/records\/([^/]+)$/);
   if (recordId) return json(await run(Effect.flatMap(lib(), (l) => record(l, decodeURIComponent(recordId)))));
-  if (post && p === "/api/registry/download") {
+  if (route === "POST /api/registry/download") {
     const { recipeId } = await body(req, LocalDownloadRequest);
     return json(await run(Effect.flatMap(lib(), (l) => download(l, recipeId))));
   }
-  if (req.method === "GET" && p === "/api/registry/share") return json(await run(share(Number(url.searchParams.get("port")))));
-  if (post && p === "/api/registry/share") return json(await run(publish(await body(req, LocalShareRequest))));
-  const recipe = match(/^\/api\/recipes\/(.+)\/run$/);
+  if (route === "GET /api/registry/share") return json(await run(share(Number(url.searchParams.get("port")))));
+  if (route === "POST /api/registry/share") return json(await run(publish(await body(req, LocalShareRequest))));
+  const recipe = match(/^POST \/api\/recipes\/(.+)\/run$/);
   if (recipe) return json(await run(load(decodeURIComponent(recipe), await body(req, LocalRunRequest))));
-  const unloadPort = match(/^\/api\/ports\/(\d+)\/stop$/);
+  const unloadPort = match(/^POST \/api\/ports\/(\d+)\/stop$/);
   if (unloadPort) return json(await run(unload(Number(unloadPort))));
-  const stopId = match(/^\/api\/runs\/([\w-]+)\/stop$/);
+  const stopId = match(/^POST \/api\/runs\/([\w-]+)\/stop$/);
   if (stopId) return json(await run(jobs.stop(stopId)));
-  if (post && p === "/api/tailnet/deploy") {
+  if (route === "POST /api/tailnet/deploy") {
     const u = normUrl(await run(deployController(config, await body(req, LocalDeployRequest))));
     return saved({ ...config, peers: [...new Set([...config.peers.map(normUrl), u])] }, { url: u });
   }
-  if (post && p === "/api/name") {
+  if (route === "POST /api/name") {
     const { name } = await body(req, LocalNameRequest);
     return saved({ ...config, name }, { name });
   }
-  if (post && p === "/api/peers") {
+  if (route === "POST /api/peers") {
     const b = await body(req, LocalPeerRequest);
     const u = normUrl(b.url);
     if (!/^https?:\/\/[^/]+$/.test(u)) throw httpError(400, "BAD_URL", "peer url must be http(s)://host:port");
@@ -228,7 +224,7 @@ const handle = async (req: Request): Promise<Response> => {
     const peers = b.remove ? config.peers.filter((x) => normUrl(x) !== u) : [...new Set([...config.peers.map(normUrl), u])];
     return saved({ ...config, peers }, { peers });
   }
-  return json({ error: { code: "NOT_FOUND", message: `${req.method} ${p}` } }, 404);
+  return json({ error: { code: "NOT_FOUND", message: route } }, 404);
 };
 
 const host = process.env.LOCAL_STUDIO_CONTROLLER_HOST ?? "127.0.0.1";
@@ -253,7 +249,7 @@ const loop = async (ms: number, f: () => Promise<unknown>) => {
 
 console.log(`local-controller ${config.id} listening on ${host}:${port}`);
 void loop(30 * 60_000, async () => {
-  catalog = await Effect.runPromise(loadCatalog(config.registry, true));
+  catalog = await Effect.runPromise(loadCatalog(config.registry));
   if (catalog.info.commit && catalog.info.commit !== library?.commit) library = await Effect.runPromise(loadLibrary(config.registry.dir, catalog.info.commit));
   console.log(`registry ${catalog.info.commit ?? "-"} ${catalog.recipes.size} recipes, ${catalog.archived.length} archived records, ${library?.rows.length ?? 0} indexed${catalog.info.error ? ` (${catalog.info.error})` : ""}`);
 });

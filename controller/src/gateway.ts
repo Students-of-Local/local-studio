@@ -80,17 +80,22 @@ export const choose = (routes: Route[], load: (r: Route) => number, last: string
 export const passthrough = async (d: GatewayDeps, req: Request, path: string): Promise<Response> => {
   const raw = await req.text();
   const body = decodeJson(Body, raw);
-  if (!body || Array.isArray(body)) return apiError(400, "invalid_request_error", "request body must be a JSON object");
+  if (!body) return apiError(400, "invalid_request_error", "request body must be a JSON object");
   const requested = body.model;
   if (typeof requested !== "string" || !requested) return apiError(400, "invalid_request_error", "model is required");
   const hop = req.headers.get(HOP_HEADER) === "1";
   const live = await routes(d, hop);
-  const model = requested === "auto" && !hop ? await autoModel(d) : requested;
-  if (!model) return apiError(503, "no_live_models", "no live models are reachable for auto");
+  let model = requested;
+  let payload = raw;
+  if (requested === "auto" && !hop) {
+    const picked = await autoModel(d);
+    if (!picked) return apiError(503, "no_live_models", "no live models are reachable for auto");
+    model = picked;
+    payload = JSON.stringify({ ...body, model });
+  }
   const pin = req.headers.get(PIN_HEADER);
   const candidates = (live.get(model) ?? []).filter((r) => !pin || r.endpoint.id === pin);
   if (!candidates.length) return apiError(404, "model_not_found", `model ${model} is not live on any reachable endpoint`);
-  const payload = model === requested ? raw : JSON.stringify({ ...body, model });
   const cfg = d.config();
   const load = (r: Route) => (r.peer && d.graph.down(r.peer) ? Infinity : Math.max(open.get(r.endpoint.id) ?? 0, r.endpoint.running ?? 0));
   const talk = conversation(model, body);
@@ -103,13 +108,8 @@ export const passthrough = async (d: GatewayDeps, req: Request, path: string): P
     left = left.filter((x) => x !== r);
     const headers = new Headers([
       ...FORWARD.flatMap((h) => { const v = req.headers.get(h); return v ? [[h, v] as [string, string]] : []; }),
-      ...Object.entries(bearer(r.peer ? cfg.fleetKey : cfg.engineKeys[String(r.endpoint.port)])),
+      ...Object.entries(r.peer ? { ...bearer(cfg.fleetKey), ...accessHeaders(cfg, r.peer), [HOP_HEADER]: "1", [PIN_HEADER]: r.endpoint.id } : bearer(cfg.engineKeys[String(r.endpoint.port)])),
     ]);
-    if (r.peer) {
-      headers.set(HOP_HEADER, "1");
-      headers.set(PIN_HEADER, r.endpoint.id);
-      for (const [name, value] of Object.entries(accessHeaders(cfg, r.peer))) headers.set(name, value);
-    }
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(new Error("upstream headers timeout")), 30 * 60_000);
     let serving = false;

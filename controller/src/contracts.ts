@@ -171,12 +171,11 @@ const names = (name: string, flag: string) =>
 export const forbiddenEngineArg = (args: ReadonlyArray<string>): string | undefined => {
   for (const [i, arg] of args.entries()) {
     const eq = arg.indexOf("=");
-    const name = eq < 0 ? arg : arg.slice(0, eq);
     const next = args[i + 1] ?? "";
+    const { name, value, text } =
+      eq < 0 ? { name: arg, value: next, text: `${arg} ${next}` } : { name: arg.slice(0, eq), value: arg.slice(eq + 1), text: arg };
     for (const { flag, when } of FORBIDDEN_ENGINE_ARGS) {
-      if (!names(name, flag)) continue;
-      if (eq >= 0 && when(arg.slice(eq + 1))) return arg;
-      if (eq < 0 && when(next)) return when === always ? arg : `${arg} ${next}`;
+      if (names(name, flag) && when(value)) return when === always ? arg : text;
     }
   }
   return undefined;

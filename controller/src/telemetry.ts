@@ -133,16 +133,17 @@ export const makeTelemetry = () => {
   const sample = (endpoints: readonly Endpoint[], keys: Record<string, string>) =>
     Effect.gen(function* () {
       const eps = endpoints.filter((e) => e.live);
-      const readings = yield* Effect.forEach(eps, (ep) => scrape(ep, keys[String(ep.port)]), { concurrency: 8 });
+      const engines = yield* Effect.forEach(eps, (ep) => Effect.map(scrape(ep, keys[String(ep.port)]), (r) => ({ ep, reading: r })), { concurrency: 8 });
       const at = Date.now();
       const minute = roll(at);
       const day = new Date(at).toISOString().slice(0, 10);
       let decode: number | null = null;
+      let running = 0;
       const seen = new Set<string>();
-      for (const [i, ep] of eps.entries()) {
-        const r = readings[i];
+      for (const { ep, reading: r } of engines) {
         if (!r) continue;
         minute.kv = Math.max(minute.kv, r.kv ?? 0);
+        running += r.running ?? 0;
         if (!r.counters) continue;
         const key = engineKey(ep);
         seen.add(key);
@@ -167,10 +168,10 @@ export const makeTelemetry = () => {
         const first = history[0];
         decode = (decode ?? 0) + (first && at > first.at && r.counters.generation >= first.generation ? ((r.counters.generation - first.generation) * 1000) / (at - first.at) : 0);
       }
-      minute.running = Math.max(minute.running, readings.reduce((s, r) => s + (r?.running ?? 0), 0));
-      for (const key of counters.keys()) if (!seen.has(key) && !eps.some((e) => key.startsWith(`${e.port}:`))) counters.delete(key);
+      minute.running = Math.max(minute.running, running);
+      for (const key of counters.keys()) if (!eps.some((e) => key.startsWith(`${e.port}:`))) counters.delete(key);
       for (const key of recent.keys()) if (!seen.has(key)) recent.delete(key);
-      live = { engines: eps.map((ep, i) => ({ ep, reading: readings[i] ?? null })), decode };
+      live = { engines, decode };
     });
 
   const view = (gpus: readonly RawGpu[], jobs: readonly LocalJob[], history: boolean) =>

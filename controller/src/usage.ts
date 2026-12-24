@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import { createParser } from "eventsource-parser";
 
 const LIMIT = 4 * 1024 * 1024;
+const isCount = Schema.is(Schema.Natural);
 const Usage = Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)));
 const decode = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -30,7 +31,7 @@ export const observeUsage = (contentType: string, anthropic: boolean) => {
     if (frame.error || frame.type === "error" || frame.type === "response.failed") invalid = true;
     if (["message_stop", "response.completed", "response.incomplete"].includes(String(frame.type))) complete = true;
     for (const [key, value] of Object.entries(frame.usage ?? frame.message?.usage ?? frame.response?.usage ?? {}))
-      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) values[key] = value;
+      if (isCount(value)) values[key] = value;
   };
   const parser = createParser({ onEvent: (event) => parse(event.data), onError: (e) => void (e.type === "max-buffer-size-exceeded" && (invalid = true)), maxBufferSize: LIMIT });
   const feed = (text: string) => {

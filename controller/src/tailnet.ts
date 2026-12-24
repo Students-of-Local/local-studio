@@ -24,7 +24,7 @@ export const scanTailnet = (linked: Set<string>): Effect.Effect<LocalTailnet> =>
       peers,
       (p) =>
         Effect.gen(function* () {
-          const ip = p.TailscaleIPs.find((a) => !a.includes(":")) ?? p.TailscaleIPs[0] ?? "";
+          const ip = p.TailscaleIPs.find((a) => !a.includes(":")) ?? p.TailscaleIPs[0]!;
           const url = `http://${ip}:18091`;
           const res = yield* Effect.option(fetchJson(`${url}/api/health`, 1_500));
           const controller = res.pipe(

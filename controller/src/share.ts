@@ -38,11 +38,11 @@ interface Observed {
   env: Record<string, string>;
 }
 
-const observe = (ep: Endpoint, entry: Entry | null) =>
+const observe = (ep: Endpoint, entry: Entry | undefined) =>
   Effect.gen(function* () {
     if (entry) {
       const [image, digest] = (entry.launch.image ?? "").split("@");
-      return { argv: [...(entry.launch.args ?? [])], image: image || null, digest: digest ?? null, env: { ...entry.launch.env } };
+      return { argv: [...entry.launch.args], image: image || null, digest: digest ?? null, env: { ...entry.launch.env } };
     }
     const id = (yield* exec(["docker", "ps", "-q", "--filter", `publish=${ep.port}`], 10_000)).stdout.split("\n")[0]?.trim();
     const cfg = id ? decodeJson(Schema.Struct({ Image: Schema.String, Entrypoint: Schema.NullOr(Schema.Array(Schema.String)), Cmd: Schema.NullOr(Schema.Array(Schema.String)), Env: Schema.NullOr(Schema.Array(Schema.String)) }), (yield* exec(["docker", "inspect", "-f", "{{json .Config}}", id], 10_000)).stdout) : undefined;
@@ -110,10 +110,10 @@ export const validate = (lib: Library, name: string, record: unknown): string[] 
   }
   const v = ajv.getSchema(`https://local-ai-registry.dev/schema/${name}.schema.json`);
   if (!v) return [`${name}: the registry has no ${name} schema`];
-  return v(record) ? [] : (v.errors ?? []).map((e) => `${name}${e.instancePath || "/"}: ${e.message ?? "invalid"}`);
+  return v(record) ? [] : v.errors!.map((e) => `${name}${e.instancePath || "/"}: ${e.message ?? "invalid"}`);
 };
 
-export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, matches: LocalRegistryMatch[], secrets: string[], key: string | undefined) =>
+export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | undefined, matches: LocalRegistryMatch[], secrets: string[], key: string | undefined) =>
   Effect.gen(function* () {
     const at = now();
     const prov = sources(at);
@@ -125,36 +125,44 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
     const servedName = /^[/~]/.test(served) ? served.slice(served.lastIndexOf("/") + 1) : served || null;
     let repo: string | null = null;
     let revision = flag(argv, ["--revision"]);
-    let precision: string | null = null;
+    let precision: string | null | undefined;
     const after = argv.indexOf("serve");
     for (const c of [flag(argv, ["--model", "--model-path", "-m", "-hf", "--hf-repo", "--model-id"]), after >= 0 ? argv[after + 1] : null, served]) {
       const candidate = c ?? "";
       const cache = HF_CACHE.exec(candidate);
       const [name = "", quant] = candidate.split(":");
       if (cache) {
-        [repo, revision, precision] = [`${cache[1]}/${cache[2]}`, revision ?? cache[3] ?? null, PRECISION.exec(candidate.replace(/\.gguf$/i, ""))?.[1] ?? null];
+        [repo, revision, precision] = [`${cache[1]}/${cache[2]}`, revision ?? cache[3]!, PRECISION.exec(candidate.replace(/\.gguf$/i, ""))?.[1]];
         break;
       }
       if (/^[\w-][\w.-]*\/[\w.-]+$/.test(name)) {
-        [repo, precision] = [name, quant ?? null];
+        [repo, precision] = [name, quant];
         break;
       }
     }
-    const match = matches.find((m) => m.hardwareId);
-    const count = Number(flag(argv, ["--tensor-parallel-size", "--tp-size", "--tp", "-tp"]) ?? entry?.launch.cards ?? 1) || 1;
-    const models = yield* fetchJson(`${ep.base}/v1/models`, 5_000, bearer(key)).pipe(Effect.map((r) => r.body), Effect.orElseSucceed(() => null));
-    const ctx = Number(flag(argv, ["--max-model-len", "--context-length", "--ctx-size", "-c", "--max-kv-size", "--max-seq-len"]) ?? decodeJson(Schema.Struct({ data: Schema.Array(Schema.Struct({ max_model_len: Schema.Number })) }), JSON.stringify(models))?.data[0]?.max_model_len ?? 0) || null;
+    const { hardwareId, hardwareName }: Partial<LocalRegistryMatch> = matches.find((m) => m.hardwareId) ?? {};
+    const count = Number(flag(argv, ["--tensor-parallel-size", "--tp-size", "--tp", "-tp"]) ?? entry?.launch.cards) || 1;
+    const advertised = yield* fetchJson(`${ep.base}/v1/models`, 5_000, bearer(key)).pipe(
+      Effect.flatMap((r) => Schema.decodeUnknownEffect(Schema.Struct({ data: Schema.Array(Schema.Struct({ max_model_len: Schema.Number })) }))(r.body)),
+      Effect.map((m) => m.data[0]?.max_model_len),
+      Effect.orElseSucceed(() => null),
+    );
+    const ctx = Number(flag(argv, ["--max-model-len", "--context-length", "--ctx-size", "-c", "--max-kv-size", "--max-seq-len"]) ?? advertised) || null;
     const measured = served ? yield* probe(ep, served, key) : null;
     const repoName = repo?.split("/")[1] ?? "model";
     precision ??= PRECISION.exec(repoName)?.[1]?.toLowerCase() ?? flag(argv, ["--quantization", "-q"]);
     const existing = [...lib.instances.values()].find((i) => i.repository.toLowerCase() === repo?.toLowerCase() && (!precision || i.weights.precision?.toLowerCase() === precision.toLowerCase()));
-    const modelId = existing?.model_id ?? slug(repoName.replace(/[-_.](gguf|mlx|awq|gptq|fp8|nvfp4|int4|int8|w4a16|bf16|fp16|exl3|\d+bit|\d(\.\d+)?bpw)\b.*$/i, ""));
-    const instanceId = existing?.id ?? `${slug(repo ?? "")}--${slug(precision ?? "unknown")}`;
-    const recipeId = [modelId, precision ? slug(precision) : null, match?.hardwareId, slug(engine ?? ""), `tp${count}`].filter(Boolean).join("-");
+    const { model_id: modelId, id: instanceId } = existing ?? {
+      model_id: slug(repoName.replace(/[-_.](gguf|mlx|awq|gptq|fp8|nvfp4|int4|int8|w4a16|bf16|fp16|exl3|\d+bit|\d(\.\d+)?bpw)\b.*$/i, "")),
+      id: `${slug(repo ?? "")}--${slug(precision ?? "unknown")}`,
+    };
+    const recipeId = [modelId, precision ? slug(precision) : null, hardwareId, slug(engine ?? ""), `tp${count}`].filter(Boolean).join("-");
     const url = `https://huggingface.co/${repo}`;
     const hf = { repository: repo, url, status: "unknown", link_type: "repository", reason: "not-verified-by-local-studio", provenance: prov };
-    const command = [o.image && o.digest ? `${o.image}@${o.digest}` : o.image, ...argv].filter(Boolean).join(" ");
-    const pin = o.digest ? { state: "digest-pinned", reason: "observed-running-container" } : { state: "mutable", reason: "image-not-pinned-by-digest" };
+    const [imageRef, pin] = o.image && o.digest
+      ? [`${o.image}@${o.digest}`, { state: "digest-pinned", reason: "observed-running-container" }]
+      : [o.image, { state: "mutable", reason: "image-not-pinned-by-digest" }];
+    const command = [imageRef, ...argv].filter(Boolean).join(" ");
     const launch = o.image
       ? { kind: "docker", container: { state: pin.state, runtime: "docker", image: o.image, digest: o.digest, compose_file: null, source: prov.sources, captured_at: at, reason: pin.reason }, observed_command: command, arguments: argv, environment: o.env }
       : { kind: "reference", container: { state: "none", runtime: null, image: null, digest: null, compose_file: null, source: prov.sources, captured_at: at, reason: "reference-only-launch" }, observed_command: command };
@@ -163,9 +171,9 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
       id: recipeId,
       recipe_source: "local-studio",
       status: "candidate",
-      description: `${[repo, precision].filter(Boolean).join(" ")} on ${count}x ${match?.hardwareName} via ${engine}, shared from Local Studio. Observed launch; not yet an acceptance-validated contract.`,
+      description: `${[repo, precision].filter(Boolean).join(" ")} on ${count}x ${hardwareName} via ${engine}, shared from Local Studio. Observed launch; not yet an acceptance-validated contract.`,
       model_instance_id: instanceId,
-      hardware_id: match?.hardwareId ?? "",
+      hardware_id: hardwareId ?? "",
       hardware_count: count,
       engine: { name: engine ?? "unknown", version: null, graph_mode: null },
       launch,
@@ -203,8 +211,13 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
     };
     const params = Number([...repoName.matchAll(/(\d+(?:\.\d+)?)b\b/gi)].at(-1)?.[1] ?? 0);
     const newModel = !existing && !lib.models.has(modelId);
-    const hfInfo = newModel && repo ? yield* fetchJson(`https://huggingface.co/api/models/${repo}`, 8_000).pipe(Effect.map((r) => r.body), Effect.orElseSucceed(() => null)) : null;
-    const downloadCount = decodeJson(Schema.Struct({ downloads: Schema.Number }), JSON.stringify(hfInfo))?.downloads ?? null;
+    const downloadCount = newModel && repo
+      ? yield* fetchJson(`https://huggingface.co/api/models/${repo}`, 8_000).pipe(
+          Effect.flatMap((r) => Schema.decodeUnknownEffect(Schema.Struct({ downloads: Schema.Number }))(r.body)),
+          Effect.map((m) => m.downloads),
+          Effect.orElseSucceed(() => null),
+        )
+      : null;
     const model = {
       schema_version: VERSION,
       id: modelId,
@@ -229,7 +242,7 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
     const required: [unknown, string][] = [
       [repo, "could not identify the Hugging Face repository from the launch command or served model name"],
       [engine, "could not identify the inference engine"],
-      [match, "this machine's hardware does not match a registry hardware record"],
+      [hardwareId, "this machine's hardware does not match a registry hardware record"],
       [measured, "the server did not answer the validation probe"],
       [!lib.rows.some((r) => r.id === recipeId), `the registry already has recipe ${recipeId}`],
       [!newModel || params > 0, `could not read a parameter count from ${repoName} for a new model record`],
@@ -241,7 +254,7 @@ export const previewShare = (lib: Library, ep: Endpoint, entry: Entry | null, ma
       branch,
       title: `Add ${recipeId} (shared from Local Studio)`,
       body: [
-        `Shares a working configuration observed by the Local Studio controller: \`${repo}\` on ${count}x \`${match?.hardwareId}\` via ${engine}.`,
+        `Shares a working configuration observed by the Local Studio controller: \`${repo}\` on ${count}x \`${hardwareId}\` via ${engine}.`,
         `Files: ${files.map((f) => `\`${f.path}\``).join(", ")}${existing ? `; reuses model-instance \`${existing.id}\`` : ""}.`,
         `Evidence: validation-ok probe, ${measured?.completion ?? "?"} completion tokens in ${measured ? (measured.ns / 1e9).toFixed(2) : "?"} s.`,
         `Scrubbed before sharing: ${[...found].join(", ") || "nothing needed"}.`,

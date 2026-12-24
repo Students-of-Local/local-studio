@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { forbiddenEngineEnv, type LocalRecipe } from "./contracts.ts";
+import { forbiddenEngineEnv, type LocalGpu, type LocalRecipe } from "./contracts.ts";
 import { type Config, decodeJson, exec, lastLine } from "./core.ts";
 
 const Opt = Schema.optionalKey;
@@ -15,13 +16,13 @@ const Launch = Schema.Struct({
   kind: Opt(Schema.String),
   image: OptNull(Schema.String),
   entrypoint: OptNull(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
-  args: Opt(Schema.Array(Schema.String)),
-  env: Opt(Schema.Record(Schema.String, Schema.String)),
+  args: Schema.Array(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  env: Schema.Record(Schema.String, Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
   port: Schema.Number,
   shm: OptNull(Schema.String),
   flags: Opt(Schema.Array(Schema.String)),
-  machines: Opt(Schema.Number),
-  cards: Opt(Schema.Number),
+  machines: Schema.Number.pipe(Schema.withDecodingDefaultKey(Effect.succeed(1))),
+  cards: Schema.Number.pipe(Schema.withDecodingDefaultKey(Effect.succeed(1))),
   backend: OptNull(Schema.String),
   ctx: Schema.Number,
   weights: Opt(Schema.Unknown),
@@ -86,7 +87,7 @@ export const blobs = (dir: string, commit: string, root: string, pattern: RegExp
     const out: string[] = [];
     for (let pos = 0; pos < buf.length; ) {
       const nl = buf.indexOf(10, pos);
-      const [, kind, size] = buf.subarray(pos, nl < 0 ? pos : nl).toString().split(" ");
+      const [, kind, size] = buf.subarray(pos, nl).toString().split(" ");
       if (nl < 0 || kind !== "blob") break;
       out.push(buf.subarray(nl + 1, nl + 1 + Number(size)).toString("utf8"));
       pos = nl + 2 + Number(size);
@@ -120,12 +121,9 @@ const OWNED_FLAGS = new Set(["--network", "--net", "--gpus", "--name", "--rm", "
 const BLOCKED_FLAGS = new Set(["--privileged", "-v", "--volume", "--mount", "--device", "--security-opt", "--pid", "--env-file"]);
 
 export const weightsOf = (l: Launch): Weight[] =>
-  [l.weights].flat().flatMap((w) => {
-    const d = Schema.decodeUnknownOption(Weight)(w);
-    return d._tag === "Some" ? [d.value] : [];
-  });
+  [l.weights].flat().flatMap((w) => Option.toArray(Schema.decodeUnknownOption(Weight)(w)));
 
-const splitFlag = (f: string): string[] => {
+const splitFlag = (f: string): [string, ...string[]] => {
   const t = f.trim();
   const eq = /^(-[\w-]+)=(.*)$/.exec(t);
   if (eq) return [eq[1] ?? "", eq[2] ?? ""];
@@ -133,7 +131,9 @@ const splitFlag = (f: string): string[] => {
   return i < 0 ? [t] : [t.slice(0, i), t.slice(i).trim()];
 };
 
-export const dockerFlags = (l: Launch): string[] => (l.flags ?? []).map(splitFlag).flatMap((parts) => (OWNED_FLAGS.has(parts[0] ?? "") ? [] : parts));
+const flagsOf = (l: Launch) => (l.flags ?? []).map(splitFlag);
+
+export const dockerFlags = (l: Launch): string[] => flagsOf(l).flatMap((parts) => (OWNED_FLAGS.has(parts[0]) ? [] : parts));
 
 export const archivedReason = (key: string, e: Entry): string | null => {
   const l = e.launch;
@@ -148,11 +148,12 @@ export const archivedReason = (key: string, e: Entry): string | null => {
 
 export const launchBlock = (e: Entry): string | null => {
   const l = e.launch;
-  const bad = (l.flags ?? []).map((f) => splitFlag(f)[0] ?? "").find((k) => !k.startsWith("-") || BLOCKED_FLAGS.has(k));
-  const flagEnv = (l.flags ?? []).map(splitFlag).flatMap(([k, v]) => ((k === "-e" || k === "--env") && v ? [v.split("=")[0] ?? ""] : []));
-  const env = forbiddenEngineEnv([...Object.keys(l.env ?? {}), ...flagEnv]);
+  const flags = flagsOf(l);
+  const bad = flags.map(([name]) => name).find((k) => !k.startsWith("-") || BLOCKED_FLAGS.has(k));
+  const flagEnv = flags.flatMap(([k, v]) => ((k === "-e" || k === "--env") && v ? [v.split("=")[0] ?? ""] : []));
+  const env = forbiddenEngineEnv([...Object.keys(l.env), ...flagEnv]);
   if (l.backend && l.backend !== "nvidia") return `backend ${l.backend} is not supported by this controller`;
-  if ((l.machines ?? 1) > 1) return `needs ${l.machines} machines; multi-machine launch is not supported`;
+  if (l.machines > 1) return `needs ${l.machines} machines; multi-machine launch is not supported`;
   if (bad) return `needs host option ${bad}`;
   if (env) return `sets ${env}, which disables CUDA graphs`;
   return l.setup ? `manual setup required: ${l.setup}` : null;
@@ -171,16 +172,17 @@ export const matchCard = (cat: Catalog, name: string, memMiB: number): string | 
     .filter((h) => memMiB <= 0 || h.gap <= Math.max(1024, h.vram * 51))
     .sort((a, b) => a.gap - b.gap)[0]?.id ?? null;
 
-export const toLocalRecipe = (key: string, e: Entry, freeByCard: Map<string, number[]>, allByCard: Map<string, number[]>): LocalRecipe => {
-  const cards = e.launch.cards ?? 1;
-  const free = freeByCard.get(e.card)?.length ?? 0;
+export const toLocalRecipe = (key: string, e: Entry, gpus: readonly LocalGpu[]): LocalRecipe => {
+  const { cards } = e.launch;
+  const rig = gpus.filter((g) => g.card === e.card);
+  const free = rig.filter((g) => !g.busy).length;
   const policy = archivedReason(key, e) ?? launchBlock(e);
   const blocked = policy ?? (free < cards ? `needs ${cards} free ${e.card} GPU(s), ${free} free` : null);
-  const fits = policy === null && (allByCard.get(e.card)?.length ?? 0) >= cards;
+  const fits = policy === null && rig.length >= cards;
   return { id: key, model: e.model, card: e.card, engine: e.engine.split("@")[0] ?? e.engine, cards, ctx: e.launch.ctx, tps: e.proof[0]?.tps ?? null, fits, blocked };
 };
 
-export const loadCatalog = (c: Config["registry"], fetchRemote: boolean): Effect.Effect<Catalog> =>
+export const loadCatalog = (c: Config["registry"]): Effect.Effect<Catalog> =>
   Effect.gen(function* () {
     const empty = (error: string, commit: string | null = null): Catalog => ({ info: { commit, error }, cards: {}, recipes: new Map(), archived: [] });
     const git = (args: string[], ms: number) => exec(["git", "-C", c.dir, ...args], ms);
@@ -188,7 +190,7 @@ export const loadCatalog = (c: Config["registry"], fetchRemote: boolean): Effect
       mkdirSync(dirname(c.dir), { recursive: true });
       const r = yield* exec(["git", "clone", "--no-checkout", c.url, c.dir], 180_000);
       if (r.code !== 0) return empty(`clone failed: ${lastLine(r)}`);
-    } else if (fetchRemote && !SHA.test(c.ref)) {
+    } else if (!SHA.test(c.ref)) {
       yield* git(["fetch", "--prune", "origin"], 60_000);
     }
     const rev = yield* git(["rev-parse", "--verify", "--quiet", `${c.ref}^{commit}`], 10_000);

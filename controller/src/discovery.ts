@@ -31,7 +31,7 @@ const listener = (addr: string, pid: number | null): Listener[] => {
   const a = addr.slice(0, i).replace(/^\[|\]$/g, "").replace(/%.*$/, "");
   const host = ["*", "0.0.0.0", "::", "::1"].includes(a) ? "127.0.0.1" : /^\d+\.\d+\.\d+\.\d+$/.test(a) ? a : null;
   const port = Number(addr.slice(i + 1));
-  return host && Number.isInteger(port) && port > 0 ? [{ host, port, pid }] : [];
+  return host && port > 0 ? [{ host, port, pid }] : [];
 };
 
 const parseSs = (out: string): Listener[] =>
@@ -57,9 +57,8 @@ export const listeners: Effect.Effect<Listener[] | null> = Effect.gen(function* 
   const r = yield* exec(argv, ms);
   const raw = parse(r.stdout);
   if (r.code !== 0 || !raw.length) return null;
-  const seen = new Map<number, Listener>();
-  for (const l of [...raw.filter((x) => x.host === "127.0.0.1"), ...raw]) if (!seen.has(l.port)) seen.set(l.port, l);
-  return [...seen.values()].sort((a, b) => a.port - b.port).slice(0, 512);
+  const byPort = Map.groupBy([...raw.filter((x) => x.host === "127.0.0.1"), ...raw], (l) => l.port);
+  return [...byPort.values()].map((same) => same[0]!).sort((a, b) => a.port - b.port).slice(0, 512);
 });
 
 export const bearer = (key: string | undefined): Record<string, string> => (key ? { authorization: `Bearer ${key}` } : {});

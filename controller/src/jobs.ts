@@ -12,14 +12,14 @@ import { archivedReason, type Catalog, dockerFlags, type Entry, launchBlock, wei
 const LABEL = "local-studio-controller";
 const LEGACY_LABEL = "local-studio-t3";
 const ACTIVE = new Set(["pending", "pulling", "downloading", "starting", "ready"]);
-const PORTS: [number, number] = [18100, 18299];
+const PORTS = Array.from({ length: 200 }, (_, i) => 18_100 + i);
 const jobsPath = join(home, "jobs.json");
 const hfHome = process.env.HF_HOME ?? join(homedir(), ".cache", "huggingface");
 
 interface Deps {
   config: () => Config;
   catalog: () => Catalog;
-  freeGpus: () => Map<string, number[]>;
+  freeGpus: (card: string) => number[];
   listening: () => Effect.Effect<Set<number>>;
 }
 
@@ -34,7 +34,6 @@ export const makeJobs = (deps: Deps) => {
     jobs.set(id, { ...j, ...patch, updatedAt: now() });
     save();
   };
-  const settle = (id: string, err: string | null) => update(id, err ? { phase: "failed", message: err } : { phase: "ready", message: null, progress: 1 });
   const active = () => [...jobs.values()].filter((j) => ACTIVE.has(j.phase));
   const reserved = () => new Set(active().flatMap((j) => j.gpus));
 
@@ -48,20 +47,27 @@ export const makeJobs = (deps: Deps) => {
       const block = launchBlock(entry);
       if (block) return yield* fail(409, "RECIPE_BLOCKED", block);
       const l = entry.launch;
-      const cards = l.cards ?? 1;
-      const free = (deps.freeGpus().get(entry.card) ?? []).filter((g) => !reserved().has(g));
+      const image = l.image ?? "";
+      const { cards } = l;
+      const free = deps.freeGpus(entry.card);
       const gpus = req.gpus ? [...req.gpus] : free.slice(0, cards);
       if (gpus.length !== cards || new Set(gpus).size !== cards) return yield* fail(409, "GPUS_UNAVAILABLE", `needs ${cards} free ${entry.card} GPU(s); free: ${free.join(",") || "none"}`);
-      const notFree = req.dryRun && req.gpus ? [] : gpus.filter((g) => !free.includes(g));
+      const notFree = req.dryRun ? [] : gpus.filter((g) => !free.includes(g));
       if (notFree.length) return yield* fail(409, "GPUS_BUSY", `GPU(s) ${notFree.join(",")} are busy, foreign, or not ${entry.card}`);
       const taken = yield* deps.listening();
       for (const j of active()) taken.add(j.port);
-      let port = PORTS[0];
-      while (port <= PORTS[1] && taken.has(port)) port++;
-      if (port > PORTS[1]) return yield* fail(503, "NO_PORT", "no free port in 18100-18299");
+      const port = PORTS.find((p) => !taken.has(p));
+      if (port === undefined) return yield* fail(503, "NO_PORT", "no free port in 18100-18299");
       const cfg = deps.config();
       const name = `local-studio-${id}`;
-      const weights = weightsOf(l).map((w) => (w.layout === "hub" ? { w, hub: true, host: hfHome } : { w, hub: false, host: join(cfg.modelsDir, `${w.repo.split("/")[1] ?? w.repo}-${w.revision.slice(0, 8)}`) }));
+      const weights = weightsOf(l).map((w) => {
+        if (w.layout === "hub") {
+          const marker = join(hfHome, "hub", `models--${w.repo.replace("/", "--")}`, "snapshots", w.revision);
+          return { w, hub: true, mount: `${hfHome}:${w.at}`, marker, into: [] };
+        }
+        const host = join(cfg.modelsDir, `${w.repo.split("/")[1] ?? w.repo}-${w.revision.slice(0, 8)}`);
+        return { w, hub: false, mount: `${host}:${w.at}:ro`, marker: join(host, ".local-studio-verified"), into: ["--local-dir", host] };
+      });
       const configFile = l.config ? { path: join(home, "runs", id, basename(l.config.at)), at: l.config.at, text: l.config.text } : null;
       const ep = Array.isArray(l.entrypoint) ? [...l.entrypoint] : l.entrypoint ? [l.entrypoint] : [];
       const argv = [
@@ -71,29 +77,28 @@ export const makeJobs = (deps: Deps) => {
         "-p", `127.0.0.1:${port}:${l.port}`,
         ...(l.shm ? ["--shm-size", l.shm] : []),
         ...dockerFlags(l),
-        ...Object.entries(l.env ?? {}).filter(([k]) => k !== "NVIDIA_VISIBLE_DEVICES" && k !== "CUDA_VISIBLE_DEVICES").flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+        ...Object.entries(l.env).filter(([k]) => k !== "NVIDIA_VISIBLE_DEVICES" && k !== "CUDA_VISIBLE_DEVICES").flatMap(([k, v]) => ["-e", `${k}=${v}`]),
         ...(weights.some((w) => w.hub) ? ["-e", "HF_HUB_OFFLINE=1"] : []),
-        ...weights.flatMap((w) => ["-v", w.hub ? `${w.host}:${w.w.at}` : `${w.host}:${w.w.at}:ro`]),
+        ...weights.flatMap((w) => ["-v", w.mount]),
         ...(configFile ? ["-v", `${configFile.path}:${configFile.at}:ro`] : []),
         ...(ep[0] ? ["--entrypoint", ep[0]] : []),
-        l.image ?? "",
+        image,
         ...ep.slice(1),
-        ...(l.args ?? []),
+        ...l.args,
         ...(req.args ?? []),
       ];
-      return { entry, gpus, port, name, argv, weights, configFile };
+      return { image, gpus, port, name, argv, weights, configFile };
     });
   type Plan = Effect.Success<ReturnType<typeof plan>>;
 
   const download = (id: string, p: Plan, signal: AbortSignal) =>
     Effect.gen(function* () {
-      for (const { w, host, hub } of p.weights) {
-        const marker = hub ? join(host, "hub", `models--${w.repo.replace("/", "--")}`, "snapshots", w.revision) : join(host, ".local-studio-verified");
+      for (const { w, hub, marker, into } of p.weights) {
         if (signal.aborted || existsSync(marker)) continue;
         if (!Bun.which("hf")) return `weights ${w.repo}@${w.revision.slice(0, 8)} are missing and the hf CLI is not installed`;
         update(id, { phase: "downloading", message: `downloading ${w.repo}@${w.revision.slice(0, 8)}` });
         const files = Array.isArray(w.files) ? w.files.map(String) : typeof w.files === "string" && w.files ? [w.files] : [];
-        const r = yield* exec(["hf", "download", w.repo, ...files, "--revision", w.revision, ...(hub ? [] : ["--local-dir", host])], 24 * 3600_000, { signal, env: { HF_HOME: hfHome } });
+        const r = yield* exec(["hf", "download", w.repo, ...files, "--revision", w.revision, ...into], 24 * 3600_000, { signal, env: { HF_HOME: hfHome } });
         if (signal.aborted) return null;
         if (r.code !== 0) return `download of ${w.repo} failed: ${lastLine(r)}`;
         if (!hub) writeFileSync(marker, `${w.repo}@${w.revision}\n`);
@@ -115,18 +120,24 @@ export const makeJobs = (deps: Deps) => {
         if (r._tag === "Some" && r.value.status === 200) return null;
         yield* Effect.sleep("5 seconds");
       }
-      return signal.aborted ? "stopped" : "engine did not become ready in time";
+      return "engine did not become ready in time";
+    });
+
+  const settle = (id: string, name: string, port: number, signal: AbortSignal) =>
+    Effect.map(waitReady(name, port, signal), (err) => {
+      if (signal.aborted) return;
+      update(id, err ? { phase: "failed", message: err } : { phase: "ready", message: null, progress: 1 });
     });
 
   const drive = (id: string, p: Plan, signal: AbortSignal) =>
     Effect.gen(function* () {
-      const image = p.entry.launch.image ?? "";
+      const { image } = p;
       update(id, { phase: "pulling", message: image });
       if ((yield* exec(["docker", "image", "inspect", image], 20_000)).code !== 0) {
         const r = yield* exec(["docker", "pull", image], 4 * 3600_000, { signal });
         if (r.code !== 0 && !signal.aborted) return update(id, { phase: "failed", message: `pull failed: ${lastLine(r)}` });
       }
-      const dl = signal.aborted ? null : yield* download(id, p, signal);
+      const dl = yield* download(id, p, signal);
       if (signal.aborted) return;
       if (dl) return update(id, { phase: "failed", message: dl });
       if (p.configFile) {
@@ -142,8 +153,7 @@ export const makeJobs = (deps: Deps) => {
       );
       if (!run || signal.aborted) return;
       if (run.code !== 0) return update(id, { phase: "failed", message: `docker run failed: ${lastLine(run)}` });
-      const err = yield* waitReady(p.name, p.port, signal);
-      if (!signal.aborted) settle(id, err);
+      yield* settle(id, p.name, p.port, signal);
     });
 
   const track = (id: string, effect: (signal: AbortSignal) => Effect.Effect<void>) => {
@@ -187,10 +197,9 @@ export const makeJobs = (deps: Deps) => {
       })),
     reconcile: Effect.gen(function* () {
       for (const j of active()) {
-        if (aborts.has(j.id)) continue;
         const running = (yield* exec(["docker", "inspect", "-f", "{{.State.Running}}", j.container], 10_000)).stdout.startsWith("true");
         if (!running) update(j.id, { phase: "failed", message: j.phase === "ready" ? "container is no longer running" : "controller restarted before the job finished" });
-        else if (j.phase !== "ready") track(j.id, (signal) => waitReady(j.container, j.port, signal).pipe(Effect.map((err) => void (signal.aborted || settle(j.id, err)))));
+        else if (j.phase !== "ready") track(j.id, (signal) => settle(j.id, j.container, j.port, signal));
       }
     }),
   };

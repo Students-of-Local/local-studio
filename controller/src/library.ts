@@ -58,14 +58,9 @@ export const loadLibrary = (dir: string, commit: string): Effect.Effect<Library>
 
 export const detect = (gpus: RawGpu[]): Effect.Effect<Detected[]> =>
   Effect.gen(function* () {
-    const groups = new Map<string, Detected>();
-    for (const g of gpus) {
-      const memoryGb = g.memoryTotalMiB > 0 ? g.memoryTotalMiB / 1024 : null;
-      const key = `${g.name}|${memoryGb?.toFixed(0)}`;
-      const prev = groups.get(key);
-      groups.set(key, prev ? { ...prev, count: prev.count + 1 } : { name: g.name, memoryGb, count: 1 });
-    }
-    if (groups.size || NodeOS.platform() !== "darwin" || NodeOS.arch() !== "arm64") return [...groups.values()];
+    const cards = gpus.map((g) => ({ name: g.name, memoryGb: g.memoryTotalMiB > 0 ? g.memoryTotalMiB / 1024 : null }));
+    const groups = [...Map.groupBy(cards, (c) => `${c.name}|${c.memoryGb?.toFixed(0)}`).values()].map((same) => ({ ...same[0]!, count: same.length }));
+    if (groups.length || NodeOS.platform() !== "darwin" || NodeOS.arch() !== "arm64") return groups;
     const chip = (yield* exec(["sysctl", "-n", "machdep.cpu.brand_string"], 5_000)).stdout.trim();
     return [{ name: chip || "Apple Silicon", memoryGb: Math.round(NodeOS.totalmem() / 2 ** 30), count: 1 }];
   });
@@ -91,21 +86,14 @@ export const browse = (lib: Library, matches: LocalRegistryMatch[], all: boolean
   const have = new Map(matches.flatMap((m) => (m.hardwareId ? [[m.hardwareId, m.count] as const] : [])));
   const variants = lib.rows
     .map((r): [string, LocalRegistryVariant] => {
-      const i = lib.instances.get(r.model_instance_id);
-      const w = i?.weights ?? { format: null, precision: null, size_gb: null };
+      const { repository, weights: w } = lib.instances.get(r.model_instance_id) ?? { repository: r.model_instance_id, weights: { format: null, precision: null, size_gb: null } };
       const v = { id: r.id, status: r.status, engine: r.engine, hardwareId: r.hardware_id, hardwareCount: r.hardware_count, format: w.format, precision: w.precision, sizeGb: w.size_gb, launchKind: r.launch_kind, evidence: r.has_evidence, recommended: lib.recommended.has(r.id), fits: (have.get(r.hardware_id) ?? 0) >= r.hardware_count };
-      return [i?.repository ?? r.model_instance_id, v];
+      return [repository, v];
     })
     .sort((a, b) => byRank(a[1], b[1]));
-  const seen = new Set<string>();
-  const groups = new Map<string, LocalRegistryVariant[]>();
-  for (const [repo, v] of variants) {
-    const key = [repo.toLowerCase(), v.hardwareId, v.engine, v.format, v.precision].join("|");
-    if (seen.has(key)) continue;
-    seen.add(key);
-    groups.set(repo, [...(groups.get(repo) ?? []), v]);
-  }
-  const models = [...groups].map(([repo, vs]) => ({ repo, variants: vs })).sort((a, b) => byRank(a.variants[0]!, b.variants[0]!) || a.repo.localeCompare(b.repo));
+  const alike = Map.groupBy(variants, ([repo, v]) => [repo.toLowerCase(), v.hardwareId, v.engine, v.format, v.precision].join("|"));
+  const best = [...alike.values()].map((same) => same[0]!);
+  const models = [...Map.groupBy(best, ([repo]) => repo)].map(([repo, vs]) => ({ repo, variants: vs.map(([, v]) => v) })).sort((a, b) => byRank(a.variants[0]!, b.variants[0]!) || a.repo.localeCompare(b.repo));
   return { commit: lib.commit, error: null, matches, total: models.length, models: all ? models : models.flatMap((m) => (m.variants[0]?.fits ? [{ ...m, variants: m.variants.filter((v) => v.fits) }] : [])), downloads: Object.fromEntries(downloads) };
 };
 
@@ -145,5 +133,5 @@ export const download = (lib: Library, id: string) =>
       const argv = ["hf", "download", w.repo, ...flagArgs("--include", w.include), ...flagArgs("--revision", w.revision)];
       yield* Effect.forkDetach(exec(argv, 24 * 3600_000).pipe(Effect.map((r) => downloads.set(w.repo, r.code === 0 ? "downloaded" : `failed: ${lastLine(r)}`))));
     }
-    return { repo: w.repo, state: downloads.get(w.repo) ?? "downloading" };
+    return { repo: w.repo, state: "downloading" };
   });

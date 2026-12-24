@@ -76,7 +76,7 @@ export const makeGraph = (config: () => Config, self: () => LocalNode) => {
     const links: LocalControllerLink[] = [{ ...me.controller, self: true, reachable: true, error: null, usage: me.usage }];
     const nodes: Graph["nodes"] = [];
     let frontier = config().peers.map(normUrl);
-    for (let depth = 1; depth <= MAX_DEPTH && frontier.length && nodes.length < MAX_NODES; depth++) {
+    for (let depth = 1; depth <= MAX_DEPTH; depth++) {
       const batch = [...new Set(frontier)].filter((u) => !urls.has(u)).slice(0, MAX_NODES - nodes.length);
       for (const u of batch) urls.add(u);
       const got = yield* Effect.forEach(batch, (u) => fetchNode(u).pipe(Effect.map((r) => [u, r, now()] as const)), { concurrency: 8 });
@@ -177,5 +177,7 @@ export const graphUsage = (local: LocalUsage[], g: Graph): Map<string, LocalUsag
   return total;
 };
 
-export const pickAuto = (live: Map<string, Route[]>, usage: Map<string, LocalUsage>): string | null =>
-  [...live.keys()].filter((m) => m !== "auto").sort((a, b) => (usage.get(b)?.requests ?? 0) - (usage.get(a)?.requests ?? 0) || a.localeCompare(b))[0] ?? null;
+export const pickAuto = (live: Map<string, Route[]>, usage: Map<string, LocalUsage>): string | null => {
+  const requests = (m: string) => usage.get(m)?.requests ?? 0;
+  return [...live.keys()].filter((m) => m !== "auto").sort((a, b) => requests(b) - requests(a) || a.localeCompare(b))[0] ?? null;
+};

@@ -27,7 +27,6 @@ const WRONG = [SURVIVED BLOCKED MISJUDGED ERROR]
 const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
 const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke search_smoke remote_smoke]
 const COMPUTER = "computer_smoke"
-const BYTECODE = { PYTHONDONTWRITEBYTECODE: "1" }
 const HASHES = "eukhe.sha256"
 const SKILL_PINS = "skills.sha256"
 const ANNEAL_LOCK = "decide/anneal.lock"
@@ -612,9 +611,9 @@ def check-smokes [ctx: record]: nothing -> record {
             mkdir ($scratch | path join "home") $session
             ^chmod 700 $session
             let display = ["env" $"HOME=($scratch | path join 'home')" $"XDG_RUNTIME_DIR=($session)" "GDK_BACKEND=x11" "GSK_RENDERER=cairo" "xvfb-run" "-a" "-s" "-screen 0 1600x1000x24" "sh" "-c" $bus "sh"]
-            sh $examples $BYTECODE ["nix" "develop" $"path:($ctx.tree | path join 'linux')" "-c" ...$display ...$run]
+            sh $examples {} ["nix" "develop" $"path:($ctx.tree | path join 'linux')" "-c" ...$display ...$run]
         } else {
-            sh $examples $BYTECODE $run
+            sh $examples {} $run
         }
         for socket in (glob ($scratch | path join "**" "d.sock")) {
             sh $examples {} [($examples | path join "smoke") "--stop" $socket]

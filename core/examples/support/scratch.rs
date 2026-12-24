@@ -37,6 +37,7 @@ impl Scratch {
         }
         std::env::set_var("LOCAL_STUDIO_DATA_DIR", data);
         std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent);
+        std::env::set_var("PYTHONDONTWRITEBYTECODE", "1");
         Ok(Self { agent, work, socket: root.join("d.sock"), daemon: daemon.to_owned() })
     }
 

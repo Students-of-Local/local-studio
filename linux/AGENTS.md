@@ -18,7 +18,7 @@
   ```sh
   mkdir -p /tmp/X/home /tmp/X/agent && ln -s "$(realpath <creds>/auth.json)" /tmp/X/agent/auth.json && install -m 600 <creds>/{models,settings}.json /tmp/X/agent/
   env HOME=/tmp/X/home LOCAL_STUDIO_DATA_DIR=/tmp/X/data EUKHE_CODING_AGENT_DIR=/tmp/X/agent \
-    EUKHE_DAEMON_SOCKET=/tmp/X/d.sock EUKHE_BIN=<eukhe> \
+    EUKHE_DAEMON_SOCKET=/tmp/X/d.sock EUKHE_BIN=<eukhe> PYTHONDONTWRITEBYTECODE=1 \
     GDK_BACKEND=x11 GSK_RENDERER=cairo xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- target/debug/local-studio --smoke
   rm /tmp/X/agent/auth.json
   ```

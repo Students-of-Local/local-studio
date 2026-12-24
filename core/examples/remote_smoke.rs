@@ -738,6 +738,7 @@ fn main() -> anyhow::Result<()> {
     let agent = scratch.join("agent");
     std::env::set_var("HOME", scratch.join("home"));
     std::env::set_var("EUKHE_CODING_AGENT_DIR", &agent);
+    std::env::set_var("PYTHONDONTWRITEBYTECODE", "1");
     std::fs::create_dir_all(scratch.join("home"))?;
     let _credentials = real_model::install(&agent)?;
     let result = drive(&eukhe, &scratch);

@@ -53,6 +53,7 @@ pub enum Target {
     HashPulls,
     Skills,
     CommitFiles,
+    Commit,
     TerminalCopy,
     TerminalChat,
     Provider,
@@ -580,7 +581,7 @@ impl App {
             }
             Update::Diff { request, files } => {
                 if self.take_request(&request) == Some(Target::CommitFiles) {
-                    crate::commit::files_loaded(&files);
+                    crate::commit::files_loaded(&request, &files);
                 } else {
                     self.panel.diff.loaded(&request, files);
                 }
@@ -701,6 +702,7 @@ impl App {
                         settings.phone().tunnel_saved(self.state.borrow().remote.as_ref());
                     }
                 }
+                Some(Target::Commit) => crate::commit::done(self, &request, &message),
                 Some(Target::Optimize) => {
                     let mut state = self.state.borrow_mut();
                     if let Some((controller, port)) = state.optimize_pending.remove(&request) {
@@ -750,6 +752,8 @@ impl App {
                             settings.phone().tunnel_failed(&message);
                         }
                     }
+                    Some(Target::CommitFiles) => crate::commit::list_failed(&request, &message),
+                    Some(Target::Commit) => crate::commit::failed(self, &request, &message),
                     Some(Target::Distill) => self.show_notice(&format!("The distill could not start: {message}")),
                     Some(Target::Optimize) => {
                         self.state.borrow_mut().optimize_pending.remove(&request);

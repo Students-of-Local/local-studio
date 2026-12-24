@@ -93,7 +93,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         "49-commit-dialog" => {
             conversation(app, false);
             crate::commit::present(app);
-            crate::commit::files_loaded(&crate::fixtures::diff_files_public());
+            crate::commit::set_fixture(&crate::fixtures::diff_files_public());
         }
         "50-review-comment" => {
             conversation(app, false);

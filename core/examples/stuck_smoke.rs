@@ -4,14 +4,14 @@ use std::time::{Duration, Instant};
 use anyhow::{ensure, Context};
 use eukhe_types::daemon::DaemonCommand;
 use local_studio_core::{
-    ItemKind, StudioConfig, ThreadRow, ThreadStatus, ToolState, TranscriptOp, Update, WorktreeChoice,
+    Delivery, ItemKind, StudioConfig, ThreadRow, ThreadStatus, ToolState, TranscriptOp, Update, WorktreeChoice,
 };
 use serde::Deserialize;
 
 mod support;
 
 use support::scratch::{arguments, Scratch};
-use support::session::Fold;
+use support::session::{prompt, Fold};
 use support::{daemon, live, real_model};
 
 type Session = support::session::Session<Watch>;
@@ -21,12 +21,15 @@ const CRASH_BOUND: Duration = Duration::from_secs(45);
 const DELETE_BOUND: Duration = Duration::from_secs(20);
 const PROMPT: &str =
     "Use the bash tool to run exactly this command once: `sleep 90 && echo slept`. Then reply with only the word done.";
+const AGAIN: &str =
+    "Use the bash tool to run exactly this command once: `sleep 12 && echo again`. Then reply with only the word done.";
 
 #[derive(Default)]
 struct Watch {
     threads: Vec<ThreadRow>,
     focused: Option<String>,
     tool_running: bool,
+    tool_succeeded: bool,
     busy: Option<bool>,
 }
 
@@ -42,6 +45,7 @@ impl Watch {
     fn observe(&mut self, kind: &ItemKind) {
         if let ItemKind::Tool { state, .. } = kind {
             self.tool_running = matches!(state, ToolState::Running | ToolState::Pending);
+            self.tool_succeeded = matches!(state, ToolState::Succeeded);
         }
     }
 }
@@ -53,7 +57,7 @@ impl Fold for Watch {
         match update {
             Update::Transcript { thread, op } if self.focused.as_deref() == Some(thread.as_str()) => match op {
                 TranscriptOp::Reset { items } => {
-                    self.tool_running = false;
+                    (self.tool_running, self.tool_succeeded) = (false, false);
                     for item in &items {
                         self.observe(&item.kind);
                     }
@@ -164,6 +168,16 @@ fn stop(session: &mut Session, socket: &Path, thread: &str, step: &str) -> anyho
     Ok(())
 }
 
+fn send_after_stop(session: &mut Session, thread: &str) -> anyhow::Result<()> {
+    session.studio.send("send-again".to_owned(), thread.to_owned(), prompt(AGAIN), Delivery::Queue);
+    session.pump("a message sent right after Stop starts its bash step", |watch| {
+        watch.tool_running && watch.working(thread)
+    })?;
+    session.pump("the message sent right after Stop runs to its end", |watch| {
+        watch.tool_succeeded && !watch.working(thread)
+    })
+}
+
 fn drive(config: StudioConfig, work: &Path, socket: &Path) -> anyhow::Result<()> {
     Session::run(config, Watch::default(), |session| {
         let project = session.add_project(work)?;
@@ -179,6 +193,7 @@ fn drive(config: StudioConfig, work: &Path, socket: &Path) -> anyhow::Result<()>
 
         let stopped = start_long_turn(session, &project, "draft-stop")?;
         stop(session, socket, &stopped, "Stop")?;
+        send_after_stop(session, &stopped)?;
         delete(session, &stopped, "Delete after Stop removes the thread")?;
 
         let crashed = start_long_turn(session, &project, "draft-crash")?;

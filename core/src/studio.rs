@@ -339,6 +339,7 @@ pub(crate) enum Command {
     },
     StopCheck {
         thread: String,
+        at: i64,
     },
     RestartDaemon {
         force: bool,
@@ -1056,7 +1057,7 @@ struct Thread {
     failed_at: Option<i64>,
     run: Run,
     sent: Sent,
-    stopping: Option<Instant>,
+    stopping: Option<i64>,
     reopen: bool,
     resources: Option<Resources>,
     rlm_children: Vec<Subagent>,
@@ -1078,6 +1079,9 @@ impl Thread {
         let report = self.run.step(seen);
         if !was && self.run.owed() {
             self.failed_at = None;
+        }
+        if !self.run.owed() {
+            self.stopping = None;
         }
         report
     }
@@ -1331,7 +1335,6 @@ impl Actor {
                 thread.live = None;
             }
             thread.step(Seen::Dropped);
-            thread.stopping = None;
             thread.run_started_at = None;
         }
         self.mailbox
@@ -1638,7 +1641,7 @@ impl Actor {
                 self.mailbox.answer(request, diff, |request, outcome| Update::TurnDiff { request, thread, outcome });
             }
             Command::Verify { thread, attempt, relink } => self.verify(&thread, attempt, relink).await,
-            Command::StopCheck { thread } => self.stop_check(&thread).await,
+            Command::StopCheck { thread, at } => self.stop_check(&thread, at).await,
             Command::RestartDaemon { force } => self.restart_daemon(force).await,
             Command::DistillSkill { request, distill } => self.distill_skill(request, distill).await,
             Command::CancelDistill { id } => self.cancel_distill(&id).await,
@@ -3152,7 +3155,6 @@ impl Actor {
                 self.by_active.remove(&live.active);
             }
             thread.step(Seen::Dropped);
-            thread.stopping = None;
             thread.run_started_at = None;
         }
         for row in self.roster.values_mut().filter(|row| row.session_id == id) {
@@ -3318,20 +3320,22 @@ impl Actor {
             }
             return;
         };
-        self.threads.entry(id.to_string()).or_default().stopping = Some(Instant::now());
+        let at = now_ms();
+        self.threads.entry(id.to_string()).or_default().stopping = Some(at);
         let abort = DaemonCommand::Abort { id: None, active_session_id: active, rest: daemon::no_rest() };
         match self.probe(abort, PROBE_TIMEOUT_MS).await {
-            Ok(_) => self.later(STOP_GRACE, Command::StopCheck { thread: id.to_string() }),
+            Ok(_) => self.later(STOP_GRACE, Command::StopCheck { thread: id.to_string(), at }),
             Err(error) => {
                 self.mailbox.notice(NoticeLevel::Warning, format!("Eukhe did not take the stop request: {error}"));
-                self.itself.send(Command::StopCheck { thread: id.to_string() }).ok();
+                self.itself.send(Command::StopCheck { thread: id.to_string(), at }).ok();
             }
         }
     }
 
-    async fn stop_check(&mut self, id: &str) {
-        let Some(thread) = self.threads.get_mut(id) else { return };
-        if thread.stopping.take().is_none() || !self.running(id) {
+    async fn stop_check(&mut self, id: &str, at: i64) {
+        let Some(thread) = self.threads.get_mut(id).filter(|thread| thread.stopping == Some(at)) else { return };
+        thread.stopping = None;
+        if thread.sent.at > at || !self.running(id) {
             return;
         }
         let Some(active) = self.daemon_active(id) else {

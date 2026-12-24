@@ -122,6 +122,7 @@
               pkgs.at-spi2-core
               pkgs.xwd
               pkgs.rsync
+              pkgs.bun
               pkgs.patchelf
             ];
             buildInputs = [

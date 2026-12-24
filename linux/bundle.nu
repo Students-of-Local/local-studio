@@ -32,6 +32,7 @@ def main [--profile (-p): string = "debug"] {
     for file in ["package.json" "bun.lock" "tsconfig.json"] {
         cp ($controller | path join $file) $target
     }
+    do { cd $target; ^bun install --production --frozen-lockfile }
     skill-pins copy $repo ($target_root | path join "skills") ($bundle | path join "share" "local-studio" "skills" "inference-optimisation")
     print $bundle
 }

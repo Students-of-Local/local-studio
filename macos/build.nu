@@ -89,6 +89,7 @@ def bundle-controller [repo: path, target: path] {
     for file in ["package.json" "bun.lock" "tsconfig.json"] {
         cp ($source | path join $file) $target
     }
+    do { cd $target; ^bun install --production --frozen-lockfile }
 }
 
 def main [

@@ -102,7 +102,7 @@ nu macos/build.nu --configuration Release
 open macos/build/Release/LocalStudio.app
 ```
 
-Needs macOS 26+ on Apple Silicon, Xcode 26+, Rust 1.98 and Nushell. The build fetches the
+Needs macOS 26+ on Apple Silicon, Xcode 26+, Rust 1.98, Nushell and Bun. The build fetches the
 pinned Eukhe release and checks it against the hash committed in the repo.
 
 ## First launch

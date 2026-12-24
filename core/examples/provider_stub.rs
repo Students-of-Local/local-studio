@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 const MODELS: [&str; 2] = ["stub-1", "stub-2"];
 const CHUNK_ID: &str = "chatcmpl-stub";
 const CHUNK_OBJECT: &str = "chat.completion.chunk";
+const REFUSED: &[u8] = b"refuse this turn";
 
 struct Request {
     line: String,
@@ -150,6 +151,9 @@ fn serve(stream: &TcpStream, key: &str) -> anyhow::Result<()> {
                 data: MODELS.map(|id| ModelEntry { id, object: "model", owned_by: "stub", context_length: 32768 }),
             };
             respond(stream, "200 OK", "application/json", &serde_json::to_vec(&list)?)
+        }
+        ("POST", "/v1/chat/completions") if request.body.windows(REFUSED.len()).any(|part| part == REFUSED) => {
+            respond(stream, "400 Bad Request", "application/json", br#"{"error":{"message":"refused as asked"}}"#)
         }
         ("POST", "/v1/chat/completions") => {
             let model = serde_json::from_slice::<ChatRequest<'_>>(&request.body)

@@ -3911,7 +3911,7 @@ impl Actor {
             self.dirty = true;
         }
         match event {
-            SessionEvent::AgentEnd { .. } => self.agent_end(&id).await,
+            SessionEvent::AgentEnd { messages } => self.agent_end(&id, transcript::ended_in_error(messages)).await,
             SessionEvent::CompactionEnd { result: Some(_), .. } => {
                 if let Err(error) = self.attach(&id, active).await {
                     self.mailbox.notice(NoticeLevel::Error, error);
@@ -3921,7 +3921,7 @@ impl Actor {
         }
     }
 
-    async fn agent_end(&mut self, id: &str) {
+    async fn agent_end(&mut self, id: &str, failed: bool) {
         let finished = matches!(self.step(id, Seen::Ended), Report::Finished);
         if !self.running(id) {
             if let Some(thread) = self.threads.get_mut(id) {
@@ -3930,7 +3930,7 @@ impl Actor {
         }
         self.fetch_entries(id, self.mailbox.watched(id)).await;
         if finished {
-            self.report_end(id, false);
+            self.report_end(id, failed);
         }
         self.reload_context(id).await;
         if self.mailbox.watched(id) {

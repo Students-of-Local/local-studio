@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Context};
 use local_studio_core::{
-    CustomProvider, Delivery, Item, LocalEngine, ModelOption, ModelRef, ProviderApi, ProviderCredential, ProviderKey,
-    ProviderKind, ProviderModel, ProviderStatus, StudioConfig, ThreadRow, ThreadSettings, ThreadStatus, Update,
-    WorktreeChoice,
+    CustomProvider, Delivery, Item, LocalEngine, ModelOption, ModelRef, NotificationKind, ProviderApi,
+    ProviderCredential, ProviderKey, ProviderKind, ProviderModel, ProviderStatus, StudioConfig, ThreadRow,
+    ThreadSettings, ThreadStatus, Update, WorktreeChoice,
 };
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::Deserialize;
@@ -27,6 +27,7 @@ type Session = support::session::Session<View>;
 const KEY: &str = "sk-stub-local-smoke-0001";
 const WRONG_KEY: &str = "sk-stub-wrong-0002";
 const OPENAI_KEY: &str = "sk-openai-smoke-not-real";
+const REFUSED: &str = "refuse this turn";
 
 #[derive(Default)]
 struct View {
@@ -41,6 +42,7 @@ struct View {
     thread_models: HashMap<String, ModelRef>,
     done: Vec<String>,
     failed: Vec<(String, String)>,
+    ends: Vec<(String, NotificationKind)>,
 }
 
 #[expect(clippy::disallowed_types, reason = "the providers are compared whole, as written")]
@@ -194,6 +196,7 @@ impl Fold for View {
                 self.done.push(request);
             }
             Update::RequestFailed { request, message } => self.failed.push((request, message)),
+            Update::Notification { thread, kind, .. } => self.ends.push((thread, kind)),
             Update::Thread { thread, info } => self.thread_models.extend(info.model.map(|model| (thread, model))),
             Update::ThreadStarted { .. }
             | Update::Connection { .. }
@@ -210,7 +213,6 @@ impl Fold for View {
             | Update::Skills { .. }
             | Update::Subagents { .. }
             | Update::MessageImage { .. }
-            | Update::Notification { .. }
             | Update::ComputerUse { .. }
             | Update::ComputerBar { .. }
             | Update::ComputerSwitch { .. }
@@ -496,7 +498,9 @@ fn add_and_chat(session: &mut Session, agent: &Path, port: u16, project: &str) -
     session.pump("a thread opened before the model existed switches to it and gets the reply", |view| {
         view.answer(&thread).contains("Stub reply from stub-2 (key ok).")
             && view.on_model(&thread, "stub-endpoint", "stub-2")
+            && view.idle(&thread)
     })?;
+    refused_turn(session, &thread)?;
 
     let request = session.request();
     studio.add_custom_provider(
@@ -573,6 +577,23 @@ fn edit_and_keys(session: &mut Session, agent: &Path, port: u16) -> anyhow::Resu
         view.provider("openai").is_some_and(|provider| provider.credential == ProviderCredential::Missing)
     })?;
     ensure!(!auth_keys(agent)?.contains("openai"), "openai key left in auth.json");
+    Ok(())
+}
+
+fn refused_turn(session: &mut Session, thread: &str) -> anyhow::Result<()> {
+    session.view.ends.clear();
+    let request = session.request();
+    session.studio.send(request, thread.to_owned(), prompt(REFUSED), Delivery::Default);
+    session.pump("a turn the endpoint refuses ends", |view| !view.ends.is_empty() && view.idle(thread))?;
+    session.settle(Duration::from_secs(1))?;
+    ensure!(
+        session.view.ends == [(thread.to_owned(), NotificationKind::Failed)],
+        "a refused turn must be announced failed exactly once: {:?}",
+        session.view.ends
+    );
+    let status = session.view.threads.iter().find(|row| row.id == thread).map(|row| row.status);
+    ensure!(status == Some(ThreadStatus::Failed), "the row of a refused turn shows {status:?}");
+    println!("ok   a refused turn is shown failed once and never finished");
     Ok(())
 }
 

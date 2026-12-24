@@ -453,10 +453,12 @@ def check-cites [ctx: record]: nothing -> record {
         let none = if ($cites | is-empty) and ($smokes | is-empty) and ($gate | is-empty) { "cites no check: name a path, a `path:name`, a smoke or a gate mode, or mark the row PLANNED" }
         $paths | append $examples | append $unmoded | append $none | append $row.shape | compact | each { |problem| $"  ($row.file) ($row.id): ($problem)" }
     } | flatten)
-    if ($wrong | is-empty) {
+    let planted = (sh $ctx.tree {} ["nu" "--no-config-file" "-c" "use gate.nu [anchors]; anchors . | each { print $in } | ignore"])
+    let problems = ($wrong | append (if $planted.ok { $planted.text | lines } else { $"  gate.nu cannot build its selftest plants from this tree:\n($planted.text)" }))
+    if ($problems | is-empty) {
         return { status: pass, note: $"($rows | length) rows not PLANNED cite only what the tree has" }
     }
-    { status: fail, note: $"a spec row's Check cites what the tree does not have; change the row with the change that moved its check:\n($wrong | str join "\n")" }
+    { status: fail, note: $"a spec row's Check cites, or a selftest plant edits, what the tree does not have; change the row or the plant with the change that moved it:\n($problems | str join "\n")" }
 }
 
 def check-fmt [ctx: record]: nothing -> record {
@@ -1267,7 +1269,18 @@ def flow-plant [name: string, says: string, find: string, put: string]: nothing 
     { name: $name, mode: fast, expect: [workflows], says: $"planted\\.yml ($says)", plant: [(edit ".github/workflows/planted.yml" "" (second-flow | str replace $find $put))] }
 }
 
-def plants [tag: string, revision: string, unpinned: path, hashes: string, skills: string, version: string, decide: record]: nothing -> list<record> {
+def unpinned []: nothing -> path {
+    home | path join "eukhe-unpinned"
+}
+
+def plants [read: closure]: nothing -> list<record> {
+    let manifest = (do $read "Cargo.toml" | from toml)
+    let tag = $manifest.workspace.dependencies.eukhe-client.tag
+    let version = $manifest.workspace.package.version
+    let revision = (do $read "Cargo.lock" | from toml | get package | where name == "eukhe-client" | get source.0 | split row "#" | last)
+    let hashes = (do $read $HASHES)
+    let skills = (do $read $SKILL_PINS)
+    let decide = { spec: (do $read $SPEC), lib: (do $read "decide/src/lib.rs"), lock: (do $read $ANNEAL_LOCK), request: (do $read $ANNEAL_REQUEST), manifest: (do $read "decide/Cargo.toml") }
     let mac = if $nu.os-info.name == "macos" { [macos] } else { [] }
     let flow = ".github/workflows/gate.yml"
     let bumped = [
@@ -1355,6 +1368,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, skill
         { name: spec-cites-renamed, mode: fast, expect: [cites], says: '`linux/src/smoke\.rs` has no `verify_turn`', plant: [(edit "linux/src/smoke.rs" "verify_turn" "verify_done")] }
         { name: spec-row-uncited, mode: fast, expect: [cites], says: 'ORD3: cites no check', plant: [(edit "spec/README.md" "\n| ORD2 |" "\n| ORD3 | The sidebar shows quickly. | L1 | By hand. |\n| ORD2 |")] }
         { name: guide-cites-renamed, mode: fast, expect: [guide cites], says: '`linux/src/app\.rs` has no `apply_one`', plant: [(edit "linux/src/app.rs" "apply_one" "apply_each")] }
+        { name: plant-left-behind, mode: fast, expect: [cites], says: 'selftest plant sound-change-everywhere: linux/src/main\.rs no longer holds', plant: [(edit $rust $entry "fn main() -> gtk::glib::ExitCode {\n")] }
         { name: comment-shaped-text, mode: fast, expect: [], plant: $texts }
         { name: never-started-unreported, mode: fast, expect: [anneal], says: 'proposition allW holdsB reach = true is false', needs: [anneal], plant: [
             (edit $lib "            Phase::Idle => is_nothing(report),\n            Phase::Sent => is_never_started(report),\n" "            Phase::Idle | Phase::Sent => is_nothing(report),\n")
@@ -1394,7 +1408,7 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, skill
         { name: wrong-screenshot-loaded, mode: push, expect: [smokes], says: '\ncomputer_smoke\n(?s:.*)is not the screenshot that call.s thumbnail was made from', needs: [login linux computer], plant: [(edit "core/src/studio.rs" "AgentMessage::ToolResult(result) if result.tool_call_id == call =>" "AgentMessage::ToolResult(result) if result.tool_call_id != call =>")] }
         { name: version-out-of-sync, mode: fast, expect: [version], says: 'controller/package\.json holds version', plant: [(edit "controller/package.json" $"\"version\": \"($version)\"" $"\"version\": \"($version)9\"")] }
         { name: type-error-swift, mode: push, expect: [macos], needs: [macos], plant: [(edit "macos/Sources/Design/Clock.swift" "" "let gatePlant: Int = \"planted\"\n")] }
-        { name: unpinned-eukhe-bin, mode: push, expect: [smokes], env: { EUKHE_BIN: $unpinned }, plant: [(edit $ts "" $right_type)] }
+        { name: unpinned-eukhe-bin, mode: push, expect: [smokes], env: { EUKHE_BIN: (unpinned) }, plant: [(edit $ts "" $right_type)] }
         { name: weakened-check, law: ran, mode: push, expect: [selftest], plant: [(edit "gate.nu" "def check-fmt [ctx: record]: nothing -> record {\n" "def check-fmt [ctx: record]: nothing -> record {\n    return { status: pass, note: \"\" }\n")] }
         { name: disabled-hook, law: ran, mode: push, expect: [selftest], plant: [(edit ".githooks/pre-commit" "exec nu" "exit 0\nexec nu")] }
         { name: skip-not-accepted, law: ran, mode: push, expect: ["smokes:skipped"], refuse: [smokes], plant: [(edit "eukhe.nu" "" $helper)] }
@@ -1408,6 +1422,19 @@ def plants [tag: string, revision: string, unpinned: path, hashes: string, skill
             (edit $GUIDE "" "\nSee `core/src/lib.rs:GATE_PLANT`.\n")
         ] }
     ]
+}
+
+export def anchors [tree: path]: nothing -> list<string> {
+    let read = { |file|
+        let path = ($tree | path join $file)
+        if ($path | path exists) { open --raw $path | decode utf-8 } else { "" }
+    }
+    plants $read | each { |plant|
+        $plant.plant | where { |change|
+            let text = (do $read $change.path)
+            $change.path =~ '\.(rs|ts|yml|md)$' and ($change.find | is-not-empty) and ($change.put | is-not-empty) and not ($text | str contains $change.find) and not ($text | str contains $change.put)
+        } | each { |change| $"  selftest plant ($plant.name): ($change.path) no longer holds `($change.find | str trim | lines | first)`" }
+    } | flatten
 }
 
 def apply [root: path, edits: list<record>] {
@@ -1494,18 +1521,12 @@ def "main selftest" [...only: string, --at: string = "HEAD"] {
     let base = (git $repo ["rev-parse" $"($at)^{commit}"])
     let agent = ($env.LOCAL_STUDIO_SMOKE_AGENT? | default "")
     hide-env --ignore-errors LOCAL_STUDIO_SMOKE_AGENT
-    let tag = (git $repo ["show" $"($base):Cargo.toml"] | from toml | get workspace.dependencies.eukhe-client.tag)
-    let revision = (git $repo ["show" $"($base):Cargo.lock"] | from toml | get package | where name == "eukhe-client" | get source.0 | split row "#" | last)
     mkdir (home)
-    let unpinned = (home | path join "eukhe-unpinned")
-    "#!/bin/sh\necho eukhe 0.0.0\n" | save -f $unpinned
-    ^chmod +x $unpinned
-    let hashes = (held $repo $base $HASHES)
-    let version = (git $repo ["show" $"($base):Cargo.toml"] | from toml | get workspace.package.version)
-    let decide = { spec: (held $repo $base $SPEC), lib: (held $repo $base "decide/src/lib.rs"), lock: (held $repo $base $ANNEAL_LOCK), request: (held $repo $base $ANNEAL_REQUEST), manifest: (held $repo $base "decide/Cargo.toml") }
+    "#!/bin/sh\necho eukhe 0.0.0\n" | save -f (unpinned)
+    ^chmod +x (unpinned)
     let desktop = (held $repo $base $"core/examples/($COMPUTER).rs" | is-not-empty)
     let skills = (held $repo $base $SKILL_PINS)
-    let all = (plants $tag $revision $unpinned $hashes $skills $version $decide)
+    let all = (plants { |file| held $repo $base $file })
     let unknown = ($only | where $it not-in $all.name)
     if ($unknown | is-not-empty) {
         error make { msg: $"no selftest plant named ($unknown | str join ', '); there are: ($all.name | str join ', ')" }

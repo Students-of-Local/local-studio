@@ -236,7 +236,8 @@ rejected).
 - `nu gate.nu selftest [plant ...] [--at <rev>]`: plants each break of `gate.nu:plants` in a
   scratch clone, side by side but for the real-model ones; each must be rejected by exactly its
   checks, for its own reason (else MISJUDGED). A check with no plant stops it; a plant that cannot
-  run here prints UNPROVEN.
+  run here prints UNPROVEN. A change to a line a plant replaces changes the plant too, or `cites`
+  rejects it (`gate.nu:anchors`).
 
 A check that cannot run prints `SKIPPED` and rejects unless named:
 `LOCAL_STUDIO_GATE_ACCEPT_SKIP=smokes git push`, or `--accept-skip` (`gate.nu:SKIPPABLE`).

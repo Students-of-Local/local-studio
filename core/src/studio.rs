@@ -1961,7 +1961,8 @@ impl Actor {
     fn note_text(&mut self, id: &str) {
         let Some(thread) = self.threads.get_mut(id) else { return };
         let Some(live) = thread.live.as_ref() else { return };
-        thread.text = Some(Arc::from(live.transcript.search_text()));
+        let known = thread.text.as_deref().or_else(|| self.saved.get(id).map(|saved| &*saved.text)).unwrap_or_default();
+        thread.text = Some(Arc::from(live.transcript.search_text(known)));
         if let Some(cwd) = thread.cwd.as_deref() {
             self.heads.remove(cwd);
         }
@@ -2804,7 +2805,8 @@ impl Actor {
             fork.project = project;
         });
         self.save();
-        self.threads.insert(fork_id.clone(), Thread { path, cwd, ..Thread::default() });
+        let text = Some(Arc::from(self.text_with(id, "")));
+        self.threads.insert(fork_id.clone(), Thread { path, cwd, text, ..Thread::default() });
         self.attach(&fork_id, &active).await?;
         self.note_text(&fork_id);
         self.mailbox.push(Update::ThreadStarted { draft: draft.to_owned(), thread: fork_id });

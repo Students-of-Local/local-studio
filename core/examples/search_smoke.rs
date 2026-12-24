@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{ensure, Context};
 use local_studio_core::{
-    Delivery, StudioConfig, ThreadRow, ThreadSearchHit, ThreadStatus, TranscriptOp, Update, WorktreeChoice,
+    Delivery, ItemKind, StudioConfig, ThreadRow, ThreadSearchHit, ThreadStatus, TranscriptOp, Update, WorktreeChoice,
 };
 use serde::Serialize;
 
@@ -157,6 +157,7 @@ struct View {
     threads: Vec<ThreadRow>,
     asked: u32,
     opened: Vec<String>,
+    compacted: HashSet<String>,
     answers: HashMap<String, Vec<ThreadSearchHit>>,
     newest: String,
     superseded: usize,
@@ -174,6 +175,19 @@ impl View {
     fn working(&self, id: &str) -> bool {
         self.row(id).is_some_and(|row| matches!(row.status, ThreadStatus::Working))
     }
+
+    fn transcript(&mut self, thread: String, op: &TranscriptOp) {
+        let items = match op {
+            TranscriptOp::Reset { items } => {
+                self.opened.push(thread.clone());
+                items.as_slice()
+            }
+            TranscriptOp::Insert { item, .. } | TranscriptOp::Update { item, .. } => std::slice::from_ref(item),
+        };
+        if items.iter().any(|item| matches!(item.kind, ItemKind::Compaction { .. })) {
+            self.compacted.insert(thread);
+        }
+    }
 }
 
 impl Fold for View {
@@ -182,13 +196,12 @@ impl Fold for View {
     fn apply(&mut self, update: Update) -> anyhow::Result<()> {
         match update {
             Update::Threads { threads } => self.threads = threads,
-            Update::Transcript { thread, op: TranscriptOp::Reset { .. } } => self.opened.push(thread),
+            Update::Transcript { thread, op } => self.transcript(thread, &op),
             Update::ThreadSearch { request, hits } => {
                 self.superseded += usize::from(request != self.newest);
                 self.answers.insert(request, hits);
             }
-            Update::Transcript { .. }
-            | Update::ThreadStarted { .. }
+            Update::ThreadStarted { .. }
             | Update::Connection { .. }
             | Update::Projects { .. }
             | Update::Usage { .. }
@@ -709,8 +722,22 @@ fn first_run(config: StudioConfig, work: &Path, planted: &Planted) -> anyhow::Re
             "precondition: the run of the second prompt ended before its search was answered"
         );
         session.pump("second prompt answered", |view| view.settled(&fresh))?;
+        compacted(session, &fresh)?;
         Ok(fresh)
     })
+}
+
+fn compacted(session: &mut Session, thread: &str) -> anyhow::Result<()> {
+    session.studio.select_thread(Some(thread.to_owned()));
+    session.studio.compact(thread.to_owned());
+    session.pump("thread compacted", |view| view.compacted.contains(thread))?;
+    let text = prompt("Reply with only the word ok.");
+    session.studio.send("send-after-compaction".to_owned(), thread.to_owned(), text, Delivery::Default);
+    session.pump("prompt after the compaction running", |view| view.working(thread))?;
+    session.pump("prompt after the compaction answered", |view| view.settled(thread))?;
+    ranked_first(session, "a message from before the compaction", APPENDED, thread)?;
+    session.studio.select_thread(None);
+    Ok(())
 }
 
 fn second_run(config: StudioConfig, planted: &Planted, fresh: &str) -> anyhow::Result<()> {
@@ -740,9 +767,16 @@ enum Archive {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct KeepEverySession {
+struct AgentSettings {
     session_archive_max_age_days: Archive,
     session_archive_max_sessions: Archive,
+    compaction: Compaction,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Compaction {
+    keep_recent_tokens: u32,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -757,9 +791,10 @@ fn main() -> anyhow::Result<()> {
         ensure!(status.success(), "git init {}", project.display());
     }
     let _credentials = real_model::install(&scratch.agent)?;
-    scratch.settings(KeepEverySession {
+    scratch.settings(AgentSettings {
         session_archive_max_age_days: Archive::Off,
         session_archive_max_sessions: Archive::Off,
+        compaction: Compaction { keep_recent_tokens: 10 },
     })?;
     let planted = plant(&scratch.agent.join("sessions"), &scratch.work)?;
     let temp = root.join("tmp");

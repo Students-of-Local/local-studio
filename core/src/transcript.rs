@@ -264,8 +264,11 @@ impl Transcript {
         self.items.iter().find_map(|item| item.kind.user_text().filter(|text| !text.trim().is_empty()))
     }
 
-    pub(crate) fn search_text(&self) -> String {
-        joined(self.items.iter().flat_map(|item| item.kind.user_text().into_iter().chain(item.kind.answer_texts())))
+    pub(crate) fn search_text(&self, known: &str) -> String {
+        let compacted = self.items.iter().any(|item| matches!(item.kind, ItemKind::Compaction { .. }));
+        let known = if compacted { known } else { "" };
+        let said = self.items.iter().flat_map(|item| item.kind.user_text().into_iter().chain(item.kind.answer_texts()));
+        joined(std::iter::once(known).chain(said.filter(|part| !known.contains(part))))
     }
 
     pub(crate) fn last_answer(&self) -> Option<&str> {

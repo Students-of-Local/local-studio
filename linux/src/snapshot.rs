@@ -48,7 +48,7 @@ pub fn start(app: &Rc<App>, dir: PathBuf, filter: Option<String>, failed: Rc<Cel
                 settle(700).await;
             }
             let path = dir.join(format!("{scene}.png"));
-            match capture(&app.window, &path) {
+            match capture_drawn(&app.window, &path).await {
                 Ok(()) => {
                     rendered += 1;
                     println!("ok   {}", path.display());
@@ -67,6 +67,17 @@ pub fn start(app: &Rc<App>, dir: PathBuf, filter: Option<String>, failed: Rc<Cel
 
 async fn settle(millis: u64) {
     glib::timeout_future(Duration::from_millis(millis)).await;
+}
+
+async fn capture_drawn(window: &adw::ApplicationWindow, path: &Path) -> Result<(), CaptureError> {
+    let mut waited = 0;
+    loop {
+        match capture(window, path) {
+            Err(CaptureError::NothingRendered) if waited < 10_000 => settle(20).await,
+            captured => return captured,
+        }
+        waited += 20;
+    }
 }
 
 enum CaptureError {

@@ -2143,17 +2143,27 @@ impl Actor {
     async fn undo_turn(&mut self, id: &str) -> Result<UndoOutcome, String> {
         let active = self.ensure_open(id).await?;
         let client = self.client()?;
+        let folder = self.threads.get(id).and_then(|thread| thread.cwd.clone());
+        let turn = match &folder {
+            Some(folder) => self.workspace.turn(folder).await,
+            None => None,
+        };
         match client.undo_turn(&active).await {
-            Ok(reply) => Ok(UndoOutcome::Restored {
-                text: undo_text(&reply),
-                paths: reply.restored,
-                left: reply.left,
-                not_undone: reply
-                    .not_undone
-                    .into_iter()
-                    .map(|effect| ReportLine { id: effect.id, what: effect.command })
-                    .collect(),
-            }),
+            Ok(reply) => {
+                if let Some(folder) = folder {
+                    self.workspace.files_undone(folder, reply.restored.clone(), turn);
+                }
+                Ok(UndoOutcome::Restored {
+                    text: undo_text(&reply),
+                    paths: reply.restored,
+                    left: reply.left,
+                    not_undone: reply
+                        .not_undone
+                        .into_iter()
+                        .map(|effect| ReportLine { id: effect.id, what: effect.command })
+                        .collect(),
+                })
+            }
             Err(error) => match refusal(&error) {
                 Refusal::NothingToUndo => Ok(UndoOutcome::NothingToUndo),
                 Refusal::RunInProgress => Ok(UndoOutcome::RunInProgress),
@@ -2566,6 +2576,9 @@ impl Actor {
         };
         thread.step(seen);
         thread.run_started_at = thread.run_started_at.or(Some(now_ms()));
+        if let Some(cwd) = thread.cwd.as_deref().filter(|_| matches!(seen, Seen::Sent)) {
+            self.workspace.keep_files(cwd);
+        }
         self.emit_info(id);
         self.store.update(id, |flags| {
             flags.settled_at = None;

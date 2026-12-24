@@ -11,7 +11,8 @@
 - **Tool card**: a timeline row for one agent step (read, edit, command, web, agent, computer).
 - **Subagent**: an agent a thread starts for part of its work; shown in the Agents panel.
 - **Compaction**: Eukhe shortening a long thread's history; a notice marks it.
-- **Worktree**: a separate git checkout a thread can work in, so threads do not collide.
+- **Worktree**: a separate git checkout a thread can work in, with a jj history of its
+  own, so threads do not collide.
 - **Shelves**: sidebar groups: Active, Pinned, Snoozed, Settled, Archive, Working.
 - **Settle**: mark a thread done; it moves to Settled.
 - **Compare Models**: send one prompt to several models, one thread each ("Run on several

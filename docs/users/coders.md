@@ -112,6 +112,26 @@ stepping on each other. Each gets its own checkout and branch. Cleanup rules for
 worktrees are in Settings > Storage. *New Thread on `<branch>`* starts a thread on an
 existing branch.
 
+Each worktree also has its own [jj](https://jj-vcs.dev) history, in its `.jj` folder. The app
+records the files there before each prompt and after each run, also the ones nobody committed.
+You and the agent keep using git as usual; with the `jj` tool installed, these work in the
+worktree too:
+
+- `jj op log` lists the recorded states, and `jj op restore <id>` goes back to one: files,
+  uncommitted work and the branch, even after a `git reset --hard`. The branch moves the next
+  time the app reads the worktree.
+- `jj undo` takes back the last step.
+- `jj commit -m "..."` commits to the branch. A jj commit without a description stays uncommitted
+  work.
+
+An agent can also open more checkouts of a worktree with `eukhe workspace`. They share its history,
+and what they merge back arrives as uncommitted work.
+
+None of this can reach your project folder or another thread. What it does not keep: files git
+ignores, new files over 1 MB, and the history itself once the worktree is cleaned up. A
+repository jj cannot read exactly as git does (Git LFS, a sparse checkout, a partial clone)
+gets a plain git worktree without a history. A `.jj` folder you made yourself is left alone.
+
 ## 5. Harnesses: Eukhe, Claude Code, Codex
 
 Today every thread runs on Eukhe. Eukhe can call many providers (Anthropic, OpenAI, local
@@ -133,6 +153,9 @@ These are Eukhe's features, shown in the timeline (spec CNV6, CNV7).
 - **Undo** asks first. Then it puts the **whole project** back to how it was at the start
   of the newest prompt not yet undone. It also takes back your manual edits and other
   threads' changes made since. Press Undo again to go one prompt further back.
+  In a worktree, a pull made since then that is not committed yet is taken back too. Undo
+  moves no commits: after a finished pull or a commit, the files are older than the branch,
+  and committing them would take that work out of it.
   `Cmd+Z` triggers it when no text field or terminal has focus. Undo is refused while a
   run is going.
 - **Run report**: if the run did something outside the project (for example wrote a file
@@ -186,6 +209,11 @@ a terminal has focus.
 
 - The thread header has one git button whose main action fits the state: *Commit*,
   *Pull*, *Push*, *Publish*, *Create PR* or *View PR*.
+- *Pull* in your project folder only moves the branch forward, and refuses when you have commits
+  of your own. In a thread's worktree it merges, over uncommitted work too. When both sides
+  changed the same lines, the conflicts are marked in the files: resolve them, or ask the agent
+  to, then *Commit*. On macOS the button reads *Sync* (pull, then push) when you also have
+  commits to push.
 - Commit messages and PR text are written by a text model. Set its writing style,
   instructions and PR templates in Settings > Source Control. Merge method, background
   fetch and auto-pull are there too.

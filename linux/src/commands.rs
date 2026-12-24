@@ -212,7 +212,7 @@ fn move_by(app: &Rc<App>, id: &str, delta: isize) {
 
 pub fn git(app: &Rc<App>, progress: &str, call: fn(&local_studio_core::Studio, String, String)) {
     let Some(dir) = app.state.borrow().workspace_dir().map(str::to_owned) else { return };
-    let request = app.core.request();
+    let request = app.ask(crate::app::Target::Git);
     app.toast(progress);
     app.core.run(|studio| call(studio, request, dir));
 }

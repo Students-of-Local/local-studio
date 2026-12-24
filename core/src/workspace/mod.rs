@@ -6,6 +6,7 @@ mod files;
 mod forge;
 mod git;
 mod history;
+mod jj;
 mod kernel;
 mod links;
 mod local;
@@ -15,6 +16,7 @@ mod projects;
 mod providers;
 pub(crate) mod settings;
 mod setup;
+mod swap;
 mod terminal;
 mod time;
 mod usage;
@@ -255,6 +257,7 @@ impl Workspace {
 
     async fn read_status(&self, project: &str) -> Result<(), String> {
         let read = self.inner.status_reads.fetch_add(1, Ordering::SeqCst);
+        let _ = git::settle(Path::new(project)).await;
         let mut status = git::status(Path::new(project)).await?;
         if let (Some(branch), Some(_)) = (&status.branch, &status.upstream) {
             if let Some((pull, head)) = self.pull_request_for(project, branch).await {
@@ -300,6 +303,27 @@ impl Workspace {
     fn forget_pull_requests(&self, project: &str) {
         self.inner.pull_requests.lock().unwrap_or_else(PoisonError::into_inner).remove(project);
         self.refresh_links_for(project, Duration::ZERO);
+    }
+
+    pub(crate) fn keep_files(&self, folder: &str) {
+        let folder = PathBuf::from(folder);
+        self.inner.runtime.spawn(async move { git::settle(&folder).await });
+    }
+
+    pub(crate) async fn turn(&self, folder: &str) -> Option<git::Turn> {
+        git::turn(Path::new(folder)).await
+    }
+
+    pub(crate) fn files_undone(&self, folder: String, restored: Vec<String>, turn: Option<git::Turn>) {
+        let workspace = self.clone();
+        self.inner.runtime.spawn(async move {
+            if let Some(turn) = turn {
+                if let Err(message) = git::undone(Path::new(&folder), restored, turn).await {
+                    workspace.error(format!("Undo left a pull open in {folder}: {message}"));
+                }
+            }
+            workspace.git_status(folder);
+        });
     }
 
     pub(crate) fn git_status(&self, project: String) {
@@ -420,6 +444,7 @@ impl Workspace {
             request,
             async move {
                 let style = workspace.setting(|settings| settings.writing_style);
+                git::resolved(Path::new(&project)).await?;
                 let message = match message.filter(|text| !text.trim().is_empty()) {
                     Some(message) => Some(message),
                     None => workspace.generated_commit_message(Path::new(&project)).await,
@@ -527,8 +552,9 @@ impl Workspace {
         self.answer(
             request,
             async move {
-                let done = git::pull(Path::new(&project)).await?;
-                workspace.status_done(&project, done).await
+                let pulled = git::pull(Path::new(&project)).await;
+                let read = workspace.read_status(&project).await;
+                pulled.and_then(|message| read.map(|()| message))
             },
             done,
         );

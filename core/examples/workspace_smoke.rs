@@ -8,16 +8,18 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
 use local_studio_core::{
-    Branch, ColorScheme, Device, DiffLineKind, DiffScope, FileContent, FileDiff, FileEntry, GitStatus, Keybinding,
-    LocalDashboard, LocalSnapshot, MergeMethod, NewThreadWorkspace, ProjectScript, ProjectSettings, ProviderStatus,
-    PullRequestDetail, SearchHit, SendShortcut, Settings, SetupStage, SetupStageState, Shelf, SnapshotSound, Studio,
-    StudioConfig, TerminalColor, TerminalFrame, TerminalKey, TerminalKeyAction, TerminalMods, TerminalMouse,
-    TerminalMouseAction, TerminalMouseButton, TerminalPoint, TerminalRow, TerminalScroll, TerminalSelect, TerminalSize,
-    ThreadRow, ThreadStatus, Update, UsageReport, WorktreeChoice, WritingStyle,
+    Branch, ColorScheme, Delivery, Device, DiffLineKind, DiffScope, FileContent, FileDiff, FileEntry, GitStatus,
+    Keybinding, LocalDashboard, LocalSnapshot, MergeMethod, NewThreadWorkspace, ProjectScript, ProjectSettings,
+    ProviderStatus, PullRequestDetail, SearchHit, SendShortcut, Settings, SetupStage, SetupStageState, Shelf,
+    SnapshotSound, Studio, StudioConfig, TerminalColor, TerminalFrame, TerminalKey, TerminalKeyAction, TerminalMods,
+    TerminalMouse, TerminalMouseAction, TerminalMouseButton, TerminalPoint, TerminalRow, TerminalScroll,
+    TerminalSelect, TerminalSize, ThreadRow, ThreadStatus, UndoOutcome, Update, UsageReport, WorktreeChoice,
+    WritingStyle,
 };
 
 mod support;
 
+use support::history;
 use support::real_model::{self, thread_settings};
 use support::scratch::{arguments, which, Scratch};
 use support::session::{prompt, Fold};
@@ -58,6 +60,7 @@ struct View {
     project_settings: Vec<(String, ProjectSettings, Settings)>,
     setups: Vec<(String, Vec<SetupStage>, bool, Option<String>)>,
     pulls: Vec<String>,
+    undone: HashMap<String, UndoOutcome>,
 }
 
 impl View {
@@ -216,6 +219,9 @@ impl Fold for View {
             Update::PullRequestDetail { request, detail } => self.details.push((request, detail)),
             Update::Devices { request, devices } => self.devices.push((request, devices)),
             Update::PullRequests { request, .. } => self.pulls.push(request),
+            Update::TurnUndone { request, outcome, .. } => {
+                self.undone.insert(request, outcome);
+            }
             Update::ProjectScripts { project, scripts } => self.project_scripts.push((project, scripts)),
             Update::ProjectSettings { project, settings, effective } => {
                 self.project_settings.push((project, settings, effective));
@@ -262,7 +268,6 @@ impl Fold for View {
             | Update::ComputerSwitch { .. }
             | Update::BrowserUse { .. }
             | Update::LssUse { .. }
-            | Update::TurnUndone { .. }
             | Update::TurnDiff { .. }
             | Update::ProviderModels { .. }
             | Update::Daemon { .. }
@@ -512,6 +517,7 @@ fn first_run(harness: &mut Harness, repo: &Path, port: u16, fixtures: &Path) -> 
     }
     forge(harness, &project, fixtures)?;
     missing_upstream(harness, fixtures)?;
+    worktree_history(harness, fixtures)?;
     devices(harness)?;
     for step in [settings_providers_usage, project_scripts_and_settings, worktree_setup, worktree_status] {
         step(harness, &project)?;
@@ -955,6 +961,269 @@ fn late_status(harness: &mut Harness, fixtures: &Path, clone: &Path) -> anyhow::
     harness.settle(Duration::from_secs(3))?;
     ensure!(newest(&harness.view), "the old status read replaced the newer one: {:?}", harness.view.status(&path));
     println!("ok   the old status read, finished last, changes nothing");
+    Ok(())
+}
+
+fn worktree_history(harness: &mut Harness, fixtures: &Path) -> anyhow::Result<()> {
+    let team = fixtures.join("team");
+    git_each(
+        fixtures,
+        &[
+            &["init", "--quiet", "--bare", "-b", "main", "team.git"],
+            &["clone", "--quiet", "team.git", "team"],
+            &["-C", "team", "config", "user.name", "Local Studio Smoke"],
+            &["-C", "team", "config", "user.email", "smoke@localhost"],
+        ],
+    )?;
+    publish(&team, &[("poem.txt", "one\ntwo\nthree\n"), ("kept.txt", "kept\n")], "First")?;
+    let request = harness.request();
+    harness.studio.create_worktree(
+        request.clone(),
+        team.to_string_lossy().into_owned(),
+        "smoke/history".to_owned(),
+        Some("origin/main".to_owned()),
+    );
+    let (_, path) =
+        harness.answer_with("worktree with a history of its own", &request, "path", |view| view.done.pop())?;
+    let worktree = Path::new(&path);
+    ensure!(worktree.join(".jj").is_dir(), "the worktree keeps no jj history");
+    ensure!(git(worktree, &["status", "--porcelain"])?.is_empty(), "the jj history shows as a change");
+    ensure!(history::is_first(worktree, &history::newest(worktree)?)?, "a first jj undo would empty the worktree");
+
+    write_files(worktree, &[("poem.txt", "one\nmine\nthree\n")])?;
+    git_each(worktree, &[&["commit", "--quiet", "-am", "Mine"]])?;
+    write_files(worktree, &[("half.txt", "half done\n")])?;
+    let shows = |view: &View, ahead: u32, changed: u32| {
+        view.status(&path).is_some_and(|status| {
+            status.branch.as_deref() == Some("smoke/history")
+                && status.ahead == ahead
+                && status.changed_files == changed
+        })
+    };
+    harness.studio.git_status(path.clone());
+    harness.pump("one commit and one new file", |view| shows(view, 1, 1))?;
+    let head = git(worktree, &["rev-parse", "HEAD"])?;
+    let before = history::newest(worktree)?;
+    git_each(worktree, &[&["reset", "--quiet", "--hard", "HEAD~1"], &["clean", "--quiet", "-fd"]])?;
+    std::fs::remove_file(worktree.join("kept.txt"))?;
+    harness.studio.git_status(path.clone());
+    harness.pump("the commit, the new file and an old file are gone", |view| shows(view, 0, 1))?;
+    history::restore(worktree, &before)?;
+    harness.studio.git_status(path.clone());
+    harness.pump("one jj restore brings back the branch and the uncommitted file", |view| shows(view, 1, 1))?;
+    ensure!(git(worktree, &["rev-parse", "HEAD"])? == head, "the branch is on another commit");
+    ensure!(std::fs::read_to_string(worktree.join("half.txt"))? == "half done\n", "the new file came back changed");
+    ensure!(worktree.join("kept.txt").is_file(), "the old file did not come back");
+    let refs = git(&team, &["for-each-ref", "--format=%(refname)"])?;
+    ensure!(
+        refs.split_terminator('\n').eq(["refs/heads/main", "refs/heads/smoke/history", "refs/remotes/origin/main"]),
+        "the user's repository got other refs: {refs}"
+    );
+    worktree_pulls(harness, &team, &path)
+}
+
+fn publish(team: &Path, files: &[(&str, &str)], message: &str) -> anyhow::Result<()> {
+    write_files(team, files)?;
+    git_each(team, &[&["add", "-A"], &["commit", "--quiet", "-m", message], &["push", "--quiet", "origin", "main"]])
+}
+
+fn worktree_pulls(harness: &mut Harness, team: &Path, path: &str) -> anyhow::Result<()> {
+    let worktree = Path::new(path);
+    publish(team, &[("poem.txt", "one\ntheirs\nthree\n"), ("theirs.txt", "new\n")], "Theirs")?;
+    let request = harness.request();
+    harness.studio.pull(request.clone(), path.to_owned());
+    let conflict = "with conflicts in poem.txt";
+    harness.refused("a conflicting pull is carried out and names the file", &request, conflict, "no conflict named")?;
+    let poem = std::fs::read_to_string(worktree.join("poem.txt"))?;
+    ensure!(poem.contains("<<<<<<< smoke/history\nmine\n") && poem.contains("theirs\n>>>>>>> origin/main"), "{poem}");
+    ensure!(worktree.join("theirs.txt").is_file() && worktree.join("half.txt").is_file(), "the pull lost a file");
+    let request = harness.request();
+    harness.studio.commit(request.clone(), path.to_owned(), Some("Joined".to_owned()));
+    let refusal = "Resolve the conflicts in poem.txt";
+    harness.refused("a commit with conflict markers left is refused", &request, refusal, "markers committed")?;
+    write_files(worktree, &[("poem.txt", "one\nboth\nthree\n")])?;
+    let request = harness.request();
+    harness.studio.commit(request.clone(), path.to_owned(), Some("Joined".to_owned()));
+    harness.answer("the resolved pull is committed", &request)?;
+    let parents = git(worktree, &["log", "-1", "--format=%P"])?;
+    ensure!(parents.split_whitespace().count() == 2, "the pull became no merge commit: {parents}");
+
+    publish(team, &[("more.txt", "more\n")], "More")?;
+    write_files(worktree, &[("half.txt", "still open\n")])?;
+    let request = harness.request();
+    harness.studio.pull(request.clone(), path.to_owned());
+    harness.answer("a pull over uncommitted work", &request)?;
+    let merged = "Merged 1 commit from origin/main into smoke/history.";
+    ensure!(harness.view.done.last().is_some_and(|(_, message)| message == merged), "{:?}", harness.view.done.last());
+    ensure!(std::fs::read_to_string(worktree.join("half.txt"))? == "still open\n", "uncommitted work was lost");
+    ensure!(git(worktree, &["status", "--porcelain"])?.trim() == "M half.txt", "the pull left other changes");
+    git_each(worktree, &[&["commit", "--quiet", "-am", "Done"]])?;
+    second_checkout(harness, team, path)?;
+
+    publish(team, &[("poem.txt", "one\ntheirs again\nthree\n")], "Theirs again")?;
+    let clash = |harness: &mut Harness, step: &str| {
+        let request = harness.request();
+        harness.studio.pull(request.clone(), path.to_owned());
+        harness.refused(step, &request, conflict, "no conflict named")
+    };
+    let open = || git(worktree, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).is_ok();
+    let before = history::newest(worktree)?;
+    clash(harness, "a second conflicting pull")?;
+    ensure!(open(), "git shows no merge to finish");
+    history::restore(worktree, &before)?;
+    harness.studio.git_status(path.to_owned());
+    harness.take("going back to before the pull ends git's merge too", View::STEP, |_| (!open()).then_some(()))?;
+    clash(harness, "the same pull again")?;
+    git_each(worktree, &[&["merge", "--quit"], &["checkout", "--quiet", "--force"]])?;
+    clash(harness, "a pull after git gave the last one up")?;
+    write_files(worktree, &[("poem.txt", "one\nsettled\nthree\n")])?;
+    git_each(worktree, &[&["commit", "--quiet", "-am", "Settled"]])?;
+    worktree_undo(harness, team, path)?;
+    worktree_refusals(harness, team, path)?;
+    let checkout = git(team, &["status", "--porcelain", "--branch"])?;
+    ensure!(checkout.trim() == "## main...origin/main", "the user's checkout moved: {checkout}");
+    Ok(())
+}
+
+fn second_checkout(harness: &mut Harness, team: &Path, path: &str) -> anyhow::Result<()> {
+    let worktree = Path::new(path);
+    let eukhe = std::env::args_os().nth(1).context("no eukhe")?;
+    let home = team.with_file_name("eukhe-home");
+    let workspace = |args: &[&str]| {
+        let mut command = Command::new(&eukhe);
+        command.arg("workspace").args(args).current_dir(worktree);
+        let ran = command.env("HOME", &home).env("EUKHE_CODING_AGENT_DIR", home.join("agent")).output()?;
+        ensure!(ran.status.success(), "eukhe workspace {args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        Ok(())
+    };
+    let head = git(worktree, &["rev-parse", "HEAD"])?;
+    let uncommitted = |harness: &mut Harness, step: &str, files: u32| {
+        harness.view.statuses.clear();
+        harness.studio.git_status(path.to_owned());
+        harness.pump(step, |view| view.status(path).is_some_and(|status| status.changed_files == files))?;
+        ensure!(git(worktree, &["rev-parse", "HEAD"])? == head, "{step}: the branch got a commit nobody made");
+        Ok(())
+    };
+    let name = worktree.file_name().context("no worktree name")?.to_string_lossy();
+    let side = worktree.with_file_name(format!("{name}-side"));
+    write_files(worktree, &[("half.txt", "with a second agent\n")])?;
+    workspace(&["add", "side"])?;
+    uncommitted(harness, "a second agent's checkout leaves the work uncommitted", 1)?;
+    write_files(&side, &[("side.txt", "side\n")])?;
+    workspace(&["merge", "side"])?;
+    uncommitted(harness, "the second agent's work arrives uncommitted", 2)?;
+    publish(team, &[("late.txt", "late\n")], "Late")?;
+    let request = harness.request();
+    harness.studio.pull(request.clone(), path.to_owned());
+    harness.answer("a pull over the second agent's work", &request)?;
+    workspace(&["remove", "side"])?;
+    let request = harness.request();
+    harness.studio.commit(request.clone(), path.to_owned(), Some("Both agents".to_owned()));
+    harness.answer("the work of both agents is committed", &request)?;
+    let files = git(worktree, &["show", "--format=%P", "--name-only", "HEAD"])?;
+    ensure!(files.split_whitespace().skip(1).eq(["half.txt", "side.txt"]), "another commit: {files}");
+    ensure!(!side.exists() && worktree.join("late.txt").is_file(), "the second checkout or the pull was lost");
+    Ok(())
+}
+
+fn worktree_undo(harness: &mut Harness, team: &Path, path: &str) -> anyhow::Result<()> {
+    let worktree = Path::new(path);
+    let poem = || std::fs::read_to_string(worktree.join("poem.txt"));
+    let open = || git(worktree, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).is_ok();
+    let write = |line: &str| {
+        let command = format!("{{ echo one; echo {line}; echo three; }} > poem.txt");
+        prompt(format!(
+            "Use the bash tool to run exactly this command once: `{command}`. Then reply with only the word done."
+        ))
+    };
+    let landed = |harness: &mut Harness, thread: &str, line: &str| {
+        let text = format!("one\n{line}\nthree\n");
+        harness.take(&format!("the agent wrote {line}"), View::STEP, |harness| {
+            let rested = harness.view.threads.iter().any(|row| row.id == thread && row.status != ThreadStatus::Working);
+            (rested && poem().is_ok_and(|poem| poem == text)).then_some(())
+        })
+    };
+    let undo = |harness: &mut Harness, thread: &str, step: &str| -> anyhow::Result<()> {
+        let request = harness.request();
+        harness.studio.undo_turn(request.clone(), thread.to_owned());
+        let outcome = harness.take(step, View::STEP, |harness| harness.view.undone.remove(&request))?;
+        ensure!(matches!(outcome, UndoOutcome::Restored { .. }), "{step}: {outcome:?}");
+        Ok(())
+    };
+    publish(team, &[("poem.txt", "one\nupstream\nthree\n")], "Upstream")?;
+    write_files(worktree, &[("poem.txt", "one\nearlier\nthree\n")])?;
+    let project = harness.add_project(team)?;
+    let settings = thread_settings(WorktreeChoice::Existing { path: path.to_owned() });
+    harness.studio.start_thread("undo".to_owned(), Some(project), write("agent"), settings);
+    let thread = harness.started("undo")?;
+    landed(harness, &thread, "agent")?;
+    let request = harness.request();
+    harness.studio.pull(request.clone(), path.to_owned());
+    harness.refused("a pull over the agent's work", &request, "with conflicts in poem.txt", "no conflict named")?;
+    let marked = poem()?;
+    let next = harness.request();
+    harness.studio.send(next, thread.clone(), write("both"), Delivery::Queue);
+    landed(harness, &thread, "both")?;
+
+    undo(harness, &thread, "Undo of the prompt that resolved the pull")?;
+    ensure!(poem()? == marked, "the conflict did not come back: {}", poem()?);
+    let request = harness.request();
+    harness.studio.commit(request.clone(), path.to_owned(), Some("Marked".to_owned()));
+    let refusal = "Resolve the conflicts in poem.txt";
+    harness.refused("the conflicts are open again", &request, refusal, "markers committed")?;
+    ensure!(open(), "Undo ended a pull that is still in the files");
+
+    undo(harness, &thread, "Undo of the prompt before the pull")?;
+    harness.take("Undo to before the pull ends git's merge", View::STEP, |_| (!open()).then_some(()))?;
+    ensure!(poem()? == "one\nearlier\nthree\n", "Undo left another poem: {}", poem()?);
+    let request = harness.request();
+    harness.studio.commit(request.clone(), path.to_owned(), Some("Earlier".to_owned()));
+    harness.answer("the work from before the pull is committed", &request)?;
+    let parents = git(worktree, &["log", "-1", "--format=%P"])?;
+    ensure!(parents.split_whitespace().count() == 1, "a merge without upstream's change was committed: {parents}");
+    Ok(())
+}
+
+fn worktree_refusals(harness: &mut Harness, team: &Path, path: &str) -> anyhow::Result<()> {
+    let worktree = Path::new(path);
+    let refuse = |harness: &mut Harness, step: &str, refusal: &str| {
+        let request = harness.request();
+        harness.studio.pull(request.clone(), path.to_owned());
+        harness.refused(step, &request, refusal, "the pull went ahead")
+    };
+    publish(team, &[("local.txt", "theirs\n")], "Local")?;
+    write_files(team, &[(".git/info/exclude", "local.txt\n")])?;
+    write_files(worktree, &[("local.txt", "mine\n")])?;
+    refuse(harness, "a pull that would replace an ignored file", "in no commit: local.txt")?;
+    ensure!(std::fs::read_to_string(worktree.join("local.txt"))? == "mine\n", "the ignored file was replaced");
+    std::fs::remove_file(worktree.join("local.txt"))?;
+
+    std::fs::remove_file(team.join("poem.txt"))?;
+    std::os::unix::fs::symlink("theirs.txt", team.join("poem.txt"))?;
+    publish(team, &[], "Link")?;
+    write_files(worktree, &[("poem.txt", "one\nmine\nthree\n")])?;
+    refuse(harness, "a pull that would replace an edited file with a link", "in no commit: poem.txt")?;
+    ensure!(std::fs::read_to_string(worktree.join("poem.txt"))? == "one\nmine\nthree\n", "the edit was replaced");
+    git_each(worktree, &[&["checkout", "--quiet", "--", "poem.txt"]])?;
+
+    git_each(worktree, &[&["checkout", "--quiet", "-b", "smoke/side"]])?;
+    write_files(worktree, &[("poem.txt", "one\nside\nthree\n")])?;
+    git_each(worktree, &[&["commit", "--quiet", "-am", "Side"], &["checkout", "--quiet", "smoke/history"]])?;
+    write_files(worktree, &[("poem.txt", "one\nother\nthree\n")])?;
+    git_each(worktree, &[&["commit", "--quiet", "-am", "Other"]])?;
+    ensure!(git(worktree, &["merge", "--quiet", "smoke/side"]).is_err(), "the merge has no conflict");
+    refuse(harness, "a pull during a merge of the user's own", "Git has a merge")?;
+    git_each(worktree, &[&["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], &["merge", "--abort"]])?;
+
+    std::fs::remove_file(worktree.join(".jj/local-studio"))?;
+    let before = history::newest(worktree)?;
+    git_each(worktree, &[&["commit", "--quiet", "--allow-empty", "-m", "Not ours"]])?;
+    let ahead = git(worktree, &["rev-list", "--count", "@{upstream}..HEAD"])?.trim().parse::<u32>()?;
+    harness.studio.git_status(path.to_owned());
+    harness.pump("a worktree with somebody else's jj repository", |view| {
+        view.status(path).is_some_and(|status| status.ahead == ahead)
+    })?;
+    ensure!(history::newest(worktree)? == before, "a jj repository that is not ours was changed");
     Ok(())
 }
 

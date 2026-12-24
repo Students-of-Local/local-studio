@@ -11,6 +11,7 @@ Native desktop clients for local LLM work. The agent core is [Eukhe](https://git
   - `macos/`: Swift + AppKit/SwiftUI, links the core through UniFFI (`kit/` → `LocalStudioKit`), like Ghostty links `GhosttyKit`.
   - `linux/`: Rust + GTK4 + libadwaita, links the core as a crate (own workspace, see `linux/AGENTS.md`).
 - Core → GUI: `Studio` methods are fire-and-forget; the core calls `Waker.wake()` and the GUI drains `Studio.tick()` on its main thread into `Update`s.
+- Thread worktrees: git makes the worktree and owns its branch; `core/src/workspace/jj.rs` (`jj-lib`) keeps a private jj repository in its `.jj`. One per thread, never one shared: in a shared one a `jj undo` in one thread moved the user's own `main` and another thread's branch. Pin `jj-lib` to the version Eukhe's `eukhe-jj` crate uses: `eukhe workspace` opens the same repository.
 - `controller/`: the local-LLM controller (Bun, port 18091): engine discovery, fleet gateway, registry launches. The core talks to it over HTTP and can start a bundled copy with its own data root.
 
 ## Rules

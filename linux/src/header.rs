@@ -224,7 +224,7 @@ impl Header {
                     status.dirty,
                     ("Commit", "win.git-commit", "Commit every change (message generated from the changed paths)"),
                 ),
-                (status.behind > 0, ("Pull", "win.git-pull", "Fast-forward this branch from its upstream")),
+                (status.behind > 0, ("Pull", "win.git-pull", "Bring in the new commits from upstream")),
                 (!status.has_remote, ("Publish", "win.git-publish", "Create a GitHub repository for this project")),
                 (
                     status.ahead > 0 || (status.upstream.is_none() && status.branch.is_some()),

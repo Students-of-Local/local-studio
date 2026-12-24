@@ -98,7 +98,7 @@ struct StorageSettings: View {
         SettingsLoaded(pages: pages) { settings in
             let bind = SettingsBinder(settings: settings, pages: pages)
             SettingsForm {
-                SettingsSection(.worktrees, footer: "Applies to worktrees Local Studio created for threads. Worktrees with uncommitted changes are kept unless noted.") {
+                SettingsSection(.worktrees, footer: "Applies to worktrees Local Studio created for threads. Worktrees with uncommitted changes are kept unless noted. Branches are kept; the jj history in the folder is not.") {
                     SettingRow(.cleanupAfter) {
                         Picker(SettingKey.cleanupAfter.title, selection: bind(\.worktreeCleanupAfterDays)) {
                             Text("Never").tag(UInt32?.none)

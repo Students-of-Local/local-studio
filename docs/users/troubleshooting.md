@@ -47,6 +47,24 @@ Undo is Eukhe's. It puts the whole project back to the start of the newest promp
 undone, so it also takes back your own edits and other threads' files since then. Diff on the
 same row shows exactly what Undo will take back. Undo is refused while a run is going.
 
+## Pull says "with conflicts in ..."
+
+You and upstream changed the same lines. The pull is in your files but not committed. In the named
+files, keep what you want between `<<<<<<<` and `>>>>>>>` and remove the markers, or ask the agent
+to. Then press Commit. A named file that is empty was deleted on one side: delete it to agree, or
+put its text back. "Commit to finish the merge" means nothing conflicts and git makes the merge
+commit, because you sign commits or git does not know your name. "would replace files" names files
+of yours that no commit holds and that Pull cannot merge: files git ignores, or a changed file that
+upstream made a link. Commit them or move them away, then pull again. "Files changed during the pull"
+means a file was saved at the very moment Pull replaced it: nothing was pulled and your edit is
+there, so pull again. "has diverged" means a checkout where Pull does not merge: merge or rebase
+there yourself.
+
+## Commit, Pull or Push names jj
+
+The worktree's jj history is in a state git cannot take, and the message says what to do. To go on
+without that history, delete the `.jj` folder in the worktree: files and commits stay.
+
 ## A run report appeared
 
 The run touched files outside the project. The report lists those steps; Undo cannot take them

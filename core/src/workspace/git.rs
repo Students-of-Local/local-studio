@@ -9,6 +9,7 @@ use serde::Deserialize;
 use super::diff;
 use super::model::{Branch, FileDiff, GitStatus, MergeMethod, PullRequest, WritingStyle};
 use super::process::{self, run, run_ok};
+use super::{blocking, jj};
 
 const QUICK: Duration = Duration::from_secs(15);
 const SLOW: Duration = Duration::from_secs(60);
@@ -16,6 +17,9 @@ const NETWORK: Duration = Duration::from_secs(120);
 const LONG: Duration = Duration::from_mins(15);
 const MAX_UNTRACKED_DIFFS: usize = 200;
 const MAX_UNTRACKED_BYTES: u64 = 2 * 1024 * 1024;
+const NAMED_CONFLICTS: usize = 3;
+
+static JJ: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn git_args<'a>(project: &'a Path, args: &[&'a str]) -> Vec<&'a std::ffi::OsStr> {
     let mut all: Vec<&std::ffi::OsStr> = vec![
@@ -202,6 +206,126 @@ async fn worktree_path(project: &Path, root: &Path, stem: &str) -> Result<PathBu
     Ok(path)
 }
 
+async fn on_jj<T: Send + 'static>(
+    folder: &Path,
+    work: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let folder = folder.to_path_buf();
+    blocking(move || work(&folder)).await
+}
+
+pub(crate) type Turn = tokio::sync::MutexGuard<'static, ()>;
+
+pub(crate) async fn turn(folder: &Path) -> Option<Turn> {
+    if jj::keeps(folder) {
+        Some(JJ.lock().await)
+    } else {
+        None
+    }
+}
+
+async fn adopt(worktree: &Path) {
+    let _turn = JJ.lock().await;
+    if on_jj(worktree, jj::adopt).await.is_ok() {
+        let _ = git(worktree, &["update-ref", jj::SEEN, "HEAD"], QUICK).await;
+    }
+}
+
+pub(crate) async fn settle(folder: &Path) -> Result<bool, String> {
+    if !jj::keeps(folder) {
+        return Ok(false);
+    }
+    let _turn = JJ.lock().await;
+    let settled = match on_jj(folder, jj::settle).await {
+        Ok(settled) => settled,
+        Err(error) if holds_pull(folder).await => return Err(error),
+        Err(_) => return Ok(false),
+    };
+    if let Some(moved) = &settled.moved {
+        let store = format!("--git-dir={}", folder.join(jj::STORE).display());
+        if filtered(folder, &[&store], &[moved]).await? {
+            return Ok(false);
+        }
+    }
+    follow_jj(folder, settled).await.map(|_| true)
+}
+
+async fn filtered(folder: &Path, store: &[&str], commits: &[&str]) -> Result<bool, String> {
+    let find = ["grep", "--quiet", "--extended-regexp", "filter=|working-tree-encoding=|eol=crlf"];
+    let found = git_output(folder, &[store, &find, commits, &["--", "*.gitattributes"]].concat(), SLOW).await?;
+    Ok(found.success())
+}
+
+async fn follow_jj(folder: &Path, settled: jj::Settled) -> Result<Vec<String>, String> {
+    if let Some(refused) = settled.refused {
+        return Err(refused);
+    }
+    if let Some(moved) = &settled.moved {
+        if git(folder, &["cat-file", "-e", &format!("{moved}^{{commit}}")], QUICK).await.is_err() {
+            let store = folder.join(jj::STORE).to_string_lossy().into_owned();
+            let kept = format!("refs/jj/keep/{moved}");
+            let fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--"];
+            git(folder, &[&fetch[..], &[&store, &kept]].concat(), SLOW).await?;
+        }
+        git(folder, &["update-ref", "-m", "follow jj", "HEAD", moved, &settled.head], QUICK).await?;
+    }
+    if settled.moved.is_some() || settled.index_behind {
+        git(folder, &["reset", "--quiet"], SLOW).await?;
+    }
+    let head = settled.moved.as_deref().unwrap_or(&settled.head);
+    git(folder, &["update-ref", jj::SEEN, head], QUICK).await?;
+    match &settled.pulled {
+        None => leave_pull(folder).await?,
+        Some(theirs) if commit_at(folder, jj::PULLING).await.is_none() => {
+            open_merge(folder, theirs, &settled.conflicts).await?;
+        }
+        Some(_) => {}
+    }
+    Ok(settled.conflicts)
+}
+
+async fn leave_pull(folder: &Path) -> Result<(), String> {
+    let Some(pulled) = commit_at(folder, jj::PULLING).await else { return Ok(()) };
+    if commit_at(folder, "MERGE_HEAD").await == Some(pulled) {
+        git(folder, &["merge", "--quit"], QUICK).await?;
+        git(folder, &["reset", "--quiet"], SLOW).await?;
+    }
+    git(folder, &["update-ref", "-d", jj::PULLING], QUICK).await.map(drop)
+}
+
+pub(crate) async fn undone(folder: &Path, restored: Vec<String>, turn: Turn) -> Result<(), String> {
+    if holds_pull(folder).await && on_jj(folder, move |folder| jj::pull_undone(folder, &restored)).await? {
+        git(folder, &["merge", "--quit"], QUICK).await?;
+        git(folder, &["reset", "--quiet"], SLOW).await?;
+    }
+    drop(turn);
+    Ok(())
+}
+
+async fn holds_pull(folder: &Path) -> bool {
+    let pulled = commit_at(folder, jj::PULLING).await;
+    pulled.is_some() && commit_at(folder, "MERGE_HEAD").await == pulled
+}
+
+async fn commit_at(project: &Path, name: &str) -> Option<String> {
+    let found = git(project, &["rev-parse", "--verify", "--quiet", name], QUICK).await.ok()?;
+    Some(found.trim().to_string())
+}
+
+fn unresolved(conflicts: &[String]) -> String {
+    let mut names = String::new();
+    for path in conflicts.iter().take(NAMED_CONFLICTS) {
+        if !names.is_empty() {
+            names.push_str(", ");
+        }
+        names.push_str(path);
+    }
+    match conflicts.len().saturating_sub(NAMED_CONFLICTS) {
+        0 => names,
+        more => format!("{names} and {more} more"),
+    }
+}
+
 async fn add_worktree(project: &Path, path: &Path, args: &[&str]) -> Result<(), String> {
     let added = git(project, args, LONG).await.map(drop);
     if added.is_err() {
@@ -238,6 +362,7 @@ pub(crate) async fn create_worktree(
         }
     }
     add_worktree(project, &path, &args).await?;
+    adopt(&path).await;
     Ok(path)
 }
 
@@ -412,10 +537,22 @@ async fn uses_conventional_commits(project: &Path) -> bool {
     !subjects.is_empty() && conventional * 2 >= subjects.len()
 }
 
+pub(crate) async fn resolved(project: &Path) -> Result<(), String> {
+    if !settle(project).await? {
+        return Ok(());
+    }
+    let _turn = JJ.lock().await;
+    let conflicts = on_jj(project, jj::unresolved).await?;
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    Err(format!("Resolve the conflicts in {} first.", unresolved(&conflicts)))
+}
+
 pub(crate) async fn commit(project: &Path, message: Option<&str>, style: WritingStyle) -> Result<String, String> {
     stage_all(project).await?;
     let staged = git_output(project, &["diff", "--cached", "--quiet"], QUICK).await?;
-    if staged.success() {
+    if staged.success() && commit_at(project, "MERGE_HEAD").await.is_none() {
         return Err("Nothing to commit.".to_string());
     }
     let message: Cow<'_, str> = match message.map(str::trim) {
@@ -438,6 +575,7 @@ async fn branch_status(project: &Path, verb: &str) -> Result<(String, Option<Str
 }
 
 pub(crate) async fn push(project: &Path) -> Result<String, String> {
+    settle(project).await?;
     let (branch, upstream) = branch_status(project, "push").await?;
     let merge = git(project, &["config", "--get", &format!("branch.{branch}.merge")], QUICK).await.unwrap_or_default();
     let same_name = merge.trim().strip_prefix("refs/heads/") == Some(branch.as_str());
@@ -622,12 +760,16 @@ fn fast_forwardable(status: &GitStatus) -> bool {
 }
 
 pub(crate) async fn pull(project: &Path) -> Result<String, String> {
+    let on_jj = settle(project).await?;
     let (branch, upstream) = branch_status(project, "pull").await?;
     let upstream = upstream.ok_or_else(|| format!("{branch} has no upstream branch; push it first."))?;
     git(project, &["fetch", "--quiet"], NETWORK).await?;
     let after = status(project).await?;
     if after.behind == 0 {
         return Ok(format!("{branch} is already up to date with {upstream}."));
+    }
+    if on_jj && !filtered(project, &[], &["HEAD", "@{upstream}"]).await? {
+        return pull_with_jj(project, branch, upstream, &after).await;
     }
     if after.ahead > 0 {
         return Err(format!(
@@ -638,6 +780,49 @@ pub(crate) async fn pull(project: &Path) -> Result<String, String> {
     git(project, &["merge", "--ff-only", "--quiet", "@{upstream}"], SLOW).await?;
     let plural = if after.behind == 1 { "" } else { "s" };
     Ok(format!("Fast-forwarded {branch} by {} commit{plural} from {upstream}.", after.behind))
+}
+
+async fn pull_with_jj(project: &Path, branch: String, upstream: String, status: &GitStatus) -> Result<String, String> {
+    let commit = git(project, &["rev-parse", "--verify", "@{upstream}^{commit}"], QUICK).await?.trim().to_string();
+    let base = merge_base(project, Some(&commit)).await;
+    let base = base.map_err(|_error| format!("{branch} and {upstream} have no commit in common to merge from."))?;
+    let plural = if status.behind == 1 { "" } else { "s" };
+    let pulled = format!("{} commit{plural} from {upstream}", status.behind);
+    let done = if status.ahead == 0 {
+        format!("Fast-forwarded {branch} by {pulled}.")
+    } else {
+        format!("Merged {pulled} into {branch}.")
+    };
+    let unfinished = format!("Pulled {pulled} into {branch}");
+    let theirs = jj::Upstream { commit, base, name: upstream, branch };
+    let _turn = JJ.lock().await;
+    let settled = on_jj(project, move |folder| jj::pull(folder, &theirs)).await?;
+    let committed = settled.moved.is_some();
+    let conflicts = follow_jj(project, settled).await?;
+    if !conflicts.is_empty() {
+        let files = unresolved(&conflicts);
+        return Err(format!("{unfinished} with conflicts in {files}. Resolve them in the files, then commit."));
+    }
+    committed.then_some(done).ok_or_else(|| format!("{unfinished}. Commit to finish the merge."))
+}
+
+async fn open_merge(project: &Path, theirs: &str, conflicts: &[String]) -> Result<(), String> {
+    let base = merge_base(project, Some(theirs)).await?;
+    git(project, &["reset", "--quiet"], SLOW).await?;
+    git(project, &["read-tree", "-i", "-m", "--aggressive", &base, "HEAD", theirs], SLOW).await?;
+    let unmerged = git(project, &["diff", "--name-only", "--diff-filter=U", "-z"], SLOW).await?;
+    let mut add = vec!["--literal-pathspecs", "add", "--all", "--"];
+    let options = add.len();
+    add.extend(unmerged.split('\0').filter(|path| !path.is_empty() && !conflicts.iter().any(|open| open == path)));
+    if add.len() > options {
+        git(project, &add, SLOW).await?;
+    }
+    let folder = git(project, &["rev-parse", "--absolute-git-dir"], QUICK).await?;
+    let folder = Path::new(folder.trim());
+    let upstream = git(project, &["rev-parse", "--abbrev-ref", "@{upstream}"], QUICK).await?;
+    std::fs::write(folder.join("MERGE_MSG"), format!("Merge {upstream}")).map_err(|error| error.to_string())?;
+    std::fs::write(folder.join("MERGE_HEAD"), format!("{theirs}\n")).map_err(|error| error.to_string())?;
+    git(project, &["update-ref", jj::PULLING, theirs], QUICK).await.map(drop)
 }
 
 pub(crate) async fn publish_repository(project: &Path, name: &str, private: bool) -> Result<String, String> {
@@ -687,6 +872,7 @@ async fn worktree_remove(project: &Path, worktree: &Path, flags: &[&str]) -> Res
     let mut args = vec!["worktree", "remove"];
     args.extend(flags);
     args.extend(["--", path.as_str()]);
+    let _turn = JJ.lock().await;
     git(project, &args, SLOW).await?;
     let _ = git(project, &["worktree", "prune"], QUICK).await;
     Ok(())
@@ -742,6 +928,7 @@ pub(crate) async fn checkout_pull_request(project: &Path, root: &Path, number: u
         let _ = remove_worktree(project, &path).await;
         return Err(error);
     }
+    adopt(&path).await;
     Ok(path)
 }
 

@@ -1309,7 +1309,7 @@ fn storage_page(app: &Rc<App>) -> adw::PreferencesPage {
         },
     );
     cleanup.set_description(Some(
-        "Only worktrees Local Studio created, never ones with uncommitted changes or used by an active thread. Branches are kept.",
+        "Only worktrees Local Studio created, never ones with uncommitted changes or used by an active thread. Branches are kept; the jj history in the folder is not.",
     ));
     let now = adw::ButtonRow::builder().title("Clean Up Now").start_icon_name(icons::DELETE).build();
     now.set_action_name(Some("win.cleanup-worktrees"));

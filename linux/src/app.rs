@@ -55,6 +55,7 @@ pub enum Target {
     Skills,
     CommitFiles,
     Commit,
+    Git,
     TerminalCopy,
     TerminalChat,
     Provider,
@@ -789,6 +790,7 @@ impl App {
                     }
                     Some(Target::CommitFiles) => crate::commit::list_failed(&request, &message),
                     Some(Target::Commit) => crate::commit::failed(self, &request, &message),
+                    Some(Target::Git) => self.show_notice(&message),
                     Some(Target::Distill) => self.show_notice(&format!("The distill could not start: {message}")),
                     Some(Target::Optimize) => {
                         self.state.borrow_mut().optimize_pending.remove(&request);

@@ -54,7 +54,7 @@ fn relative_of(root: &Path, path: &Path) -> String {
 
 fn walker(dir: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(dir);
-    builder.hidden(false).filter_entry(|entry| entry.file_name() != ".git");
+    builder.hidden(false).filter_entry(|entry| entry.file_name() != ".git" && entry.file_name() != ".jj");
     builder
 }
 

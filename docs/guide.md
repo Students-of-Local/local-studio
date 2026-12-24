@@ -39,7 +39,7 @@ Where things are: `core/src/studio.rs` (`Studio`, threads, daemon events, run ro
 `core/src/model.rs` (every type a GUI sees), `core/src/transcript.rs` (session events to items),
 `core/src/threads.rs` (sidebar order), `core/src/skills.rs` (slash commands),
 `core/src/autocomplete.rs`, `core/src/search.rs` with `core/search/src/lib.rs`,
-`core/src/workspace/` (git, files, terminals, providers, settings, usage, Local page),
+`core/src/workspace/` (git, jj, files, terminals, providers, settings, usage, Local page),
 `core/examples/` (smokes), `decide/src/lib.rs`, `spec/`, `gate.nu`, `eukhe.nu`, `release.nu`.
 
 ## 2. The laws and the spec
@@ -117,6 +117,15 @@ bundled controller. `Studio` calls include `start_thread`, `start_threads` (fan-
 - Run report and Undo are Eukhe's (CNV6, CNV7). A run that did something Undo cannot take back
   ends its turn with a report row naming those steps. Undo restores the whole project to the
   start of the newest prompt not yet undone, others' changes included; Diff shows exactly that.
+- Thread worktrees (WSP6): git makes one and owns its branch
+  (`core/src/workspace/git.rs:create_worktree`), then `core/src/workspace/jj.rs:adopt` gives it a
+  private jj repository. Never share one between threads: a `jj undo` in one then moves the user's
+  own main. `core/src/workspace/git.rs:settle` puts git and jj on one commit before each status
+  read, commit, push and pull, and at each prompt: whichever moved, the other follows. So
+  anything that restores an earlier jj operation there, Eukhe included, moves the branch too. A jj
+  commit without a description is uncommitted work to git (`core/src/workspace/jj.rs:uncommitted`),
+  so `eukhe workspace add` and `merge` there never move the branch.
+  Where jj cannot work the worktree is a plain git one; never make a jj failure block git.
 - Computer use (`spec/computer-use.md`): Eukhe's `computer_windows`, `computer_observe`,
   `computer_act`, offered to a session only if `computer.enabled` was on when it opened, on the
   apps `computer.apps` lists. No approval prompts; the safety is seeing and stopping. The core
@@ -285,7 +294,8 @@ does (`gate.nu:run-smoke`), stops its daemon and cleans up. It judges no commit.
 
 - `--example smoke`: tool call, reply, reopen (CNV1-3), run report and Undo (CNV6-7), restarts
   (DUR2), commands, `/guide`, images, fan-out, autocomplete (AC1-3).
-- `--example workspace_smoke`: files (WSP1), git (WSP2), PR links, Local numbers, usage.
+- `--example workspace_smoke`: files (WSP1), git (WSP2), worktree history (WSP6), PR links, Local
+  numbers, usage.
 - `--example working_smoke`: RUN1, RUN5. `--example durable_smoke`: DUR1.
   `--example order_smoke`: ORD1, ORD2. `--example stuck_smoke`: RUN2-4.
   `--example search_smoke`: SRCH1-3. `--example remote_smoke`: REM1-10, a phone and a host in one

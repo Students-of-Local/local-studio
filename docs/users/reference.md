@@ -116,12 +116,13 @@ Settings: font, scrollback, cursor blink.
 
 ## Git and pull requests
 
-- The header split button adapts: Commit, Pull, Push, Publish, Create PR, View PR.
+- The header split button adapts: Commit, Pull, Push, Publish, Create PR, View PR. Pull moves a
+  project folder forward only; in a thread's worktree it merges and marks conflicts in the files.
 - A text model writes commit messages and PR text, using the writing style, instructions and
   PR templates in Settings › Source Control.
 - Background fetch and auto-pull; merge method; PR link on the thread row; checkout a PR.
 - Pull Requests page: L sidebar footer button, M View › Pull Requests.
-- Worktrees, with cleanup rules in Settings › Storage.
+- Worktrees, each with a jj history of its own (`.jj`); cleanup rules in Settings › Storage.
 - Open in Editor: Cmd+O (favorite editor).
 
 ## Computer use

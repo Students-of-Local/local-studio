@@ -685,8 +685,11 @@ impl App {
                 dirty.header = true;
                 crate::project::refresh(self);
             }
-            Update::ProjectSettings { project, settings, effective: _ } => {
-                self.state.borrow_mut().project_settings.insert(project, settings);
+            Update::ProjectSettings { project, settings, effective } => {
+                let mut state = self.state.borrow_mut();
+                state.effective.insert(project.clone(), effective);
+                state.project_settings.insert(project, settings);
+                drop(state);
                 crate::project::refresh(self);
                 dirty.composer = true;
             }

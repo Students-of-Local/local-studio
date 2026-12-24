@@ -69,7 +69,7 @@ impl BranchBar {
     }
 
     fn worktree(&self, state: &State) -> bool {
-        self.chosen.get().unwrap_or(state.settings.new_thread_workspace == NewThreadWorkspace::Worktree)
+        self.chosen.get().unwrap_or(state.draft_defaults().new_thread_workspace == NewThreadWorkspace::Worktree)
     }
 
     fn request(&self, app: &Rc<App>) {

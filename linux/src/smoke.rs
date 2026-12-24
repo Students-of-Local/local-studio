@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::glib;
-use local_studio_core::{Block, Connection, DistillPhase, ItemKind, KernelState, ModelKey, ThreadStatus, ToolState};
+use local_studio_core::{
+    Block, Connection, DistillPhase, ItemKind, KernelState, ModelKey, ProjectSettings, ThreadStatus, ToolState,
+};
 
 use crate::app::App;
 use crate::panels::Surface;
@@ -16,6 +18,7 @@ const MARK: &str = "smoke-ok";
 const PROVIDER: &str = "anthropic";
 const MODEL: &str = "claude-haiku-5-5";
 const THINKING: &str = "low";
+const PROJECT_THINKING: &str = "medium";
 const TIMEOUT: Duration = Duration::from_secs(300);
 const TERMINAL_COMMAND: &str = "echo smoke-term-$((40 + 2))";
 const TERMINAL_OUTPUT: &str = "smoke-term-42";
@@ -37,6 +40,8 @@ enum Phase {
     Kernel,
     Connecting,
     Project,
+    ProjectDefault,
+    Inherited,
     Opening,
     Replying,
     Undoing,
@@ -282,6 +287,7 @@ fn advance(
             app.core.run(|studio| studio.add_project(project.to_string()));
         }
         Phase::Project => start_draft(app, phase, failed),
+        Phase::ProjectDefault | Phase::Inherited => project_default(app, phase),
         Phase::Opening => {
             if app.state.borrow().selected.is_none() {
                 return;
@@ -454,6 +460,29 @@ fn start_draft(app: &Rc<App>, phase: &Rc<Cell<Phase>>, failed: &Rc<Cell<bool>>) 
         return;
     }
     println!("ok   with no default set the composer shows the daemon's default {PROVIDER}/{MODEL} thinking {THINKING}");
+    phase.set(Phase::ProjectDefault);
+    set_project_default(app, Some(PROJECT_THINKING.to_owned()));
+}
+
+fn set_project_default(app: &Rc<App>, default_thinking_level: Option<String>) {
+    let project = app.state.borrow().current_project().map(str::to_owned);
+    let Some(project) = project else { return };
+    let own = ProjectSettings { default_thinking_level, ..ProjectSettings::default() };
+    app.core.run(|studio| studio.update_project_settings(project, own));
+}
+
+fn project_default(app: &Rc<App>, phase: &Rc<Cell<Phase>>) {
+    let expected = if phase.get() == Phase::ProjectDefault { PROJECT_THINKING } else { THINKING };
+    if app.state.borrow().active_thinking() != Some(expected) {
+        return;
+    }
+    if phase.get() == Phase::ProjectDefault {
+        println!("ok   the composer shows the project's own default thinking {PROJECT_THINKING}");
+        phase.set(Phase::Inherited);
+        set_project_default(app, None);
+        return;
+    }
+    println!("ok   without a default of its own the project shows the daemon's again");
     phase.set(Phase::Opening);
     app.composer.set_text(PROMPT);
     app.composer.submit(app);

@@ -84,6 +84,7 @@ pub struct State {
     pub keybindings: Vec<Keybinding>,
     pub scripts: HashMap<String, Vec<ProjectScript>>,
     pub project_settings: HashMap<String, ProjectSettings>,
+    pub effective: HashMap<String, Settings>,
     pub setup: HashMap<String, Setup>,
     pub daemon: Option<DaemonInfo>,
     pub kernel: Option<KernelState>,
@@ -177,6 +178,13 @@ impl State {
         self.models.iter().find(|model| same_model(key, model))
     }
 
+    pub fn draft_defaults(&self) -> &Settings {
+        self.current_project()
+            .filter(|project| self.project_settings.get(*project).is_some_and(|own| *own != ProjectSettings::default()))
+            .and_then(|project| self.effective.get(project))
+            .unwrap_or(&self.settings)
+    }
+
     pub fn active_model(&self) -> Option<Cow<'_, ModelKey>> {
         if self.selected.is_some() {
             return self
@@ -190,10 +198,11 @@ impl State {
             .as_ref()
             .map(Cow::Borrowed)
             .or_else(|| {
-                self.settings
+                let defaults = self.draft_defaults();
+                defaults
                     .default_provider
                     .as_ref()
-                    .zip(self.settings.default_model.as_ref())
+                    .zip(defaults.default_model.as_ref())
                     .map(|(provider, model)| Cow::Owned(ModelKey { provider: provider.clone(), model: model.clone() }))
             })
             .or_else(|| self.daemon_model.as_ref().map(Cow::Borrowed))
@@ -216,7 +225,8 @@ impl State {
         if self.selected.is_some() {
             return self.info.as_ref().map(|info| info.thinking_level.as_str()).filter(|level| !level.is_empty());
         }
-        self.draft_settings.thinking.as_deref().or(self.settings.default_thinking_level.as_deref()).or_else(|| {
+        let set = self.draft_settings.thinking.as_ref().or(self.draft_defaults().default_thinking_level.as_ref());
+        set.map(String::as_str).or_else(|| {
             let levels = self.thinking_levels();
             self.daemon_thinking
                 .as_deref()

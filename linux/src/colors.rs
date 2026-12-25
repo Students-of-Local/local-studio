@@ -104,7 +104,7 @@ pub const GILDRB_LIGHT: Colors = Colors {
     sidebar: "#fcf6ec",
     card: "#fcf6eb",
     raised: "#fefbf6",
-    key: "#fefbf6",
+    key: "#ecdfca",
     text: "#1f1611",
     secondary: "#58463b",
     muted: "#735e4f",

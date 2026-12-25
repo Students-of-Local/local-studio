@@ -359,6 +359,7 @@ impl DiffView {
                 tag.set_foreground(foreground);
                 tag.set_paragraph_background(background);
                 tag.set_weight(weight);
+                tag.set_insert_hyphens(false);
             }
         }
     }

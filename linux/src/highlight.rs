@@ -185,6 +185,7 @@ pub fn ensure_tags(buffer: &gtk::TextBuffer) {
     let table = buffer.tag_table();
     for kind in KINDS {
         let tag = gtk::TextTag::new(Some(tag_name(kind)));
+        tag.set_insert_hyphens(false);
         if kind == SyntaxKind::Comment {
             tag.set_style(gtk::pango::Style::Italic);
         }

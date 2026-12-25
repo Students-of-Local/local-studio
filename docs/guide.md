@@ -286,6 +286,10 @@ them. `macos-arm64` runs while `MACOS_RUNNER` is `true`. Only gate.yml takes pul
 other workflows run on push, dispatch or call. Never approve a fork's run.
 `nu gate.nu runner install` registers a runner; `nu gate.nu runner check` checks it.
 
+`.github/workflows/mac.yml` lints and builds the Mac app on a GitHub-hosted Mac after a landing
+that changes it, and draws every picture. It blocks nothing: a red run means main holds a broken
+Mac app. A run with no step done found no free Mac: `gh run rerun <id>`.
+
 ## 8. Smokes, GUIs, releases
 
 Smokes drive the real core, the real daemon and (all but `local_smoke`) the real model,

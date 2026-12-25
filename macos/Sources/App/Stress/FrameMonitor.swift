@@ -16,7 +16,9 @@ final class FrameMonitor: NSObject {
     private(set) var stalls: [Lag] = []
     private(set) var interval: TimeInterval = 1.0 / 60.0
     var recording = false
-    var context = ""
+    var context = "" {
+        didSet { watchdog.progress(context: context) }
+    }
     var onFrame: (() -> Void)?
 
     private var link: CADisplayLink?
@@ -55,7 +57,7 @@ final class FrameMonitor: NSObject {
     }
 
     func progress(ticks: Int) {
-        watchdog.progress(ticks: ticks, context: context)
+        watchdog.progress(context: context, ticks: ticks)
     }
 
     @objc private func tick(_ link: CADisplayLink) {
@@ -96,11 +98,11 @@ final class Watchdog: Sendable {
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    func progress(ticks: Int, context: String) {
+    func progress(context: String, ticks: Int? = nil) {
         let now = ProcessInfo.processInfo.systemUptime
         state.withLock {
             $0.progressed = now
-            $0.ticks = ticks
+            $0.ticks = ticks ?? $0.ticks
             $0.context = context
         }
     }

@@ -55,8 +55,8 @@ final class UserSender {
             press("cmd+a", window)
             press("delete", window)
         }
-        context("type")
         for character in text {
+            context("type")
             KeyDriver.type(String(character), in: window)
             try await Task.sleep(for: .milliseconds(15 + jitter(30)))
         }

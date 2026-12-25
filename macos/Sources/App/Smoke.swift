@@ -92,7 +92,7 @@ final class Smoke {
         modelsAt = loaded
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             guard let self else { return }
-            checkComposer()
+            advance()
             guard !composerShown, phase != .finished else { return }
             let expected = expectedComposer.map(Self.describe) ?? "the default model, which the catalog does not list (set defaultProvider and defaultModel)"
             finish(passed: false, "1 s after the models loaded the composer shows \(Self.describe(store.shell.probe.composer)), expected \(expected)")

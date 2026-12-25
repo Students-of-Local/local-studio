@@ -96,7 +96,10 @@ impl GotoFile {
         let Some(hit) = usize::try_from(index).ok().and_then(|index| hits.get(index)) else { return };
         self.dialog.close();
         app.panel.show(Surface::Files);
-        app.panel.files.open_file(app, &hit.relative);
+        match hit.relative.strip_suffix('/') {
+            Some(folder) => app.panel.files.navigate(app, folder),
+            None => app.panel.files.open_file(app, &hit.relative),
+        }
     }
 
     pub fn loaded(&self, hits: Vec<SearchHit>) {
@@ -109,7 +112,8 @@ impl GotoFile {
                 .subtitle(format::escape(&hit.relative))
                 .activatable(true)
                 .build();
-            row.add_prefix(&icons::image(icons::FILE));
+            let icon = if hit.relative.ends_with('/') { icons::FOLDER } else { icons::FILE };
+            row.add_prefix(&icons::image(icon));
             self.list.append(&row);
         }
         self.list.select_row(self.list.row_at_index(0).as_ref());

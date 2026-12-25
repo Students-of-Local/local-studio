@@ -571,7 +571,7 @@ final class StressHarness: NSObject {
             previousThread = thread
             restoreFrames = 0
         }
-        guard store.shell.route == .thread, !(store.panels.rightPanelOpen && store.panels.rightPanelMaximized) else { return }
+        guard store.shell.route == .thread, !store.panels.rightPanelCovers else { return }
         let probe = store.shell.probe
         let header = probe.header
         let pending = store.conversation.focusedPending

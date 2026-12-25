@@ -6,13 +6,14 @@ struct RootView: View {
     let store: StudioStore
     @State private var dragOrigin: CGFloat?
 
-    private static let widthRange: ClosedRange<CGFloat> = 220...420
+    private static let widthRange: ClosedRange<CGFloat> = 220...400
+    private static let bothWidth = Theme.Metrics.threadMinWidth + PanelState.widthRange.lowerBound
 
     var body: some View {
         let shell = store.shell
         HStack(spacing: 0) {
             SidebarView(store: store)
-                .pane(width: shell.sidebarWidth)
+                .pane(minWidth: shell.sidebarWidth, maxWidth: shell.sidebarWidth)
                 .frame(width: shell.sidebarVisible ? shell.sidebarWidth : 0, alignment: .trailing)
                 .clipped()
                 .accessibilityHidden(!shell.sidebarVisible)
@@ -33,7 +34,8 @@ struct RootView: View {
                     }
             }
             content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .pane()
+                .onGeometryChange(for: Bool.self) { $0.size.width >= Self.bothWidth } action: { store.panels.rightPanelFits = $0 }
         }
         .overlay(alignment: .topTrailing) {
             if shell.route == .thread {
@@ -80,9 +82,8 @@ struct RootView: View {
         let leading = shell.sidebarVisible ? 16 : collapsed
         if shell.route == .thread {
             let panels = store.panels
-            let panelCoversThread = panels.rightPanelOpen && panels.rightPanelMaximized
             HStack(spacing: 0) {
-                if !panelCoversThread {
+                if !panels.rightPanelCovers {
                     VStack(alignment: .leading, spacing: 0) {
                         ThreadHeaderBar(store: store, leadingInset: leading, trailingInset: panels.rightPanelOpen ? 10 : Theme.Metrics.trailingChromeInset)
                             .zIndex(1)
@@ -100,10 +101,11 @@ struct RootView: View {
                 if panels.rightPanelOpen {
                     RightPanelView(store: store)
                         .focusRegionFrame(.rightPanel, in: shell)
+                        .layoutPriority(1)
                 }
             }
             .overlay(alignment: .top) {
-                if panelCoversThread {
+                if panels.rightPanelCovers {
                     NoticeStack(store: store)
                 }
             }

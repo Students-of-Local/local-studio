@@ -14,8 +14,8 @@ setting (the worker model) and the run as a type both GUIs draw (`core/src/swarm
   worker model reads only the request and argues against the obvious answer. An inspector on the
   lead's model checks every note. The lead then answers: the decision, the objection, what is not
   confirmed, and the test that would settle it.
-- The Agents panel opens when a swarm starts and shows its phases, each agent with its model, state
-  and answer, and Stop.
+- The Agents panel opens when a swarm starts (on macOS only if the window has room for it beside the
+  thread) and shows its phases, each agent with its model, state and answer, and Stop.
 - A request that one call can answer stays one call.
 - A worker whose job names no files only reads: Eukhe gives it `read`, `grep`, `glob` and
   `workflow`, no shell and no MCP server, so it cannot search the web. A worker that writes gets

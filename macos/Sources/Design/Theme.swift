@@ -169,8 +169,8 @@ extension View {
         modifier(HoverRowSurface(selected: selected))
     }
 
-    func pane(width: CGFloat? = nil, minWidth: CGFloat = 0) -> some View {
-        Pane(width: width, minWidth: minWidth) { self }
+    func pane(minWidth: CGFloat = 0, maxWidth: CGFloat = .infinity) -> some View {
+        Pane(minWidth: minWidth, maxWidth: maxWidth) { self }
     }
 
     func cardSurface(radius: CGFloat = Theme.Metrics.rowRadius, stroke: Color = Theme.hairline) -> some View {
@@ -180,11 +180,11 @@ extension View {
 }
 
 struct Pane: Layout {
-    let width: CGFloat?
     let minWidth: CGFloat
+    let maxWidth: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews _: Subviews, cache _: inout ()) -> CGSize {
-        CGSize(width: width ?? max(proposal.width ?? minWidth, minWidth), height: proposal.height ?? 0)
+        CGSize(width: max(min(proposal.width ?? minWidth, maxWidth), minWidth), height: proposal.height ?? 0)
     }
 
     func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {

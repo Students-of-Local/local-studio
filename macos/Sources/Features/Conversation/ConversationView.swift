@@ -449,7 +449,7 @@ private struct ColumnLayout: Equatable {
     let terminalHeight: CGFloat
     let rightPanelOpen: Bool
     let rightPanelWidth: CGFloat
-    let rightPanelMaximized: Bool
+    let rightPanelCovers: Bool
     let sidebarVisible: Bool
     let sidebarWidth: CGFloat
 
@@ -460,7 +460,7 @@ private struct ColumnLayout: Equatable {
         terminalHeight = panels.terminalHeight
         rightPanelOpen = panels.rightPanelOpen
         rightPanelWidth = panels.rightPanelWidth
-        rightPanelMaximized = panels.rightPanelMaximized
+        rightPanelCovers = panels.rightPanelCovers
         sidebarVisible = store.shell.sidebarVisible
         sidebarWidth = store.shell.sidebarWidth
     }

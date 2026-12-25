@@ -173,7 +173,7 @@ final class ShellSmoke {
                 guard let row = smoke.store.inbox.thread(smoke.second), row.status != .working else { return false }
                 return smoke.store.focusedThread != smoke.second || SmokeModel.reply(smoke.store.conversation.items, after: Self.second) != nil
             }),
-        ] + keyboardSteps() + [
+        ] + keyboardSteps() + columnSteps() + [
             Step(name: "pin both", act: { $0.store.inbox.setPinned([$0.thread, $0.second], true) }, done: { smoke in
                 smoke.store.inbox.sections.pinned.count == 2
             }),
@@ -260,6 +260,27 @@ final class ShellSmoke {
 }
 
 extension ShellSmoke {
+    private func columnSteps() -> [Step] {
+        [1_024, 760].map { width in
+            Step(name: "nothing is cut off at \(width) points with both side panels open", act: { smoke in
+                if !smoke.store.panels.rightPanelOpen { smoke.store.panels.toggleRightPanel() }
+                smoke.store.mainWindow?.setContentSize(NSSize(width: width, height: 640))
+            }, done: { $0.columnsFill(CGFloat(width)) })
+        } + [
+            Step(name: "the thread returns when the right panel closes", act: { $0.store.panels.toggleRightPanel() }, done: { smoke in
+                smoke.store.shell.keys.frames[.timeline].map { $0.width >= Theme.Metrics.threadMinWidth } == true
+            }),
+        ]
+    }
+
+    private func columnsFill(_ width: CGFloat) -> Bool {
+        let frames = store.shell.keys.frames
+        guard let sidebar = frames[.sidebar], let panel = frames[.rightPanel], sidebar.minX == 0, sidebar.width == store.shell.sidebarWidth,
+              panel.width >= PanelState.widthRange.lowerBound, panel.maxX == width else { return false }
+        guard let thread = frames[.timeline] else { return width < 1_024 }
+        return width == 1_024 && thread.width >= Theme.Metrics.threadMinWidth && thread.minX > sidebar.maxX && thread.maxX <= panel.minX
+    }
+
     private func keyboardSteps() -> [Step] {
         [
             Step(name: "main window at launch", act: { _ in }, done: { $0.store.mainWindow?.isVisible == true }),

@@ -11,11 +11,11 @@ struct RightPanelView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if !panels.rightPanelMaximized {
+            if !panels.rightPanelCovers {
                 ResizeHandle(axis: .horizontal, cursor: .columnResize, gesture: resize)
             }
             VStack(spacing: 0) {
-                PanelTabStrip(panels: panels, leadingInset: panels.rightPanelMaximized ? leadingInset : 0)
+                PanelTabStrip(panels: panels, leadingInset: panels.rightPanelCovers ? leadingInset : 0)
                 Hairline()
                 Group {
                     if let surface = panels.activeContent {
@@ -30,14 +30,14 @@ struct RightPanelView: View {
             }
             .background(Theme.canvas)
         }
-        .pane(width: panels.rightPanelMaximized ? nil : panels.rightPanelWidth)
+        .pane(minWidth: PanelState.widthRange.lowerBound, maxWidth: panels.rightPanelCovers ? .infinity : panels.rightPanelWidth)
         .transaction { $0.disablesAnimations = true }
     }
 
     private var resize: some Gesture {
         DragGesture(minimumDistance: 1, coordinateSpace: .global)
             .onChanged { value in
-                let origin = dragOrigin ?? panels.rightPanelWidth
+                let origin = dragOrigin ?? store.shell.keys.frames[.rightPanel]?.width ?? panels.rightPanelWidth
                 dragOrigin = origin
                 let range = PanelState.widthRange
                 panels.rightPanelWidth = min(max(origin - value.translation.width, range.lowerBound), range.upperBound)
@@ -121,8 +121,10 @@ private struct PanelTabStrip: View {
                 .help("Open a surface")
                 .accessibilityLabel("Open a surface")
             }
-            ChromeIconButton(maximize.title, symbol: maximize.symbol) {
-                panels.rightPanelMaximized.toggle()
+            if panels.rightPanelFits {
+                ChromeIconButton(maximize.title, symbol: maximize.symbol) {
+                    panels.rightPanelMaximized.toggle()
+                }
             }
         }
         .padding(.leading, leadingInset)

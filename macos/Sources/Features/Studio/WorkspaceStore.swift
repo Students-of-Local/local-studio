@@ -255,6 +255,7 @@ final class PanelState {
         }
     }
     var rightPanelMaximized = false
+    var rightPanelFits = true
     var rightPanelWidth: CGFloat = PanelState.defaultWidth
     var terminalHeight: CGFloat = 280
     private(set) var surfaces: [PanelSurface] = []
@@ -373,6 +374,10 @@ final class PanelState {
     func gitStatus(_ project: String?) -> GitStatus? {
         guard let project else { return nil }
         return workspace?.gitStatus[project]
+    }
+
+    var rightPanelCovers: Bool {
+        rightPanelOpen && (rightPanelMaximized || !rightPanelFits)
     }
 
     func isGit(_ project: String?) -> Bool {
@@ -722,6 +727,7 @@ final class PanelState {
     }
 
     private func reveal(_ kind: PanelSurfaceKind) {
+        guard rightPanelOpen || rightPanelFits else { return }
         let revision = userRevision
         present(kind)
         userRevision = revision

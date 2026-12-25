@@ -28,6 +28,7 @@ const SKIPPABLE = [linux-clippy linux-build macos smokes anneal]
 const LOCKED = [build smokes]
 const ALONE = [smokes selftest]
 const WRONG = [SURVIVED BLOCKED MISJUDGED ERROR]
+const SAYS_WHY = '\t\S+Z (?P<why>(?:SURVIVED|BLOCKED|MISJUDGED|ERROR|FAIL|DRIFT|LOGIN|GATE \S+ \S+ REJECTED).*)'
 const ELSEWHERE = { linux: [macos], macos: [linux-clippy linux-build anneal] }
 const SMOKES = [smoke workspace_smoke working_smoke durable_smoke order_smoke stuck_smoke providers_smoke search_smoke remote_smoke]
 const LINUX_SMOKES = [update_smoke]
@@ -1223,6 +1224,17 @@ def server-run [repo: string, commit: string]: nothing -> any {
     gh-api $"repos/($repo)/actions/workflows/gate.yml/runs?event=push&head_sha=($commit)" | get workflow_runs | get 0?
 }
 
+def why-not [repo: string, run: record]: nothing -> string {
+    let jobs = (gh-api $"repos/($repo)/actions/runs/($run.id)/jobs" | get jobs)
+    let ended = ($jobs | where conclusion not-in [success skipped] | each { |job|
+        let steps = ($job.steps | where conclusion not-in [success skipped] | get name | str join ", ")
+        $"($job.name) ($job.conclusion): ($steps)"
+    })
+    let log = (^gh run view $run.id --log-failed --repo $repo | complete)
+    let said = ($log.stdout | lines | parse --regex $SAYS_WHY | get why)
+    $ended | append $said | each { |line| $"  ($line)" } | str join "\n"
+}
+
 def server-verdict [commit: string] {
     let repo = (github-repo)
     mut run = (server-run $repo $commit)
@@ -1246,7 +1258,9 @@ def server-verdict [commit: string] {
         $run = (server-run $repo $commit)
     }
     if $run.conclusion != "success" {
-        error make { msg: $"($commit) did not land: its gate run ended ($run.conclusion), ($run.html_url). Fix it and land again; landing the same commit again reruns what did not pass" }
+        print (why-not $repo $run)
+        let next = if $run.conclusion == "cancelled" { "It was stopped, not rejected" } else { "Fix what the lines above name" }
+        error make { msg: $"($commit) did not land: its gate run ended ($run.conclusion), ($run.html_url). ($next); landing the same commit again reruns what did not pass" }
     }
 }
 

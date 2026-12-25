@@ -247,8 +247,9 @@ rejected).
   `linux-build`, `macos`, `smokes`, `selftest`.
 - `nu gate.nu land`: waits for its turn on this machine, fetches, rebases on origin/main, pushes
   that commit to a land/ branch, waits for its gate run on the server and then moves main to it.
-  A conflict stops it: resolve it, `git rebase --continue`, land again. A failed run stops it too:
-  land the same commit again to rerun what did not pass. GitHub refuses any other push to main.
+  A conflict stops it: resolve it, `git rebase --continue`, land again. A run that did not pass
+  stops it too, and land prints why: cancelled, a failed check, or a plant the selftest MISJUDGED.
+  Land the same commit again to rerun what did not pass. GitHub refuses any other push to main.
 - `nu gate.nu smoke <name>`: a tool, not a judge: one smoke on the working copy (§8).
 - `nu gate.nu full`: every check on `HEAD`, comments since `gate.nu:SINCE`; then names what no
   check runs (`gate.nu:unwired`): the core smokes no list there names, the GUI smokes and

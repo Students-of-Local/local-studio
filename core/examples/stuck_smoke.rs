@@ -23,6 +23,8 @@ const PROMPT: &str =
     "Use the bash tool to run exactly this command once: `sleep 90 && echo slept`. Then reply with only the word done.";
 const AGAIN: &str =
     "Use the bash tool to run exactly this command once: `sleep 12 && echo again`. Then reply with only the word done.";
+const QUEUED: &str = "Reply with only the word queued.";
+const RENAMED: &str = "Renamed after Stop";
 
 #[derive(Default)]
 struct Watch {
@@ -31,6 +33,7 @@ struct Watch {
     tool_running: bool,
     tool_succeeded: bool,
     busy: Option<bool>,
+    waiting: usize,
 }
 
 impl Watch {
@@ -66,6 +69,9 @@ impl Fold for Watch {
             },
             Update::Thread { thread, info } if self.focused.as_deref() == Some(thread.as_str()) => {
                 self.busy = Some(info.busy);
+            }
+            Update::Queue { thread, queued } if self.focused.as_deref() == Some(thread.as_str()) => {
+                self.waiting = queued.len();
             }
             Update::Threads { threads } => self.threads = threads,
             _ => {}
@@ -168,6 +174,21 @@ fn stop(session: &mut Session, socket: &Path, thread: &str, step: &str) -> anyho
     Ok(())
 }
 
+fn stop_with_queue(session: &mut Session, socket: &Path, project: &str) -> anyhow::Result<()> {
+    let thread = start_long_turn(session, project, "draft-queued")?;
+    session.studio.send("send-queued".to_owned(), thread.clone(), prompt(QUEUED), Delivery::Queue);
+    session.pump("a follow-up waits behind the running step", |watch| watch.waiting == 1)?;
+    stop(session, socket, &thread, "Stop with a follow-up waiting")?;
+    session.studio.rename_thread(thread.clone(), RENAMED.to_owned());
+    session.pump("the stopped thread shows its new name", |watch| {
+        watch.row(&thread).is_some_and(|row| row.title == RENAMED)
+    })?;
+    session.settle(Duration::from_secs(3))?;
+    ensure!(!session.view.working(&thread), "the stopped thread shows Working again after a rename");
+    println!("ok   the stopped thread stays out of Working after a rename");
+    delete(session, &thread, "Delete after that Stop removes the thread")
+}
+
 fn send_after_stop(session: &mut Session, thread: &str) -> anyhow::Result<()> {
     session.studio.send("send-again".to_owned(), thread.to_owned(), prompt(AGAIN), Delivery::Queue);
     session.pump("a message sent right after Stop starts its bash step", |watch| {
@@ -195,6 +216,8 @@ fn drive(config: StudioConfig, work: &Path, socket: &Path) -> anyhow::Result<()>
         stop(session, socket, &stopped, "Stop")?;
         send_after_stop(session, &stopped)?;
         delete(session, &stopped, "Delete after Stop removes the thread")?;
+
+        stop_with_queue(session, socket, &project)?;
 
         let crashed = start_long_turn(session, &project, "draft-crash")?;
         let killed = kill_worker(socket, &crashed)?;

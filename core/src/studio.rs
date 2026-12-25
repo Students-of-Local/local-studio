@@ -893,6 +893,15 @@ struct FreshState<'a> {
 #[serde(rename_all = "camelCase")]
 struct StreamingReply {
     is_streaming: Option<bool>,
+    activity: Option<Activity>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Activity {
+    Idle,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Deserialize, Default)]
@@ -3343,14 +3352,18 @@ impl Actor {
             thread.step(Seen::Dropped);
             thread.run_started_at = None;
         }
-        for row in self.roster.values_mut().filter(|row| row.session_id == id) {
-            row.running = false;
-        }
+        self.rest_row(id);
         if let Some(mut info) = info {
             info.busy = false;
             info.run_started_at = None;
             info.compacting = false;
             self.mailbox.push(Update::Thread { thread: id.to_string(), info });
+        }
+    }
+
+    fn rest_row(&mut self, id: &str) {
+        for row in self.roster.values_mut().filter(|row| row.session_id == id) {
+            row.running = false;
         }
         self.dirty = true;
     }
@@ -3523,8 +3536,9 @@ impl Actor {
     }
 
     async fn stop_check(&mut self, id: &str, at: i64) {
-        let Some(thread) = self.threads.get_mut(id).filter(|thread| thread.stopping == Some(at)) else { return };
-        thread.stopping = None;
+        let latest = |thread: &&mut Thread| thread.stopping.is_none_or(|stopping| stopping == at);
+        let Some(thread) = self.threads.get_mut(id).filter(latest) else { return };
+        let ended = thread.stopping.take().is_none();
         if thread.sent.at > at || !self.running(id) {
             return;
         }
@@ -3539,11 +3553,15 @@ impl Actor {
             return;
         }
         let command = DaemonCommand::GetState { id: None, active_session_id: active.clone(), rest: daemon::no_rest() };
-        let streaming = match self.probe(command, PROBE_TIMEOUT_MS).await {
-            Ok(state) => read::<StreamingReply>(&state).is_streaming == Some(true),
-            Err(_) => true,
-        };
-        if !streaming {
+        let state = self.probe(command, PROBE_TIMEOUT_MS).await.map(|state| read::<StreamingReply>(&state));
+        if ended {
+            if state.is_ok_and(|state| state.activity == Some(Activity::Idle)) {
+                self.rest_row(id);
+                self.emit_info(id);
+            }
+            return;
+        }
+        if state.is_ok_and(|state| state.is_streaming != Some(true)) {
             self.resync(id, &active).await;
             if self.running(id) {
                 self.forget_run(id);

@@ -207,7 +207,8 @@ impl Summary<'_> {
 
 impl Entry<'_> {
     fn running(&self) -> bool {
-        self.status.get() == Some("running")
+        let queued_only = self.summary.activity.get() == Some("idle") && self.status_label.get() != Some("queued");
+        self.status.get() == Some("running") && !queued_only
     }
 }
 

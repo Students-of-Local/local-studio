@@ -52,8 +52,6 @@ impl PullDetail {
         title.set_wrap(true);
         title.set_xalign(0.0);
         column.append(&title);
-        let meta = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        meta.append(&state_pill(&pull.state));
         let mut facts = format!("{} → {}", pull.head, pull.base);
         if let Some(author) = &detail.author {
             write!(facts, " · {author}").ok();
@@ -63,10 +61,15 @@ impl PullDetail {
         }
         let facts = gtk::Label::new(Some(&facts));
         facts.add_css_class("ls-meta");
-        facts.set_hexpand(true);
         facts.set_xalign(0.0);
-        facts.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        meta.append(&facts);
+        facts.set_wrap(true);
+        facts.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        column.append(&facts);
+        let meta = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let state = state_pill(&pull.state);
+        state.set_hexpand(true);
+        state.set_halign(gtk::Align::Start);
+        meta.append(&state);
         let open = gtk::Button::with_label("Open");
         open.add_css_class("flat");
         let url = pull.url.clone();

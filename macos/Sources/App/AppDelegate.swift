@@ -10,6 +10,7 @@ extension Smoke: Automation {}
 extension ConversationSmoke: Automation {}
 extension ShellSmoke: Automation {}
 extension PanelSmoke: Automation {}
+extension SwarmSmoke: Automation {}
 extension StressHarness: Automation {}
 extension ProvidersSmoke: Automation {}
 extension KernelSmoke: Automation {}
@@ -72,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil)
             return
         }
-        if ["+smoke", "+smoke-conversation", "+smoke-panels", "+smoke-providers", "+smoke-kernel"].contains(where: arguments.contains) {
+        if ["+smoke", "+smoke-conversation", "+smoke-panels", "+smoke-swarm", "+smoke-providers", "+smoke-kernel"].contains(where: arguments.contains) {
             store.shell.dismissOnboarding()
         }
         let automations: [(flag: String, make: (Int) -> any Automation)] = [
@@ -82,6 +83,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ("+smoke-panels", { flag in
                 let path = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + "ls-smoke-panels-diff.png"
                 return PanelSmoke(store: self.store, output: URL(fileURLWithPath: path))
+            }),
+            ("+smoke-swarm", { flag in
+                let path = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + "local-studio-swarm"
+                return SwarmSmoke(store: self.store, output: URL(fileURLWithPath: path, isDirectory: true))
             }),
             ("+stress", { flag in
                 let seconds = Self.argument(arguments, after: flag).flatMap { TimeInterval($0) }

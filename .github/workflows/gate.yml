@@ -3,7 +3,7 @@ name: gate
 on:
   push:
     branches:
-      - main
+      - land/**
   pull_request:
     branches:
       - main
@@ -31,7 +31,7 @@ jobs:
       - env:
           LOCAL_STUDIO_GATE_DIR: ${{ runner.tool_cache }}/local-studio-gate
           CARGO_TARGET_DIR: ${{ runner.tool_cache }}/local-studio-gate/target
-        run: nu gate.nu full --runner
+        run: nu gate.nu ${{ github.event_name == 'workflow_dispatch' && 'full --runner' || 'push' }}
 
   macos-arm64:
     needs: linux-x64
@@ -48,5 +48,5 @@ jobs:
       - env:
           LOCAL_STUDIO_GATE_DIR: ${{ runner.tool_cache }}/local-studio-gate
           CARGO_TARGET_DIR: ${{ runner.tool_cache }}/local-studio-gate/target
-        run: nu gate.nu full --runner
+        run: nu gate.nu ${{ github.event_name == 'workflow_dispatch' && 'full --runner' || 'push' }}
 

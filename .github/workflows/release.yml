@@ -61,9 +61,9 @@ jobs:
             echo "::error::${ACTOR} holds ${role} on ${GH_REPO}: only an administrator of the repository cuts a release"
             exit 1
           fi
-          run="$(gh api "repos/${GH_REPO}/actions/workflows/gate.yml/runs?event=push&branch=main&head_sha=${commit}&per_page=100" --jq '[.workflow_runs[] | select(.path == ".github/workflows/gate.yml" and .conclusion == "success")] | first | .id // empty')"
+          run="$(gh api "repos/${GH_REPO}/actions/workflows/gate.yml/runs?event=workflow_dispatch&branch=main&head_sha=${commit}&per_page=100" --jq '[.workflow_runs[] | select(.path == ".github/workflows/gate.yml" and .conclusion == "success")] | first | .id // empty')"
           if [[ -z "${run}" ]]; then
-            echo "::error::no run of .github/workflows/gate.yml on a push of ${commit} to main succeeded: a release is cut only from a commit the gate passed"
+            echo "::error::no run of .github/workflows/gate.yml started by hand on main at ${commit} succeeded: a release is cut only from a commit the full gate passed (gh workflow run gate.yml --ref main)"
             exit 1
           fi
           PASSED="$(gh api "repos/${GH_REPO}/actions/runs/${run}/jobs?filter=latest&per_page=100" --jq '[.jobs[] | select(.conclusion == "success") | .name]')"

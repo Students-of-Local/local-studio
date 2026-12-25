@@ -207,12 +207,8 @@ def "main update" [] {
     pin $tree
     ^git commit --quiet --no-verify --all --message $subject
     let target = $env.CARGO_TARGET_DIR
-    let gate = ($target | path join "gate")
-    let eukhe = (open --raw Cargo.lock | from toml | get package | where { |package| ($package.source? | default "") =~ "gildrb/eukhe" } | each { |package| [--package $package.name] } | flatten)
-    with-env { CARGO_TARGET_DIR: $gate } { ^cargo clean --workspace ...$eukhe }
-    with-env { CARGO_TARGET_DIR: ($gate | path join "linux") } { ^cargo clean --workspace ...$eukhe --package local-studio-core --manifest-path linux/Cargo.toml }
     try {
-        ^git -c core.hooksPath=.githooks push origin HEAD:main
+        ^nu gate.nu land
     } catch {
         ^git branch --force $REFUSED HEAD
         error make { msg: $"($newest) did not land on main ($base): the pin commit is on branch ($REFUSED), and it is tried again once main or the newest release moves, or after a day" }
@@ -224,12 +220,11 @@ def "main update" [] {
 
 def "main update install" [] {
     let tree = (follower $env.FILE_PWD)
-    let missing = ([CARGO_TARGET_DIR LOCAL_STUDIO_SMOKE_AGENT] | where $it not-in $env)
-    if ($missing | is-not-empty) {
-        error make { msg: $"set ($missing | str join ' and '): the unit runs the push gate with the values set here" }
+    if "CARGO_TARGET_DIR" not-in $env {
+        error make { msg: "set CARGO_TARGET_DIR: the unit removes the Eukhe releases main no longer pins from it" }
     }
-    let paths = ([nu git gh cargo nix bun] | each { |tool| which $tool | get 0.path | path dirname } | append ["/usr/local/bin" "/usr/bin" "/bin"] | uniq | str join ":")
-    let kept = ([CARGO_TARGET_DIR CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG CARGO_BUILD_JOBS LOCAL_STUDIO_SMOKE_AGENT TMPDIR] | where $it in $env | each { |name| $'Environment="($name)=($env | get $name)"' })
+    let paths = ([nu git gh cargo] | each { |tool| which $tool | get 0.path | path dirname } | append ["/usr/local/bin" "/usr/bin" "/bin"] | uniq | str join ":")
+    let kept = ([CARGO_TARGET_DIR TMPDIR] | where $it in $env | each { |name| $'Environment="($name)=($env | get $name)"' })
     let units = ($nu.home-dir | path join ".config" "systemd" "user")
     mkdir $units
     [

@@ -245,9 +245,10 @@ rejected).
   takes no skip: without cargo-anneal a commit that touches `decide/` is rejected.
 - `nu gate.nu push`, pre-push, each pushed tip: also `controller-test`, `linux-clippy`,
   `linux-build`, `macos`, `smokes`, `selftest`.
-- `nu gate.nu land`: waits for its turn on this machine, fetches, rebases on origin/main and pushes
-  `HEAD` to main, so pre-push judges the commit that lands. A conflict stops it: resolve it,
-  `git rebase --continue`, land again. Never push with `--no-verify`.
+- `nu gate.nu land`: waits for its turn on this machine, fetches, rebases on origin/main, pushes
+  that commit to a land/ branch, waits for its gate run on the server and then moves main to it.
+  A conflict stops it: resolve it, `git rebase --continue`, land again. A failed run stops it too:
+  land the same commit again to rerun what did not pass. GitHub refuses any other push to main.
 - `nu gate.nu smoke <name>`: a tool, not a judge: one smoke on the working copy (§8).
 - `nu gate.nu full`: every check on `HEAD`, comments since `gate.nu:SINCE`; then names what no
   check runs (`gate.nu:unwired`): the core smokes no list there names, the GUI smokes and
@@ -274,13 +275,14 @@ tree, `path:name` must name a word in that file, every gate mode, `--example` an
 cited must exist, and no line is over 100 columns. So cite identifiers as `path:name`; write a
 model name or branch with a `/` without backticks.
 
-On the server, `.github/workflows/gate.yml` (`gate.nu:gate-flow`) runs `nu gate.nu full --runner`
-on each pull request into main from a branch of this repo, each push to main and by hand; other
-pushes start nothing, so run `nu gate.nu push` yourself. Job `linux-x64` first runs
-`nu gate.nu settings --check`: the repo settings (`gate.nu:settings-wanted`: rulesets on main and
-`v*` tags, actions limited to `gate.nu:ACTIONS`, read-only token, fork approval) must match, and
-`nu gate.nu settings` sets them. `macos-arm64` runs while `MACOS_RUNNER` is `true`. Only gate.yml
-takes pull requests; other workflows run on push, dispatch or call. Never approve a fork's run.
+On the server, `.github/workflows/gate.yml` (`gate.nu:gate-flow`) runs `nu gate.nu push` on each
+land/ branch and each pull request into main from a branch of this repo, and by hand
+`nu gate.nu full --runner`, which a release needs on its commit; other pushes start nothing.
+Job `linux-x64` first runs `nu gate.nu settings --check`: the repo settings
+(`gate.nu:settings-wanted`: rulesets on main and `v*` tags, actions limited to
+`gate.nu:ACTIONS`, read-only token, fork approval) must match, and `nu gate.nu settings` sets
+them. `macos-arm64` runs while `MACOS_RUNNER` is `true`. Only gate.yml takes pull requests;
+other workflows run on push, dispatch or call. Never approve a fork's run.
 `nu gate.nu runner install` registers a runner; `nu gate.nu runner check` checks it.
 
 ## 8. Smokes, GUIs, releases

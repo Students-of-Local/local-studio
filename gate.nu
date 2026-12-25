@@ -13,6 +13,9 @@ const ACTIONS = [
     "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c"
     "actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f"
 ]
+const ACTIONS_APP = 15368
+const LAND = "refs/heads/land/"
+const GATE_RUN = "nu gate.nu ${{ github.event_name == 'workflow_dispatch' && 'full --runner' || 'push' }}"
 const RELEASE_GUARD = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
 const RELEASE_GO = "needs.admit.outputs.go == 'true'"
 const FLOW_EVENTS = [push workflow_dispatch workflow_call]
@@ -273,12 +276,12 @@ def gate-flow []: nothing -> record {
     let checkout = { uses: $CHECKOUT, with: { fetch-depth: 0, persist-credentials: false } }
     let gate = {
         env: { LOCAL_STUDIO_GATE_DIR: "${{ runner.tool_cache }}/local-studio-gate", CARGO_TARGET_DIR: "${{ runner.tool_cache }}/local-studio-gate/target" }
-        run: "nu gate.nu full --runner"
+        run: $GATE_RUN
     }
     let job = { |labels: list<string>| { runs-on: $labels, timeout-minutes: 360, permissions: { contents: read } } }
     {
         name: gate
-        on: { push: { branches: [main] }, pull_request: { branches: [main] }, workflow_dispatch: {} }
+        on: { push: { branches: ["land/**"] }, pull_request: { branches: [main] }, workflow_dispatch: {} }
         permissions: {}
         concurrency: { group: "gate-${{ github.ref }}", cancel-in-progress: true }
         jobs: {
@@ -892,6 +895,7 @@ def pick [wanted: any, found: any]: nothing -> any {
 def settings-wanted [repo: string]: nothing -> list<record> {
     let root = $"repos/($repo)"
     let macos = (gh-api $"($root)/actions/runners?per_page=100" | get runners | any { |runner| ["macOS" "ARM64"] | all { |label| $label in ($runner.labels | get name) } })
+    let checks = ([linux-x64] | append (if $macos { [macos-arm64] } else { [] }) | each { |context| { context: $context, integration_id: $ACTIONS_APP } })
     let refs = { |include| { ref_name: { include: [$include], exclude: [] } } }
     [
         { name: "Actions run only the selected actions, each pinned by its full commit SHA, and the owner's own (GitHub allows those whenever actions are selected)", path: $"($root)/actions/permissions", wanted: { enabled: true, allowed_actions: selected, sha_pinning_required: true } }
@@ -900,7 +904,7 @@ def settings-wanted [repo: string]: nothing -> list<record> {
         { name: "a workflow run for an outside contributor's pull request waits for an approval", path: $"($root)/actions/permissions/fork-pr-contributor-approval", wanted: { approval_policy: all_external_contributors } }
         { name: $"($MACOS_VARIABLE) says whether a macOS ARM64 runner is registered, and so whether the macos-arm64 gate job runs", path: $"($root)/actions/variables/($MACOS_VARIABLE)", create: $"($root)/actions/variables", wanted: { name: $MACOS_VARIABLE, value: ($macos | into string) } }
         {
-            name: "main is never force-pushed or deleted, and nobody bypasses that; the gate's pre-commit and pre-push hooks judge what lands"
+            name: $"main takes only a commit whose ($checks | get context | str join ' and ') gate jobs passed, is never force-pushed or deleted, and nobody bypasses that"
             ruleset: $"($root)/rulesets"
             wanted: {
                 name: main
@@ -911,6 +915,7 @@ def settings-wanted [repo: string]: nothing -> list<record> {
                 rules: [
                     { type: deletion }
                     { type: non_fast_forward }
+                    { type: required_status_checks, parameters: { strict_required_status_checks_policy: true, do_not_enforce_on_create: false, required_status_checks: $checks } }
                 ]
             }
         }
@@ -1199,10 +1204,10 @@ def "main push" [remote?: string, url?: string, --accept-skip: string = ""] {
     let refs = if $remote == null and ($pushed | is-empty) {
         [{ commit: (git $repo ["rev-parse" "HEAD"]), remote: $ZERO }]
     } else {
-        $pushed | parse "{ref} {commit} {remote_ref} {remote}" | where commit != $ZERO | select commit remote | uniq-by commit
+        $pushed | parse "{ref} {commit} {remote_ref} {remote}" | where commit != $ZERO and remote_ref != "refs/heads/main" and not ($it.remote_ref starts-with $LAND) | select commit remote | uniq-by commit
     }
     if ($refs | is-empty) {
-        print "GATE push: no commit is pushed"
+        print "GATE push: nothing to judge here: the server judges a commit on land/, and main takes only a commit it passed"
         return
     }
     let verdicts = ($refs | each { |row|
@@ -1214,12 +1219,48 @@ def "main push" [remote?: string, url?: string, --accept-skip: string = ""] {
     }
 }
 
+def server-run [repo: string, commit: string]: nothing -> any {
+    gh-api $"repos/($repo)/actions/workflows/gate.yml/runs?event=push&head_sha=($commit)" | get workflow_runs | get 0?
+}
+
+def server-verdict [commit: string] {
+    let repo = (github-repo)
+    mut run = (server-run $repo $commit)
+    mut asked = 0
+    while $run == null {
+        if $asked == 30 {
+            error make { msg: $"GitHub started no gate run for ($commit): is the workflow gate enabled? `gh workflow list --all --repo ($repo)`" }
+        }
+        $asked = $asked + 1
+        sleep 10sec
+        $run = (server-run $repo $commit)
+    }
+    let failed = if $run.status == "completed" and $run.conclusion != "success" { $run.run_attempt } else { 0 }
+    if $failed > 0 {
+        print $"AGAIN: the jobs of ($run.html_url) that did not pass"
+        ^gh run rerun $run.id --failed --repo $repo
+    }
+    print $"JUDGED BY ($run.html_url)"
+    while $run.status != "completed" or $run.run_attempt <= $failed {
+        sleep 20sec
+        $run = (server-run $repo $commit)
+    }
+    if $run.conclusion != "success" {
+        error make { msg: $"($commit) did not land: its gate run ended ($run.conclusion), ($run.html_url). Fix it and land again; landing the same commit again reruns what did not pass" }
+    }
+}
+
 def "main land" [] {
     let turn = (builder | path join "land")
     lock $turn
     ^git fetch origin main
     ^git rebase origin/main
-    ^git -c core.hooksPath=.githooks push origin HEAD:main
+    let commit = (^git rev-parse HEAD | str trim)
+    let branch = $"($LAND)($commit | str substring 0..<10)"
+    ^git -c core.hooksPath=.githooks push origin $"HEAD:($branch)"
+    server-verdict $commit
+    ^git -c core.hooksPath=.githooks push origin HEAD:refs/heads/main
+    ^git -c core.hooksPath=.githooks push origin $":($branch)"
     rm -f ($turn | path join "lock")
 }
 
@@ -1386,7 +1427,7 @@ def plants [read: closure]: nothing -> list<record> {
         (flow-plant workflow-action-by-tag "uses actions/checkout@v4" $CHECKOUT "actions/checkout@v4")
         (flow-plant workflow-accepts-skip "accepts a skip" "full --runner" "full --accept-skip smokes")
         { name: gate-runs-fork-code, mode: fast, expect: [workflows], says: 'gate\.yml is not the workflow', plant: [(edit $flow "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository\n" "")] }
-        { name: workflow-skips-the-gate, mode: fast, expect: [workflows], says: 'gate\.yml is not the workflow', plant: [(edit $flow "run: nu gate.nu full --runner" "run: \"true\"")] }
+        { name: workflow-skips-the-gate, mode: fast, expect: [workflows], says: 'gate\.yml is not the workflow', plant: [(edit $flow $"run: ($GATE_RUN)" "run: \"true\"")] }
         { name: hashes-dropped, mode: fast, expect: [pin], says: 'eukhe\.sha256 is gone', plant: [(gone "eukhe.sha256") (edit "eukhe.nu" "export def pins [" "def pins [")] }
         { name: guide-cites-gone, mode: fast, expect: [guide], says: '`core/examples/gone_smoke\.rs` does not exist', plant: [(edit $GUIDE "" "\nRun `core/examples/gone_smoke.rs`.\n")] }
         { name: guide-too-wide, mode: fast, expect: [guide], says: 'is wider than 100 columns', plant: [(edit $GUIDE "" "\n| Smoke | Proves |\n| --- | --- |\n| `core/examples/smoke.rs` | A real tool call, its file, summary and reply (CNV1); reopened equals live (CNV2) |\n")] }

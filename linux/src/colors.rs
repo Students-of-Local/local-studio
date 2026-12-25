@@ -308,8 +308,7 @@ pub fn css(colors: &Colors) -> String {
          .ls-thread.selected {{ background: alpha({accent}, 0.14); border-color: alpha({accent}, 0.45); }}\n\
          .ls-pr-badge.open {{ color: {ok}; background: alpha({ok}, 0.14); }}\n\
          .ls-pr-badge.merged {{ color: {accent}; background: alpha({accent}, 0.14); }}\n\
-         .ls-pr-badge.closed {{ color: {error}; background: alpha({error}, 0.14); }}\n\
-         .ls-banner-error {{ background: alpha({error}, 0.16); }}\n"
+         .ls-pr-badge.closed {{ color: {error}; background: alpha({error}, 0.14); }}\n"
     )
     .ok();
     css

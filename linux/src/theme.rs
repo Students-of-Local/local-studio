@@ -111,7 +111,7 @@ window, dialog { font-size: 13px; }
 .ls-compare-on { color: var(--accent-color); }
 .ls-thumb { border-radius: 10px; }
 .ls-thumb-button { padding: 0; border-radius: 10px; }
-.ls-banner-error { background: alpha(#f87171, 0.14); }
+.ls-banner-error { --banner-color: var(--error-bg-color); }
 .ls-computer-bar { padding: 8px 12px; background: alpha(var(--accent-bg-color), 0.12); border-bottom: 1px solid var(--border-color); }
 .ls-computer-screen { border-radius: 6px; }
 .ls-drop-target { box-shadow: inset 0 0 0 2px alpha(var(--accent-bg-color), 0.7); border-radius: 10px; }

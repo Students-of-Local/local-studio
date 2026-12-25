@@ -1051,7 +1051,7 @@ fn local_snapshot() -> LocalSnapshot {
         reachable: false,
         status: LocalMachineStatus::Offline,
         headline: "laptop is offline".to_string(),
-        detail: "Offline It shows live figures again once it reconnects.".to_string(),
+        detail: "Offline. It shows live figures again once it reconnects.".to_string(),
         summary: "Offline".to_string(),
         note: None,
         elsewhere: None,

@@ -134,10 +134,11 @@ fn loading(controller: &LocalController, job: &LocalJob) -> Words {
 fn offline(controller: &LocalController) -> Words {
     let last = models(&controller.endpoints);
     let error = controller.error.as_deref().unwrap_or("Its controller does not answer.");
+    let stop = if error.ends_with('.') { "" } else { "." };
     let detail = if last.is_empty() {
-        format!("{error} It shows live figures again once it reconnects.")
+        format!("{error}{stop} It shows live figures again once it reconnects.")
     } else {
-        format!("{error} It last ran {last}. It shows live figures again once it reconnects.")
+        format!("{error}{stop} It last ran {last}. It shows live figures again once it reconnects.")
     };
     Words {
         status: LocalMachineStatus::Offline,

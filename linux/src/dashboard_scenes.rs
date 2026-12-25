@@ -58,7 +58,7 @@ pub fn stage(app: &Rc<App>, scene: &str) {
             gone.error = Some("connect timed out after 3s".to_string());
             gone.headline = "rtx-6000-pod is offline".to_string();
             gone.detail = format!(
-                "connect timed out after 3s It last ran {MODEL}. It shows live figures again once it reconnects."
+                "connect timed out after 3s. It last ran {MODEL}. It shows live figures again once it reconnects."
             );
             gone.endpoints.clear();
             gone.hardware = None;
@@ -264,7 +264,7 @@ fn offline(name: &str, url: &str) -> LocalController {
         reachable: false,
         status: LocalMachineStatus::Offline,
         headline: format!("{name} is offline"),
-        detail: "connect timed out after 3s It shows live figures again once it reconnects.".to_string(),
+        detail: "connect timed out after 3s. It shows live figures again once it reconnects.".to_string(),
         summary: "connect timed out after 3s".to_string(),
         note: None,
         elsewhere: None,

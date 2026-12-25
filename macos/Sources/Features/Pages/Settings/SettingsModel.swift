@@ -174,7 +174,7 @@ enum SettingKey: CaseIterable {
     case contextMeter
     case computerUse
     case colorScheme, themes
-    case contrast, glassOpacity, diffColors, chatWidth, openLinks
+    case contrast, glassOpacity, diffColors, chatWidth
     case interfaceFont, promptFont, codeFont, terminalFont, terminalScrollback, terminalCursorBlink, fontSmoothing, wordWrap
     case apiKeys, customEndpoints, localEngines, providers, favorites, signIn, hiddenModels, distills
     case autoPull, fetchInterval, mergeMethod
@@ -245,7 +245,6 @@ enum SettingKey: CaseIterable {
         case .glassOpacity: Entry(.interface, "Glass opacity", "translucent transparency floating")
         case .diffColors: Entry(.interface, "Diff colors", "colorblind red green blue orange")
         case .chatWidth: Entry(.interface, "Chat width", "wide full column")
-        case .openLinks: Entry(.interface, "Open links in", "browser")
         case .interfaceFont: Entry(.typography, "Interface font", "typeface size monospace")
         case .promptFont: Entry(.typography, "Prompt font", "typeface size monospace")
         case .codeFont: Entry(.typography, "Code font", "typeface size monospace")

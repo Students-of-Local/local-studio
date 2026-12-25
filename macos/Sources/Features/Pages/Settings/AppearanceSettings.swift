@@ -84,12 +84,6 @@ private struct AppearanceForm: View {
                         Text("Full").tag(ChatWidth.full)
                     }
                 }
-                SettingRow(.openLinks) {
-                    Picker(SettingKey.openLinks.title, selection: bind(\.openLinksIn)) {
-                        Text("Default browser").tag(LinkTarget.system)
-                        Text("Local Studio").tag(LinkTarget.app)
-                    }
-                }
             }
             SettingsSection(.typography, footer: "Sizes are in points. System uses the macOS interface font; monospaced lists show fixed-pitch families only.") {
                 SettingRow(.interfaceFont) {

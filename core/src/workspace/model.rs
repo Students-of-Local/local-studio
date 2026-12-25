@@ -511,15 +511,6 @@ pub enum ChatWidth {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 #[serde(rename_all = "camelCase")]
-pub enum LinkTarget {
-    #[default]
-    System,
-    App,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-#[serde(rename_all = "camelCase")]
 pub enum MergeMethod {
     #[default]
     RepositoryDefault,
@@ -603,7 +594,6 @@ pub struct Settings {
     pub terminal_cursor_blink: bool,
     pub font_smoothing: bool,
     pub word_wrap: bool,
-    pub open_links_in: LinkTarget,
     pub auto_pull: bool,
     pub merge_method: MergeMethod,
     pub git_fetch_interval_seconds: u32,
@@ -685,7 +675,6 @@ impl Default for Settings {
             terminal_cursor_blink: false,
             font_smoothing: true,
             word_wrap: true,
-            open_links_in: LinkTarget::System,
             auto_pull: false,
             merge_method: MergeMethod::RepositoryDefault,
             git_fetch_interval_seconds: 30,

@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var commandHold: DispatchWorkItem?
     private var automation: [any Automation] = []
     private var logoLoad: LogoLoad?
+    private var quitPressedAt: Date?
 
     override init() {
         UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
@@ -121,10 +122,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard automation.isEmpty else { return .terminateNow }
-        if store.pages.settings?.quitConfirmation == .hold, Self.quitShortcutPressed() {
-            guard Self.quitShortcutHeld(for: 0.6) else {
+        if Self.quitShortcutPressed() {
+            switch store.pages.settings?.quitConfirmation {
+            case .hold where !Self.quitShortcutHeld(for: 0.6):
                 store.post(.info, "Hold ⌘Q to quit Local Studio.")
                 return .terminateCancel
+            case .doubleClick where !quitPressedTwice():
+                store.post(.info, "Press ⌘Q again to quit Local Studio.")
+                return .terminateCancel
+            case .direct, .hold, .doubleClick, nil:
+                break
             }
         }
         let working = store.inbox.threads.filter { $0.status == .working }.count
@@ -135,6 +142,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    private func quitPressedTwice() -> Bool {
+        guard NSApp.currentEvent?.isARepeat == false else { return false }
+        let previous = quitPressedAt
+        quitPressedAt = .now
+        return previous.map { Date.now.timeIntervalSince($0) < 2 } ?? false
     }
 
     private static func quitShortcutPressed() -> Bool {

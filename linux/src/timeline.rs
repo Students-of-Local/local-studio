@@ -17,6 +17,10 @@ use crate::panels::Surface;
 const THINKING_KEY: u64 = 1 << 63;
 const DETAIL_LIMIT: usize = 6_000;
 
+const MAP_INSET: i32 = 18;
+const MAP_WIDTH: i32 = 24;
+const BESIDE_MAP: i32 = MAP_INSET + MAP_WIDTH + 4;
+
 pub struct Timeline {
     pub root: gtk::Overlay,
     minimap: gtk::DrawingArea,
@@ -56,8 +60,8 @@ impl Timeline {
         factory.connect_setup(|_, object| {
             let Some(item) = object.downcast_ref::<gtk::ListItem>() else { return };
             let clamp = adw::Clamp::builder().maximum_size(820).tightening_threshold(640).build();
-            clamp.set_margin_start(20);
-            clamp.set_margin_end(20);
+            clamp.set_margin_start(BESIDE_MAP);
+            clamp.set_margin_end(BESIDE_MAP);
             item.set_child(Some(&clamp));
             item.set_activatable(false);
             item.set_focusable(false);
@@ -926,7 +930,7 @@ fn minimap(list: &gtk::ListView, scroller: &gtk::ScrolledWindow) -> (gtk::Box, g
     column.set_halign(gtk::Align::End);
     column.set_margin_top(8);
     column.set_margin_bottom(70);
-    column.set_margin_end(18);
+    column.set_margin_end(MAP_INSET);
     let previous = step_button(list, scroller, icons::UP, "Previous Message", |users, current| {
         users.iter().rev().copied().find(|index| f64::from(*index) < current - 0.5)
     });

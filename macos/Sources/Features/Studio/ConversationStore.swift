@@ -1305,6 +1305,15 @@ final class NewThreadOptions {
         self.worktree = worktree
     }
 
+    func projectChanged() {
+        worktree = nil
+        base = nil
+        branch = ""
+        existingWorktree = nil
+        existingBranch = nil
+        branchPickerOpen = false
+    }
+
     func threadStarted() {
         existingWorktree = nil
         existingBranch = nil

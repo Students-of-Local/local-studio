@@ -38,6 +38,7 @@ final class StudioStore {
         workspace.panels.bind(conversation: conversation, inbox: inbox, pages: pages)
         conversation.pendingsChanged = { [weak self] in self?.syncPendings() }
         conversation.onSendFailure = { [weak self] in self?.post(.error, $0) }
+        inbox.projectChanged = { [weak self] in self?.conversation.newThread.projectChanged() }
         pages.openThread = { [weak self] in self?.open($0) }
         pages.onOptimizeFailure = { [weak self] in self?.post(.error, $0) }
         conversation.threadChanged = { [weak self] thread in

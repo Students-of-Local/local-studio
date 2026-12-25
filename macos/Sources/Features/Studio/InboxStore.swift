@@ -92,7 +92,9 @@ final class InboxStore {
     private(set) var sections = InboxSections()
     private(set) var visibleOrder: [String] = []
     private(set) var threadSearch: [ThreadSearchHit] = []
-    private(set) var currentProject: String?
+    private(set) var currentProject: String? {
+        didSet { if currentProject != oldValue { projectChanged?() } }
+    }
     private(set) var undo: InboxUndo?
     private(set) var receivedThreads = false
     private(set) var receivedProjects = false
@@ -125,6 +127,7 @@ final class InboxStore {
     let shell = ShellState()
     let commands = CommandRouter()
     @ObservationIgnored let notifier = Notifier()
+    @ObservationIgnored var projectChanged: (() -> Void)?
 
     @ObservationIgnored private let core: CoreHandle
     @ObservationIgnored private let requests: RequestCenter

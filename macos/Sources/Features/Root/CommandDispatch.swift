@@ -62,6 +62,7 @@ extension StudioStore {
         guard let when = binding.when else { return true }
         if when.asserts(.previewFocus) { return shell.region == .rightPanel }
         if when.asserts(.timelineFocus) { return shell.region == .timeline }
+        if when.asserts(.modelPickerOpen) { return conversation.modelPickerPresented }
         return true
     }
 

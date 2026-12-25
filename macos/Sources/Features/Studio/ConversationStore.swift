@@ -609,11 +609,11 @@ final class ConversationStore {
 
     func loadPullRequests(project: String) {
         pullsError = nil
-        let request = requests.issue { [weak self] outcome in
-            if case .failed(let message) = outcome {
-                self?.pullsError = message
-                self?.pullsProject = nil
-            }
+        var request = ""
+        request = requests.issue { [weak self] outcome in
+            guard let self, request == pullsRequest, case .failed(let message) = outcome else { return }
+            pullsError = message
+            pullsProject = nil
         }
         pullsRequest = request
         pullsProject = project

@@ -338,10 +338,17 @@ final class PagesStore {
     }
 
     func loadPullRequests(project: String) {
+        if project != pullsProject {
+            pullDetailNumber = nil
+            pullDetailRequest = nil
+            pullDetailError = nil
+        }
         pullsProject = project
         core.run { studio in
             pullsError = nil
-            let request = issue { pages, message in
+            var request = ""
+            request = issue { pages, message in
+                guard request == pages.pullsRequest else { return }
                 pages.pullsError = message
             }
             pullsRequest = request
@@ -358,7 +365,9 @@ final class PagesStore {
         pullDetailNumber = number
         pullDetailError = nil
         core.run { studio in
-            let request = issue { pages, message in
+            var request = ""
+            request = issue { pages, message in
+                guard request == pages.pullDetailRequest else { return }
                 pages.pullDetailError = message
             }
             pullDetailRequest = request

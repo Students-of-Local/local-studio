@@ -374,7 +374,8 @@ fn draw_heatmap(area: &gtk::DrawingArea, cr: &cairo::Context, width: f64, heat: 
     source(cr, &text, 0.55);
     for (column, title) in &heat.months {
         layout.set_text(title);
-        cr.move_to(*column as f64 * pitch, 0.0);
+        let end = width - f64::from(layout.pixel_size().0);
+        cr.move_to((*column as f64 * pitch).min(end), 0.0);
         pangocairo::functions::show_layout(cr, &layout);
     }
     for (level, opacity) in OPACITIES.iter().enumerate() {

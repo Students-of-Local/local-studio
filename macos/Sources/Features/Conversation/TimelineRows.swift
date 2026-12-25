@@ -646,7 +646,7 @@ private struct ToolOutput: View {
         ScrollView([.vertical, .horizontal]) {
             Text(rendered)
                 .foregroundStyle(Theme.codeText)
-                .font(.system(size: 11.5, design: .monospaced))
+                .font(.code(ThemeStore.shared.codeFontSize - 0.5))
                 .lineSpacing(2)
                 .selectableText()
                 .fixedSize()

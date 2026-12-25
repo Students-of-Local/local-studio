@@ -173,8 +173,8 @@ struct DiffMetrics {
     let fontSize: CGFloat
     let digits: Int
 
-    var font: Font {
-        .system(size: fontSize, design: .monospaced)
+    @MainActor var font: Font {
+        .code(fontSize)
     }
 
     var gutter: CGFloat {
@@ -308,7 +308,7 @@ private struct DiffRowView: View {
         switch row.kind {
         case .hunk(let header):
             Text(header)
-                .font(.system(size: metrics.fontSize - 0.5, design: .monospaced))
+                .font(.code(metrics.fontSize - 0.5))
                 .foregroundStyle(Theme.secondaryText)
                 .lineLimit(1)
                 .padding(.leading, metrics.gutter * 2 + 18)

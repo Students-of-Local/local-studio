@@ -15,7 +15,7 @@ enum ComposerKey {
 
 struct ComposerTextView: NSViewRepresentable {
     let draft: ComposerDraft
-    let fontSize: CGFloat
+    let font: NSFont
     let focusToken: Int
     let markdownShortcuts: Bool
     let vimMode: Bool
@@ -50,7 +50,7 @@ struct ComposerTextView: NSViewRepresentable {
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
-        textView.font = .systemFont(ofSize: fontSize)
+        textView.font = font
         textView.textColor = .labelColor
         textView.insertionPointColor = .labelColor
         textView.textContainerInset = .zero
@@ -84,6 +84,7 @@ struct ComposerTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        let previous = context.coordinator.parent
         context.coordinator.parent = self
         guard let textView = context.coordinator.textView else { return }
         textView.onImage = onImage
@@ -102,8 +103,8 @@ struct ComposerTextView: NSViewRepresentable {
                 coordinator.parent.onVimMode(mode)
             }
         }
-        if textView.font?.pointSize != fontSize {
-            textView.font = .systemFont(ofSize: fontSize)
+        if previous.font != font {
+            textView.font = font
         }
         if context.coordinator.draft !== draft {
             context.coordinator.draft = draft
@@ -164,7 +165,7 @@ struct ComposerTextView: NSViewRepresentable {
                 return
             }
             layout.ensureLayout(for: container)
-            let lineHeight = ceil((textView.font ?? .systemFont(ofSize: parent.fontSize)).boundingRectForFont.height)
+            let lineHeight = ceil(parent.font.boundingRectForFont.height)
             let measured = max(ceil(layout.usedRect(for: container).height), lineHeight)
             if measured != parent.height {
                 parent.height = measured

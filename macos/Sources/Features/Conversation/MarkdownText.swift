@@ -316,7 +316,7 @@ private struct MarkdownStringBuilder {
 
     private mutating func code(_ code: String, language: String?, spacing: CGFloat) {
         let lines = (code.isEmpty ? "\u{200B}" : code).components(separatedBy: "\n")
-        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let font = Theme.codeFont(ThemeStore.shared.codeFontSize)
         let key = HighlightKey(text: code, language: language, path: nil)
         let segments = code.isEmpty ? [] : SyntaxHighlighter.shared.cachedSegments(key)
         let start = output.length
@@ -418,7 +418,7 @@ private struct MarkdownStringBuilder {
             var runFont = font
             if let intent = run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self] {
                 if intent.contains(.code) {
-                    runFont = NSFont.monospacedSystemFont(ofSize: max(size - 1, 10), weight: .regular)
+                    runFont = Theme.codeFont(max(size - 1, 10))
                     runAttributes[.backgroundColor] = inlineCodeBackground
                 }
                 if intent.contains(.stronglyEmphasized) {

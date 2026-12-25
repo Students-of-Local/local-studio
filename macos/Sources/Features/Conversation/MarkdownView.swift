@@ -29,7 +29,7 @@ struct CodeBlockView: View {
             Hairline()
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(rendered(key))
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(.code(ThemeStore.shared.codeFontSize))
                     .lineSpacing(2.5)
                     .selectableText()
                     .fixedSize()

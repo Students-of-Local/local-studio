@@ -142,6 +142,8 @@ struct ThemeSettingsSnapshot: Equatable {
     var scheme: LocalStudioKit.ColorScheme
     var interfaceFont: String
     var interfaceFontSize: UInt32
+    var codeFont: String
+    var codeFontSize: UInt32
     var smoothing: Bool
 }
 
@@ -190,6 +192,8 @@ final class ThemeStore {
     private(set) var contrast: UInt32 = 100
     private(set) var glass: UInt32 = 80
     private(set) var interfaceFont: Font?
+    private(set) var codeFont: NSFont?
+    private(set) var codeFontSize: CGFloat = 12
     private(set) var editorOpen = false
     var preview: ThemeDefinition? {
         didSet { if preview != oldValue { rebuild() } }
@@ -219,7 +223,8 @@ final class ThemeStore {
         let next = ThemeSettingsSnapshot(
             themeId: settings.theme ?? ThemeLibrary.defaultId, custom: settings.customThemes, contrast: settings.contrast,
             glass: settings.glassOpacity, scheme: settings.colorScheme, interfaceFont: settings.interfaceFont,
-            interfaceFontSize: settings.interfaceFontSize, smoothing: settings.fontSmoothing
+            interfaceFontSize: settings.interfaceFontSize, codeFont: settings.codeFont, codeFontSize: settings.codeFontSize,
+            smoothing: settings.fontSmoothing
         )
         if !editorOpen, preview != nil { preview = nil }
         guard next != snapshot else { return }
@@ -237,6 +242,8 @@ final class ThemeStore {
         } else {
             interfaceFont = .custom(next.interfaceFont, size: size)
         }
+        codeFontSize = CGFloat(next.codeFontSize)
+        codeFont = NSFont.family(next.codeFont, size: codeFontSize)
         if previous?.smoothing != next.smoothing {
             if next.smoothing {
                 UserDefaults.standard.removeObject(forKey: "AppleFontSmoothing")

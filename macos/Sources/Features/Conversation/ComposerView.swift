@@ -36,7 +36,7 @@ struct ComposerView: View {
             }
             ComposerTextView(
                 draft: draft,
-                fontSize: promptSize,
+                font: promptFont,
                 focusToken: conversation.focusRequest,
                 markdownShortcuts: store.pages.settings?.richTextComposer ?? true,
                 vimMode: vimEnabled,
@@ -52,7 +52,7 @@ struct ComposerView: View {
             .overlay(alignment: .topLeading) {
                 if draft.text.isEmpty {
                     Text(placeholder)
-                        .font(.system(size: promptSize))
+                        .font(Font(promptFont as CTFont))
                         .foregroundStyle(Theme.secondaryText)
                         .lineLimit(1)
                         .allowsHitTesting(false)
@@ -108,8 +108,10 @@ struct ComposerView: View {
         return store.inbox.currentProject
     }
 
-    private var promptSize: CGFloat {
-        CGFloat(store.pages.settings?.promptFontSize ?? 14)
+    private var promptFont: NSFont {
+        let settings = store.pages.settings
+        let size = CGFloat(settings?.promptFontSize ?? 14)
+        return settings.flatMap { NSFont.family($0.promptFont, size: size) } ?? .systemFont(ofSize: size)
     }
 
     private var vimEnabled: Bool {
@@ -117,7 +119,7 @@ struct ComposerView: View {
     }
 
     private var lineHeight: CGFloat {
-        ceil(NSFont.systemFont(ofSize: promptSize).boundingRectForFont.height)
+        ceil(promptFont.boundingRectForFont.height)
     }
 
     private static let textTop: CGFloat = 14

@@ -38,6 +38,10 @@ enum Theme {
     static var diffHunk: Color { ThemeTokens.shared.color(.diffHunk) }
     static func syntax(_ kind: SyntaxKind) -> Color { ThemeTokens.shared.color(kind.token) }
 
+    @MainActor static func codeFont(_ size: CGFloat) -> NSFont {
+        ThemeStore.shared.codeFont?.withSize(size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+
     enum Metrics {
         static let titlebarHeight: CGFloat = 52
         static let trafficLightsWidth: CGFloat = 92
@@ -50,6 +54,18 @@ enum Theme {
         static let chromeGlyphInset: CGFloat = 7
         static let chromeGlyph = CGSize(width: 16, height: 14)
         static let trailingChromeInset: CGFloat = 76
+    }
+}
+
+extension NSFont {
+    static func family(_ name: String, size: CGFloat) -> NSFont? {
+        name.isEmpty ? nil : NSFontManager.shared.font(withFamily: name, traits: [], weight: 5, size: size)
+    }
+}
+
+extension Font {
+    @MainActor static func code(_ size: CGFloat) -> Font {
+        ThemeStore.shared.codeFont.map { Font($0.withSize(size) as CTFont) } ?? .system(size: size, design: .monospaced)
     }
 }
 

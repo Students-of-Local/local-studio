@@ -232,7 +232,7 @@ private struct TextPreview: View {
                                 .textSelection(.enabled)
                                 .padding(.trailing, 12)
                         }
-                        .font(.system(size: fontSize, design: .monospaced))
+                        .font(.code(fontSize))
                         .padding(.vertical, 1)
                         .frame(minWidth: wrap ? nil : viewport, maxWidth: wrap ? .infinity : nil, alignment: .leading)
                         .background(model.line.map { Int($0) } == index + 1 ? Theme.selection : .clear)

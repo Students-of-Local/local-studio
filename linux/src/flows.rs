@@ -201,8 +201,13 @@ fn snooze_custom(app: &Rc<App>, id: String) {
     let now = glib::DateTime::now_local().ok();
     let hour = gtk::SpinButton::with_range(0.0, 23.0, 1.0);
     let minute = gtk::SpinButton::with_range(0.0, 59.0, 5.0);
-    hour.set_value(9.0);
-    minute.set_value(0.0);
+    for (field, start) in [(&hour, 9.0), (&minute, 0.0)] {
+        field.connect_output(|field| {
+            field.set_text(&format!("{:02}", field.value_as_int()));
+            glib::Propagation::Stop
+        });
+        field.set_value(start);
+    }
     if let Some(tomorrow) = now.as_ref().and_then(|now| now.add_days(1).ok()) {
         calendar.set_year(tomorrow.year());
         calendar.set_month(tomorrow.month() - 1);

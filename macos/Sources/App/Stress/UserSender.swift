@@ -51,8 +51,8 @@ final class UserSender {
                 return nil
             }
         }
-        if Screen.composer(in: window)?.string.isEmpty == false {
-            press("cmd+a", window)
+        if let composer = Screen.composer(in: window), !composer.string.isEmpty {
+            composer.selectAll(nil)
             press("delete", window)
         }
         for character in text {

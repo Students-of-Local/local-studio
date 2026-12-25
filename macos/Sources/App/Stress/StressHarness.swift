@@ -428,7 +428,7 @@ final class StressHarness: NSObject {
     }
 
     private func close(_ window: NSWindow) async throws {
-        guard store.conversation.selectedID == nil, !store.panels.rightPanelOpen else { return press("cmd+w", window) }
+        guard store.conversation.selectedID == nil, !store.panels.rightPanelOpen, store.currentRegion != .terminal else { return press("cmd+w", window) }
         guard store.shell.route == .thread, closes < 3 else { return jump(window) }
         closes += 1
         expectClose = true

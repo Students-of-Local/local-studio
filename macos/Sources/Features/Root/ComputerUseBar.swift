@@ -6,7 +6,7 @@ struct ComputerUseBar: View {
 
     var body: some View {
         if let driving = store.inbox.driving,
-           case .driving(let call, let label, let since, let screen) = driving.state {
+           case .driving(_, let label, let since, let screen) = driving.state {
             let thread = driving.thread
             let here = thread == store.conversation.selectedID
             HStack(spacing: 10) {
@@ -14,7 +14,7 @@ struct ComputerUseBar: View {
                     .icon(.control)
                     .foregroundStyle(Theme.working)
                     .accessibilityHidden(true)
-                if let screen, let image = ThumbnailCache.image("computer-\(thread)-\(call)-\(screen.data.count)", data: screen.data) {
+                if let screen, let image = ThumbnailCache.image(screen.data) {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFit()

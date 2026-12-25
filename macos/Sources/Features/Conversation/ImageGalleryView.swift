@@ -4,26 +4,24 @@ import SwiftUI
 
 @MainActor
 enum ThumbnailCache {
-    private static let storage: NSCache<NSString, NSImage> = {
-        let cache = NSCache<NSString, NSImage>()
+    private static let storage: NSCache<NSData, NSImage> = {
+        let cache = NSCache<NSData, NSImage>()
         cache.countLimit = 300
         return cache
     }()
 
-    static func image(_ key: String, data: Data) -> NSImage? {
-        if let image = storage.object(forKey: key as NSString) {
+    static func image(_ data: Data) -> NSImage? {
+        if let image = storage.object(forKey: data as NSData) {
             return image
         }
         guard let image = NSImage(data: data) else { return nil }
-        storage.setObject(image, forKey: key as NSString)
+        storage.setObject(image, forKey: data as NSData)
         return image
     }
 }
 
 struct ThumbnailGrid: View {
-    let id: UInt64
     let thumbnails: [ImageThumbnail]
-    var blocks: [Int]?
     let open: (Int) -> Void
 
     var body: some View {
@@ -32,7 +30,7 @@ struct ThumbnailGrid: View {
             ForEach(Array(stride(from: 0, to: thumbnails.count, by: columns)), id: \.self) { start in
                 GridRow {
                     ForEach(start..<min(start + columns, thumbnails.count), id: \.self) { index in
-                        ThumbnailTile(key: "\(id)-\(blocks?[index] ?? index)", thumbnail: thumbnails[index], single: columns == 1) { open(index) }
+                        ThumbnailTile(thumbnail: thumbnails[index], single: columns == 1) { open(index) }
                     }
                 }
             }
@@ -41,7 +39,6 @@ struct ThumbnailGrid: View {
 }
 
 private struct ThumbnailTile: View {
-    let key: String
     let thumbnail: ImageThumbnail
     let single: Bool
     let action: () -> Void
@@ -50,7 +47,7 @@ private struct ThumbnailTile: View {
     var body: some View {
         Button(action: action) {
             Group {
-                if let image = ThumbnailCache.image(key, data: thumbnail.data) {
+                if let image = ThumbnailCache.image(thumbnail.data) {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFill()
@@ -89,7 +86,7 @@ struct ImageGalleryView: View {
         VStack(spacing: 0) {
             ZStack {
                 Theme.canvas
-                if let image = fullImage(index) ?? ThumbnailCache.image("gallery-\(gallery.entry)-\(block(index))", data: gallery.thumbnails[index].data) {
+                if let image = fullImage(index) ?? ThumbnailCache.image(gallery.thumbnails[index].data) {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFit()
@@ -135,7 +132,7 @@ struct ImageGalleryView: View {
 
     private func fullImage(_ index: Int) -> NSImage? {
         guard let request = requests[index], let image = store.conversation.messageImages[request] else { return nil }
-        return ThumbnailCache.image("full-\(request)", data: image.data)
+        return ThumbnailCache.image(image.data)
     }
 
     private func load(_ index: Int) {

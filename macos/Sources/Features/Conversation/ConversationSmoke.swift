@@ -287,9 +287,7 @@ final class ConversationSmoke {
                 return "send shortcut \(check.shortcut) shift=\(check.shift) cmd=\(check.command) running=\(check.running) gave \(String(describing: intent))"
             }
         }
-        guard StreamingText.visible("one\n\ntwo", streaming: true, mode: .paragraph) == "one",
-              StreamingText.visible("one", streaming: true, mode: .turn) == nil else { return "response streaming modes render the wrong text" }
-        print("ok   send shortcuts and response streaming modes match main")
+        print("ok   send shortcuts match main")
         conversation.draftProject = project
         conversation.attachContext(text: "$ make\nok\n", source: "Terminal")
         guard draft.contexts.count == 1, draft.promptText.contains("Terminal:\n```\n$ make\nok\n```") else { return "attachContext did not add a terminal chip" }

@@ -390,11 +390,7 @@ extension SnapshotCatalog {
                     .thread(thread: "t1", info: fixtures.info(busy: true)),
                     .transcript(thread: "t1", op: .reset(items: [
                         fixtures.user(1, turn: 1, "Explain the fold rules."),
-                        fixtures.assistant(2, turn: 1, [.text(text: """
-                        A settled turn folds its work behind a **Worked for** row.
-
-                        Thinking blocks fold with the turn, while a single trailing tool call joins the fo
-                        """)], streaming: true),
+                        fixtures.assistant(2, turn: 1, [.text(text: "A settled turn folds its work behind a **Worked for** row.")], streaming: true),
                     ])),
                 ],
                 view: thread

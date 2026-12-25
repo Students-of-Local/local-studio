@@ -7,9 +7,12 @@ struct MarkdownView: View {
     let text: String
     var size: CGFloat = 13.5
     var secondary = false
+    var live = false
+    @State private var stream = MarkdownStream()
 
     var body: some View {
-        MarkdownText(rendering: MarkdownRenderer.rendering(MarkdownSource(text: text, size: size, secondary: secondary)))
+        let source = MarkdownSource(text: text, size: size, secondary: secondary)
+        MarkdownText(rendering: live ? stream.rendering(source) : MarkdownRenderer.rendering(source))
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -117,13 +120,18 @@ struct MarkdownDocument {
     let blocks: [MarkdownBlock]
 }
 
-struct MarkdownBlock {
-    enum Kind {
+struct MarkdownBlock: Equatable {
+    enum Kind: Equatable {
         case paragraph(AttributedString, depth: Int, marker: String?, quote: Int)
         case heading(Int, AttributedString)
         case code(String?, String)
         case rule
         case table([[AttributedString]])
+
+        var isListed: Bool {
+            guard case .paragraph(_, let depth, _, _) = self else { return false }
+            return depth > 0
+        }
     }
 
     let kind: Kind
@@ -161,7 +169,6 @@ enum MarkdownParser {
     private struct Pending {
         var leaf: Int
         var kind: MarkdownBlock.Kind
-        var list: Int?
         var table: (row: Int, column: Int)?
 
         mutating func append(_ fragment: AttributedString) {
@@ -180,7 +187,38 @@ enum MarkdownParser {
         }
     }
 
-    static func parse(_ text: String) -> MarkdownDocument {
+    static func openBlock(in text: Substring) -> String.Index {
+        var start = text.startIndex
+        var fence: (mark: Character, count: Int)?
+        var afterBlank = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if fence == nil, afterBlank, opensBlock(line) {
+                start = line.startIndex
+            }
+            afterBlank = line.allSatisfy(\.isWhitespace)
+            let lead = fence == nil ? " \t>-+*0123456789.)" : " \t>"
+            let body = line.drop(while: { lead.contains($0) })
+            guard let mark = body.first else { continue }
+            let count = body.prefix(while: { $0 == mark }).count
+            let rest = body.dropFirst(count)
+            if let open = fence {
+                if mark == open.mark, count >= open.count, rest.allSatisfy(\.isWhitespace) {
+                    fence = nil
+                }
+            } else if count >= 3, mark == "~" || (mark == "`" && !rest.contains("`")) {
+                fence = (mark: mark, count: count)
+            }
+        }
+        return start
+    }
+
+    private static func opensBlock(_ line: Substring) -> Bool {
+        guard let first = line.first, !first.isWhitespace, !first.isNumber, first != "<" else { return false }
+        guard "-+*".contains(first) else { return true }
+        return line.dropFirst().first.map { !$0.isWhitespace } ?? false
+    }
+
+    static func parse(_ text: String, after previous: MarkdownBlock? = nil) -> MarkdownDocument {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .full,
             failurePolicy: .returnPartiallyParsedIfPossible
@@ -191,26 +229,23 @@ enum MarkdownParser {
         var blocks: [MarkdownBlock] = []
         var pending: Pending?
         var seenItems = Set<Int>()
-        var previousList: Int?
 
         func flush() {
             guard let current = pending else { return }
             let spacing: CGFloat
-            if blocks.isEmpty {
-                spacing = 0
-            } else if current.list != nil, previousList != nil {
-                spacing = 5
+            if let last = blocks.last ?? previous {
+                spacing = last.kind.isListed && current.kind.isListed ? 5 : 12
             } else {
-                spacing = 12
+                spacing = 0
             }
             blocks.append(MarkdownBlock(kind: current.kind, spacing: spacing))
-            previousList = current.list
             pending = nil
         }
 
         for run in parsed.runs {
             let components = run[AttributeScopes.FoundationAttributes.PresentationIntentAttribute.self]?.components ?? []
             var fragment = AttributedString(parsed[run.range])
+            fragment.presentationIntent = nil
             style(&fragment, inline: run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self])
             guard let leaf = components.first else {
                 if case .paragraph? = pending?.kind {
@@ -257,11 +292,7 @@ enum MarkdownParser {
                         marker = ["•", "◦", "▪"][(lists.count - 1) % 3]
                     }
                 }
-                pending = Pending(
-                    leaf: leaf.identity,
-                    kind: .paragraph(fragment, depth: lists.count, marker: marker, quote: quote),
-                    list: lists.last?.identity
-                )
+                pending = Pending(leaf: leaf.identity, kind: .paragraph(fragment, depth: lists.count, marker: marker, quote: quote))
             }
         }
         flush()

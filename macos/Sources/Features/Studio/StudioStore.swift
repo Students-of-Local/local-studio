@@ -171,8 +171,8 @@ final class StudioStore {
             }
         case .queue(let thread, let queued):
             conversation.setQueue(thread: thread, queued: queued)
-        case .sent:
-            break
+        case .sent(let request, _):
+            conversation.startSent(draft: request)
         case .composerText(let thread, let text):
             conversation.setComposerText(thread: thread, text: text)
         case .suggestion(let composer, let suggestion):
@@ -296,7 +296,9 @@ final class StudioStore {
             requests.complete(request, .done(message))
         case .requestFailed(let request, let message):
             requests.complete(request, .failed(message))
-            if conversation.pendingStart(request) != nil {
+            if conversation.startRefused(draft: request) {
+                post(.error, message)
+            } else if conversation.pendingStart(request) != nil {
                 conversation.startFailed(draft: request, message: message)
             } else if request.contains("#") {
                 post(.error, message)

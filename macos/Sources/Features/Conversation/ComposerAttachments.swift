@@ -11,7 +11,7 @@ struct AttachmentStrip: View {
                 ForEach(draft.images) { image in
                     ZStack(alignment: .topTrailing) {
                         Group {
-                            if let thumbnail = image.thumbnail {
+                            if let thumbnail = ThumbnailCache.image(image.data) {
                                 Image(nsImage: thumbnail)
                                     .resizable()
                                     .scaledToFill()

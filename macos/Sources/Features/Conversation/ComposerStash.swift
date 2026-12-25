@@ -6,6 +6,7 @@ struct StashedPrompt: Identifiable, Equatable, Codable {
     var text: String
     var files: [String]
     var contexts: [ComposerContext]
+    var images: [ComposerImage]?
     var created = Date()
 
     var title: String {
@@ -13,7 +14,11 @@ struct StashedPrompt: Identifiable, Equatable, Codable {
         if !line.isEmpty {
             return line
         }
-        return contexts.first?.title ?? files.first ?? "Empty prompt"
+        if let title = contexts.first?.title ?? files.first {
+            return title
+        }
+        guard let images, !images.isEmpty else { return "Empty prompt" }
+        return images.count.counted("image")
     }
 }
 

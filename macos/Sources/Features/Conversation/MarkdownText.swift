@@ -4,9 +4,10 @@ import SwiftUI
 
 final class MarkdownLayoutManager: NSLayoutManager {
     var containerOrigin = NSPoint.zero
+    var drawsTable = false
 
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int, forCharacterRange charRange: NSRange, color: NSColor) {
-        guard let container = textContainers.first else {
+        guard !drawsTable, let container = textContainers.first else {
             super.fillBackgroundRectArray(rectArray, count: rectCount, forCharacterRange: charRange, color: color)
             return
         }
@@ -38,6 +39,17 @@ final class MarkdownLayoutManager: NSLayoutManager {
         }
         guard !rects.isEmpty else { return }
         super.fillBackgroundRectArray(rects, count: rects.count, forCharacterRange: charRange, color: color)
+    }
+}
+
+final class MarkdownTableCell: NSTextTableBlock {
+    override func drawBackground(
+        withFrame frame: NSRect, in view: NSView, characterRange: NSRange, layoutManager: NSLayoutManager
+    ) {
+        let layout = layoutManager as? MarkdownLayoutManager
+        layout?.drawsTable = true
+        super.drawBackground(withFrame: frame, in: view, characterRange: characterRange, layoutManager: layoutManager)
+        layout?.drawsTable = false
     }
 }
 
@@ -82,13 +94,26 @@ final class MarkdownRendering {
     let codeBlocks: [MarkdownCodeBlock]
     let pending: [HighlightKey]
     let revision: Int
+    let output: NSAttributedString?
+    let settled: Int
+    private(set) weak var stream: MarkdownStream?
 
-    init(source: MarkdownSource, string: NSAttributedString, codeBlocks: [MarkdownCodeBlock], pending: [HighlightKey], revision: Int) {
+    init(
+        source: MarkdownSource, string: NSAttributedString, codeBlocks: [MarkdownCodeBlock], pending: [HighlightKey], revision: Int,
+        output: NSAttributedString? = nil, settled: Int = 0, stream: MarkdownStream? = nil
+    ) {
         self.source = source
         self.string = string
         self.codeBlocks = codeBlocks
         self.pending = pending
         self.revision = revision
+        self.output = output
+        self.settled = settled
+        self.stream = stream
+    }
+
+    @MainActor var isCurrent: Bool {
+        revision == ThemeTokens.shared.revision && !pending.contains(where: SyntaxHighlighter.shared.contains)
     }
 }
 
@@ -119,17 +144,76 @@ enum MarkdownRenderer {
     static func rendering(_ source: MarkdownSource) -> MarkdownRendering {
         let revision = ThemeTokens.shared.revision
         let key = "\(source.size)|\(source.secondary)|\(source.text)" as NSString
-        if let cached = storage.object(forKey: key), cached.revision == revision,
-           !cached.pending.contains(where: SyntaxHighlighter.shared.contains) {
+        if let cached = storage.object(forKey: key), cached.isCurrent {
             return cached
         }
         var builder = MarkdownStringBuilder(size: source.size, secondary: source.secondary)
-        builder.build(MarkdownCache.document(for: source.text))
+        builder.build(MarkdownCache.document(for: source.text).blocks)
         let rendering = MarkdownRendering(
-            source: source, string: builder.output, codeBlocks: builder.codeBlocks, pending: builder.pending, revision: revision
+            source: source, string: builder.trimmed, codeBlocks: builder.codeBlocks, pending: builder.pending, revision: revision
         )
         storage.setObject(rendering, forKey: key)
         return rendering
+    }
+}
+
+@MainActor
+final class MarkdownStream {
+    private var latest: MarkdownRendering?
+    private var builder: MarkdownStringBuilder?
+    private var lastSettled: MarkdownBlock?
+    private var settledBytes = 0
+    private var settledLength = 0
+
+    func rendering(_ source: MarkdownSource) -> MarkdownRendering {
+        if let latest, latest.source == source, latest.isCurrent { return latest }
+        var settled = resume(source)
+        let text = source.text
+        let start = text.utf8.index(text.startIndex, offsetBy: settledBytes)
+        let open = MarkdownParser.openBlock(in: text[start...])
+        var blocks = MarkdownParser.parse(String(text[start...]), after: lastSettled).blocks
+        let done = open > start ? MarkdownParser.parse(String(text[start..<open]), after: lastSettled).blocks : []
+        if let last = done.last {
+            let rest = MarkdownParser.parse(String(text[open...]), after: last).blocks
+            var next = settled
+            next.build(done)
+            if blocks == done + rest, next.pending.isEmpty {
+                settled = next
+                builder = next
+                lastSettled = last
+                settledBytes = text.utf8.distance(from: text.startIndex, to: open)
+                settledLength = next.output.length
+                blocks = rest
+            } else {
+                dropOpen(next.output)
+            }
+        }
+        settled.build(blocks)
+        let rendering = MarkdownRendering(
+            source: source, string: settled.trimmed, codeBlocks: settled.codeBlocks, pending: settled.pending,
+            revision: ThemeTokens.shared.revision, output: settled.output, settled: max(settledLength - 1, 0), stream: self
+        )
+        latest = rendering
+        return rendering
+    }
+
+    private func resume(_ source: MarkdownSource) -> MarkdownStringBuilder {
+        if let builder, let latest, latest.revision == ThemeTokens.shared.revision,
+           latest.source.size == source.size, latest.source.secondary == source.secondary,
+           source.text.utf8.starts(with: latest.source.text.utf8.prefix(settledBytes)) {
+            dropOpen(builder.output)
+            return builder
+        }
+        lastSettled = nil
+        settledBytes = 0
+        settledLength = 0
+        let fresh = MarkdownStringBuilder(size: source.size, secondary: source.secondary)
+        builder = fresh
+        return fresh
+    }
+
+    private func dropOpen(_ output: NSMutableAttributedString) {
+        output.deleteCharacters(in: NSRange(location: settledLength, length: output.length - settledLength))
     }
 }
 
@@ -156,8 +240,8 @@ private struct MarkdownStringBuilder {
         linkColor = NSColor(Theme.primary)
     }
 
-    mutating func build(_ document: MarkdownDocument) {
-        for block in document.blocks {
+    mutating func build(_ blocks: [MarkdownBlock]) {
+        for block in blocks {
             if block.spacing != 5 {
                 group += 1
             }
@@ -174,9 +258,11 @@ private struct MarkdownStringBuilder {
                 table(rows, spacing: block.spacing)
             }
         }
-        if output.string.hasSuffix("\n") {
-            output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
-        }
+    }
+
+    var trimmed: NSAttributedString {
+        let newline = output.string.hasSuffix("\n") ? 1 : 0
+        return output.attributedSubstring(from: NSRange(location: 0, length: output.length - newline))
     }
 
     private mutating func paragraph(_ content: AttributedString, depth: Int, marker: String?, quote: Int, spacing: CGFloat) {
@@ -295,7 +381,7 @@ private struct MarkdownStringBuilder {
         let header = NSColor(Theme.message)
         for (row, cells) in rows.enumerated() {
             for (column, cell) in cells.enumerated() {
-                let block = NSTextTableBlock(table: table, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
+                let block = MarkdownTableCell(table: table, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
                 block.setBorderColor(hairline)
                 block.setWidth(1, type: .absoluteValueType, for: .border)
                 block.setWidth(10, type: .absoluteValueType, for: .padding, edge: .minX)
@@ -541,7 +627,13 @@ final class MarkdownNSTextView: NSTextView {
         let previous = rendering
         rendering = next
         let selection = selectedRanges
-        textStorage?.setAttributedString(next.string)
+        if let textStorage {
+            let kept = previous?.output === next.output ? (previous?.settled ?? 0) : 0
+            textStorage.replaceCharacters(
+                in: NSRange(location: kept, length: textStorage.length - kept),
+                with: next.string.attributedSubstring(from: NSRange(location: kept, length: next.string.length - kept))
+            )
+        }
         if previous?.string.length == next.string.length {
             selectedRanges = selection
         }
@@ -555,7 +647,10 @@ final class MarkdownNSTextView: NSTextView {
     func height(for width: CGFloat) -> CGFloat {
         if let measured, measured.width == width { return measured.height }
         guard let layoutManager, let textContainer else { return 0 }
-        textContainer.size = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        let size = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        if textContainer.size != size {
+            textContainer.size = size
+        }
         layoutManager.ensureLayout(for: textContainer)
         let boxes = rawCodeBoxes()
         offset = max(0, -(boxes.map(\.minY).min() ?? 0))
@@ -706,7 +801,7 @@ final class MarkdownNSTextView: NSTextView {
             guard let self else { return }
             highlighting = false
             if let current = self.rendering {
-                show(MarkdownRenderer.rendering(current.source))
+                show(current.stream?.rendering(current.source) ?? MarkdownRenderer.rendering(current.source))
             }
         }
     }

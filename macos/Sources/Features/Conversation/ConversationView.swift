@@ -148,7 +148,6 @@ private struct ConversationColumn: View {
                 built = next
             }
         }
-        .environment(\.responseStreaming, settings?.responseStreaming ?? .paragraph)
         .environment(\.timeFormat, settings?.timeFormat ?? .locale)
         .mask {
             VStack(spacing: 0) {

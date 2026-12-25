@@ -74,7 +74,7 @@ private struct TimelineEntryView: View {
         switch item.kind {
         case .user(let text, let images, let anchor, let thumbnails):
             UserBubble(
-                id: item.id, text: text, images: images, thumbnails: thumbnails,
+                text: text, images: images, thumbnails: thumbnails,
                 createdAt: item.createdAt, anchor: anchor, store: store
             )
         case .assistant(let blocks, let streaming, let error, let changedFiles):
@@ -101,14 +101,13 @@ struct OutgoingBubble: View {
 
     var body: some View {
         UserBubble(
-            id: .max, text: message.text, images: UInt32(message.shape.images.count), thumbnails: message.thumbnails,
+            text: message.text, images: UInt32(message.shape.images.count), thumbnails: message.thumbnails,
             createdAt: message.createdAt, anchor: nil, store: store
         )
     }
 }
 
 private struct UserBubble: View {
-    let id: UInt64
     let text: String
     let images: UInt32
     let thumbnails: [ImageThumbnail]
@@ -121,7 +120,7 @@ private struct UserBubble: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             if !thumbnails.isEmpty {
-                ThumbnailGrid(id: id, thumbnails: thumbnails) { index in
+                ThumbnailGrid(thumbnails: thumbnails) { index in
                     if let anchor {
                         store.conversation.openGallery(entry: anchor, thumbnails: thumbnails, index: index)
                     }
@@ -212,7 +211,6 @@ private struct UserMessageEditButton: View {
 }
 
 extension EnvironmentValues {
-    @Entry var responseStreaming: ResponseStreaming = .paragraph
     @Entry var timeFormat: TimeFormat = .locale
     @Entry var selectableText = true
     @Entry var timelineLive = true
@@ -256,7 +254,6 @@ private struct AssistantMessage: View {
     let hidesThinking: Bool
     let openDiff: (String) -> Void
     @State private var hovering = false
-    @Environment(\.responseStreaming) private var responseStreaming
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -268,9 +265,7 @@ private struct AssistantMessage: View {
                         ThinkingBlock(text: text, live: live)
                     }
                 case .text(let text):
-                    if let shown = StreamingText.visible(text, streaming: live, mode: responseStreaming) {
-                        MarkdownView(text: shown)
-                    }
+                    MarkdownView(text: text, live: live)
                 }
             }
             if !streaming, error == nil, answer.isEmpty, !blocks.contains(where: \.isThinking) {
@@ -350,22 +345,6 @@ extension View {
     }
 }
 
-enum StreamingText {
-    static func visible(_ text: String, streaming: Bool, mode: ResponseStreaming) -> String? {
-        guard streaming else { return text }
-        switch mode {
-        case .token:
-            return text
-        case .turn:
-            return nil
-        case .paragraph:
-            guard let boundary = text.range(of: "\n\n", options: .backwards) else { return nil }
-            let settled = String(text[..<boundary.lowerBound])
-            return settled.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : settled
-        }
-    }
-}
-
 extension Block {
     var isThinking: Bool {
         if case .thinking = self { true } else { false }
@@ -402,7 +381,7 @@ private struct ThinkingBlock: View {
             .buttonStyle(.plain)
             .onHover { hovering = $0 }
             if expanded {
-                MarkdownView(text: text, size: 12.5, secondary: true)
+                MarkdownView(text: text, size: 12.5, secondary: true, live: live)
                     .padding(.leading, 12)
                     .overlay(alignment: .leading) {
                         Rectangle().fill(Theme.input).frame(width: 1.5)
@@ -509,7 +488,7 @@ private struct ToolRow: View {
                         .padding(.leading, 28)
                 }
                 if !images.isEmpty {
-                    ToolImages(id: entry.item.id, call: call, images: images, store: store)
+                    ToolImages(call: call, images: images, store: store)
                         .padding(.leading, 28)
                         .padding(.bottom, 4)
                 }
@@ -544,7 +523,6 @@ private struct ToolRow: View {
 }
 
 private struct ToolImages: View {
-    let id: UInt64
     let call: String
     let images: [ToolImage]
     let store: StudioStore
@@ -557,7 +535,7 @@ private struct ToolImages: View {
         let blocks = shown.map(\.block)
         VStack(alignment: .leading, spacing: 6) {
             if !thumbnails.isEmpty {
-                ThumbnailGrid(id: id, thumbnails: thumbnails, blocks: blocks) { index in
+                ThumbnailGrid(thumbnails: thumbnails) { index in
                     store.conversation.openGallery(call: call, thumbnails: thumbnails, blocks: blocks, index: index)
                 }
             }

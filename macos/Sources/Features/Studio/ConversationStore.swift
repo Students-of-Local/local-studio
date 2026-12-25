@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 import LocalStudioKit
 import Observation
 import UniformTypeIdentifiers
@@ -50,6 +51,7 @@ final class ConversationStore {
     @ObservationIgnored private var commandsProject: String??
     @ObservationIgnored private var sentPrompts: [String] = []
     private(set) var outgoing: [String: [OutgoingMessage]] = [:]
+    @ObservationIgnored private var arrived: [String: [String]] = [:]
     @ObservationIgnored var onSendFailure: ((String) -> Void)?
 
     init(core: CoreHandle, requests: RequestCenter) {
@@ -156,8 +158,9 @@ final class ConversationStore {
         guard let start = pendingStart(draft), start.thread == nil else { return }
         pendings.removeAll { $0.draft == draft }
         let composer = composer(key: Self.draftKey(start.project))
-        if composer.isEmpty {
-            composer.fill(with: start.prompt)
+        let typed = drafts.removeValue(forKey: draft)?.stashed
+        for prompt in [start.prompt] + start.followUps.map(\.restore) + [typed].compactMap(\.self) {
+            composer.append(prompt)
         }
         if focusedPending == draft {
             focusedPending = nil
@@ -285,6 +288,7 @@ final class ConversationStore {
     @ObservationIgnored private var timelineUse: [String] = []
     @ObservationIgnored private var awaitingReset = false
     @ObservationIgnored private var seeded: Set<String> = []
+    @ObservationIgnored private var unsent: [String: (thread: String, prompt: StashedPrompt)] = [:]
     @ObservationIgnored var scrollTop: UInt64?
     private(set) var timelines: [String] = []
     private(set) var loading = false
@@ -385,12 +389,13 @@ final class ConversationStore {
         guard let index = pendingIndex(draft) else { return false }
         pendings[index].phase = .started(thread: thread)
         let start = pendings[index]
-        pendings[index].queued = []
+        pendings[index].followUps = []
         var info = start.info
         info.thread = thread
         info.busy = true
         infoCache[thread] = info
         seeded.insert(thread)
+        unsent[draft] = (thread, start.prompt)
         transcripts[thread] = CachedTranscript(
             entries: start.entries, rows: TimelineLayout.rows(for: start.entries, expanded: []), anchors: [], expandedFolds: [],
             queued: [], scroll: ThreadScroll()
@@ -400,14 +405,27 @@ final class ConversationStore {
         if let composer = drafts.removeValue(forKey: draft), drafts[thread] == nil {
             drafts[thread] = composer
         }
-        for message in start.queued {
-            let restore = StashedPrompt(text: message.text, files: [], contexts: [])
-            deliver(PromptDraft(text: message.text, images: [], files: []), to: thread, delivery: .queue, shown: OutgoingShape(
-                text: message.text, images: [], restore: restore, queued: true, steering: false
-            ))
+        for followUp in start.followUps {
+            deliver(followUp, to: thread, delivery: .queue)
         }
         pendingsChanged?()
         return focusedPending == draft
+    }
+
+    func startSent(draft: String) {
+        unsent[draft] = nil
+    }
+
+    func startRefused(draft: String) -> Bool {
+        guard let start = unsent.removeValue(forKey: draft) else { return false }
+        infoCache[start.thread]?.busy = false
+        if seeded.remove(start.thread) != nil {
+            transcripts[start.thread] = nil
+            if start.thread == thread { reconcile([]) }
+        }
+        composer(key: start.thread).append(start.prompt)
+        if start.thread == thread { focusRequest += 1 }
+        return true
     }
 
     func setInfo(thread: String, info: ThreadInfo) {
@@ -435,6 +453,9 @@ final class ConversationStore {
     }
 
     func apply(thread: String, op: TranscriptOp) -> String? {
+        if case .reset(let items) = op, outgoing[thread]?.contains(where: { $0.before == nil }) == true {
+            arrived[thread] = items.compactMap(\.kind.userText)
+        }
         guard thread == self.thread else { return nil }
         if loading {
             loading = false
@@ -489,6 +510,9 @@ final class ConversationStore {
     }
 
     func setQueue(thread: String, queued: [QueuedMessage]) {
+        if let texts = arrived.removeValue(forKey: thread) {
+            settleOutgoing(thread, in: texts + queued.map(\.text), complete: true)
+        }
         guard thread == self.thread, self.queued != queued else { return }
         self.queued = queued
         settleOutgoing()
@@ -527,8 +551,7 @@ final class ConversationStore {
     }
 
     func setComposerText(thread: String, text: String) {
-        let draft = composer(key: thread)
-        draft.text = text
+        composer(key: thread).append(text)
         if thread == self.thread {
             focusRequest += 1
         }
@@ -666,11 +689,11 @@ final class ConversationStore {
     func restoreStash(_ prompt: StashedPrompt, project: String?) {
         let key = stashKey(project: project)
         let draft = composer(project: project)
-        if !draft.isEmpty {
+        if !draft.isEmpty || !draft.files.isEmpty {
             stash.park(draft.stashed, project: key)
         }
         draft.clear()
-        draft.fill(with: prompt)
+        draft.append(prompt)
         stash.remove(prompt.id, project: key)
         focusRequest += 1
     }
@@ -689,11 +712,7 @@ final class ConversationStore {
     }
 
     func cancelQueued(_ message: QueuedMessage) {
-        guard let thread else { return }
-        core.run { $0.removeQueued(thread: thread, queued: message.id) }
-        let draft = composer(key: thread)
-        draft.text = draft.text.isEmpty ? message.text : draft.text + "\n" + message.text
-        focusRequest += 1
+        runOnThread { $0.removeQueued(thread: $1, queued: message.id) }
     }
 
     func editFromHere(entry: String) {
@@ -815,7 +834,7 @@ final class ConversationStore {
         endRequest += 1
         guard let thread else {
             if let focusedPending, let index = pendingIndex(focusedPending) {
-                pendings[index].queued.append(QueuedMessage(id: UUID().uuidString, text: text, steering: false, sending: true))
+                pendings[index].followUps.append(OutgoingShape(text: text, restore: snapshot, queued: true, steering: false))
                 queued = pendings[index].queued
                 return
             }
@@ -845,13 +864,11 @@ final class ConversationStore {
             return
         }
         let steering = busy && (delivery == .steer || (delivery == .default && settings?.followUpBehavior == .steer))
-        let shown = OutgoingShape(text: text, images: images, restore: snapshot, queued: busy, steering: steering)
-        deliver(prompt, to: thread, delivery: busy ? delivery : .default, shown: shown)
+        let shown = OutgoingShape(text: text, restore: snapshot, queued: busy, steering: steering)
+        deliver(shown, to: thread, delivery: busy ? delivery : .default)
     }
 
-    private func deliver(_ prompt: PromptDraft, to thread: String, delivery: Delivery, shown: OutgoingShape) {
-        let ahead = outgoing[thread] ?? []
-        let (same, all) = sentCounts(thread, text: shown.text)
+    private func deliver(_ shown: OutgoingShape, to thread: String, delivery: Delivery) {
         var request = ""
         request = requests.issue { [weak self] outcome in
             guard case .failed(let message) = outcome else { return }
@@ -859,41 +876,49 @@ final class ConversationStore {
         }
         let message = OutgoingMessage(
             id: request, shape: shown, thumbnails: Self.thumbnails(shown.images), createdAt: Date.now.epochMillis,
-            sameBefore: same + ahead.filter { $0.text == shown.text }.count, allBefore: all + ahead.count
+            before: sentBefore(thread, text: shown.text)
         )
         outgoing[thread, default: []].append(message)
         let id = request
-        core.run { $0.send(request: id, thread: thread, prompt: prompt, delivery: delivery) }
+        core.run { $0.send(request: id, thread: thread, prompt: shown.request, delivery: delivery) }
     }
 
-    private func sentCounts(_ thread: String, text: String) -> (same: Int, all: Int) {
-        let shown = thread == self.thread
+    private func sentBefore(_ thread: String, text: String) -> SentCount? {
+        let focused = thread == self.thread
+        if focused, loading || awaitingReset, !seeded.contains(thread) { return nil }
+        let shown = focused
             ? (entries: entries, queued: queued)
             : (entries: transcripts[thread]?.entries ?? [], queued: transcripts[thread]?.queued ?? [])
-        let texts = Self.userTexts(shown.entries) + shown.queued.map(\.text)
-        return (texts.filter { $0 == text }.count, texts.count)
+        let ahead = outgoing[thread] ?? []
+        return SentCount(of: text, in: Self.userTexts(shown.entries) + shown.queued.map(\.text) + ahead.map(\.text))
     }
 
     private static func userTexts(_ entries: [TimelineEntry]) -> [String] {
-        entries.compactMap { entry in
-            guard case .user(let text, _, _, _) = entry.item.kind else { return nil }
-            return text
-        }
+        entries.compactMap(\.item.kind.userText)
     }
 
     private func settleOutgoing() {
-        guard let thread, let pending = outgoing[thread] else { return }
-        let texts = Self.userTexts(entries) + queued.map(\.text)
-        let all = texts.count
-        var same: [String: Int] = [:]
-        for text in texts {
-            same[text, default: 0] += 1
+        guard let thread, outgoing[thread] != nil else { return }
+        settleOutgoing(thread, in: Self.userTexts(entries) + queued.map(\.text), complete: false)
+    }
+
+    private func settleOutgoing(_ thread: String, in texts: [String], complete: Bool) {
+        guard let pending = outgoing[thread] else { return }
+        var ahead = texts
+        var waiting: [OutgoingMessage] = []
+        for var message in pending {
+            let now = SentCount(of: message.text, in: texts)
+            if let before = message.before, now.same > before.same || now.all > before.all {
+                requests.settle(message.id)
+                continue
+            }
+            if complete, message.before == nil {
+                message.before = SentCount(of: message.text, in: ahead)
+            }
+            ahead.append(message.text)
+            waiting.append(message)
         }
-        let waiting = pending.filter { same[$0.text, default: 0] <= $0.sameBefore && all <= $0.allBefore }
-        guard waiting.count != pending.count else { return }
-        for message in pending where !waiting.contains(where: { $0.id == message.id }) {
-            requests.settle(message.id)
-        }
+        guard complete || waiting.count != pending.count else { return }
         outgoing[thread] = waiting.isEmpty ? nil : waiting
     }
 
@@ -902,13 +927,7 @@ final class ConversationStore {
         guard var pending = outgoing[thread], let index = pending.firstIndex(where: { $0.id == request }) else { return }
         let failed = pending.remove(at: index)
         outgoing[thread] = pending.isEmpty ? nil : pending
-        let draft = composer(key: thread)
-        if draft.isEmpty {
-            draft.fill(with: failed.shape.restore)
-            draft.images = failed.shape.images
-        } else {
-            draft.text += "\n" + failed.shape.restore.text
-        }
+        composer(key: thread).append(failed.shape.restore)
         if thread == self.thread {
             focusRequest += 1
         }
@@ -923,8 +942,8 @@ final class ConversationStore {
 
     private static func thumbnails(_ images: [ComposerImage]) -> [ImageThumbnail] {
         images.map { image in
-            let size = image.thumbnail?.size ?? .zero
-            return ImageThumbnail(mimeType: image.attachment.mimeType, data: image.attachment.data, width: UInt32(size.width), height: UInt32(size.height))
+            let size = ThumbnailCache.image(image.data)?.size ?? .zero
+            return ImageThumbnail(mimeType: image.mimeType, data: image.data, width: UInt32(size.width), height: UInt32(size.height))
         }
     }
 
@@ -1028,9 +1047,13 @@ struct PendingStart {
     let fanOut: [ModelKey]
     let entries: [TimelineEntry]
     var info: ThreadInfo
-    var queued: [QueuedMessage] = []
+    var followUps: [OutgoingShape] = []
     var phase = Phase.launching
     let at = Date.now
+
+    var queued: [QueuedMessage] {
+        followUps.map { QueuedMessage(id: $0.restore.id.uuidString, text: $0.text, steering: false, sending: true) }
+    }
 
     var thread: String? {
         guard case .started(let thread) = phase else { return nil }
@@ -1045,10 +1068,15 @@ struct PendingStart {
 
 struct OutgoingShape {
     let text: String
-    let images: [ComposerImage]
     let restore: StashedPrompt
     let queued: Bool
     let steering: Bool
+
+    var images: [ComposerImage] { restore.images ?? [] }
+
+    var request: PromptDraft {
+        PromptDraft(text: text, images: images.map(\.attachment), files: restore.files)
+    }
 }
 
 struct OutgoingMessage: Identifiable {
@@ -1056,11 +1084,20 @@ struct OutgoingMessage: Identifiable {
     let shape: OutgoingShape
     let thumbnails: [ImageThumbnail]
     let createdAt: Int64
-    let sameBefore: Int
-    let allBefore: Int
+    var before: SentCount?
 
     var text: String { shape.text }
     var queued: Bool { shape.queued }
+}
+
+struct SentCount {
+    let same: Int
+    let all: Int
+
+    init(of text: String, in texts: [String]) {
+        same = texts.filter { $0 == text }.count
+        all = texts.count
+    }
 }
 
 private struct CachedTranscript {
@@ -1195,6 +1232,11 @@ extension [ModelOption] {
 }
 
 extension ItemKind {
+    var userText: String? {
+        guard case .user(let text, _, _, _) = self else { return nil }
+        return text
+    }
+
     var shape: Int {
         switch self {
         case .user: 0
@@ -1313,13 +1355,19 @@ final class ComposerDraft {
     }
 
     var stashed: StashedPrompt {
-        StashedPrompt(text: text, files: files, contexts: contexts)
+        StashedPrompt(text: text, files: files, contexts: contexts, images: images)
     }
 
-    func fill(with prompt: StashedPrompt) {
-        text = prompt.text
-        files = prompt.files
-        contexts = prompt.contexts
+    func append(_ prompt: StashedPrompt) {
+        append(prompt.text)
+        files += prompt.files.filter { !files.contains($0) }
+        contexts += prompt.contexts
+        images += prompt.images ?? []
+    }
+
+    func append(_ added: String) {
+        guard !added.isEmpty else { return }
+        text = text.isEmpty ? added : text + "\n" + added
     }
 
     func clear() {
@@ -1330,14 +1378,14 @@ final class ComposerDraft {
     }
 
     func attach(image data: Data, mimeType: String) {
-        images.append(ComposerImage(attachment: ImageAttachment(mimeType: mimeType, data: data), thumbnail: NSImage(data: data)))
+        images.append(ComposerImage(mimeType: mimeType, data: data))
     }
 
     func attach(urls: [URL], project: String?) {
         for url in urls {
-            let type = UTType(filenameExtension: url.pathExtension)
-            if let type, type.conforms(to: .image), let data = try? Data(contentsOf: url) {
-                attach(image: data, mimeType: type.preferredMIMEType ?? "image/png")
+            if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true, let data = try? Data(contentsOf: url),
+               let image = ComposerImage(file: data) {
+                images.append(image)
                 continue
             }
             let path = url.standardizedFileURL.path
@@ -1352,10 +1400,40 @@ final class ComposerDraft {
     }
 }
 
-struct ComposerImage: Identifiable {
-    let id = UUID()
-    let attachment: ImageAttachment
-    let thumbnail: NSImage?
+struct ComposerImage: Identifiable, Equatable, Codable {
+    var id = UUID()
+    let mimeType: String
+    let data: Data
+
+    var attachment: ImageAttachment {
+        ImageAttachment(mimeType: mimeType, data: data)
+    }
+}
+
+extension ComposerImage {
+    private static let accepted: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+    private static let longestSide = 2_000
+
+    init?(file data: Data) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), let type = CGImageSourceGetType(source) else { return nil }
+        if let mimeType = UTType(type as String)?.preferredMIMEType, Self.accepted.contains(mimeType) {
+            self.init(mimeType: mimeType, data: data)
+            return
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: Self.longestSide,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let opaque = [CGImageAlphaInfo.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        let encoded = opaque
+            ? bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.9])
+            : bitmap.representation(using: .png, properties: [:])
+        guard let encoded else { return nil }
+        self.init(mimeType: opaque ? "image/jpeg" : "image/png", data: encoded)
+    }
 }
 
 struct ComposerContext: Identifiable, Equatable, Codable {

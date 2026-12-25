@@ -581,13 +581,18 @@ final class ConversationStore {
     }
 
     func loadCommands(project: String?) {
-        guard commandsRequest == nil, commandsProject != .some(project) || !commandsLoaded else { return }
+        guard commandsProject != .some(project) else { return }
+        if let commandsRequest {
+            requests.settle(commandsRequest)
+        }
         let request = requests.issue { [weak self] _ in
             self?.commandsRequest = nil
-            self?.commandsLoaded = false
+            self?.commandsProject = nil
         }
         commandsRequest = request
         commandsProject = .some(project)
+        commands = []
+        commandsLoaded = false
         core.run { $0.listCommands(request: request, project: project) }
     }
 

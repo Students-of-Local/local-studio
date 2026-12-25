@@ -111,11 +111,12 @@ pub struct ThreadInfo {
     pub computer: ComputerAccess,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum ComputerAccess {
     Offered,
     NotOffered,
+    #[default]
     Unknown,
 }
 

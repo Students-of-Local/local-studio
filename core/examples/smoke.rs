@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use anyhow::{bail, ensure, Context};
 use local_studio_core::{
-    highlight, highlight_lines, CodeSegment, CommandKind, Delivery, DiffLineKind, FollowUpBehavior, ImageAttachment,
-    Item, ItemKind, ModelKey, ModelOption, NotificationKind, PromptDraft, ResponseStreaming, Settings, Shelf,
-    SkillEntry, SkillSource, SlashCommand, StudioConfig, Suggestion, SyntaxKind, ThreadRow, ThreadSearchHit,
+    highlight, highlight_lines, CodeSegment, CommandKind, ComputerAccess, Delivery, DiffLineKind, FollowUpBehavior,
+    ImageAttachment, Item, ItemKind, ModelKey, ModelOption, NotificationKind, PromptDraft, ResponseStreaming, Settings,
+    Shelf, SkillEntry, SkillSource, SlashCommand, StudioConfig, Suggestion, SyntaxKind, ThreadRow, ThreadSearchHit,
     ThreadSettings, ThreadStatus, ToolState, TranscriptOp, TurnDiffOutcome, UndoOutcome, Update, WorktreeChoice,
 };
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,9 @@ struct View {
     thread_updates: u32,
     transcripts: HashMap<String, Vec<Item>>,
     resets: HashMap<String, u32>,
+    incomplete: HashSet<String>,
+    access: HashMap<String, ComputerAccess>,
+    forgotten: HashSet<String>,
     done_by_thread: HashMap<String, u32>,
     settings: Option<Settings>,
     commands: Option<Vec<SlashCommand>>,
@@ -97,6 +100,12 @@ impl Fold for View {
             Update::ArchivedThreads { threads, .. } => self.archived = Some(threads),
             Update::ThreadSearch { hits, .. } => self.search = Some(hits),
             Update::Transcript { thread, op } => self.transcript(thread, op)?,
+            Update::Thread { thread, info } => {
+                let before = self.access.insert(thread.clone(), info.computer);
+                if info.computer == ComputerAccess::Unknown && before.is_some_and(|known| known != info.computer) {
+                    self.forgotten.insert(thread);
+                }
+            }
             Update::ComposerText { thread, text } => self.composer.push((thread, text)),
             Update::Suggestion { composer, suggestion } => self.suggestions.push((composer, suggestion)),
             Update::Models { models, hidden, .. } => {
@@ -132,7 +141,6 @@ impl Fold for View {
             | Update::Projects { .. }
             | Update::Usage { .. }
             | Update::Notice { .. }
-            | Update::Thread { .. }
             | Update::DaemonDefault { .. }
             | Update::Subagents { .. }
             | Update::Swarms { .. }
@@ -180,7 +188,14 @@ impl Fold for View {
 impl View {
     fn transcript(&mut self, thread: String, op: TranscriptOp) -> anyhow::Result<()> {
         match &op {
-            TranscriptOp::Reset { .. } => *self.resets.entry(thread.clone()).or_default() += 1,
+            TranscriptOp::Reset { items } => {
+                *self.resets.entry(thread.clone()).or_default() += 1;
+                if items.iter().any(|item| matches!(item.kind, ItemKind::User { entry: None, .. })) {
+                    self.incomplete.insert(thread.clone());
+                } else {
+                    self.incomplete.remove(&thread);
+                }
+            }
             TranscriptOp::Insert { item, .. } | TranscriptOp::Update { item, .. } => {
                 self.partial_text |= streams_text(item);
             }
@@ -505,9 +520,9 @@ fn first_run(harness: &mut Harness, work: &Path) -> anyhow::Result<Ids> {
     let before = harness.view.resets.get(&first).copied().unwrap_or_default();
     studio.select_thread(Some(first.clone()));
     harness.pump("first thread reopened", |view| view.resets.get(&first).is_some_and(|count| *count > before))?;
-    harness.pump("user entries resolved", |view| {
-        view.items(&first).iter().all(|item| !matches!(&item.kind, ItemKind::User { entry: None, .. }))
-    })?;
+    ensure!(!harness.view.incomplete.contains(&first), "the reopened thread lost where its prompts can be edited");
+    ensure!(!harness.view.forgotten.contains(&first), "the reopened thread lost whether it may use the computer");
+    println!("ok   the reopened thread kept its edit points and computer access from its first update on");
     let reopened = shape(harness.view.items(&first));
     ensure!(
         reopened == live,

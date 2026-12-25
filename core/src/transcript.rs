@@ -275,22 +275,22 @@ impl Transcript {
         self.items.iter().rev().find_map(|item| item.kind.answer_texts().next_back())
     }
 
-    pub(crate) fn set_entries(&mut self, entries: Vec<(String, String)>) -> Vec<TranscriptOp> {
-        let matched: Vec<(usize, String)> = self
+    pub(crate) fn set_entries(&mut self, entries: &[(String, String)]) -> Vec<TranscriptOp> {
+        let matched: Vec<(usize, &str)> = self
             .items
             .iter()
             .enumerate()
             .rev()
             .filter_map(|(index, item)| Some((index, item.kind.user_text()?)))
-            .zip(entries.into_iter().rev())
+            .zip(entries.iter().rev())
             .take_while(|((_, shown), (_, text))| shown.trim() == text.trim())
-            .map(|((index, _), (entry, _))| (index, entry))
+            .map(|((index, _), (entry, _))| (index, entry.as_str()))
             .collect();
         let mut ops = Vec::new();
         for (index, entry) in matched {
             ops.extend(self.modify(index, |kind| {
                 if let ItemKind::User { entry: slot, .. } = kind {
-                    *slot = Some(entry);
+                    *slot = Some(entry.to_owned());
                 }
             }));
         }

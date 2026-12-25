@@ -1109,7 +1109,6 @@ struct Live {
     transcript: Transcript,
     sending: Vec<String>,
     shown: HashMap<u64, Vec<Block>>,
-    computer: ComputerAccess,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1123,6 +1122,8 @@ struct Thread {
     path: Option<String>,
     cwd: Option<String>,
     live: Option<Live>,
+    computer: ComputerAccess,
+    entries: Vec<(String, String)>,
     title: Option<String>,
     prompt: Option<String>,
     run_started_at: Option<i64>,
@@ -2049,8 +2050,8 @@ impl Actor {
         let head = threads::git_head(&live.state.cwd);
         info.branch = head.branch;
         info.worktree = head.worktree;
-        info.computer = match (live.computer, self.computer_switch) {
-            (ComputerAccess::Offered, Some(true)) | (ComputerAccess::NotOffered, _) => live.computer,
+        info.computer = match (thread.computer, self.computer_switch) {
+            (ComputerAccess::Offered, Some(true)) | (ComputerAccess::NotOffered, _) => thread.computer,
             (ComputerAccess::Offered, Some(false)) => ComputerAccess::NotOffered,
             (ComputerAccess::Offered, None) | (ComputerAccess::Unknown, _) => ComputerAccess::Unknown,
         };
@@ -2267,12 +2268,9 @@ impl Actor {
         let settled = transcript.take_settled();
         let thread = self.threads.entry(id.to_string()).or_default();
         thread.title = None;
-        let mut computer = ComputerAccess::Unknown;
+        transcript.set_entries(&thread.entries);
         if let Some(old) = thread.live.take() {
             transcript.keep_images(&old.transcript);
-            if old.active == attach.active_session_id {
-                computer = old.computer;
-            }
             self.by_active.remove(&old.active);
         }
         if let Some(file) = state.session_file.clone() {
@@ -2293,7 +2291,6 @@ impl Actor {
             transcript,
             sending: Vec::new(),
             shown: HashMap::new(),
-            computer,
         });
         let entries = entries_command(&attach.active_session_id);
         let access = access_command(&attach.active_session_id);
@@ -2345,8 +2342,10 @@ impl Actor {
             .into_iter()
             .filter_map(|message| Some((message.entry_id?, message.text.unwrap_or_default())))
             .collect();
-        let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) else { return };
-        let ops = live.transcript.set_entries(entries);
+        let Some(thread) = self.threads.get_mut(id) else { return };
+        thread.entries = entries;
+        let Some(live) = thread.live.as_mut() else { return };
+        let ops = live.transcript.set_entries(&thread.entries);
         if emit {
             for op in ops {
                 self.mailbox.push(Update::Transcript { thread: id.to_string(), op });
@@ -3129,9 +3128,9 @@ impl Actor {
                 ComputerAccess::Unknown
             }
         };
-        let Some(live) = self.threads.get_mut(id).and_then(|thread| thread.live.as_mut()) else { return };
-        if live.computer != access {
-            live.computer = access;
+        let Some(thread) = self.threads.get_mut(id) else { return };
+        if thread.computer != access {
+            thread.computer = access;
             self.emit_info(id);
         }
     }

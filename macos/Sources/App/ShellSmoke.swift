@@ -19,6 +19,7 @@ final class ShellSmoke {
     private var poll: Task<Void, Never>?
     private var project = ""
     private var thread = ""
+    private let listed = "Shell smoke listed"
     private let title = "Shell smoke renamed"
     private static let prompt = SmokeModel.bash("echo smoke-ok")
     private static let second = "Reply with only the word second."
@@ -140,7 +141,17 @@ final class ShellSmoke {
             }, done: { $0.row?.shelf == .snoozed && $0.row?.snoozedUntil != nil }),
             Step(name: "wake", act: { $0.store.inbox.snooze([$0.thread], until: nil) }, done: { $0.row?.shelf == .active }),
             Step(name: "mark unread", act: { $0.store.inbox.markUnread([$0.thread], true) }, done: { $0.row?.unread == true }),
-            Step(name: "rename", act: { $0.store.inbox.rename($0.thread, to: $0.title) }, done: { $0.row?.title == $0.title }),
+            Step(name: "the header follows the list alone", act: { smoke in
+                let rows = smoke.store.inbox.threads.map { row in
+                    var row = row
+                    if row.id == smoke.thread { row.title = smoke.listed }
+                    return row
+                }
+                smoke.store.receive([.threads(threads: rows)])
+            }, done: { $0.store.shell.probe.header?.title == $0.listed }),
+            Step(name: "rename", act: { $0.store.inbox.rename($0.thread, to: $0.title) }, done: { smoke in
+                smoke.row?.title == smoke.title && smoke.store.shell.probe.header?.title == smoke.title
+            }),
             Step(name: "message search", act: { smoke in
                 smoke.store.inbox.query = "smoke-ok"
                 smoke.store.inbox.searchMessages()

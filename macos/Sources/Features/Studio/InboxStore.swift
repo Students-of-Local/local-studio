@@ -132,12 +132,12 @@ final class InboxStore {
     @ObservationIgnored private let core: CoreHandle
     @ObservationIgnored private let requests: RequestCenter
     @ObservationIgnored private var projectChosen = false
-    @ObservationIgnored private var index: [String: ThreadRow] = [:]
+    private var index: [String: ThreadRow] = [:]
     @ObservationIgnored private var titleMatches: [ThreadRow] = []
     @ObservationIgnored private var search: (request: String, query: String)?
     @ObservationIgnored private(set) var threadsRevision = 0
     @ObservationIgnored private var pendingRows: [ThreadRow] = []
-    @ObservationIgnored private var pendingIndex: [String: ThreadRow] = [:]
+    private var pendingIndex: [String: ThreadRow] = [:]
     @ObservationIgnored private var aliases: [String: String] = [:]
 
     init(core: CoreHandle, requests: RequestCenter) {

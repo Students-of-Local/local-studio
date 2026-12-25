@@ -311,6 +311,9 @@ pub fn apply(settings: &local_studio_core::Settings) {
         Some(theme) => css.push_str(&theme.css()),
         None => {}
     }
+    if !dark && theme.as_ref().is_none_or(|theme| !theme.adaptive()) {
+        crate::colors::push_status(&mut css, colors);
+    }
     write!(
         css,
         ".ls-composer {{ background: alpha(var(--card-bg-color), {:.2}); }}\n.ls-flash {{ opacity: 0.6; }}\n",

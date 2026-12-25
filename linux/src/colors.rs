@@ -260,6 +260,20 @@ pub fn resolve(theme: Option<&str>, dark: bool) -> &'static Colors {
     }
 }
 
+pub fn push_status(css: &mut String, colors: &Colors) {
+    let Colors { accent, ok, error, info, added, removed, .. } = colors;
+    write!(
+        css,
+        ".ls-add {{ color: {added}; }}\n.ls-del {{ color: {removed}; }}\n\
+         .status-done {{ color: {ok}; }}\n.status-failed {{ color: {error}; }}\n\
+         .status-working, .status-monitoring {{ color: {accent}; }}\n.status-woke {{ color: {info}; }}\n\
+         .ls-pr-badge.open {{ color: {ok}; background: alpha({ok}, 0.14); }}\n\
+         .ls-pr-badge.merged {{ color: {accent}; background: alpha({accent}, 0.14); }}\n\
+         .ls-pr-badge.closed {{ color: {error}; background: alpha({error}, 0.14); }}\n"
+    )
+    .ok();
+}
+
 pub fn css(colors: &Colors) -> String {
     let Colors {
         canvas,
@@ -276,9 +290,6 @@ pub fn css(colors: &Colors) -> String {
         ok,
         warn,
         error,
-        info,
-        added,
-        removed,
         code_bg,
         terminal_bg,
         ..
@@ -298,18 +309,13 @@ pub fn css(colors: &Colors) -> String {
     write!(
         css,
         ".ls-meta, .ls-crumb-project {{ color: {muted}; }}\n.ls-shelf {{ color: {secondary}; }}\n\
-         .ls-add {{ color: {added}; }}\n.ls-del {{ color: {removed}; }}\n\
-         .status-done, .success {{ color: {ok}; }}\n.status-failed, .error {{ color: {error}; }}\n\
-         .warning {{ color: {warn}; }}\n.status-working, .status-monitoring {{ color: {accent}; }}\n\
-         .status-woke {{ color: {info}; }}\n\
+         .success {{ color: {ok}; }}\n.error {{ color: {error}; }}\n.warning {{ color: {warn}; }}\n\
          .ls-code, .ls-tool-detail {{ background: {code_bg}; }}\n.ls-bubble {{ background: {key}; }}\n\
          .ls-tile, .ls-pill, .ls-keycap {{ background: {key}; }}\n\
          .ls-drawer {{ background: {terminal_bg}; }}\n\
-         .ls-thread.selected {{ background: alpha({accent}, 0.14); border-color: alpha({accent}, 0.45); }}\n\
-         .ls-pr-badge.open {{ color: {ok}; background: alpha({ok}, 0.14); }}\n\
-         .ls-pr-badge.merged {{ color: {accent}; background: alpha({accent}, 0.14); }}\n\
-         .ls-pr-badge.closed {{ color: {error}; background: alpha({error}, 0.14); }}\n"
+         .ls-thread.selected {{ background: alpha({accent}, 0.14); border-color: alpha({accent}, 0.45); }}\n"
     )
     .ok();
+    push_status(&mut css, colors);
     css
 }

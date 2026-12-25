@@ -12,7 +12,7 @@ struct RootView: View {
         let shell = store.shell
         HStack(spacing: 0) {
             SidebarView(store: store)
-                .frame(width: shell.sidebarWidth)
+                .pane(width: shell.sidebarWidth)
                 .frame(width: shell.sidebarVisible ? shell.sidebarWidth : 0, alignment: .trailing)
                 .clipped()
                 .accessibilityHidden(!shell.sidebarVisible)
@@ -83,7 +83,7 @@ struct RootView: View {
             let panelCoversThread = panels.rightPanelOpen && panels.rightPanelMaximized
             HStack(spacing: 0) {
                 if !panelCoversThread {
-                    VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
                         ThreadHeaderBar(store: store, leadingInset: leading, trailingInset: panels.rightPanelOpen ? 10 : Theme.Metrics.trailingChromeInset)
                             .zIndex(1)
                         ThreadView(store: store, leadingInset: 0)
@@ -95,7 +95,7 @@ struct RootView: View {
                     }
                     .overlay { PreviewMiniPlayerView(store: store) }
                     .overlay(alignment: .top) { NoticeStack(store: store) }
-                    .frame(maxWidth: .infinity)
+                    .pane(minWidth: Theme.Metrics.threadMinWidth)
                 }
                 if panels.rightPanelOpen {
                     RightPanelView(store: store)

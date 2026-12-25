@@ -26,11 +26,11 @@ struct RightPanelView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .pane()
             }
             .background(Theme.canvas)
         }
-        .frame(width: panels.rightPanelMaximized ? nil : panels.rightPanelWidth)
-        .frame(maxWidth: panels.rightPanelMaximized ? .infinity : nil, maxHeight: .infinity)
+        .pane(width: panels.rightPanelMaximized ? nil : panels.rightPanelWidth)
         .transaction { $0.disablesAnimations = true }
     }
 

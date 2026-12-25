@@ -54,6 +54,7 @@ enum Theme {
         static let chromeGlyphInset: CGFloat = 7
         static let chromeGlyph = CGSize(width: 16, height: 14)
         static let trailingChromeInset: CGFloat = 76
+        static let threadMinWidth: CGFloat = 354
     }
 }
 
@@ -168,9 +169,36 @@ extension View {
         modifier(HoverRowSurface(selected: selected))
     }
 
+    func pane(width: CGFloat? = nil, minWidth: CGFloat = 0) -> some View {
+        Pane(width: width, minWidth: minWidth) { self }
+    }
+
     func cardSurface(radius: CGFloat = Theme.Metrics.rowRadius, stroke: Color = Theme.hairline) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return background(Theme.card, in: shape).overlay(shape.strokeBorder(stroke))
+    }
+}
+
+struct Pane: Layout {
+    let width: CGFloat?
+    let minWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews _: Subviews, cache _: inout ()) -> CGSize {
+        CGSize(width: width ?? max(proposal.width ?? minWidth, minWidth), height: proposal.height ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        for subview in subviews {
+            subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        }
+    }
+
+    func explicitAlignment(of _: HorizontalAlignment, in _: CGRect, proposal _: ProposedViewSize, subviews _: Subviews, cache _: inout ()) -> CGFloat? {
+        nil
+    }
+
+    func explicitAlignment(of _: VerticalAlignment, in _: CGRect, proposal _: ProposedViewSize, subviews _: Subviews, cache _: inout ()) -> CGFloat? {
+        nil
     }
 }
 

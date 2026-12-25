@@ -14,6 +14,7 @@ struct ThreadView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .pane()
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter(\.isFileURL)
             guard !files.isEmpty else { return false }

@@ -44,6 +44,7 @@ the lead follows are `core/src/swarm.md`, written to the data folder at each `/s
   The panel shows the model each agent really ran on.
 - No law: whether a swarm answers better than one call. Compare both on the same cases, all calls
   counted, before relying on one.
-- L1: the panel in both GUIs. The scenes `68-swarm-running` and `69-swarm-failed` draw it on Linux;
-  no GUI smoke starts a swarm. The Mac half is unbuilt: no Mac.
+- L1: the panel in both GUIs. The scenes `68-swarm-running` and `69-swarm-failed` draw it on Linux,
+  `panels-swarm-running` and `panels-swarm-failed` on macOS; no GUI smoke starts a swarm. The Mac
+  view has compiled on a hosted Mac, but nobody has looked at it yet.
 - The phone shows a swarm's agents in its agent list, not the run.

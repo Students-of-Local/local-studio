@@ -181,6 +181,14 @@ extension SnapshotCatalog {
                 panels.cancelSubagent("child-2")
                 panels.expandedAgents = ["child-3"]
             },
+            panelEntry("panels-swarm-running", size: size, focus: PanelFixtures.thread, updates: PanelFixtures.base + PanelFixtures.thread(agents: false) + [PanelFixtures.swarm(running: true)]) { store in
+                store.workspace.panels.openSurface(.agents)
+            },
+            panelEntry("panels-swarm-failed", size: size, focus: PanelFixtures.thread, updates: PanelFixtures.base + PanelFixtures.thread(agents: false) + [PanelFixtures.swarm(running: false)]) { store in
+                let panels = store.workspace.panels
+                panels.openSurface(.agents)
+                panels.expandedAgents = ["swarm:1:2"]
+            },
             drawerEntry("drawer-single") { store in
                 store.workspace.panels.terminalOpen = true
                 PanelFixtures.feedDeck(store)
@@ -406,6 +414,43 @@ enum PanelFixtures {
             .transcript(thread: thread, op: .reset(items: items)),
             .subagents(thread: thread, agents: children),
         ]
+    }
+
+    static func swarm(running: Bool) -> Update {
+        let worker = "local/qwen3-4b"
+        var agents = [
+            SwarmAgent(
+                ordinal: 1, label: "heartbeat", phase: "Work", status: .done, child: nil, model: worker,
+                note: "Retry once when the heartbeat stops."
+            ),
+            SwarmAgent(
+                ordinal: 2, label: "receipts", phase: "Work", status: running ? .running : .failed, child: nil, model: worker,
+                note: running ? nil : "The model refused the request."
+            ),
+            SwarmAgent(
+                ordinal: 3, label: "challenger", phase: "Challenge", status: .done, child: nil, model: worker,
+                note: "A timeout only shows that the reply is missing. The upload may have succeeded."
+            ),
+        ]
+        if running {
+            agents.append(SwarmAgent(
+                ordinal: 4, label: "inspector", phase: "Check", status: .queued, child: nil,
+                model: "anthropic/claude-sonnet-4-5", note: nil
+            ))
+        }
+        return .swarms(thread: thread, runs: [SwarmRun(
+            id: "1",
+            name: "swarm",
+            description: "Can we retry a CI job after the runner disconnects?",
+            state: running ? .running : .failed(error: "One or more workflow stages failed"),
+            phases: [
+                SwarmPhase(title: "Work", state: running ? .active : .done),
+                SwarmPhase(title: "Challenge", state: .done),
+                SwarmPhase(title: "Check", state: .pending),
+            ],
+            agents: agents,
+            log: []
+        )])
     }
 
     static let diffFiles: [FileDiff] = [

@@ -8,7 +8,7 @@ struct ComposerCommands: ViewModifier {
 
     func body(content: Content) -> some View {
         let conversation = store.conversation
-        let settings = store.pages.settings
+        let settings = store.composerSettings
         let levels = conversation.thinkingLevels(settings: settings)
         let draftWorkspace = conversation.thread == nil && store.inbox.project(store.inbox.currentProject)?.isGit == true
         let options = conversation.newThread

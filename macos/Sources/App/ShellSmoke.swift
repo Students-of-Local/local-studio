@@ -94,11 +94,14 @@ final class ShellSmoke {
                 smoke.store.inbox.projectSettings[smoke.project] != nil && smoke.store.inbox.projectScripts[smoke.project] != nil
             }),
             Step(name: "project override", act: { smoke in
-                let overrides = ProjectSettings(defaultProvider: nil, defaultModel: nil, defaultThinkingLevel: "low", newThreadWorkspace: .local, newWorktreesStartFromOrigin: nil)
+                let overrides = ProjectSettings(defaultProvider: nil, defaultModel: nil, defaultThinkingLevel: "medium", newThreadWorkspace: .local, newWorktreesStartFromOrigin: nil)
                 smoke.store.inbox.updateProjectSettings(smoke.project, overrides)
             }, done: { smoke in
                 let entry = smoke.store.inbox.projectSettings[smoke.project]
-                return entry?.settings.defaultThinkingLevel == "low" && entry?.effective.defaultThinkingLevel == "low"
+                return entry?.settings.defaultThinkingLevel == "medium" && entry?.effective.defaultThinkingLevel == "medium"
+            }),
+            Step(name: "composer shows the project's own thinking level", act: { $0.store.newThread(in: $0.project) }, done: { smoke in
+                smoke.store.shell.probe.composer?.thinking == ThinkingMenu.title("medium")
             }),
             Step(name: "project script", act: { smoke in
                 let script = ProjectScript(id: "smoke", name: "Smoke", command: "echo smoke", icon: "play", keybinding: "cmd+shift+y", runOnWorktreeSetup: false, waitForSetup: false)

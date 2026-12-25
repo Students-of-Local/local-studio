@@ -1,13 +1,19 @@
 import LocalStudioKit
 import SwiftUI
 
+extension ProjectSettings {
+    static let inherited = ProjectSettings(
+        defaultProvider: nil, defaultModel: nil, defaultThinkingLevel: nil, newThreadWorkspace: nil, newWorktreesStartFromOrigin: nil
+    )
+}
+
 struct ProjectDefaultsSection: View {
     let store: StudioStore
     let project: String
 
     var body: some View {
         let overrides = store.inbox.projectSettings[project]
-        let settings = overrides?.settings ?? ProjectSettings(defaultProvider: nil, defaultModel: nil, defaultThinkingLevel: nil, newThreadWorkspace: nil, newWorktreesStartFromOrigin: nil)
+        let settings = overrides?.settings ?? .inherited
         let effective = overrides?.effective ?? store.pages.settings
         Section {
             Picker("Default model", selection: modelBinding(settings)) {

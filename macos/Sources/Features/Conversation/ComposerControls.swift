@@ -12,7 +12,7 @@ struct ComposerControls: View {
 
     var body: some View {
         let conversation = store.conversation
-        let settings = store.pages.settings
+        let settings = store.composerSettings
         let title = modelTitle
         let levels = conversation.thinkingLevels(settings: settings)
         let level = conversation.thinkingLevel(settings: settings)
@@ -78,7 +78,7 @@ struct ComposerControls: View {
         if conversation.thread == nil, fanOut.count >= 2 {
             return "\(fanOut.count) models"
         }
-        return conversation.currentModel(settings: store.pages.settings)?.name ?? "Model"
+        return conversation.currentModel(settings: store.composerSettings)?.name ?? "Model"
     }
 
     private func sendText(busy: Bool, steers: Bool) -> (title: String, label: String) {
@@ -240,7 +240,7 @@ struct ModelPickerPanel: View {
         let configured = conversation.models.filter(\.configured)
         let hiddenCount = configured.filter(conversation.isHidden).count
         let sections = sections(configured)
-        let current = conversation.currentModel(settings: store.pages.settings)
+        let current = conversation.currentModel(settings: store.composerSettings)
         let jumps = jumpOrder(sections)
         let providers = sections.map(\.id).filter { $0 != "favorites" && $0 != "hidden" }
         VStack(spacing: 0) {
@@ -737,7 +737,7 @@ struct ThreadContextStrip: View {
                         .buttonStyle(.link)
                         .font(.system(size: 12))
                 } else {
-                    let worktree = options.usesWorktree(store.pages.settings)
+                    let worktree = options.usesWorktree(store.composerSettings)
                     WorkspaceMenu(options: options, worktree: worktree)
                     if worktree {
                         BaseBranchButton(store: store, project: project.id)

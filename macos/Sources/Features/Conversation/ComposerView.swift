@@ -158,7 +158,7 @@ struct ComposerView: View {
     private func submit(alternate: Bool) {
         let draft = store.conversation.composer(project: project)
         guard canSend(draft) else { return }
-        store.conversation.submit(project: project, alternate: alternate, settings: store.pages.settings)
+        store.conversation.submit(project: project, alternate: alternate, settings: store.composerSettings)
         trigger = nil
         recall = nil
     }

@@ -49,6 +49,12 @@ final class StudioStore {
         }
     }
 
+    var composerSettings: Settings? {
+        guard conversation.thread == nil, let project = inbox.currentProject.flatMap({ inbox.projectSettings[$0] }),
+              project.settings != .inherited else { return pages.settings }
+        return project.effective
+    }
+
     func start() throws {
         let config = StudioConfig(socketPath: nil, sessionDir: nil, dataDir: nil, launch: launch, controllerMain: controllerMain, optimizerSkill: optimizerSkill, browserExecutable: nil)
         let pump = UpdatePump { [weak self] studio, updates in

@@ -6,15 +6,33 @@ User documentation: [docs/users/README.md](docs/users/README.md).
 
 ## Install
 
+### Linux x64
+
+Download [local-studio-linux-x64.tar.gz](https://github.com/Students-of-Local/local-studio/releases/latest/download/local-studio-linux-x64.tar.gz) (about 500 MB), then:
+
 ```sh
-nu macos/build.nu --configuration Release
+tar xzf local-studio-linux-x64.tar.gz
+./local-studio/local-studio
 ```
 
-Needs Xcode 26+, Rust 1.98, and Nushell; the build fetches the pinned Eukhe release. Linux: see [linux/AGENTS.md](linux/AGENTS.md).
+The first start adds Local Studio to your applications menu; on Ubuntu 24.04 and later it also asks for your password once. After that the app updates itself: click **Update** in the sidebar when a newer release is out. Requirements, limits and how to verify the download: [Getting started](docs/users/getting-started.md).
+
+### macOS
+
+There is no macOS download yet, so build it:
+
+```sh
+nu macos/build.nu --configuration Release
+open macos/build/Release/LocalStudio.app
+```
+
+Needs macOS 26+ on Apple Silicon, Xcode 26+, Rust 1.98, Nushell and Bun; the build fetches the pinned Eukhe release.
+
+To build the Linux app from source, see [linux/AGENTS.md](linux/AGENTS.md).
 
 ## Use
 
-- Open `macos/build/Release/LocalStudio.app`, add a project folder, start a thread.
+- Open the app, add a project folder, start a thread.
 - ⌘N new thread, ⌘T new thread in the current project, ⌘W close the thread, ⌃Tab recent threads, ⌘K command palette, ⌘J terminal, ⌥⌘B right panel, ⌘, settings.
 - On macOS everything works from the keyboard: F6 or ⌘⌥←/→ move between sidebar, timeline, composer, right panel and terminal; arrows, Return, Space and Delete work in the lists; ⌘L focuses the composer. Settings → General → Keyboard turns on vim keys (j/k, gg/G, h/l, / and a modal composer).
 

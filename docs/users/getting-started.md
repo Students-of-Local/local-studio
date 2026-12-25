@@ -4,23 +4,15 @@
 
 ### Download a release
 
-Each release has two downloads, one per platform, under names that never change:
+For Linux x64, this link always gives the newest release:
 
-- Linux x64: `local-studio-linux-x64.tar.gz`
-- macOS arm64 (Apple Silicon): `LocalStudio-macos-arm64.zip`
+- [local-studio-linux-x64.tar.gz](https://github.com/Students-of-Local/local-studio/releases/latest/download/local-studio-linux-x64.tar.gz)
 
-Get them from localstudio.ai, which offers the platforms the newest release lists, or from the
-fixed links:
+What each release changes is on the
+[releases page](https://github.com/Students-of-Local/local-studio/releases).
 
-- `https://github.com/Students-of-Local/local-studio/releases/latest/download/local-studio-linux-x64.tar.gz`
-- `https://github.com/Students-of-Local/local-studio/releases/latest/download/LocalStudio-macos-arm64.zip`
-
-What to expect today:
-
-- A release is cut by hand by a repo administrator and stays a draft until a person publishes
-  it, so `latest` may not exist yet. Then build from source (below).
-- No macOS build machine is connected yet, so a release holds the Linux download alone and the
-  macOS link answers "not found". Build the macOS app from source until a release carries it.
+There is no macOS download yet. Build the macOS app from source ([below](#macos)) until a release
+carries it.
 
 ### Verify a download
 

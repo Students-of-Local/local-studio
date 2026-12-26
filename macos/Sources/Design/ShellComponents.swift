@@ -153,14 +153,15 @@ struct MenuNode: Identifiable {
     let id: String
     var title = ""
     var symbol: String?
+    var image: NSImage?
     var destructive = false
     var enabled = true
     var checked = false
     var detail: String?
     let kind: Kind
 
-    static func action(_ title: String, symbol: String? = nil, destructive: Bool = false, enabled: Bool = true, checked: Bool = false, detail: String? = nil, perform: @escaping @MainActor () -> Void) -> MenuNode {
-        MenuNode(id: title, title: title, symbol: symbol, destructive: destructive, enabled: enabled, checked: checked, detail: detail, kind: .action(perform))
+    static func action(_ title: String, symbol: String? = nil, image: NSImage? = nil, destructive: Bool = false, enabled: Bool = true, checked: Bool = false, detail: String? = nil, perform: @escaping @MainActor () -> Void) -> MenuNode {
+        MenuNode(id: title, title: title, symbol: symbol, image: image, destructive: destructive, enabled: enabled, checked: checked, detail: detail, kind: .action(perform))
     }
 
     static func submenu(_ title: String, symbol: String? = nil, _ children: [MenuNode]) -> MenuNode {
@@ -260,7 +261,7 @@ enum NativeMenu {
 
     private static func decorated(_ item: NSMenuItem, _ node: MenuNode) -> NSMenuItem {
         item.isEnabled = node.enabled
-        item.image = node.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: node.title) }
+        item.image = node.image ?? node.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: node.title) }
         return item
     }
 
@@ -288,6 +289,123 @@ struct AnchorView: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         anchor.view = nsView
+    }
+}
+
+struct SplitMenuButton: NSViewRepresentable {
+    enum Icon: Equatable {
+        case symbol(String)
+        case image(NSImage)
+
+        fileprivate var image: NSImage? {
+            switch self {
+            case .symbol(let name):
+                NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(.init(pointSize: IconSize.inline.points, weight: .regular))
+            case .image(let image): image
+            }
+        }
+    }
+
+    struct Face: Equatable {
+        let title: String
+        let icon: Icon?
+        let name: String
+        let help: String
+    }
+
+    let face: Face
+    let primary: (@MainActor () -> Void)?
+    let menu: @MainActor () -> [MenuNode]
+
+    func makeNSView(context _: Context) -> SplitMenuControl {
+        SplitMenuControl()
+    }
+
+    func updateNSView(_ control: SplitMenuControl, context: Context) {
+        control.show(face, enabled: context.environment.isEnabled, primary: primary, menu: menu)
+    }
+
+    func sizeThatFits(_: ProposedViewSize, nsView control: SplitMenuControl, context _: Context) -> CGSize? {
+        control.intrinsicContentSize
+    }
+}
+
+final class SplitMenuControl: NSView {
+    private static let height: CGFloat = 20
+    private static let arrowWidth: CGFloat = 24
+    private static let padding: CGFloat = 11
+
+    private let main = NSButton()
+    private let arrow = NSButton()
+    private var face: SplitMenuButton.Face?
+    private var primary: (@MainActor () -> Void)?
+    private var menuNodes: (@MainActor () -> [MenuNode])?
+
+    init() {
+        super.init(frame: .zero)
+        for (button, action) in [(main, #selector(runPrimary)), (arrow, #selector(openMenu))] {
+            button.isBordered = false
+            button.target = self
+            button.action = action
+            button.contentTintColor = .secondaryLabelColor
+            addSubview(button)
+        }
+        main.font = .systemFont(ofSize: NSFont.systemFontSize)
+        main.imageHugsTitle = true
+        arrow.imagePosition = .imageOnly
+        arrow.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9, weight: .bold))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override var isFlipped: Bool { true }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: mainWidth + Self.arrowWidth, height: Self.height)
+    }
+
+    private var mainWidth: CGFloat {
+        ceil(main.intrinsicContentSize.width) + Self.padding
+    }
+
+    override func layout() {
+        super.layout()
+        main.frame = NSRect(x: 0, y: 0, width: bounds.width - Self.arrowWidth, height: bounds.height)
+        arrow.frame = NSRect(x: main.frame.maxX, y: 0, width: Self.arrowWidth, height: bounds.height)
+    }
+
+    func show(_ face: SplitMenuButton.Face, enabled: Bool, primary: (@MainActor () -> Void)?, menu: @escaping @MainActor () -> [MenuNode]) {
+        self.primary = primary
+        menuNodes = menu
+        main.isEnabled = enabled
+        arrow.isEnabled = enabled
+        guard face != self.face else { return }
+        self.face = face
+        main.title = face.title.isEmpty ? "" : "\u{2009}" + face.title
+        main.image = face.icon?.image
+        main.imagePosition = face.title.isEmpty ? .imageOnly : .imageLeading
+        main.setAccessibilityLabel(face.name)
+        arrow.setAccessibilityLabel("\(face.name), more actions")
+        main.toolTip = face.help
+        arrow.toolTip = face.help
+        needsLayout = true
+    }
+
+    @objc private func runPrimary() {
+        if let primary {
+            primary()
+        } else {
+            openMenu()
+        }
+    }
+
+    @objc private func openMenu() {
+        NativeMenu.popUp(menuNodes?() ?? [], below: self)
     }
 }
 

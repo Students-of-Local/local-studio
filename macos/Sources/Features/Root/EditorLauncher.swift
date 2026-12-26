@@ -62,40 +62,21 @@ struct OpenInEditorButton: View, Equatable {
     var body: some View {
         let favorite = EditorLauncher.favorite(favoriteID)
         let title = favorite.map { "Open in \($0.name)" } ?? "Open in editor"
-        Menu {
-            if EditorLauncher.installed.isEmpty {
-                Text("No installed editors found")
-            }
-            ForEach(EditorLauncher.installed) { app in
-                Button {
-                    favoriteID = app.id
-                    open(with: app)
-                } label: {
-                    Label {
-                        Text("Open in \(app.name)")
-                    } icon: {
-                        Image(nsImage: app.icon).accessibilityHidden(true)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                if let favorite {
-                    Image(nsImage: favorite.icon).accessibilityHidden(true)
-                }
-                Text("Open")
-            }
-        } primaryAction: {
+        SplitMenuButton(face: .init(title: "Open", icon: favorite.map { .image($0.icon) }, name: title, help: title)) {
             if let favorite {
                 open(with: favorite)
             }
+        } menu: {
+            guard !EditorLauncher.installed.isEmpty else { return [.action("No installed editors found", enabled: false) {}] }
+            return EditorLauncher.installed.map { app in
+                .action("Open in \(app.name)", image: app.icon) {
+                    favoriteID = app.id
+                    open(with: app)
+                }
+            }
         }
-        .menuStyle(.button)
-        .buttonStyle(.borderless)
         .fixedSize()
         .disabled(!enabled)
-        .help(title)
-        .accessibilityLabel(title)
     }
 
     private func open(with app: EditorApp) {

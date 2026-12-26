@@ -79,45 +79,35 @@ struct GitActionsButton: View {
     var body: some View {
         if let status = store.workspace.gitStatus[project], status.isRepo {
             let action = GitPrimaryAction.resolve(status)
-            Menu {
-                Button("Commit…") { perform(.commit) }
-                    .disabled(!GitPrimaryAction.canCommit(status))
-                Button(status.upstream == nil ? "Publish Branch" : "Push") { perform(.push) }
-                    .disabled(!GitPrimaryAction.canPush(status))
-                Button("Pull") { perform(.pull) }
-                    .disabled(!GitPrimaryAction.canPull(status))
-                if GitPrimaryAction.canPull(status), status.ahead > 0 {
-                    Button("Sync (Pull, then Push)") { perform(.sync) }
-                }
-                Divider()
-                if let pull = status.pullRequest {
-                    Button("View Pull Request #\(pull.number)") { perform(.viewPullRequest(pull.url)) }
-                } else {
-                    Button("Create Pull Request…") { perform(.createPullRequest) }
-                        .disabled(!GitPrimaryAction.canCreatePullRequest(status))
-                }
-                if !status.hasRemote {
-                    Button("Publish Repository…") { perform(.publish) }
-                }
-                Divider()
-                Button("Refresh Status") { store.core.run { $0.gitStatus(project: project) } }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: action.label.symbol)
-                        .icon(.inline)
-                        .accessibilityHidden(true)
-                    Text(action.label.title)
-                }
-            } primaryAction: {
-                perform(action)
-            }
-            .menuStyle(.button)
-            .buttonStyle(.borderless)
-            .fixedSize()
-            .help(GitPrimaryAction.hint(status))
-            .accessibilityLabel("Git: \(action.label.title)")
-            .accessibilityHint(GitPrimaryAction.hint(status))
+            let face = SplitMenuButton.Face(
+                title: action.label.title, icon: .symbol(action.label.symbol), name: "Git: \(action.label.title)", help: GitPrimaryAction.hint(status)
+            )
+            SplitMenuButton(face: face) { perform(action) } menu: { menu(status) }
+                .fixedSize()
         }
+    }
+
+    private func menu(_ status: GitStatus) -> [MenuNode] {
+        var nodes: [MenuNode] = [
+            .action("Commit…", enabled: GitPrimaryAction.canCommit(status)) { perform(.commit) },
+            .action(status.upstream == nil ? "Publish Branch" : "Push", enabled: GitPrimaryAction.canPush(status)) { perform(.push) },
+            .action("Pull", enabled: GitPrimaryAction.canPull(status)) { perform(.pull) },
+        ]
+        if GitPrimaryAction.canPull(status), status.ahead > 0 {
+            nodes.append(.action("Sync (Pull, then Push)") { perform(.sync) })
+        }
+        nodes.append(.divider("pull-request"))
+        if let pull = status.pullRequest {
+            nodes.append(.action("View Pull Request #\(pull.number)") { perform(.viewPullRequest(pull.url)) })
+        } else {
+            nodes.append(.action("Create Pull Request…", enabled: GitPrimaryAction.canCreatePullRequest(status)) { perform(.createPullRequest) })
+        }
+        if !status.hasRemote {
+            nodes.append(.action("Publish Repository…") { perform(.publish) })
+        }
+        nodes.append(.divider("refresh"))
+        nodes.append(.action("Refresh Status") { store.core.run { $0.gitStatus(project: project) } })
+        return nodes
     }
 
     private func perform(_ action: GitPrimaryAction) {

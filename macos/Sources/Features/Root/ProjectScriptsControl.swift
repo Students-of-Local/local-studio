@@ -23,56 +23,26 @@ struct ProjectScriptsControl: View {
         let scripts = store.inbox.projectScripts[project] ?? []
         let last = store.inbox.lastScript(project)
         let preferred = scripts.first { $0.id == last } ?? scripts.first
-        Group {
-            if let preferred {
-                Menu {
-                    ForEach(scripts, id: \.id) { script in
-                        Button {
-                            store.runProjectScript(script, in: project)
-                        } label: {
-                            Text(script.name)
-                            if let shortcut = CoreShortcut.display(script.keybinding) {
-                                Text(shortcut)
-                            }
-                        }
-                    }
-                    Divider()
-                    Button("Add Action…") { store.openProjectSettings(project) }
-                    Button("Import from local-studio.json") { importScripts() }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: preferred.symbol)
-                            .icon(.inline)
-                            .accessibilityHidden(true)
-                        Text(preferred.name)
-                            .lineLimit(1)
-                    }
-                } primaryAction: {
-                    store.runProjectScript(preferred, in: project)
+        let name = preferred.map { "Run \($0.name)" } ?? "Project actions"
+        let face = SplitMenuButton.Face(
+            title: preferred?.name ?? "", icon: .symbol(preferred?.symbol ?? "play.fill"), name: name, help: preferred.map { "\(name): \($0.command)" } ?? name
+        )
+        SplitMenuButton(face: face, primary: preferred.map { script in { store.runProjectScript(script, in: project) } }, menu: { menu(scripts) })
+            .fixedSize()
+            .task(id: project) {
+                if store.inbox.projectScripts[project] == nil {
+                    store.inbox.loadProjectSettings(project)
                 }
-                .help("Run \(preferred.name): \(preferred.command)")
-                .accessibilityLabel("Run \(preferred.name)")
-            } else {
-                Menu {
-                    Button("Add Action…") { store.openProjectSettings(project) }
-                    Button("Import from local-studio.json") { importScripts() }
-                } label: {
-                    Image(systemName: "play.fill")
-                        .icon(.control)
-                        .accessibilityHidden(true)
-                }
-                .help("Project actions")
-                .accessibilityLabel("Project actions")
             }
-        }
-        .menuStyle(.button)
-        .buttonStyle(.borderless)
-        .fixedSize()
-        .task(id: project) {
-            if store.inbox.projectScripts[project] == nil {
-                store.inbox.loadProjectSettings(project)
-            }
-        }
+    }
+
+    private func menu(_ scripts: [ProjectScript]) -> [MenuNode] {
+        scripts.map { script in
+            .action(script.name, detail: CoreShortcut.display(script.keybinding)) { store.runProjectScript(script, in: project) }
+        } + (scripts.isEmpty ? [] : [.divider("scripts")]) + [
+            .action("Add Action…") { store.openProjectSettings(project) },
+            .action("Import from local-studio.json") { importScripts() },
+        ]
     }
 
     private func importScripts() {

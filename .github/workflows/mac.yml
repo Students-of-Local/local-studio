@@ -3,7 +3,7 @@ name: mac
 on:
   push:
     branches:
-      - main
+      - '**'
     paths:
       - macos/**
       - kit/**
@@ -28,7 +28,7 @@ permissions: {}
 
 concurrency:
   group: mac-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   mac-app:

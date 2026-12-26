@@ -80,6 +80,7 @@ final class ConversationStore {
     private(set) var focusedPending: String?
     @ObservationIgnored var pendingsChanged: (() -> Void)?
     @ObservationIgnored private(set) var aliases: [String: String] = [:]
+    @ObservationIgnored private(set) var nextDraft = UUID().uuidString
 
     var pending: PendingStart? {
         focusedPending.flatMap(pendingStart)
@@ -359,6 +360,10 @@ final class ConversationStore {
         if next != timelines {
             timelines = next
         }
+    }
+
+    func prepareTimeline() {
+        keepTimeline(nextDraft)
     }
 
     private func handTimeline(of draft: String, to thread: String) {
@@ -852,7 +857,8 @@ final class ConversationStore {
                 queued = pendings[index].queued
                 return
             }
-            let id = UUID().uuidString
+            let id = nextDraft
+            nextDraft = UUID().uuidString
             let model = currentModel(settings: settings)
             let options = ThreadSettings(
                 provider: model?.provider,
@@ -974,9 +980,17 @@ final class ConversationStore {
     }
 
     private func begin(_ start: PendingStart) {
-        pendings.insert(start, at: 0)
-        show(start)
+        var resting = start
+        resting.info.busy = false
+        pendings.insert(resting, at: 0)
+        show(resting)
         pendingsChanged?()
+        Task {
+            await Idle.nextRefresh()
+            guard let index = pendingIndex(start.draft), case .launching = pendings[index].phase else { return }
+            pendings[index].info.busy = true
+            publishPending(pendings[index])
+        }
     }
 
     private func show(_ start: PendingStart) {

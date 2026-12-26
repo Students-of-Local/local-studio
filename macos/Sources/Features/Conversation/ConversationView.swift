@@ -158,8 +158,8 @@ struct ProjectMenu: View {
 private final class BuiltTimelines {
     private var ids: [String] = []
 
-    func keep(_ timelines: [Timeline], shown: String?) -> [Timeline] {
-        let kept = timelines.filter { $0.id == shown || ids.contains($0.id) }
+    func keep(_ timelines: [Timeline], shown: String?, next: String) -> [Timeline] {
+        let kept = timelines.filter { $0.id == shown || $0.id == next || ids.contains($0.id) }
         ids = kept.map(\.id)
         return kept
     }
@@ -175,11 +175,16 @@ private struct ConversationColumn: View {
         let timelines = store.conversation.timelines
         let shown = store.conversation.selectedID.flatMap { selected in timelines.first { $0.thread == selected }?.id }
         ZStack {
-            ForEach(built.keep(timelines, shown: shown)) { timeline in
+            ForEach(built.keep(timelines, shown: shown, next: store.conversation.nextDraft)) { timeline in
                 TimelineSlot(store: store, width: width, thread: timeline.thread, current: timeline.id == shown)
                     .equatable()
                     .zIndex(timeline.id == shown ? 1 : 0)
             }
+        }
+        .task(id: shown) {
+            guard shown == nil else { return }
+            await Idle.nextRefresh()
+            store.conversation.prepareTimeline()
         }
         .environment(\.timeFormat, settings?.timeFormat ?? .locale)
         .mask {

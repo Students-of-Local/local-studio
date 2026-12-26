@@ -2,6 +2,10 @@ import AppKit
 import LocalStudioKit
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var narrowComposer = false
+}
+
 struct ComposerControls: View {
     private static let labelsWidth: CGFloat = 460
 
@@ -41,6 +45,7 @@ struct ComposerControls: View {
             }
             actions(labels: roomForLabels && !compact)
         }
+        .environment(\.narrowComposer, !roomForLabels)
         .frame(height: 30)
         .onGeometryChange(for: Bool.self) { [width = Self.labelsWidth] in $0.size.width >= width } action: { roomForLabels = $0 }
         .onChange(of: ComposerProbe(model: title, thinking: level.map(ThinkingMenu.title)), initial: true) { _, probe in
@@ -147,6 +152,7 @@ struct ComposerChip: View {
     let title: String
     var symbol: String?
     var hovering = false
+    @Environment(\.narrowComposer) private var narrow
 
     var body: some View {
         HStack(spacing: 5) {
@@ -155,11 +161,15 @@ struct ComposerChip: View {
                     .icon(.inline)
                     .accessibilityHidden(true)
             }
-            Text(title)
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .icon(.inline)
-                .accessibilityHidden(true)
+            if !narrow || symbol == nil {
+                Text(title)
+                    .lineLimit(1)
+            }
+            if !narrow {
+                Image(systemName: "chevron.down")
+                    .icon(.inline)
+                    .accessibilityHidden(true)
+            }
         }
         .font(.system(size: 12.5))
         .foregroundStyle(hovering ? Color.primary : Theme.text)
@@ -617,6 +627,7 @@ struct ServiceTierMenu: View, Equatable {
     let store: StudioStore
     let tiers: [String]
     let current: String?
+    @Environment(\.narrowComposer) private var narrow
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.store === rhs.store && lhs.tiers == rhs.tiers && lhs.current == rhs.current
@@ -628,7 +639,7 @@ struct ServiceTierMenu: View, Equatable {
             let title = current.map(Self.title) ?? "Standard"
             PickerChipButton(
                 title: title,
-                symbol: current == nil ? nil : "bolt",
+                symbol: current == nil ? (narrow ? "bolt.slash" : nil) : "bolt",
                 help: "Speed (service tier)",
                 label: "Speed: \(title)",
                 width: 220,
@@ -656,6 +667,7 @@ private struct ContextMeter: View {
     let store: StudioStore
     @State private var presented = false
     @State private var hovering = false
+    @Environment(\.narrowComposer) private var narrow
 
     var body: some View {
         if let info = store.conversation.info, let context = info.context, context.window > 0 {
@@ -674,10 +686,12 @@ private struct ContextMeter: View {
                             .rotationEffect(.degrees(-90))
                     }
                     .frame(width: 14, height: 14)
-                    Text("\(percent)%")
-                        .font(.system(size: 11.5))
-                        .monospacedDigit()
-                        .foregroundStyle(hovering || presented ? Color.primary : Theme.secondaryText)
+                    if !narrow {
+                        Text("\(percent)%")
+                            .font(.system(size: 11.5))
+                            .monospacedDigit()
+                            .foregroundStyle(hovering || presented ? Color.primary : Theme.secondaryText)
+                    }
                 }
                 .padding(.horizontal, 7)
                 .frame(height: 28)

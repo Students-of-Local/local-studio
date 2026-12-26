@@ -86,6 +86,20 @@ extension SnapshotCatalog {
                 view: thread
             ),
             SnapshotEntry(
+                name: "conversation-narrow",
+                size: CGSize(width: Theme.Metrics.threadMinWidth, height: 640),
+                focus: "t1",
+                updates: [
+                    fixtures.modelsUpdate,
+                    .thread(thread: "t1", info: fixtures.tierInfo),
+                    .transcript(thread: "t1", op: .reset(items: fixtures.streaming)),
+                ],
+                view: { store in
+                    store.conversation.composer(project: nil).text = "Then check the narrow window too."
+                    return thread(store)
+                }
+            ),
+            SnapshotEntry(
                 name: "conversation-settled-folded",
                 size: CGSize(width: 980, height: 760),
                 focus: "t1",

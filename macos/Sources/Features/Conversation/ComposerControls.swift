@@ -220,6 +220,10 @@ private struct ModelSection: Identifiable {
     let id: String
     let title: String
     let models: [ModelOption]
+
+    var rows: [(id: String, model: ModelOption)] {
+        models.map { (id: "\(id)/\($0.key)", model: $0) }
+    }
 }
 
 struct ModelPickerPanel: View {
@@ -269,33 +273,32 @@ struct ModelPickerPanel: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(sections) { section in
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Text(section.title)
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(section.id == focusedProvider ? Color.primary : Theme.secondaryText)
-                                        .padding(.horizontal, 10)
-                                        .padding(.top, section.id == sections.first?.id ? 4 : 10)
-                                        .padding(.bottom, 3)
-                                        .accessibilityAddTraits(.isHeader)
-                                    ForEach(section.models, id: \.key) { model in
-                                        let favorite = conversation.isFavorite(model)
-                                        let firstAppearance = section.id == "favorites" || !favorite
-                                        ModelRow(
-                                            model: model,
-                                            selected: multi ? options.isFanOut(model) : current?.provider == model.provider && current?.id == model.id,
-                                            favorite: favorite,
-                                            hidden: conversation.isHidden(model),
-                                            jump: firstAppearance ? jumps.firstIndex { $0.key == model.key }.flatMap { $0 < 9 ? $0 + 1 : nil } : nil
-                                        ) {
-                                            choose(model, current: current)
-                                        } toggleFavorite: {
-                                            conversation.setFavorite(model, !conversation.isFavorite(model))
-                                        } toggleHidden: {
-                                            conversation.setHidden(model, !conversation.isHidden(model))
-                                        }
+                                Text(section.title)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(section.id == focusedProvider ? Color.primary : Theme.secondaryText)
+                                    .padding(.horizontal, 10)
+                                    .padding(.top, section.id == sections.first?.id ? 4 : 10)
+                                    .padding(.bottom, 3)
+                                    .accessibilityAddTraits(.isHeader)
+                                    .id(section.id)
+                                ForEach(section.rows, id: \.id) { row in
+                                    let model = row.model
+                                    let favorite = conversation.isFavorite(model)
+                                    let firstAppearance = section.id == "favorites" || !favorite
+                                    ModelRow(
+                                        model: model,
+                                        selected: multi ? options.isFanOut(model) : current?.provider == model.provider && current?.id == model.id,
+                                        favorite: favorite,
+                                        hidden: conversation.isHidden(model),
+                                        jump: firstAppearance ? jumps.firstIndex { $0.key == model.key }.flatMap { $0 < 9 ? $0 + 1 : nil } : nil
+                                    ) {
+                                        choose(model, current: current)
+                                    } toggleFavorite: {
+                                        conversation.setFavorite(model, !conversation.isFavorite(model))
+                                    } toggleHidden: {
+                                        conversation.setHidden(model, !conversation.isHidden(model))
                                     }
                                 }
-                                .id(section.id)
                             }
                         }
                         .padding(6)

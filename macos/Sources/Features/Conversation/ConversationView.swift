@@ -248,7 +248,7 @@ private struct TimelineSlot: View, Equatable {
             .pane()
             .frame(width: parked?.size.width, height: parked?.size.height)
             .safeAreaPadding(.bottom, parked?.composer ?? 0)
-            .onGeometryChange(for: SlotSpace.self, of: SlotSpace.init) { [shown, current] space in
+            .onGeometryChange(for: SlotSpace.self) { SlotSpace($0) } action: { [shown, current] space in
                 if current {
                     shown.last = space
                 }

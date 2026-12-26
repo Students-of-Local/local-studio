@@ -107,7 +107,7 @@ extension StudioStore {
         case "thread.close":
             if let window = NSApp.keyWindow, window !== mainWindow { return { window.performClose(nil) } }
             guard !(onThread && panels.rightPanelOpen) else { return nil }
-            guard shell.route == .thread, conversation.selectedID != nil else { return { self.mainWindow?.performClose(nil) } }
+            guard shell.route == .thread, conversation.selectedID != nil else { return { self.closeWindow(self.mainWindow) } }
             return { self.closeThread() }
         case "thread.recentNext": return { self.cycleRecent(1) }
         case "thread.recentPrevious": return { self.cycleRecent(-1) }

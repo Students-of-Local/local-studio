@@ -73,7 +73,10 @@ struct RootView: View {
             CloneRepositorySheet(store: store)
         }
         .themeRoot()
-        .onAppear { PageCommands.install(store) }
+        .onAppear {
+            PageCommands.install(store)
+            store.keepMainWindow()
+        }
         .transaction { $0.disablesAnimations = true }
     }
 

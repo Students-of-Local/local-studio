@@ -197,13 +197,20 @@ func skipOnboarding(_ store: StudioStore, _ window: NSWindow) async throws {
 }
 
 @MainActor
-func reopenMainWindow(_ store: StudioStore) async throws -> NSWindow {
+func reopenApplication() {
     let reopen = NSAppleEventDescriptor(
         eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
         targetDescriptor: NSAppleEventDescriptor(processIdentifier: ProcessInfo.processInfo.processIdentifier),
         returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
     )
     _ = try? reopen.sendEvent(options: [.noReply], timeout: 2)
+}
+
+@MainActor
+func reopenMainWindow(_ store: StudioStore) async throws -> NSWindow {
+    if visibleMainWindow(store) == nil {
+        reopenApplication()
+    }
     return try await frontMainWindow(store, "the main window to reopen")
 }
 

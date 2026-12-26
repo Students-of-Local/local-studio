@@ -133,6 +133,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard let window = store.mainWindow, !window.isVisible, !window.isMiniaturized else { return true }
+        window.makeKeyAndOrderFront(nil)
+        return false
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard automation.isEmpty else { return .terminateNow }
         if Self.quitShortcutPressed() {

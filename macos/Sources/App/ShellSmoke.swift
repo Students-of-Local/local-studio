@@ -30,6 +30,7 @@ final class ShellSmoke {
     private var vimResult: [Bool] = []
     private var vimCursor: String?
     private var vimRegion: FocusRegion?
+    private weak var shownComposer: NSTextView?
 
     init(store: StudioStore) {
         self.store = store
@@ -171,7 +172,7 @@ final class ShellSmoke {
                 guard let row = smoke.store.inbox.thread(smoke.second), row.status != .working else { return false }
                 return smoke.store.focusedThread != smoke.second || SmokeModel.reply(smoke.store.conversation.items, after: Self.second) != nil
             }),
-        ] + composerSteps() + keyboardSteps() + columnSteps() + [
+        ] + composerSteps() + windowSteps() + keyboardSteps() + columnSteps() + [
             Step(name: "pin both", act: { $0.store.inbox.setPinned([$0.thread, $0.second], true) }, done: { smoke in
                 smoke.store.inbox.sections.pinned.count == 2
             }),
@@ -263,6 +264,34 @@ extension ShellSmoke {
             Step(name: "the new thread still has it", act: { $0.store.dispatch("chat.newTab") }, done: { $0.composerShows(unsent, in: nil) }),
             Step(name: "clear it", act: { $0.store.conversation.composer(project: $0.project).text = "" }, done: { $0.composerShows("", in: nil) }),
         ]
+    }
+
+    private func windowSteps() -> [Step] {
+        let unsent = "typed before closing"
+        var steps = [
+            Step(name: "text typed before the window closes", act: { smoke in
+                smoke.store.dispatch("chat.newTab")
+                smoke.store.conversation.composer(project: smoke.project).text = unsent
+            }, done: { smoke in
+                smoke.shownComposer = smoke.store.mainWindow.flatMap(Screen.composer(in:))
+                return smoke.composerShows(unsent, in: nil)
+            }),
+        ]
+        let closings: [(String, @MainActor (ShellSmoke) -> Void)] = [
+            ("⌘W on a new thread", { $0.store.dispatch("thread.close") }),
+            ("the close button", { $0.store.mainWindow?.standardWindowButton(.closeButton)?.performClick(nil) }),
+        ]
+        for (way, close) in closings {
+            steps.append(Step(name: "\(way) puts the window away", act: close, done: { $0.store.mainWindow?.isVisible == false }))
+            steps.append(Step(name: "the Dock brings it back after \(way)", act: { _ in reopenApplication() }, done: { smoke in
+                guard let window = smoke.store.mainWindow, window.isVisible, let composer = Screen.composer(in: window) else { return false }
+                return composer === smoke.shownComposer && composer.string == unsent
+            }))
+        }
+        steps.append(Step(name: "clear the typed text", act: { $0.store.conversation.composer(project: $0.project).text = "" }, done: { smoke in
+            smoke.shownComposer?.string.isEmpty == true
+        }))
+        return steps
     }
 
     private func composerShows(_ text: String, in thread: String?) -> Bool {

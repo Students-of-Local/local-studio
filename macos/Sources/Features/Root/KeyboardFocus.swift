@@ -69,6 +69,20 @@ extension StudioStore {
         NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true } ?? NSApp.mainWindow
     }
 
+    func keepMainWindow() {
+        let button = mainWindow?.standardWindowButton(.closeButton)
+        button?.target = mainWindow
+        button?.action = #selector(NSWindow.putAway(_:))
+    }
+
+    func closeWindow(_ window: NSWindow?) {
+        if window === mainWindow {
+            window?.putAway(nil)
+        } else {
+            window?.performClose(nil)
+        }
+    }
+
     var availableRegions: [FocusRegion] {
         var regions: [FocusRegion] = []
         if shell.sidebarVisible { regions.append(.sidebar) }
@@ -176,6 +190,16 @@ extension StudioStore {
 
     private static func wrapped(_ index: Int, count: Int) -> Int {
         (index % count + count) % count
+    }
+}
+
+extension NSWindow {
+    @objc func putAway(_ sender: Any?) {
+        if styleMask.contains(.fullScreen) {
+            performClose(sender)
+        } else {
+            orderOut(sender)
+        }
     }
 }
 

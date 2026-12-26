@@ -150,7 +150,7 @@ struct StudioCommands: Commands {
             }
         }
         CommandGroup(replacing: .saveItem) {
-            Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
+            Button("Close Window") { store.closeWindow(NSApp.keyWindow) }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .undoRedo) {

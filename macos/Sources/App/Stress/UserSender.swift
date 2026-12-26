@@ -161,7 +161,7 @@ final class UserSender {
     }
 
     private func drainDrawn() {
-        guard let drawn = store.shell.probe.drawn, !drawn.isEmpty else { return }
+        guard let drawn = store.shell.probe.drawn else { return }
         store.shell.probe.drawn = []
         for event in drawn {
             guard let text = event.text, let seconds = Self.seconds(text),
@@ -170,8 +170,7 @@ final class UserSender {
             if let highest = turns[index].highest[event.source], seconds < highest.seconds {
                 let place = event.source == .workingRow ? "timeline working row" : "sidebar badge"
                 record("working reset", "\(event.thread) \(place) showed “\(text)” after “\(highest.text)” during the single turn for “\(turns[index].text)”")
-            }
-            if seconds >= turns[index].highest[event.source]?.seconds ?? 0 {
+            } else {
                 turns[index].highest[event.source] = (seconds, text)
             }
         }
@@ -186,16 +185,14 @@ final class UserSender {
 
     private static func latencies(_ turns: [Turn]) -> String {
         let bubbles = turns.compactMap(\.bubble).sorted()
-        guard !bubbles.isEmpty else { return "none" }
+        guard let slowest = bubbles.last else { return "none" }
         let p95 = bubbles[min(bubbles.count - 1, bubbles.count * 95 / 100)]
-        return "p50 \(Int(bubbles[bubbles.count / 2] * 1000)) ms p95 \(Int(p95 * 1000)) ms max \(Int((bubbles.last ?? 0) * 1000)) ms"
+        return "p50 \(Int(bubbles[bubbles.count / 2] * 1000)) ms p95 \(Int(p95 * 1000)) ms max \(Int(slowest * 1000)) ms"
     }
 
     nonisolated static func sameTitle(_ title: String, _ text: String) -> Bool {
-        guard !title.isEmpty else { return false }
         if title == text { return true }
-        let line = text.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? text
-        if title == String(line.prefix(80)) { return true }
+        if title == String(text.prefix(80)) { return true }
         return title.hasSuffix("…") && text.hasPrefix(String(title.dropLast()))
     }
 

@@ -338,7 +338,7 @@ struct SettingsSection<Content: View>: View {
     }
 
     var body: some View {
-        if query.isEmpty || group.settings.contains(where: { $0.matches(query) }) {
+        if group.settings.contains(where: { $0.matches(query) }) {
             Section {
                 content
             } header: {

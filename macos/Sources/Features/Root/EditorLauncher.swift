@@ -35,7 +35,7 @@ enum EditorLauncher {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle).map { EditorApp(id: bundle, name: name, url: $0) }
     }
 
-    static func favorite(_ stored: String) -> EditorApp? {
+    static func favorite(_ stored: String?) -> EditorApp? {
         installed.first { $0.id == stored } ?? installed.first
     }
 
@@ -44,8 +44,8 @@ enum EditorLauncher {
         NSWorkspace.shared.open([target], withApplicationAt: app.url, configuration: NSWorkspace.OpenConfiguration())
     }
 
-    static func openFavorite(_ path: String?) {
-        guard let path, let app = favorite(UserDefaults.standard.string(forKey: favoriteKey) ?? "") else { return }
+    static func openFavorite(_ path: String) {
+        guard let app = favorite(UserDefaults.standard.string(forKey: favoriteKey)) else { return }
         open(path, with: app)
     }
 }

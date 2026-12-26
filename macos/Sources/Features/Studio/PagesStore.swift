@@ -92,7 +92,6 @@ final class PagesStore {
     @ObservationIgnored private var localRequest: String?
     @ObservationIgnored private var dashboardTarget: String?
     @ObservationIgnored private var discoveries: [String: (DiscoveryOutcome) -> Void] = [:]
-    @ObservationIgnored private var skillStarts: Set<String> = []
 
     init(core: CoreHandle, requests: RequestCenter) {
         self.core = core
@@ -101,12 +100,6 @@ final class PagesStore {
 
     var usageLoading: Bool {
         usageRequest != nil
-    }
-
-    private static let notConnected = "Local Studio is not connected to the agent daemon."
-
-    private var live: Bool {
-        core.studio != nil
     }
 
     private func issue(onFailure: @escaping (PagesStore, String) -> Void) -> String {
@@ -164,10 +157,6 @@ final class PagesStore {
     }
 
     func discoverModels(baseUrl: String, api: ProviderApi, key: String?, provider: String?, finished: @escaping (DiscoveryOutcome) -> Void) {
-        guard live else {
-            finished(.failed(Self.notConnected))
-            return
-        }
         var request = ""
         request = issue { pages, message in
             pages.discoveries.removeValue(forKey: request)?(.failed(message))
@@ -214,10 +203,6 @@ final class PagesStore {
                 self?.providerActionError = message
             }
         }
-        guard live else {
-            report(.failed(Self.notConnected))
-            return
-        }
         providerActionError = nil
         providerPending.insert(id)
         let request = requests.issue { [weak self] outcome in
@@ -243,6 +228,12 @@ final class PagesStore {
 
     func setDaemon(socket: String, version: String?, pid: UInt32?) {
         daemon = (socket, version, pid)
+    }
+
+    func send(_ change: (inout Settings) -> Void) {
+        guard var next = settings else { return }
+        change(&next)
+        core.run { $0.updateSettings(settings: next) }
     }
 
     func update(_ change: (inout Settings) -> Void) {
@@ -310,7 +301,7 @@ final class PagesStore {
         }
     }
 
-    private func localRequest(_ key: LocalPendingKey, onOutcome: @escaping (PagesStore, String, RequestOutcome) -> Void = { _, _, _ in }) -> String {
+    private func localRequest(_ key: LocalPendingKey, onOutcome: @escaping (PagesStore, RequestOutcome) -> Void = { _, _ in }) -> String {
         localActionError = nil
         var request = ""
         request = requests.issue { [weak self] outcome in
@@ -319,7 +310,7 @@ final class PagesStore {
             if case .failed(let message) = outcome {
                 localActionError = message
             }
-            onOutcome(self, request, outcome)
+            onOutcome(self, outcome)
         }
         localPending[request] = key
         return request
@@ -448,21 +439,8 @@ final class PagesStore {
         optimizerRuns[index].outcome = outcome
     }
 
-    func startsSkill(_ draft: String) -> Bool {
-        skillStarts.contains(draft)
-    }
-
     func distillSkill(_ distill: DistillRequest, finished: @escaping (RequestOutcome) -> Void) {
-        guard live else {
-            finished(.failed(Self.notConnected))
-            return
-        }
-        var request = ""
-        request = requests.issue { [weak self] outcome in
-            self?.skillStarts.remove(request)
-            finished(outcome)
-        }
-        skillStarts.insert(request)
+        let request = requests.issue(onOutcome: finished)
         core.run { $0.distillSkill(request: request, distill: distill) }
     }
 
@@ -487,8 +465,7 @@ final class PagesStore {
 
     func optimize(_ target: OptimizeTarget) {
         core.run { studio in
-            let request = localRequest(.optimize(target.controller, target.port)) { pages, request, outcome in
-                pages.skillStarts.remove(request)
+            let request = localRequest(.optimize(target.controller, target.port)) { pages, outcome in
                 switch outcome {
                 case .done(let thread):
                     pages.optimizerRuns.append(OptimizerRun(thread: thread, controller: target.controller, port: target.port))
@@ -497,7 +474,6 @@ final class PagesStore {
                     pages.onOptimizeFailure("The optimizer could not start: \(message)")
                 }
             }
-            skillStarts.insert(request)
             studio.optimizeInference(request: request, target: target)
         }
     }

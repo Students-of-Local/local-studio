@@ -22,7 +22,7 @@ struct DaemonNotice: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Button("Restart Daemon") { store.restartDaemon() }
+                Button("Restart Daemon") { store.restartDaemon(busySessions: mismatch.busySessions) }
             }
             .noticeCard(maxWidth: 460)
         }

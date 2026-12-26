@@ -19,8 +19,8 @@ struct ThreadHeaderBar: View {
                     .help("This thread can use the computer")
                     .accessibilityLabel("This thread can use the computer")
             }
-            if let project = store.focusedProject, store.inbox.project(project) != nil {
-                ProjectScriptsControl(store: store, project: project)
+            if let project = store.inbox.project(store.focusedProject) {
+                ProjectScriptsControl(store: store, project: project.id)
             }
             OpenInEditorButton(store: store, enabled: store.workspacePath(for: store.focusedRow) != nil)
                 .equatable()
@@ -100,7 +100,7 @@ struct ThreadHeaderBar: View {
                 }
                 .padding(.horizontal, 5)
                 .padding(.vertical, 3)
-                .background(hoveringTitle ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .hoverSurface(hoveringTitle, radius: 6)
                 .background(AnchorView(anchor: titleAnchor))
                 .contentShape(Rectangle())
                 .onHover { hoveringTitle = $0 }

@@ -1,69 +1,64 @@
 import LocalStudioKit
 import SwiftUI
 
-extension TimelineEntry {
-    var isAgentCall: Bool {
-        if case .tool(_, _, .agent, _, _, _, _, _, _, _, _) = item.kind { true } else { false }
-    }
-}
-
 struct AgentSpawnRow: View {
-    let entry: TimelineEntry
+    let name: String
+    let summary: String
+    let state: ToolState
+    let started: Int64?
+    let ended: Int64?
     let store: StudioStore
     @State private var hovering = false
 
     private static let slack: Int64 = 2_000
 
     var body: some View {
-        if case .tool(_, let name, _, let summary, _, let state, _, _, _, let started, let ended) = entry.item.kind {
-            let members = members(started: started, ended: ended)
-            VStack(alignment: .leading, spacing: 2) {
-                Button {
-                    store.panels.openSurface(.agents)
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "person.2.fill")
-                            .icon(.inline, .secondary)
-                            .frame(width: 20)
-                            .accessibilityHidden(true)
-                        Text(summary.isEmpty ? name : summary)
-                            .foregroundStyle(hovering ? Color.primary : Theme.secondaryText)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if !members.isEmpty {
-                            Text(members.count.counted("agent"))
-                                .foregroundStyle(Theme.secondaryText.opacity(0.8))
-                        }
-                        if state == .failed {
-                            Text("Failed").foregroundStyle(.red)
-                        }
-                        Spacer(minLength: 8)
-                        Text("Agents")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.secondaryText)
-                            .opacity(hovering ? 1 : 0)
-                        Image(systemName: "chevron.right")
-                            .icon(.inline, .secondary)
-                            .frame(width: 14)
-                            .accessibilityHidden(true)
+        let members = members(started: started, ended: ended)
+        VStack(alignment: .leading, spacing: 2) {
+            Button {
+                store.panels.openSurface(.agents)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "person.2.fill")
+                        .icon(.inline, .secondary)
+                        .frame(width: 20)
+                        .accessibilityHidden(true)
+                    Text(summary.isEmpty ? name : summary)
+                        .foregroundStyle(hovering ? Color.primary : Theme.secondaryText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if !members.isEmpty {
+                        Text(members.count.counted("agent"))
+                            .foregroundStyle(Theme.secondaryText.opacity(0.8))
                     }
-                    .font(.system(size: 12.5))
-                    .frame(height: 26)
-                    .contentShape(Rectangle())
+                    if state == .failed {
+                        Text("Failed").foregroundStyle(.red)
+                    }
+                    Spacer(minLength: 8)
+                    Text("Agents")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.secondaryText)
+                        .opacity(hovering ? 1 : 0)
+                    Image(systemName: "chevron.right")
+                        .icon(.inline, .secondary)
+                        .frame(width: 14)
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                .onHover { hovering = $0 }
-                .help("Open the Agents panel")
-                ForEach(members, id: \.id) { member in
-                    SubagentMemberRow(agent: member)
-                }
+                .font(.system(size: 12.5))
+                .frame(height: 26)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .help("Open the Agents panel")
+            ForEach(members, id: \.id) { member in
+                SubagentMemberRow(agent: member)
             }
         }
     }
 
     private func members(started: Int64?, ended: Int64?) -> [Subagent] {
-        guard let thread = store.conversation.thread else { return [] }
-        let agents = store.workspace.subagents[thread] ?? []
+        let agents = store.panels.agents
         guard let started else { return agents }
         return agents.filter { agent in
             guard let begin = agent.startedAt else { return true }

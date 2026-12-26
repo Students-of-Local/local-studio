@@ -434,7 +434,6 @@ extension SnapshotCatalog {
     }
 
     @MainActor private static func whileLive(_ store: StudioStore, _ capture: () -> Void) {
-        guard store.core.studio == nil else { return }
         do {
             try store.start()
         } catch {

@@ -36,8 +36,8 @@ final class SnapShotService {
     }
 
     func requestPermission() {
-        if !CGRequestScreenCaptureAccess(), let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
+        if !CGRequestScreenCaptureAccess() {
+            Desktop.open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
         }
     }
 
@@ -108,19 +108,16 @@ final class SnapShotService {
     }
 
     private func deliver(_ shot: Shot) {
-        guard let studio else { return }
-        let settings = settings
-        if settings?.snapshotPlaySound ?? true {
-            sound(settings?.snapshotSound ?? .softPop)?.play()
+        guard let studio, let settings else { return }
+        if settings.snapshotPlaySound {
+            sound(settings.snapshotSound)?.play()
         }
-        if settings?.snapshotFlash ?? true, let frame = shot.window?.frame {
-            flashOver(frame, animated: settings?.snapshotAnimations ?? true)
+        if settings.snapshotFlash, let frame = shot.window?.frame {
+            flashOver(frame, animated: settings.snapshotAnimations)
         }
-        let conversation = studio.conversation
-        let project = conversation.thread == nil ? studio.inbox.currentProject : conversation.info?.project
-        let draft = conversation.composer(project: project)
+        let draft = studio.conversation.composer(project: studio.inbox.currentProject)
         draft.attach(image: shot.png, mimeType: "image/png")
-        if settings?.snapshotIncludeText ?? true, let context = context(for: shot) {
+        if settings.snapshotIncludeText, let context = context(for: shot) {
             draft.text = draft.text.isEmpty ? context : draft.text + "\n\n" + context
         }
         studio.shell.route = .thread

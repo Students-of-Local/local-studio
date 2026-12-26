@@ -10,7 +10,6 @@ final class KernelSmoke {
         case project
         case opening
         case replying
-        case finished
     }
 
     private static let prompt = "List the files here and count them with Python: use the python tool once, then reply with only the count."
@@ -30,7 +29,7 @@ final class KernelSmoke {
     func start() {
         subscription = store.didTick.sink { [weak self] in self?.advance() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 900) { [weak self] in
-            guard let self, phase != .finished else { return }
+            guard let self, subscription != nil else { return }
             finish(passed: false, "timed out while \(phase.rawValue) (kernel \(String(describing: store.kernel)))")
         }
     }
@@ -47,14 +46,12 @@ final class KernelSmoke {
             guard store.inbox.currentProject != nil, !store.inbox.projects.isEmpty, SmokeModel.select(store.conversation) else { return }
             phase = .opening
             print("ok   real model \(SmokeModel.label)")
-            store.conversation.send(Self.prompt, project: store.inbox.currentProject, steer: false)
+            store.conversation.send(Self.prompt, project: store.inbox.currentProject)
         case .opening:
             guard store.conversation.thread != nil else { return }
             phase = .replying
         case .replying:
             checkReply()
-        case .finished:
-            return
         }
     }
 
@@ -101,8 +98,7 @@ final class KernelSmoke {
     }
 
     private func makeProject() -> URL? {
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-        let project = URL(fileURLWithPath: home, isDirectory: true).appending(path: "kernel-smoke", directoryHint: .isDirectory)
+        let project = URL(fileURLWithPath: SmokeFixture.home, isDirectory: true).appending(path: "kernel-smoke", directoryHint: .isDirectory)
         do {
             try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
             for name in Self.files {
@@ -116,9 +112,7 @@ final class KernelSmoke {
     }
 
     private func finish(passed: Bool, _ detail: String) {
-        phase = .finished
         subscription = nil
-        print(passed ? "PASS macOS kernel smoke: \(detail)" : "FAIL macOS kernel smoke: \(detail)")
-        store.quitAutomation(passed: passed)
+        store.quitAutomation("macOS kernel smoke", passed: passed, detail)
     }
 }

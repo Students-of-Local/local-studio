@@ -9,23 +9,17 @@ extension DistillPhase {
         }
     }
 
-    var title: String {
+    var presentation: (title: String, symbol: String, tone: Color) {
         switch self {
-        case .writing(let round): "The teacher is writing the skill · round \(round)"
-        case .trying(let round, let task, let tasks): "The student is trying task \(task) of \(tasks) · round \(round)"
-        case .capable(let confirmed): "Capable · \(confirmed.checks.counted("check")) confirmed"
-        case .notCapable: "Not capable"
-        case .failed(let message): "Failed: \(message)"
-        case .cancelled: "Cancelled"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .writing, .trying: "hourglass"
-        case .capable: "checkmark"
-        case .notCapable, .failed: "xmark"
-        case .cancelled: "stop.fill"
+        case .writing(let round):
+            ("The teacher is writing the skill · round \(round)", "hourglass", Theme.secondaryText)
+        case .trying(let round, let task, let tasks):
+            ("The student is trying task \(task) of \(tasks) · round \(round)", "hourglass", Theme.secondaryText)
+        case .capable(let confirmed):
+            ("Capable · \(confirmed.checks.counted("check")) confirmed", "checkmark", Theme.success)
+        case .notCapable: ("Not capable", "xmark", Theme.danger)
+        case .failed(let message): ("Failed: \(message)", "xmark", Theme.danger)
+        case .cancelled: ("Cancelled", "stop.fill", Theme.secondaryText)
         }
     }
 }
@@ -60,11 +54,11 @@ struct DistillRow: View {
                 }
                 Button("Forget", role: .destructive, action: forget)
             }
-            IconLabel(status, symbol: distill.phase.symbol)
+            IconLabel(status, symbol: distill.phase.presentation.symbol)
                 .font(.system(size: 12))
-                .foregroundStyle(tone)
+                .foregroundStyle(distill.phase.presentation.tone)
                 .textSelection(.enabled)
-            if case .notCapable(let evidence) = distill.phase, !evidence.isEmpty {
+            if case .notCapable(let evidence) = distill.phase {
                 Text(evidence.trimmingCharacters(in: .whitespacesAndNewlines))
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondaryText)
@@ -89,17 +83,10 @@ struct DistillRow: View {
     }
 
     private var status: String {
-        guard let judgedAt = distill.judgedAt else { return distill.phase.title }
+        let title = distill.phase.presentation.title
+        guard let judgedAt = distill.judgedAt else { return title }
         let date = Date(timeIntervalSince1970: Double(judgedAt) / 1000)
-        return "\(distill.phase.title) · judged \(date.formatted(date: .abbreviated, time: .shortened))"
-    }
-
-    private var tone: Color {
-        switch distill.phase {
-        case .capable: Theme.success
-        case .notCapable, .failed: Theme.danger
-        case .writing, .trying, .cancelled: Theme.secondaryText
-        }
+        return "\(title) · judged \(date.formatted(date: .abbreviated, time: .shortened))"
     }
 }
 

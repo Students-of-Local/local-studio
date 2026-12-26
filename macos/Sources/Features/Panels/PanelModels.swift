@@ -12,9 +12,6 @@ enum PanelSurfaceKind: String, CaseIterable, Identifiable {
     case pullRequests
     case agents
     case device
-    case file
-
-    static let launcher: [PanelSurfaceKind] = [.browser, .terminal, .files, .diff, .pullRequest, .pullRequests, .agents, .device]
 
     var id: String { rawValue }
 
@@ -32,32 +29,20 @@ enum PanelSurfaceKind: String, CaseIterable, Identifiable {
         case .pullRequests: ("Linked pull requests", "l", "arrow.triangle.branch")
         case .agents: ("Agents", "a", "person.2.fill")
         case .device: ("Device", "m", "iphone")
-        case .file: ("File", "o", "doc")
         }
     }
 
     var description: String? {
         self == .device ? "Simulators and emulators on this Mac." : nil
     }
-
-    var unavailableHint: String {
-        switch self {
-        case .browser: "Only available in the desktop app."
-        case .terminal, .files: "Available when a project is open."
-        case .diff, .pullRequests: "Available for Git repositories."
-        case .pullRequest: "No pull request on this branch yet."
-        case .agents: "Available from a thread."
-        case .device: "Available on this Mac."
-        case .file: "Open a file from Files."
-        }
-    }
 }
 
 struct PanelLauncherAction: Identifiable {
     let kind: PanelSurfaceKind
-    let available: Bool
+    let unavailable: String?
     let badge: Int
 
+    var available: Bool { unavailable == nil }
     var id: String { kind.rawValue }
 }
 
@@ -79,13 +64,13 @@ struct PanelSurface: Identifiable {
     let id = UUID().uuidString
     let content: PanelSurfaceContent
 
-    var kind: PanelSurfaceKind {
+    var kind: PanelSurfaceKind? {
         switch content {
         case .browser: .browser
         case .terminal: .terminal
         case .files: .files
         case .diff: .diff
-        case .file: .file
+        case .file: nil
         case .pullRequest: .pullRequest
         case .pullRequests: .pullRequests
         case .agents: .agents
@@ -126,13 +111,7 @@ struct PanelSurface: Identifiable {
     }
 }
 
-enum ActionNotice {
-    case done(String)
-    case failed(String)
-}
-
 enum LoadPhase: Equatable {
-    case idle
     case loading
     case loaded
     case failed(String)
@@ -141,16 +120,16 @@ enum LoadPhase: Equatable {
 enum DiffScopeChoice: Hashable {
     case workingTree
     case branch
-    case latestTurn
-    case turn(UInt64)
-    case sincePrompt
+    case latestTurn(thread: String)
+    case turn(thread: String, turn: UInt64)
+    case sincePrompt(thread: String)
 
     var label: String {
         switch self {
         case .workingTree: "Working tree"
         case .branch: "Branch changes"
         case .latestTurn: "Latest turn"
-        case .turn(let turn): "Turn \(turn)"
+        case .turn(_, let turn): "Turn \(turn)"
         case .sincePrompt: "Since last prompt"
         }
     }
@@ -193,34 +172,24 @@ struct DiffHighlight: Sendable {
     init(_ file: FileDiff) {
         path = file.path
         hunks = file.hunks
-        var oldLines: [String] = []
-        var newLines: [String] = []
-        var oldSlots: [(Int, Int)] = []
-        var newSlots: [(Int, Int)] = []
+        old = Self.side(file, without: .added, path: file.oldPath ?? file.path)
+        new = Self.side(file, without: .removed, path: file.path)
+    }
+
+    private static func side(_ file: FileDiff, without other: DiffLineKind, path: String) -> [[[CodeSegment]]] {
+        var lines: [String] = []
+        var slots: [(Int, Int)] = []
         for (hunkIndex, hunk) in file.hunks.enumerated() {
-            for (lineIndex, line) in hunk.lines.enumerated() {
-                let text = DiffModel.display(line.text)
-                if line.kind != .added {
-                    oldLines.append(text)
-                    oldSlots.append((hunkIndex, lineIndex))
-                }
-                if line.kind != .removed {
-                    newLines.append(text)
-                    newSlots.append((hunkIndex, lineIndex))
-                }
+            for (lineIndex, line) in hunk.lines.enumerated() where line.kind != other {
+                lines.append(DiffModel.display(line.text))
+                slots.append((hunkIndex, lineIndex))
             }
         }
-        let empty = file.hunks.map { [[CodeSegment]](repeating: [], count: $0.lines.count) }
-        var old = empty
-        var new = empty
-        for (slot, segments) in zip(oldSlots, highlightLines(lines: oldLines, language: nil, path: file.oldPath ?? file.path)) {
-            old[slot.0][slot.1] = segments
+        var side = file.hunks.map { [[CodeSegment]](repeating: [], count: $0.lines.count) }
+        for (slot, segments) in zip(slots, highlightLines(lines: lines, language: nil, path: path)) {
+            side[slot.0][slot.1] = segments
         }
-        for (slot, segments) in zip(newSlots, highlightLines(lines: newLines, language: nil, path: file.path)) {
-            new[slot.0][slot.1] = segments
-        }
-        self.old = old
-        self.new = new
+        return side
     }
 }
 
@@ -246,7 +215,7 @@ final class DiffModel {
         didSet { if layout != oldValue { rebuild() } }
     }
     var wrap: Bool
-    private(set) var phase: LoadPhase = .idle
+    private(set) var phase: LoadPhase = .loading
     private(set) var files: [FileDiff] = []
     private(set) var sections: [DiffSection] = []
     private(set) var gutterDigits = 2
@@ -256,7 +225,6 @@ final class DiffModel {
     private(set) var noPrompt = false
 
     @ObservationIgnored private(set) var request: String?
-    @ObservationIgnored private(set) var branchesRequest: String?
     @ObservationIgnored private var collapseByDefault: Bool
     @ObservationIgnored private var loadedScope: String?
     @ObservationIgnored private var pendingScope: String?
@@ -297,37 +265,35 @@ final class DiffModel {
     func load() {
         guard let workspace else { return }
         let project = project
-        let call: (Studio, String) -> Void
-        switch (scope, thread) {
-        case (.workingTree, _):
-            call = { studio, id in studio.loadDiff(request: id, project: project, scope: .workingTree) }
-        case (.branch, _):
-            let base = base
-            call = { studio, id in studio.loadDiff(request: id, project: project, scope: .branch(base: base)) }
-        case (.latestTurn, let thread?):
-            call = { studio, id in studio.loadDiff(request: id, project: project, scope: .latestTurn(thread: thread)) }
-        case (.turn(let turn), let thread?):
-            call = { studio, id in studio.loadDiff(request: id, project: project, scope: .turn(thread: thread, turn: turn)) }
-        case (.sincePrompt, let thread?):
-            call = { studio, id in studio.turnDiff(request: id, thread: thread) }
-        case (.latestTurn, nil), (.turn, nil), (.sincePrompt, nil):
-            return settleEmpty()
-        }
+        let base = base
+        let scope = scope
         phase = .loading
         pendingScope = scopeKey
-        request = workspace.issue(.diff(self), call)
+        request = workspace.issue(.diff(self), replacing: request) { studio, id in
+            switch scope {
+            case .workingTree:
+                studio.loadDiff(request: id, project: project, scope: .workingTree)
+            case .branch:
+                studio.loadDiff(request: id, project: project, scope: .branch(base: base))
+            case .latestTurn(let thread):
+                studio.loadDiff(request: id, project: project, scope: .latestTurn(thread: thread))
+            case .turn(let thread, let turn):
+                studio.loadDiff(request: id, project: project, scope: .turn(thread: thread, turn: turn))
+            case .sincePrompt(let thread):
+                studio.turnDiff(request: id, thread: thread)
+            }
+        }
     }
 
     func loadBranches() {
-        guard let workspace, branchesRequest == nil || branches.isEmpty else { return }
+        guard let workspace, branches.isEmpty else { return }
         let project = project
-        branchesRequest = workspace.issue(.branches(self)) { studio, id in
+        _ = workspace.issue(.branches(self)) { studio, id in
             studio.listBranches(request: id, project: project, query: "", limit: 60)
         }
     }
 
-    func loaded(_ files: [FileDiff], request: String?, skipped: [String] = [], noPrompt: Bool = false) {
-        guard request == self.request else { return }
+    func loaded(_ files: [FileDiff], skipped: [String] = [], noPrompt: Bool = false) {
         self.skipped = skipped
         self.noPrompt = noPrompt
         if pendingScope != loadedScope {
@@ -367,18 +333,6 @@ final class DiffModel {
         }
     }
 
-    private func settleEmpty() {
-        request = nil
-        pendingScope = scopeKey
-        loaded([], request: nil)
-    }
-
-    func show(_ files: [FileDiff]) {
-        request = nil
-        pendingScope = "static"
-        loaded(files, request: nil)
-    }
-
     func setCollapseDefault(_ collapsed: Bool) {
         guard collapsed != collapseByDefault else { return }
         collapseByDefault = collapsed
@@ -389,8 +343,7 @@ final class DiffModel {
         "\(scope.label)|\(base ?? "")"
     }
 
-    func failed(_ message: String, request: String) {
-        guard request == self.request else { return }
+    func failed(_ message: String) {
         phase = .failed(message)
     }
 
@@ -556,10 +509,6 @@ final class FilesModel {
         self.panels = panels
     }
 
-    var rootLoading: Bool {
-        children[""] == nil && failure == nil
-    }
-
     func load(_ relative: String) {
         guard let workspace, !loading.contains(relative) else { return }
         loading.insert(relative)
@@ -582,9 +531,6 @@ final class FilesModel {
     func loaded(_ entries: [FileEntry], relative: String) {
         loading.remove(relative)
         children[relative] = entries
-        if relative.isEmpty {
-            failure = nil
-        }
         rebuild()
     }
 
@@ -634,7 +580,7 @@ final class FilePreviewModel {
     let relative: String
     private(set) var line: UInt32?
     private(set) var revealCount = 0
-    private(set) var phase: LoadPhase = .idle
+    private(set) var phase: LoadPhase = .loading
     private(set) var content: FileContent?
     private(set) var lines: [String] = []
     private(set) var highlighted: [[CodeSegment]] = []
@@ -655,7 +601,7 @@ final class FilePreviewModel {
         phase = .loading
         let project = project
         let relative = relative
-        request = workspace.issue(.file(self)) { studio, id in
+        request = workspace.issue(.file(self), replacing: request) { studio, id in
             studio.readFile(request: id, project: project, relative: relative)
         }
     }
@@ -665,8 +611,7 @@ final class FilePreviewModel {
         revealCount += 1
     }
 
-    func loaded(_ content: FileContent, request: String) {
-        guard request == self.request else { return }
+    func loaded(_ content: FileContent) {
         self.content = content
         highlighted = []
         switch content {
@@ -675,8 +620,9 @@ final class FilePreviewModel {
             if lines.last?.isEmpty == true, lines.count > 1 {
                 lines.removeLast()
             }
+            highlighted = Array(repeating: [], count: lines.count)
             image = nil
-            highlight(language: language, request: request)
+            highlight(language: language)
         case .image(_, let data):
             lines = []
             image = NSImage(data: data)
@@ -687,7 +633,8 @@ final class FilePreviewModel {
         phase = .loaded
     }
 
-    private func highlight(language: String?, request: String) {
+    private func highlight(language: String?) {
+        let request = request
         let lines = lines
         let path = relative
         Task {
@@ -697,8 +644,7 @@ final class FilePreviewModel {
         }
     }
 
-    func failed(_ message: String, request: String) {
-        guard request == self.request else { return }
+    func failed(_ message: String) {
         phase = .failed(message)
     }
 }
@@ -707,15 +653,14 @@ final class FilePreviewModel {
 @Observable
 final class PullRequestsModel {
     let project: String
-    private(set) var phase: LoadPhase = .idle
+    private(set) var phase: LoadPhase = .loading
     private(set) var pulls: [PullRequest] = []
-    private(set) var selectedDetail: PullRequestDetailModel?
     var selection: UInt64? {
-        didSet { if selection != oldValue { updateDetail() } }
+        didSet { loadDetail() }
     }
 
     @ObservationIgnored private(set) var request: String?
-    @ObservationIgnored private var details: [UInt64: PullRequestDetailModel] = [:]
+    private var details: [UInt64: PullRequestDetailModel] = [:]
     @ObservationIgnored private let settings: Settings?
     @ObservationIgnored private weak var workspace: WorkspaceStore?
 
@@ -725,50 +670,37 @@ final class PullRequestsModel {
         self.settings = settings
     }
 
-    var selected: PullRequest? {
-        pulls.first { $0.number == selection }
+    var selectedDetail: PullRequestDetailModel? {
+        selection.flatMap { details[$0] }
     }
 
-    private func updateDetail() {
-        guard let pull = selected else {
-            selectedDetail = nil
-            return
-        }
-        if let model = details[pull.number] {
-            selectedDetail = model
-            return
-        }
-        guard let workspace else { return }
+    private func loadDetail() {
+        guard let workspace, let pull = pulls.first(where: { $0.number == selection }), details[pull.number] == nil else { return }
         let model = PullRequestDetailModel(project: project, pull: pull, workspace: workspace, settings: settings)
         details[pull.number] = model
         model.load()
-        selectedDetail = model
     }
 
     func load() {
         guard let workspace else { return }
         phase = .loading
         let project = project
-        request = workspace.issue(.pulls(self)) { studio, id in
+        request = workspace.issue(.pulls(self), replacing: request) { studio, id in
             studio.listPullRequests(request: id, project: project)
         }
     }
 
-    func loaded(_ pulls: [PullRequest], request: String) {
-        guard request == self.request else { return }
+    func loaded(_ pulls: [PullRequest]) {
         self.pulls = pulls
         details = details.filter { number, _ in pulls.contains { $0.number == number } }
         if !pulls.contains(where: { $0.number == selection }) {
             selection = pulls.first?.number
         }
-        if selectedDetail == nil {
-            updateDetail()
-        }
+        loadDetail()
         phase = .loaded
     }
 
-    func failed(_ message: String, request: String) {
-        guard request == self.request else { return }
+    func failed(_ message: String) {
         phase = .failed(message)
     }
 }
@@ -789,7 +721,7 @@ final class PullRequestDetailModel {
     let pull: PullRequest
     var tab = PullRequestTab.summary
     let actions = PullRequestActionState()
-    private(set) var phase: LoadPhase = .idle
+    private(set) var phase: LoadPhase = .loading
     private(set) var detail: PullRequestDetail?
     let code: DiffModel
 
@@ -812,20 +744,18 @@ final class PullRequestDetailModel {
         phase = .loading
         let project = project
         let number = pull.number
-        request = workspace.issue(.pullDetail(self)) { studio, id in
+        request = workspace.issue(.pullDetail(self), replacing: request) { studio, id in
             studio.loadPullRequest(request: id, project: project, number: number)
         }
     }
 
-    func loaded(_ detail: PullRequestDetail, request: String) {
-        guard request == self.request else { return }
+    func loaded(_ detail: PullRequestDetail) {
         self.detail = detail
-        code.show(detail.files)
+        code.loaded(detail.files)
         phase = .loaded
     }
 
-    func failed(_ message: String, request: String) {
-        guard request == self.request else { return }
+    func failed(_ message: String) {
         phase = .failed(message)
     }
 }
@@ -833,10 +763,10 @@ final class PullRequestDetailModel {
 @MainActor
 @Observable
 final class DeviceModel {
-    private(set) var phase: LoadPhase = .idle
+    private(set) var phase: LoadPhase = .loading
     private(set) var devices: [Device] = []
     private(set) var busy: Set<String> = []
-    private(set) var status: ActionNotice?
+    private(set) var status: RequestOutcome?
     var reason: String?
 
     @ObservationIgnored private(set) var request: String?
@@ -857,13 +787,12 @@ final class DeviceModel {
     func load() {
         guard let workspace else { return }
         phase = .loading
-        request = workspace.issue(.devices(self)) { studio, id in
+        request = workspace.issue(.devices(self), replacing: request) { studio, id in
             studio.listDevices(request: id)
         }
     }
 
-    func loaded(_ devices: [Device], request: String) {
-        guard request == self.request else { return }
+    func loaded(_ devices: [Device]) {
         self.devices = devices
         if !devices.isEmpty {
             reason = nil
@@ -871,8 +800,7 @@ final class DeviceModel {
         phase = .loaded
     }
 
-    func failed(_ message: String, request: String) {
-        guard request == self.request else { return }
+    func failed(_ message: String) {
         phase = .failed(message)
     }
 
@@ -884,17 +812,15 @@ final class DeviceModel {
         perform(device) { studio, id in studio.shutdownDevice(request: id, device: device.id) }
     }
 
-    func actionFinished(device: String, message: String, failed: Bool) {
-        busy.remove(device)
-        status = failed ? .failed(message) : .done(message)
-        load()
-    }
-
     private func perform(_ device: Device, _ call: (Studio, String) -> Void) {
         guard let workspace, !busy.contains(device.id) else { return }
         busy.insert(device.id)
         status = nil
-        _ = workspace.issue(.deviceAction(self, device.id), call)
+        workspace.act(call) { outcome in
+            self.busy.remove(device.id)
+            self.status = outcome
+            self.load()
+        }
     }
 
     private static func ordered(_ devices: [Device]) -> [Device] {

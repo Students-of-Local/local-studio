@@ -165,7 +165,7 @@ struct CommandPalette: View {
         case .root: rootItems
         case .newThread: projectItems
         case .appearance: appearanceItems
-        case .search(let kind): fileItems(kind)
+        case .search: fileItems
         }
     }
 
@@ -300,18 +300,17 @@ struct CommandPalette: View {
         }
     }
 
-    private func fileItems(_ kind: PalettePage.Search) -> [PaletteItem] {
+    private var fileItems: [PaletteItem] {
         guard let root = searchRoot, let results else { return [] }
         return results.enumerated().map { offset, hit in
             let id = "\(offset)-\(hit.relative)-\(hit.line ?? 0)"
-            guard kind == .files else {
-                return PaletteItem(id: id, group: hit.relative, title: "\(hit.line.map { "\($0)" } ?? "")  \(hit.preview)", icon: .symbol("text.alignleft")) {
+            if let line = hit.line {
+                return PaletteItem(id: id, group: hit.relative, title: "\(line)  \(hit.preview)", icon: .symbol("text.alignleft")) {
                     openHit(hit, in: root)
                 }
             }
             let name = (hit.relative as NSString).lastPathComponent
-            let title = hit.line.map { "\(name):\($0)" } ?? name
-            return PaletteItem(id: id, group: "Files", title: title, subtitle: (hit.relative as NSString).deletingLastPathComponent, icon: .symbol("doc")) {
+            return PaletteItem(id: id, group: "Files", title: name, subtitle: (hit.relative as NSString).deletingLastPathComponent, icon: .symbol("doc")) {
                 openHit(hit, in: root)
             }
         }
@@ -385,7 +384,7 @@ private struct PaletteList: View {
     let empty: String
 
     var body: some View {
-        let selected = items.isEmpty ? nil : min(selection.index, items.count - 1)
+        let selected = min(selection.index, items.count - 1)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {

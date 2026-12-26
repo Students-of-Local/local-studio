@@ -1,7 +1,6 @@
 import AppKit
 import LocalStudioKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 @MainActor
 enum MotionCheck {
@@ -45,20 +44,18 @@ enum MotionCheck {
     private static let interval = 1.0 / 120
 
     static func run(into directory: URL, matching filter: String?) -> Int32 {
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        } catch {
-            print("FAIL motion: \(error.localizedDescription)")
-            return 1
-        }
         var failures = 0
         let selected = scenes.filter { scene in filter.map { scene.name.contains($0) } ?? true }
         for scene in selected {
             failures += check(scene, into: directory)
         }
         Motion.reducedOverride = nil
-        print(failures == 0 ? "PASS motion: \(selected.count) scenes" : "FAIL motion: \(failures) checks failed")
-        return failures == 0 ? 0 : 1
+        guard failures == 0 else {
+            print("FAIL motion: \(failures) checks failed")
+            return 1
+        }
+        print("PASS motion: \(selected.count) scenes")
+        return 0
     }
 
     private static func check(_ scene: Scene, into directory: URL) -> Int {
@@ -251,7 +248,7 @@ enum MotionCheck {
         return drawn ? bytes : nil
     }
 
-    private static func canvas(width: Int, height: Int, data: UnsafeMutableRawPointer? = nil) -> CGContext? {
+    static func canvas(width: Int, height: Int, data: UnsafeMutableRawPointer? = nil) -> CGContext? {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return CGContext(data: data, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -279,9 +276,7 @@ enum MotionCheck {
             context.draw(image, in: CGRect(x: column * (first.width + gap), y: height - (row + 1) * (first.height + gap), width: image.width, height: image.height))
         }
         let url = directory.appendingPathComponent("motion-\(scene.name)-\(suffix).png")
-        guard let strip = context.makeImage(), let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
-        CGImageDestinationAddImage(destination, strip, nil)
-        if CGImageDestinationFinalize(destination) {
+        if let strip = context.makeImage(), LogoStrip.save(strip, to: url) {
             print("strip \(url.path) (\(images.count) frames)")
         }
     }

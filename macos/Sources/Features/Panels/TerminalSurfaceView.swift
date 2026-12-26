@@ -134,7 +134,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
     private func apply(_ damage: TerminalDamage) {
         guard let session else { return }
         let grid = session.grid
-        if damage.full || lines.count != grid.rows.count {
+        if damage.full {
             lines = Array(repeating: nil, count: grid.rows.count)
             needsDisplay = true
         } else {
@@ -268,7 +268,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
         guard cursor.visible, marked.length == 0, Int(cursor.row) < grid.rows.count else { return }
         let rect = cursorRect(cursor)
         let shape: TerminalCursorShape = hasKeyFocus ? cursor.shape : .blockHollow
-        if hasKeyFocus && !blinkVisible && blinking { return }
+        if !blinkVisible && blinking { return }
         context.setFillColor(palette.cursor)
         context.setStrokeColor(palette.cursor)
         let line = fonts.lineWidth
@@ -291,9 +291,9 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
 
     private func drawIndicator(_ grid: TerminalGrid, in context: CGContext) {
         let total = grid.scrollbackLength + UInt64(grid.rows.count)
-        guard grid.viewportOffset < grid.scrollbackLength, total > 0, bounds.height > 0 else { return }
+        guard grid.viewportOffset < grid.scrollbackLength else { return }
         let height = max(12, bounds.height * CGFloat(grid.rows.count) / CGFloat(total))
-        let y = (bounds.height - height) * CGFloat(grid.viewportOffset) / CGFloat(max(grid.scrollbackLength, 1))
+        let y = (bounds.height - height) * CGFloat(grid.viewportOffset) / CGFloat(grid.scrollbackLength)
         context.setFillColor(palette.indicator)
         let rect = CGRect(x: bounds.width - 5, y: y, width: 3, height: height)
         context.addPath(CGPath(roundedRect: rect, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
@@ -353,9 +353,9 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient, NSMe
     }
 
     private func focusChanged() {
-        session?.focus(hasKeyFocus)
         blinkVisible = true
         if let session {
+            session.focus(hasKeyFocus)
             setNeedsDisplay(cursorRect(session.grid.cursor))
         }
         updateBlink()

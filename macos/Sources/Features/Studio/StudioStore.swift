@@ -83,7 +83,7 @@ final class StudioStore {
                 select(started)
                 return
             }
-            conversation.showPending(thread)
+            conversation.showPending(start)
             shell.touchRecent(thread)
             core.run { $0.selectThread(thread: nil) }
             return
@@ -132,8 +132,7 @@ final class StudioStore {
         core.run { $0.installKernel() }
     }
 
-    func restartDaemon() {
-        let busy = daemonMismatch?.busySessions ?? 0
+    func restartDaemon(busySessions busy: UInt32) {
         if busy > 0 {
             shell.confirmation = .restartDaemon(busy)
         } else {
@@ -167,7 +166,7 @@ final class StudioStore {
             requests.settle(request)
             pages.setArchived(threads)
         case .threadStarted(let draft, let thread):
-            if !pages.startsSkill(draft), conversation.threadStarted(draft: draft, thread: thread) {
+            if conversation.threadStarted(draft: draft, thread: thread) {
                 select(thread)
             }
         case .thread(let thread, let info):
@@ -193,7 +192,7 @@ final class StudioStore {
             conversation.setCommands(request: request, commands: commands)
         case .skills(let request, let skills):
             requests.settle(request)
-            conversation.setSkills(request: request, skills: skills)
+            conversation.setSkills(skills)
         case .subagents(let thread, let agents):
             workspace.setSubagents(thread: thread, agents: agents)
         case .swarms(let thread, let runs):
@@ -303,11 +302,11 @@ final class StudioStore {
             requests.complete(request, .done(message))
         case .requestFailed(let request, let message):
             requests.complete(request, .failed(message))
-            if conversation.startRefused(draft: request) {
-                post(.error, message)
-            } else if conversation.pendingStart(request) != nil {
+            let refused = conversation.startRefused(draft: request)
+            if !refused {
                 conversation.startFailed(draft: request, message: message)
-            } else if request.contains("#") {
+            }
+            if refused || request.contains("#") {
                 post(.error, message)
             }
         case .distills(let distills):
@@ -316,7 +315,7 @@ final class StudioStore {
             pages.setOptimizer(bundled: bundled)
         case .optimization(let thread, let outcome):
             pages.setOptimization(thread: thread, outcome: outcome)
-            post(outcome.noticeLevel, outcome.summary)
+            post(outcome.notice.level, outcome.notice.text)
         case .notice(let level, let text):
             post(level, text)
         }

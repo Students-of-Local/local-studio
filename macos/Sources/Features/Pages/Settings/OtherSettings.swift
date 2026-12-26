@@ -256,7 +256,7 @@ private struct WorktreeCleanupRow: View {
                 Text("Clean up worktrees now")
                 switch cleanup {
                 case .finished(.done(let message)):
-                    Text(message.isEmpty ? "Nothing to clean up." : message)
+                    Text(message)
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                         .textSelection(.enabled)

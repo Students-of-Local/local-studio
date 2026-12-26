@@ -34,12 +34,6 @@ enum SyntaxStyle {
 struct HighlightKey: Hashable, Sendable {
     let text: String
     let language: String?
-    let path: String?
-}
-
-struct CodeHighlight: Equatable {
-    let text: String
-    let segments: [CodeSegment]
 }
 
 @MainActor
@@ -49,18 +43,11 @@ final class SyntaxHighlighter {
     private static let capacity = 256
     private static let inlineLimit = 2_048
 
-    private struct Entry {
-        let segments: [CodeSegment]
-        var revision: Int
-        var attributed: AttributedString?
-    }
-
-    private var entries: [HighlightKey: Entry] = [:]
+    private var entries: [HighlightKey: [CodeSegment]] = [:]
     private var order: [HighlightKey] = []
     private var inflight: [HighlightKey: Task<[CodeSegment], Never>] = [:]
     private var jobs = 0
     private var warmed = false
-    private var warming: Task<Void, Never>?
 
     private init() {}
 
@@ -69,10 +56,8 @@ final class SyntaxHighlighter {
     }
 
     func warm() {
-        guard !warmed, warming == nil else { return }
-        warming = Task {
+        Task {
             _ = await run { LocalStudioKit.highlight(code: "fn main() {}", language: "rust", path: nil) }
-            warmed = true
         }
     }
 
@@ -80,26 +65,17 @@ final class SyntaxHighlighter {
         entries[key] != nil
     }
 
-    func rendered(_ key: HighlightKey, revision: Int) -> AttributedString? {
-        if let entry = entries[key], entry.revision == revision, let attributed = entry.attributed { return attributed }
-        guard let segments = cachedSegments(key) else { return nil }
-        let attributed = SyntaxStyle.attributed(segments)
-        entries[key]?.revision = revision
-        entries[key]?.attributed = attributed
-        return attributed
-    }
-
     func cachedSegments(_ key: HighlightKey) -> [CodeSegment]? {
-        if let entry = entries[key] { return entry.segments }
+        if let segments = entries[key] { return segments }
         guard warmed, key.text.utf8.count <= Self.inlineLimit else { return nil }
-        return store(key, LocalStudioKit.highlight(code: key.text, language: key.language, path: key.path))
+        return store(key, LocalStudioKit.highlight(code: key.text, language: key.language, path: nil))
     }
 
     func segments(_ key: HighlightKey) async -> [CodeSegment] {
-        if let entry = entries[key] { return entry.segments }
+        if let segments = entries[key] { return segments }
         if let task = inflight[key] { return await task.value }
         let task = Task.detached(priority: .userInitiated) {
-            LocalStudioKit.highlight(code: key.text, language: key.language, path: key.path)
+            LocalStudioKit.highlight(code: key.text, language: key.language, path: nil)
         }
         inflight[key] = task
         let segments = await task.value
@@ -125,12 +101,10 @@ final class SyntaxHighlighter {
         if entries[key] == nil {
             order.append(key)
             if order.count > Self.capacity {
-                let overflow = order.count - Self.capacity
-                for old in order.prefix(overflow) { entries[old] = nil }
-                order.removeFirst(overflow)
+                entries[order.removeFirst()] = nil
             }
         }
-        entries[key] = Entry(segments: segments, revision: -1, attributed: nil)
+        entries[key] = segments
         return segments
     }
 }

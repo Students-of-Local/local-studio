@@ -19,12 +19,6 @@ enum SnapshotCatalog {
 @MainActor
 enum Snapshots {
     static func run(into directory: URL, matching filter: String?) -> Int32 {
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        } catch {
-            print("FAIL snapshots: \(error.localizedDescription)")
-            return 1
-        }
         var written = 0
         for entry in SnapshotCatalog.all where filter.map({ entry.name.contains($0) }) ?? true {
             for (suffix, name) in [("dark", NSAppearance.Name.darkAqua), ("light", NSAppearance.Name.aqua)] {
@@ -32,7 +26,7 @@ enum Snapshots {
                 let url = directory.appendingPathComponent("\(entry.name)-\(suffix).png")
                 var failure: String?
                 appearance.performAsCurrentDrawingAppearance {
-                    failure = render(entry, scheme: suffix == "dark" ? .dark : .light, to: url)
+                    failure = render(entry, appearance: appearance, to: url)
                 }
                 if let failure {
                     print("FAIL snapshot \(entry.name)-\(suffix): \(failure)")
@@ -52,16 +46,14 @@ enum Snapshots {
         return 0
     }
 
-    private static func render(_ entry: SnapshotEntry, scheme: SwiftUI.ColorScheme, to url: URL) -> String? {
+    private static func render(_ entry: SnapshotEntry, appearance: NSAppearance, to url: URL) -> String? {
         let store = StudioStore(launch: nil)
-        if let focus = entry.focus {
-            store.select(focus)
-        }
+        store.select(entry.focus)
         store.receive(entry.updates)
         let frame = NSRect(origin: .zero, size: entry.size)
         let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        window.appearance = appearance
         let host = NSHostingView(rootView: entry.view(store)
             .frame(width: entry.size.width, height: entry.size.height)
             .background(Theme.canvas))
@@ -80,9 +72,14 @@ enum Snapshots {
             host.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
         }
-        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return "no bitmap for the view" }
-        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let failure = save(host, to: url, subject: "the view")
         window.close()
+        return failure
+    }
+
+    static func save(_ host: NSView, to url: URL, subject: String) -> String? {
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return "no bitmap for \(subject)" }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
         guard let data = bitmap.representation(using: .png, properties: [:]) else { return "PNG encoding failed" }
         do {
             try data.write(to: url)

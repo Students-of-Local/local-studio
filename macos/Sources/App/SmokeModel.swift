@@ -1,6 +1,22 @@
 import Foundation
 import LocalStudioKit
 
+enum SmokeFixture {
+    static let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+
+    static func git(_ arguments: [String], in directory: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = arguments
+        process.currentDirectoryURL = directory
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw CocoaError(.executableLoad, userInfo: [NSLocalizedDescriptionKey: "git \(arguments.joined(separator: " ")) exited \(process.terminationStatus)"])
+        }
+    }
+}
+
 @MainActor
 enum SmokeModel {
     static let key = ModelKey(provider: "anthropic", model: "claude-haiku-5-5")
@@ -32,7 +48,7 @@ enum SmokeModel {
         guard let start = items.lastIndex(where: { if case .user(let text, _, _, _) = $0.kind { text.contains(prompt) } else { false } }) else { return nil }
         let text = items[items.index(after: start)...].compactMap { item -> String? in
             guard case .assistant(let blocks, false, _, _) = item.kind else { return nil }
-            return blocks.compactMap { block in if case .text(let text) = block { text } else { nil } }.joined()
+            return blocks.compactMap(\.answerText).joined()
         }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text
     }

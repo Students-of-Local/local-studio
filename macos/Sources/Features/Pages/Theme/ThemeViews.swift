@@ -76,14 +76,18 @@ struct ThemeSwatch: View {
         Color(nsColor: palette[token].nsColor)
     }
 
+    private func bar(_ token: ThemeToken, width: CGFloat) -> some View {
+        Capsule()
+            .fill(color(token))
+            .frame(width: width, height: 4)
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(0..<3, id: \.self) { index in
-                    Capsule()
-                        .fill(index == 0 ? color(.selection) : color(.hairline))
-                        .frame(width: index == 0 ? 22 : 16, height: 4)
-                }
+                bar(.selection, width: 22)
+                bar(.hairline, width: 16)
+                bar(.hairline, width: 16)
                 Spacer(minLength: 0)
             }
             .padding(.top, 9)
@@ -110,7 +114,6 @@ struct ThemeSwatch: View {
 
 extension ThemeStore {
     static func preview(_ theme: ThemeDefinition, _ appearance: ThemeAppearance) -> ThemePalette {
-        if theme.id == ThemeLibrary.defaultId { return LegacyPalette.palette(appearance) }
         let mode = theme.colors(for: appearance) == nil ? theme.appearance : appearance
         return resolve(theme, mode)
     }

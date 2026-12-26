@@ -108,7 +108,6 @@ final class StressHarness: NSObject {
     private var expectClose = false
     private var closes = 0
     private var reopenLatencies: [TimeInterval] = []
-    private var watched: NSWindow?
     private var pendingSeen: [String: TimeInterval] = [:]
     private var pendingReported: Set<String> = []
     private var failedCounted: Set<String> = []
@@ -209,13 +208,8 @@ final class StressHarness: NSObject {
     }
 
     private func watch(_ window: NSWindow) -> NSWindow {
-        if watched !== window {
-            if let watched {
-                NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: watched)
-            }
-            NotificationCenter.default.addObserver(self, selector: #selector(mainWindowWillClose(_:)), name: NSWindow.willCloseNotification, object: window)
-            watched = window
-        }
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(mainWindowWillClose(_:)), name: NSWindow.willCloseNotification, object: window)
         return window
     }
 
@@ -305,7 +299,7 @@ final class StressHarness: NSObject {
         case .step:
             press(random.int(2) == 0 ? "cmd+shift+[" : "cmd+shift+]", window)
         case .newThread:
-            guard created < 8, promptBudgetLeft else { return jump(window) }
+            guard created < 8 else { return jump(window) }
             try await newThread(in: window, failing: false)
         case .followUp:
             try await followUp(in: window)
@@ -445,8 +439,8 @@ final class StressHarness: NSObject {
     private func newThread(in window: NSWindow, failing: Bool) async throws {
         press("cmd+t", window)
         let project = store.inbox.currentProject
-        guard try await waitFor(1, { store.conversation.selectedID == nil && store.conversation.focusedPending == nil }) else {
-            record("⌘T", "⌘T did not open a draft (focused \(store.conversation.selectedID ?? store.conversation.focusedPending ?? "?"), responder \(Screen.responder(in: window)), last commands \(store.shell.probe.dispatched.suffix(3).map { $0 ?? "nil" }))")
+        guard try await waitFor(1, { store.conversation.selectedID == nil }) else {
+            record("⌘T", "⌘T did not open a draft (focused \(store.conversation.selectedID ?? "?"), responder \(Screen.responder(in: window)), last commands \(store.shell.probe.dispatched.suffix(3).map { $0 ?? "nil" }))")
             return
         }
         let text: String
@@ -472,13 +466,9 @@ final class StressHarness: NSObject {
         StressSeed.seedSends + created + followUps
     }
 
-    private var promptBudgetLeft: Bool {
-        promptsSent < StressSeed.realSendLimit
-    }
-
     private func followUp(in window: NSWindow) async throws {
         let conversation = store.conversation
-        guard followUps < 8, promptBudgetLeft, store.shell.route == .thread, store.currentRegion != .terminal, let thread = conversation.thread,
+        guard followUps < 8, store.shell.route == .thread, store.currentRegion != .terminal, let thread = conversation.thread,
               conversation.info?.thread == thread, conversation.info?.busy == false, conversation.queued.isEmpty else { return jump(window) }
         if !Screen.composerFocused(in: window) {
             press("cmd+l", window)
@@ -529,7 +519,7 @@ final class StressHarness: NSObject {
 
     private func checkCoreTicks() {
         let now = monitor.elapsed()
-        let since = lastCheckAt > 0 ? now - lastCheckAt : 0
+        let since = now - lastCheckAt
         lastCheckAt = now
         let flowing = floods.values.filter { $0.session.status == .running && $0.session.appliedFrames - $0.base >= 20 }.count
         maxFlowing = max(maxFlowing, flowing)
@@ -592,11 +582,13 @@ final class StressHarness: NSObject {
         streak("stale timeline", probe.timeline?.thread != thread, "timeline still shows \(probe.timeline?.thread ?? "nothing") while \(thread) is focused")
         guard let timeline = probe.timeline, timeline.thread == thread else { return }
         checkTimeline(timeline, thread: thread)
-        if timeline.rows > 0, header?.thread == thread, let start = switchStart, start.target == thread {
-            switchLatencies.append(monitor.elapsed() - start.at)
-            switchStart = nil
+        if header?.thread == thread {
+            if timeline.rows > 0, let start = switchStart, start.target == thread {
+                switchLatencies.append(monitor.elapsed() - start.at)
+                switchStart = nil
+            }
+            checkComposer(thread: thread)
         }
-        checkComposer(thread: thread, consistent: header?.thread == thread)
         if let scroll = probe.scroll, scroll.thread == thread, timeline.rows > 0 {
             checkScroll(scroll, thread: thread)
         }
@@ -690,7 +682,7 @@ final class StressHarness: NSObject {
     }
 
     private func checkTimeline(_ timeline: TimelineProbe, thread: String) {
-        if timeline.rows == 0, !timeline.placeholder, let seen = seenRows[thread], seen > 0 {
+        if timeline.rows == 0, !timeline.placeholder, let seen = seenRows[thread] {
             record("blank timeline", "\(thread) rendered 0 rows after showing \(seen)")
         }
         if let first = timeline.firstUser {
@@ -707,8 +699,8 @@ final class StressHarness: NSObject {
         }
     }
 
-    private func checkComposer(thread: String, consistent: Bool) {
-        guard consistent, let frame = store.shell.keys.frames[.composer], let window = store.mainWindow else { return }
+    private func checkComposer(thread: String) {
+        guard let frame = store.shell.keys.frames[.composer], let window = store.mainWindow else { return }
         let key = "\(store.panels.terminalOpen)-\(Int(window.frame.height))-\(store.panels.rightPanelOpen)"
         guard let base = composerBottom[key] else {
             composerBottom[key] = frame.maxY
@@ -772,10 +764,10 @@ final class StressHarness: NSObject {
         }
         print("core: \(store.ticks - startTicks) ticks applied \(store.appliedUpdates - startUpdates) updates; up to \(maxFlowing) terminals flooding, longest core gap \(ms(longestCoreGap)) \(coreGapNote), longest gap between ticks \(ms(longestTickGap))")
         let latencies = switchLatencies.sorted()
-        if !latencies.isEmpty {
+        if let slowest = latencies.last {
             let median = latencies[latencies.count / 2]
             let p95 = latencies[min(latencies.count - 1, Int(Double(latencies.count) * 0.95))]
-            print("thread switch → content: \(latencies.count) switches, p50 \(ms(median)) p95 \(ms(p95)) max \(ms(latencies.last ?? 0))")
+            print("thread switch → content: \(latencies.count) switches, p50 \(ms(median)) p95 \(ms(p95)) max \(ms(slowest))")
         }
         for send in sends {
             print("send “\(send.text)”\(send.failing ? " (failing start)" : "") → thread view \(send.shown.map(ms) ?? "never"), sidebar row \(send.listed.map(ms) ?? "never")")

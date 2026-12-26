@@ -4,7 +4,6 @@ import SwiftUI
 
 struct FilesSurfaceView: View {
     let model: FilesModel
-    let panels: PanelState
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,7 +22,7 @@ struct FilesSurfaceView: View {
             }
             if let failure = model.failure {
                 PanelMessage.failure("Couldn’t list files.", detail: failure) { model.refresh() }
-            } else if model.rootLoading {
+            } else if model.children[""] == nil {
                 PanelMessage.loading("Loading files…")
             } else if model.rows.isEmpty {
                 PanelMessage(symbol: "folder", title: "This folder is empty.")
@@ -55,8 +54,7 @@ private struct FileRowView: View {
         HStack(spacing: 5) {
             Group {
                 if row.entry.directory {
-                    Image(systemName: row.expanded ? "chevron.down" : "chevron.right")
-                        .icon(.inline, .secondary)
+                    DisclosureChevron(expanded: row.expanded)
                 } else {
                     Color.clear
                 }
@@ -115,7 +113,9 @@ struct FilePreviewView: View {
                 Image(systemName: "doc")
                     .icon(.inline, .secondary)
                     .accessibilityHidden(true)
-                PathLabel(relative: model.relative)
+                PathLabel(path: model.relative, weight: .medium)
+                    .font(.system(size: 12.5))
+                    .help(model.relative)
                 Spacer(minLength: 4)
                 if case .text(_, let language) = model.content, let language {
                     Text(language)
@@ -140,7 +140,7 @@ struct FilePreviewView: View {
 
     @ViewBuilder private var content: some View {
         switch model.phase {
-        case .idle, .loading:
+        case .loading:
             PanelMessage.loading("Loading \((model.relative as NSString).lastPathComponent)…")
         case .failed(let message):
             PanelMessage.failure("Couldn’t open this file.", detail: message) { model.load() }
@@ -179,29 +179,28 @@ struct FilePreviewView: View {
     }
 
     private func openElsewhere(_ title: String, detail: String) -> PanelMessage {
-        PanelMessage(symbol: "doc", title: title, detail: detail, actionTitle: "Open in Default App") {
+        PanelMessage(symbol: "doc", title: title, detail: detail, action: (title: "Open in Default App", run: {
             NSWorkspace.shared.open(absolute)
-        }
+        }))
     }
 }
 
-private struct PathLabel: View {
-    let relative: String
+struct PathLabel: View {
+    let path: String
+    var weight: Font.Weight?
 
     var body: some View {
-        let directory = (relative as NSString).deletingLastPathComponent
+        let directory = (path as NSString).deletingLastPathComponent
         HStack(spacing: 0) {
             if !directory.isEmpty {
                 Text(directory + "/")
                     .foregroundStyle(Theme.secondaryText)
             }
-            Text((relative as NSString).lastPathComponent)
-                .fontWeight(.medium)
+            Text((path as NSString).lastPathComponent)
+                .fontWeight(weight)
         }
-        .font(.system(size: 12.5))
         .lineLimit(1)
         .truncationMode(.head)
-        .help(relative)
     }
 }
 
@@ -215,6 +214,7 @@ private struct TextPreview: View {
         let digits = max(3, String(model.lines.count).count)
         let gutter = CGFloat(digits) * fontSize * 0.62 + 18
         let highlighted = model.highlighted
+        let width: (min: CGFloat?, max: CGFloat?) = wrap ? (nil, .infinity) : (viewport, nil)
         ScrollViewReader { proxy in
             ScrollView(wrap ? [.vertical] : [.vertical, .horizontal]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -226,7 +226,7 @@ private struct TextPreview: View {
                                 .monospacedDigit()
                                 .padding(.trailing, 10)
                                 .frame(width: gutter, alignment: .trailing)
-                            Text(SyntaxStyle.line(line, highlighted.indices.contains(index) ? highlighted[index] : []))
+                            Text(SyntaxStyle.line(line, highlighted[index]))
                                 .lineLimit(wrap ? nil : 1)
                                 .fixedSize(horizontal: !wrap, vertical: true)
                                 .textSelection(.enabled)
@@ -234,7 +234,7 @@ private struct TextPreview: View {
                         }
                         .font(.code(fontSize))
                         .padding(.vertical, 1)
-                        .frame(minWidth: wrap ? nil : viewport, maxWidth: wrap ? .infinity : nil, alignment: .leading)
+                        .frame(minWidth: width.min, maxWidth: width.max, alignment: .leading)
                         .background(model.line.map { Int($0) } == index + 1 ? Theme.selection : .clear)
                     }
                 }

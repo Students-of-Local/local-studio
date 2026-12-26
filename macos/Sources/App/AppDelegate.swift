@@ -17,11 +17,13 @@ extension KernelSmoke: Automation {}
 extension KeysHarness: Automation {}
 
 extension StudioStore {
-    func quitAutomation(passed: Bool) {
+    func quitAutomation(_ name: String, passed: Bool, _ detail: String) {
         guard passed else {
+            print("FAIL \(name): \(detail)")
             stop()
             exit(1)
         }
+        print("PASS \(name): \(detail)")
         NSApp.terminate(nil)
     }
 }
@@ -45,15 +47,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
-        let renders: [(flag: String, folder: String, run: @MainActor (URL, String?) -> Int32)] = [
-            ("+snapshot", "local-studio-snapshots", Snapshots.run(into:matching:)),
-            ("+motion", "local-studio-motion", MotionCheck.run(into:matching:)),
+        let renders: [(flag: String, name: String, run: @MainActor (URL, String?) -> Int32)] = [
+            ("+snapshot", "snapshots", Snapshots.run(into:matching:)),
+            ("+motion", "motion", MotionCheck.run(into:matching:)),
         ]
         for render in renders {
             guard let flag = arguments.firstIndex(of: render.flag) else { continue }
-            let directory = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + render.folder
-            let filter = Self.argument(arguments, after: flag, 2)
-            exit(render.run(URL(fileURLWithPath: directory, isDirectory: true), filter))
+            let path = Self.argument(arguments, after: flag) ?? NSTemporaryDirectory() + "local-studio-" + render.name
+            let directory = URL(fileURLWithPath: path, isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            } catch {
+                print("FAIL \(render.name): \(error.localizedDescription)")
+                exit(1)
+            }
+            exit(render.run(directory, Self.argument(arguments, after: flag, 2)))
         }
         SyntaxHighlighter.shared.warm()
         let logoFlag = arguments.contains("+logo-load")
@@ -180,11 +188,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let store = store
         let notifier = store.inbox.notifier
         notifier.context = {
-            NotifyContext(
-                mode: store.pages.settings?.notifications ?? .off,
-                inApp: store.pages.settings?.inAppNotifications ?? false,
-                focusedThread: store.shell.route == .thread ? store.focusedThread : nil
-            )
+            store.pages.settings.map { settings in
+                NotifyContext(
+                    mode: settings.notifications,
+                    inApp: settings.inAppNotifications,
+                    focusedThread: store.shell.route == .thread ? store.focusedThread : nil
+                )
+            }
         }
         notifier.openThread = { thread in store.open(thread) }
         notifier.toast = { level, text in store.post(level, text) }
@@ -248,16 +258,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private static func bundledController() -> String? {
-        guard let resources = Bundle.main.resourceURL else { return nil }
-        let main = resources.appendingPathComponent("controller/src/main.ts")
-        return FileManager.default.fileExists(atPath: main.path) ? main.path : nil
+        Bundle.main.path(forResource: "main", ofType: "ts", inDirectory: "controller/src")
     }
 
     private static func bundledOptimizerSkill() -> String? {
-        guard let resources = Bundle.main.resourceURL else { return nil }
-        let skill = resources.appendingPathComponent("skills/inference-optimisation")
-        let manifest = skill.appendingPathComponent("SKILL.md")
-        return FileManager.default.fileExists(atPath: manifest.path) ? skill.path : nil
+        Bundle.main.url(forResource: "SKILL", withExtension: "md", subdirectory: "skills/inference-optimisation")?
+            .deletingLastPathComponent().path
     }
 
     private static func bundledDaemon() -> DaemonLaunch? {

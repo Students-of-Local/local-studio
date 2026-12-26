@@ -10,7 +10,7 @@ struct StashedPrompt: Identifiable, Equatable, Codable {
     var created = Date()
 
     var title: String {
-        let line = text.split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        let line = text.drop(while: \.isNewline).prefix(while: { !$0.isNewline }).trimmingCharacters(in: .whitespaces)
         if !line.isEmpty {
             return line
         }
@@ -28,8 +28,8 @@ final class ComposerStash {
     private(set) var prompts: [String: [StashedPrompt]] = [:]
     @ObservationIgnored private let file: URL?
 
-    init(file: URL? = ComposerStash.defaultFile) {
-        self.file = file
+    init() {
+        self.file = ComposerStash.defaultFile
         guard let file, let data = try? Data(contentsOf: file),
               let stored = try? JSONDecoder().decode([String: [StashedPrompt]].self, from: data) else { return }
         prompts = stored

@@ -23,13 +23,6 @@ enum ShellConfirmation: Equatable {
     case unpin([String])
     case restartDaemon(UInt32)
     case undoPrompt(String)
-
-    var threads: [String] {
-        switch self {
-        case .delete(let ids), .stopAndDelete(let ids), .archive(let ids), .unpin(let ids): ids
-        case .restartDaemon, .undoPrompt: []
-        }
-    }
 }
 
 enum GitSheet: Hashable, Identifiable {
@@ -87,7 +80,7 @@ final class ShellState {
         guard let thread, keys.recentCycle == nil else { return }
         recent.removeAll { $0 == thread }
         recent.insert(thread, at: 0)
-        if recent.count > 30 { recent.removeLast() }
+        recent = Array(recent.prefix(30))
     }
 
     private(set) var back: [String?] = []
@@ -96,7 +89,7 @@ final class ShellState {
     func record(from previous: String?, to next: String?) {
         guard previous != next else { return }
         back.append(previous)
-        if back.count > 50 { back.removeFirst() }
+        back = Array(back.suffix(50))
         forward = []
     }
 

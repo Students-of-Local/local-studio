@@ -67,9 +67,7 @@ final class RenderProbe {
     func ran(_ command: String?) {
         dispatches += 1
         dispatched.append(command)
-        if dispatched.count > 64 {
-            dispatched.removeFirst(dispatched.count - 64)
-        }
+        dispatched = Array(dispatched.suffix(64))
     }
 
     func bubble(_ text: String, view: UUID, frame: CGRect?) {

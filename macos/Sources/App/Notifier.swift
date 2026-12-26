@@ -20,14 +20,16 @@ private extension NotificationMode {
 
 @MainActor
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
-    var context: () -> NotifyContext = { NotifyContext(mode: .off, inApp: false, focusedThread: nil) }
+    var context: () -> NotifyContext? = { nil }
     var openThread: (String) -> Void = { _ in }
     var toast: (NoticeLevel, String) -> Void = { _, _ in }
 
-    private var authorization: Task<Bool, Never>?
+    private lazy var authorization: Task<Bool, Never> = Task {
+        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+    }
 
     func deliver(thread: String, kind: NotificationKind, title: String, body: String) {
-        let context = context()
+        guard let context = self.context() else { return }
         let appActive = NSApp.isActive
         let threadFocused = appActive && context.focusedThread == thread
         guard !threadFocused else { return }
@@ -59,13 +61,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     private var completionSound: NSSound?
 
     private func post(thread: String, heading: String, body: String) {
-        guard Bundle.main.bundleIdentifier != nil else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        let authorization = authorization ?? Task {
-            (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-        }
-        self.authorization = authorization
+        let authorization = authorization
         let content = UNMutableNotificationContent()
         content.title = heading
         content.body = body
@@ -91,11 +89,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private static func heading(_ kind: NotificationKind, title: String) -> String {
-        let name = title.isEmpty ? "Thread" : title
         switch kind {
-        case .turnDone: return "\(name) finished"
-        case .failed: return "\(name) failed"
-        case .computerInUse: return "\(name) is using your computer"
+        case .turnDone: return "\(title) finished"
+        case .failed: return "\(title) failed"
+        case .computerInUse: return "\(title) is using your computer"
         }
     }
 }

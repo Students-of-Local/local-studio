@@ -5,15 +5,9 @@ struct TokenSummary: View {
     let tokens: TokenHistory?
     let empty: String
     var rows: [(label: String, value: String?)] = []
-    var titled = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if titled {
-                Text(Self.since(tokens))
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.secondaryText)
-            }
             Text(tokens.map { LocalFormat.compact($0.total) } ?? "—")
                 .font(.system(size: 44, weight: .bold))
                 .monospacedDigit()
@@ -41,7 +35,7 @@ struct TokenSummary: View {
 
     static func since(_ tokens: TokenHistory?) -> String {
         guard let day = tokens?.sinceDay, let date = LocalFormat.date(day) else { return "Tokens" }
-        return "Tokens since \(LocalFormat.day(date, year: true))"
+        return "Tokens since \(LocalFormat.day(date))"
     }
 
     private var split: String {
@@ -53,7 +47,7 @@ struct TokenSummary: View {
     private var busiest: String? {
         tokens.map { tokens in
             guard let day = tokens.busiestDay, let date = LocalFormat.date(day) else { return "—" }
-            return "\(LocalFormat.compact(tokens.busiestTokens)), \(LocalFormat.day(date, year: false))"
+            return "\(LocalFormat.compact(tokens.busiestTokens)), \(LocalFormat.day(date, LocalFormat.dayMonth))"
         }
     }
 
@@ -131,7 +125,7 @@ struct DailyHeatmap: View {
     private func caption(_ layout: HeatmapLayout) -> String {
         guard let values, let index = hovered ?? values.indices.last,
               let date = layout.date(of: index) else { return " " }
-        return "\(LocalFormat.day(date, year: true)): \(format(values[index]))"
+        return "\(LocalFormat.day(date)): \(format(values[index]))"
     }
 }
 

@@ -102,8 +102,9 @@ struct LocalRegistrySection: View {
 
     private var status: String {
         guard let registry else {
-            if pages.local == nil { return "Waiting for the controller…" }
-            return reachable.isEmpty ? "The registry is browsed through a connected machine; none is online." : "Reading the registry…"
+            return pages.local == nil
+                ? "Waiting for the controller…"
+                : "The registry is browsed through a connected machine; none is online."
         }
         if let error = registry.error { return error }
         let matched = registry.matches.filter { $0.hardwareId != nil }
@@ -162,7 +163,7 @@ private struct VariantRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: variant.fits ? "checkmark" : "xmark")
+            Image(systemName: fit.symbol)
                 .icon(.inline)
                 .foregroundStyle(fit.tint)
                 .help(fit.help)
@@ -182,8 +183,10 @@ private struct VariantRow: View {
         }
     }
 
-    private var fit: (tint: Color, help: String) {
-        variant.fits ? (.green, "Fits this machine") : (Theme.secondaryText, "Does not fit this machine")
+    private var fit: (symbol: String, tint: Color, help: String) {
+        variant.fits
+            ? ("checkmark", .green, "Fits this machine")
+            : ("xmark", Theme.secondaryText, "Does not fit this machine")
     }
 }
 
@@ -212,9 +215,12 @@ private struct RecordView: View {
                     .disabled(record.command == nil)
                     Button(downloading ? "Downloading…" : "Download Weights") { download(record) }
                         .disabled(record.weightsRepo == nil || downloading)
-                    if let repo = record.weightsRepo, let url = weightsURL(repo, record.weightsRevision) {
-                        Link(weightsLabel(repo, record.weightsRevision), destination: url)
-                            .font(.system(size: 12))
+                    if let repo = record.weightsRepo {
+                        let weights = weightsLink(repo, record.weightsRevision)
+                        if let url = URL(string: weights.address) {
+                            Link(weights.label, destination: url)
+                                .font(.system(size: 12))
+                        }
                     }
                 }
                 .controlSize(.small)
@@ -244,12 +250,10 @@ private struct RecordView: View {
             .filter { !$0.1.isEmpty && $0.1 != "null" }
     }
 
-    private func weightsURL(_ repo: String, _ revision: String?) -> URL? {
-        URL(string: "https://huggingface.co/\(repo)\(revision.map { "/tree/\($0)" } ?? "")")
-    }
-
-    private func weightsLabel(_ repo: String, _ revision: String?) -> String {
-        revision.map { "\(repo)@\($0.prefix(8))" } ?? repo
+    private func weightsLink(_ repo: String, _ revision: String?) -> (label: String, address: String) {
+        let page = "https://huggingface.co/\(repo)"
+        guard let revision else { return (repo, page) }
+        return ("\(repo)@\(revision.prefix(8))", "\(page)/tree/\(revision)")
     }
 }
 
@@ -338,8 +342,4 @@ struct SharePanel: View {
 
 private func hardwareLabel(_ count: UInt32, _ name: String) -> String {
     count > 1 ? "\(count)× \(name)" : name
-}
-
-private extension String {
-    var nonEmpty: String? { isEmpty ? nil : self }
 }

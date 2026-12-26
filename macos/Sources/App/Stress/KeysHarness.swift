@@ -102,7 +102,7 @@ final class KeysHarness {
         store.conversation.newThread.branchPickerOpen = false
         if store.panels.rightPanelOpen {
             store.panels.closeAll()
-            if store.panels.rightPanelOpen { store.panels.toggleRightPanel() }
+            store.panels.toggleRightPanel()
         }
         if store.panels.terminalOpen { store.panels.toggleTerminal() }
         store.shell.route = .thread

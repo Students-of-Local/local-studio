@@ -15,10 +15,6 @@ extension StudioStore {
         conversation.info?.project ?? focusedRow?.project ?? (conversation.thread == nil ? inbox.currentProject : nil)
     }
 
-    func shortcut(_ command: String) -> KeyboardShortcut? {
-        CoreShortcut.parse(binding(command)?.shortcut)
-    }
-
     func shortcutText(_ command: String) -> String? {
         CoreShortcut.display(binding(command)?.shortcut)
     }
@@ -48,11 +44,10 @@ extension StudioStore {
     func openPullRequest(_ pull: PullRequest, for row: ThreadRow) {
         let branchPull = gitProject(for: row).flatMap { workspace.gitStatus[$0]?.pullRequest }
         guard branchPull?.number == pull.number else {
-            GitRunner.openURL(pull.url)
+            Desktop.open(pull.url)
             return
         }
         open(row.id)
-        panels.focus(row.id)
         panels.openSurface(.pullRequest)
     }
 
@@ -103,17 +98,13 @@ extension StudioStore {
     }
 
     func addProjectInteractively() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Add Project"
-        panel.message = "Choose a folder to add as a project."
-        if let base = pages.settings?.addProjectBaseDirectory, !base.isEmpty {
-            panel.directoryURL = URL(fileURLWithPath: (base as NSString).expandingTildeInPath, isDirectory: true)
-        }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = Desktop.chooseFolder(prompt: "Add Project", configure: { panel in
+            panel.canCreateDirectories = true
+            panel.message = "Choose a folder to add as a project."
+            if let base = pages.settings?.addProjectBaseDirectory, !base.isEmpty {
+                panel.directoryURL = URL(fileURLWithPath: (base as NSString).expandingTildeInPath, isDirectory: true)
+            }
+        }) else { return }
         inbox.addProject(path: url.path)
         newThread(in: url.path)
     }
@@ -202,25 +193,21 @@ extension StudioStore {
         }
     }
 
-    func sendSettings(_ change: (inout LocalStudioKit.Settings) -> Void) {
-        guard var settings = pages.settings else { return }
-        change(&settings)
-        core.run { $0.updateSettings(settings: settings) }
-    }
-
     func setColorScheme(_ scheme: LocalStudioKit.ColorScheme) {
-        sendSettings { $0.colorScheme = scheme }
+        pages.send { $0.colorScheme = scheme }
     }
 
     func setVimMode(_ on: Bool) {
-        sendSettings { $0.vimMode = on }
+        pages.send { $0.vimMode = on }
     }
 
     func cycleColorScheme() {
-        switch pages.settings?.colorScheme ?? .system {
-        case .system: setColorScheme(.light)
-        case .light: setColorScheme(.dark)
-        case .dark: setColorScheme(.system)
+        pages.send { settings in
+            switch settings.colorScheme {
+            case .system: settings.colorScheme = .light
+            case .light: settings.colorScheme = .dark
+            case .dark: settings.colorScheme = .system
+            }
         }
     }
 

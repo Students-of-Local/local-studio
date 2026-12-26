@@ -74,22 +74,21 @@ struct UsagePage: View {
 enum UsagePeriods {
     static let all: [UsagePeriod] = [.day, .week, .month, .quarter]
 
-    static func title(_ period: UsagePeriod) -> String {
+    private static func names(_ period: UsagePeriod) -> (title: String, heading: String) {
         switch period {
-        case .day: "24h"
-        case .week: "7 days"
-        case .month: "30 days"
-        case .quarter: "90 days"
+        case .day: ("24h", "Last 24 hours")
+        case .week: ("7 days", "Last 7 days")
+        case .month: ("30 days", "Last 30 days")
+        case .quarter: ("90 days", "Last 90 days")
         }
     }
 
+    static func title(_ period: UsagePeriod) -> String {
+        names(period).title
+    }
+
     static func heading(_ period: UsagePeriod) -> String {
-        switch period {
-        case .day: "Last 24 hours"
-        case .week: "Last 7 days"
-        case .month: "Last 30 days"
-        case .quarter: "Last 90 days"
-        }
+        names(period).heading
     }
 }
 

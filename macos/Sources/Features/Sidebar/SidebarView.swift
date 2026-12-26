@@ -37,6 +37,7 @@ struct SidebarView: View {
             SidebarSearchField(text: Bindable(store.inbox).query, focused: $searchFocused) { key in
                 handleSearchKey(key)
             }
+            .onChange(of: store.inbox.query) { highlighted = 0 }
             ProjectFilterButton(store: store)
             AddProjectMenu(store: store)
         }
@@ -67,7 +68,7 @@ struct SidebarView: View {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         DraftRow(store: store)
                         ForEach(sections.pinned, id: \.id) { row in
-                            InboxRowView(store: store, row: row, variant: .card, now: now, jump: hints[row.id])
+                            InboxRowView(store: store, row: row, now: now, jump: hints[row.id])
                                 .equatable()
                                 .pinnedDropTarget(store: store, before: row.id, target: $dropTarget)
                         }
@@ -78,7 +79,7 @@ struct SidebarView: View {
                         }
                         ForEach(keyed(sections.active), id: \.key) { item in
                             let row = item.row
-                            InboxRowView(store: store, row: row, variant: .card, now: now, jump: hints[row.id])
+                            InboxRowView(store: store, row: row, now: now, jump: hints[row.id])
                                 .equatable()
                         }
                         if sections.pinned.isEmpty, sections.active.isEmpty, sections.working.isEmpty {
@@ -87,9 +88,9 @@ struct SidebarView: View {
                     }
                     Spacer(minLength: 10)
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        shelf(.working, now: now, hints: hints, variant: .card)
-                        shelf(.snoozed, now: now, hints: hints, variant: .slim)
-                        shelf(.settled, now: now, hints: hints, variant: .slim)
+                        shelf(.working, title: "Working", now: now, hints: hints)
+                        shelf(.snoozed, title: "Snoozed", now: now, hints: hints)
+                        shelf(.settled, title: "Settled", now: now, hints: hints)
                     }
                 }
                 .padding(.horizontal, Theme.Metrics.sidebarInset)
@@ -109,16 +110,16 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func shelf(_ shelf: InboxShelf, now: Date, hints: [String: Int], variant: InboxRowView.Variant) -> some View {
+    private func shelf(_ shelf: Shelf, title: String, now: Date, hints: [String: Int]) -> some View {
         let rows = store.inbox.sections[shelf]
         if !rows.isEmpty {
             let expanded = !store.inbox.collapsed.contains(shelf)
-            ShelfHeader(shelf: shelf, count: rows.count, expanded: expanded) { store.inbox.toggleShelf(shelf) }
+            ShelfHeader(title: title, count: rows.count, expanded: expanded) { store.inbox.toggleShelf(shelf) }
             if expanded {
                 let visible = store.inbox.expandedRows(shelf)
                 ForEach(keyed(visible), id: \.key) { item in
                     let row = item.row
-                    InboxRowView(store: store, row: row, variant: variant, now: now, jump: hints[row.id])
+                    InboxRowView(store: store, row: row, now: now, jump: hints[row.id])
                         .equatable()
                 }
                 if rows.count > visible.count {
@@ -156,9 +157,6 @@ struct SidebarView: View {
         case .escape:
             guard !store.inbox.query.isEmpty else { return leaveSearch() }
             store.inbox.query = ""
-        case .changed:
-            highlighted = 0
-            return false
         }
         return true
     }
@@ -181,7 +179,6 @@ enum SearchKey {
     case down
     case enter
     case escape
-    case changed
 }
 
 struct SidebarSearchField: View {
@@ -203,7 +200,6 @@ struct SidebarSearchField: View {
                 .onKeyPress(.upArrow) { handle(.up) }
                 .onKeyPress(.return) { handle(.enter) }
                 .onKeyPress(.escape) { handle(.escape) }
-                .onChange(of: text) { _ = onKey(.changed) }
             if !text.isEmpty {
                 CloseIconButton(title: "Clear Search") { text = "" }
             }
@@ -320,7 +316,6 @@ struct SearchResultRow: View {
 
     static func highlight(_ text: String, _ needle: String, size: CGFloat) -> AttributedString {
         var result = AttributedString(text)
-        guard !needle.isEmpty else { return result }
         var searchStart = result.startIndex
         while searchStart < result.endIndex, let range = result[searchStart...].range(of: needle, options: .caseInsensitive) {
             result[range][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = .system(size: size, weight: .semibold)
@@ -469,7 +464,7 @@ private struct AddProjectMenu: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .frame(width: Theme.Metrics.chromeButton, height: Theme.Metrics.chromeButton)
-        .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .hoverSurface(hovering, radius: 7)
         .onHover { hovering = $0 }
         .help("Add Project (hold for Clone Repository…)")
         .accessibilityLabel("Add Project")

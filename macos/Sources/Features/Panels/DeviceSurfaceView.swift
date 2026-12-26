@@ -51,28 +51,28 @@ struct DeviceSurfaceView: View {
     }
 
     @ViewBuilder private var content: some View {
-        switch model.phase {
-        case .idle, .loading where model.devices.isEmpty:
-            PanelMessage.loading("Looking for devices…")
-        case .failed(let message) where model.devices.isEmpty:
-            PanelMessage.failure("Couldn’t list devices.", detail: message) { model.load() }
-        default:
-            if model.devices.isEmpty {
+        if model.devices.isEmpty {
+            switch model.phase {
+            case .loading:
+                PanelMessage.loading("Looking for devices…")
+            case .failed(let message):
+                PanelMessage.failure("Couldn’t list devices.", detail: message) { model.load() }
+            case .loaded:
                 PanelMessage(
                     symbol: "iphone",
                     title: "No simulators or emulators found.",
                     detail: model.reason ?? "Install Xcode for iOS Simulators, or the Android SDK for emulators.",
-                    actionTitle: "Refresh"
-                ) { model.load() }
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2, pinnedViews: [.sectionHeaders]) {
-                        section("iOS Simulators", model.simulators)
-                        section("Android", model.android)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 8)
+                    action: (title: "Refresh", run: { model.load() })
+                )
+            }
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2, pinnedViews: [.sectionHeaders]) {
+                    section("iOS Simulators", model.simulators)
+                    section("Android", model.android)
                 }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 8)
             }
         }
     }
@@ -147,7 +147,7 @@ private struct DeviceRow: View {
 
     private var meta: String {
         var parts = [stateLabel]
-        if let runtime = device.runtime, !runtime.isEmpty {
+        if let runtime = device.runtime {
             parts.append(runtime)
         }
         if device.platform == .androidDevice {

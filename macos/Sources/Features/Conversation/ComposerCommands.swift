@@ -19,7 +19,7 @@ struct ComposerCommands: ViewModifier {
         commands.register("composer.stash", owner: owner, enabled: { !conversation.composer(project: store.focusedProject).isEmpty }, perform: {
             conversation.stashPrompt(project: store.focusedProject)
         })
-        commands.register("thread.steerQueuedMessage", owner: owner, enabled: { conversation.queued.contains { !$0.steering && !$0.sending } }, perform: {
+        commands.register("thread.steerQueuedMessage", owner: owner, enabled: { conversation.steerable != nil }, perform: {
             _ = conversation.steerQueuedMessage()
         })
         commands.register("modelPicker.toggle", owner: owner) { conversation.modelPickerPresented.toggle() }

@@ -113,8 +113,10 @@ struct ChromeIconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .toolbarIcon()
-                .padding(.horizontal, fitted ? Theme.Metrics.chromeGlyphInset : 0)
-                .frame(width: fitted ? nil : Theme.Metrics.chromeButton, height: Theme.Metrics.chromeButton)
+                .frame(
+                    width: fitted ? Theme.Metrics.chromeGlyph.width + 2 * Theme.Metrics.chromeGlyphInset : Theme.Metrics.chromeButton,
+                    height: Theme.Metrics.chromeButton
+                )
                 .background(isOn ? Theme.selection : hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay {
                     if isOn, differentiate {
@@ -171,6 +173,10 @@ extension View {
 
     func pane(minWidth: CGFloat = 0, maxWidth: CGFloat = .infinity) -> some View {
         Pane(minWidth: minWidth, maxWidth: maxWidth) { self }
+    }
+
+    func hoverSurface(_ hovering: Bool, radius: CGFloat) -> some View {
+        background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 
     func cardSurface(radius: CGFloat = Theme.Metrics.rowRadius, stroke: Color = Theme.hairline) -> some View {

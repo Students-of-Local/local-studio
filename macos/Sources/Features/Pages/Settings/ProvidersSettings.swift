@@ -1,13 +1,5 @@
-import AppKit
 import LocalStudioKit
 import SwiftUI
-
-extension StudioStore {
-    func openProvidersSettings() {
-        shell.settingsRequest = .providers
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-    }
-}
 
 struct ProvidersSettings: View {
     let store: StudioStore
@@ -148,17 +140,13 @@ struct ProvidersSettings: View {
                     )
                     HStack {
                         Spacer()
-                        Button("Open Terminal") {
-                            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
-                                NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
-                            }
-                        }
+                        Button("Open Terminal") { Desktop.openTerminal() }
                     }
                 }
             }
         }
         .sheet(item: $sheet) { request in
-            EndpointSheet(pages: pages, editing: request.provider, seed: request.seed)
+            EndpointSheet(pages: pages, editing: request.provider)
         }
         .sheet(item: $distilling) { request in
             DistillSheet(pages: pages, student: request.student, models: store.conversation.models)
@@ -230,7 +218,7 @@ extension ProviderStatus {
     }
 
     var modelsText: String {
-        modelCount == 1 ? "1 model" : "\(modelCount) models"
+        modelCount.counted("model")
     }
 }
 
@@ -444,28 +432,40 @@ private struct ModelRow: View {
             Button {
                 hide(!hidden)
             } label: {
-                Image(systemName: hidden ? "eye.slash" : "eye")
+                Image(systemName: visibility.symbol)
                     .icon(.control, .primary)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(hidden ? "Show in the model picker" : "Hide from the model picker")
-            .accessibilityLabel(hidden ? "Show \(model.name) in the model picker" : "Hide \(model.name) from the model picker")
+            .help(visibility.help)
+            .accessibilityLabel(visibility.label)
             Button {
                 toggle(!favorite)
             } label: {
-                Image(systemName: favorite ? "star.fill" : "star")
+                Image(systemName: star.symbol)
                     .icon(.control)
                     .foregroundStyle(favorite ? Color.yellow : Theme.text)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(favorite ? "Remove from favorites" : "Add to favorites")
-            .accessibilityLabel(favorite ? "Remove \(model.name) from favorites" : "Add \(model.name) to favorites")
+            .help(star.help)
+            .accessibilityLabel(star.label)
         }
         .padding(.leading, 28)
+    }
+
+    private var visibility: (symbol: String, help: String, label: String) {
+        hidden
+            ? ("eye.slash", "Show in the model picker", "Show \(model.name) in the model picker")
+            : ("eye", "Hide from the model picker", "Hide \(model.name) from the model picker")
+    }
+
+    private var star: (symbol: String, help: String, label: String) {
+        favorite
+            ? ("star.fill", "Remove from favorites", "Remove \(model.name) from favorites")
+            : ("star", "Add to favorites", "Add \(model.name) to favorites")
     }
 
     private var detail: String {

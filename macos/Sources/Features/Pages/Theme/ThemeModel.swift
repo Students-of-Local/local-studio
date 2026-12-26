@@ -152,8 +152,8 @@ enum ThemeColorParser {
     }
 
     private static func alphaValue(_ parts: [String]) -> Double {
-        guard let slash = parts.firstIndex(of: "/"), parts.indices.contains(slash + 1) else { return 1 }
-        return number(parts[slash + 1], percentScale: 1) ?? 1
+        let token: String? = parts.drop { $0 != "/" }.dropFirst().first
+        return token.flatMap { number($0, percentScale: 1) } ?? 1
     }
 
     private static func hex(_ digits: String) -> RGBA? {
@@ -163,14 +163,13 @@ enum ThemeColorParser {
         case 6, 8: expanded = digits
         default: return nil
         }
-        guard let value = UInt64(expanded, radix: 16) else { return nil }
-        let hasAlpha = expanded.count == 8
-        let shift: UInt64 = hasAlpha ? 8 : 0
+        guard let parsed = UInt64(expanded, radix: 16) else { return nil }
+        let value = expanded.count == 8 ? parsed : (parsed << 8) | 0xff
         return RGBA(
-            red: Double((value >> (16 + shift)) & 0xff) / 255,
-            green: Double((value >> (8 + shift)) & 0xff) / 255,
-            blue: Double((value >> shift) & 0xff) / 255,
-            alpha: hasAlpha ? Double(value & 0xff) / 255 : 1
+            red: Double((value >> 24) & 0xff) / 255,
+            green: Double((value >> 16) & 0xff) / 255,
+            blue: Double((value >> 8) & 0xff) / 255,
+            alpha: Double(value & 0xff) / 255
         )
     }
 
@@ -218,18 +217,23 @@ enum ThemeLibrary {
         let themes: [ThemeDefinition]
     }
 
-    static let bundle: Bundle? = try? JSONDecoder().decode(Bundle.self, from: Data(BuiltInThemeData.json.utf8))
+    private static let bundle = (try? JSONDecoder().decode(Bundle.self, from: Data(BuiltInThemeData.json.utf8)))
+        ?? Bundle(standard: [:], themes: [])
+
+    static func standardColors(_ appearance: ThemeAppearance) -> [String: String] {
+        bundle.standard[appearance.rawValue] ?? [:]
+    }
 
     static var standard: ThemeDefinition {
         ThemeDefinition(
             id: defaultId, label: "Local Studio", appearance: .dark,
-            colors: bundle?.standard["dark"] ?? [:],
-            variants: bundle?.standard["light"].map { ["light": $0] }
+            colors: standardColors(.dark),
+            variants: [ThemeAppearance.light.rawValue: standardColors(.light)]
         )
     }
 
     static var builtIns: [ThemeDefinition] {
-        [standard] + (bundle?.themes ?? [])
+        [standard] + bundle.themes
     }
 
     static func decodeCustom(_ json: String) -> [ThemeDefinition] {
@@ -251,7 +255,7 @@ enum ThemeLibrary {
             .joined(separator: "-")
         var base = String(slug.prefix(40))
         if base.isEmpty { base = "theme" }
-        if taken.contains(base) || base == defaultId || base == "light" || base == "dark" || base == "system" { base += "-custom" }
+        if taken.contains(base) || base == "light" || base == "dark" || base == "system" { base += "-custom" }
         var candidate = base
         var index = 2
         while taken.contains(candidate) {

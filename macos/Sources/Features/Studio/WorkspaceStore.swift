@@ -58,16 +58,16 @@ final class WorkspaceStore {
 
     func setDiff(request: String, files: [FileDiff]) {
         guard case .diff(let model) = routes.removeValue(forKey: request) else { return }
-        model.loaded(files, request: request)
+        model.loaded(files)
     }
 
     func setTurnDiff(request: String, outcome: TurnDiffOutcome) {
         guard case .diff(let model) = routes.removeValue(forKey: request) else { return }
         switch outcome {
         case .changes(let files, let skipped):
-            model.loaded(files, request: request, skipped: skipped)
+            model.loaded(files, skipped: skipped)
         case .nothingToDiff:
-            model.loaded([], request: request, noPrompt: true)
+            model.loaded([], noPrompt: true)
         }
     }
 
@@ -78,7 +78,7 @@ final class WorkspaceStore {
 
     func setFileContent(request: String, path: String, content: FileContent) {
         guard case .file(let model) = routes.removeValue(forKey: request) else { return }
-        model.loaded(content, request: request)
+        model.loaded(content)
     }
 
     func setSearchResults(request: String, results: [SearchHit]) {
@@ -90,12 +90,12 @@ final class WorkspaceStore {
             pullRequestDetails[request] = detail
             return
         }
-        model.loaded(detail, request: request)
+        model.loaded(detail)
     }
 
     func setDevices(request: String, devices: [Device]) {
         guard case .devices(let model) = routes.removeValue(forKey: request) else { return }
-        model.loaded(devices, request: request)
+        model.loaded(devices)
     }
 
     func setPullRequests(request: String, pulls: [PullRequest]) {
@@ -103,7 +103,7 @@ final class WorkspaceStore {
             pullRequests[request] = pulls
             return
         }
-        model.loaded(pulls, request: request)
+        model.loaded(pulls)
     }
 
     func terminalOpened(request: String, terminal: String) {
@@ -132,21 +132,27 @@ final class WorkspaceStore {
         _ = issue(.terminalText(completion), call)
     }
 
-    func issue(_ route: PanelRoute, _ call: (Studio, String) -> Void) -> String {
+    func drop(_ request: String?) {
+        guard let request else { return }
+        routes[request] = nil
+    }
+
+    func issue(_ route: PanelRoute, replacing replaced: String? = nil, _ call: (Studio, String) -> Void) -> String {
+        drop(replaced)
         var issued = ""
         let id = requests.issue { [weak self] outcome in
-            guard let self, let route = routes.removeValue(forKey: issued) else { return }
-            switch outcome {
-            case .done(let message):
-                route.done(message)
-            case .failed(let message):
-                route.fail(message, request: issued)
-            }
+            guard let self, let route = routes.removeValue(forKey: issued), case .failed(let message) = outcome else { return }
+            route.fail(message)
         }
         issued = id
         routes[id] = route
         core.run { call($0, id) }
         return id
+    }
+
+    func act(_ call: (Studio, String) -> Void, finished: @escaping (RequestOutcome) -> Void) {
+        let id = requests.issue(onOutcome: finished)
+        core.run { call($0, id) }
     }
 
     func command(_ body: (Studio) -> Void) {
@@ -171,10 +177,9 @@ final class WorkspaceStore {
         return session
     }
 
-    func forget(_ session: TerminalSession) {
-        if let terminal = session.terminal {
-            sessions[terminal] = nil
-        }
+    func close(_ terminal: String) {
+        core.run { $0.closeTerminal(terminal: terminal) }
+        sessions[terminal] = nil
     }
 }
 
@@ -187,34 +192,25 @@ enum PanelRoute {
     case pulls(PullRequestsModel)
     case pullDetail(PullRequestDetailModel)
     case devices(DeviceModel)
-    case deviceAction(DeviceModel, String)
     case terminal(TerminalSession)
     case terminalText(@MainActor (String) -> Void)
 
-    func done(_ message: String) {
-        if case .deviceAction(let model, let device) = self {
-            model.actionFinished(device: device, message: message, failed: false)
-        }
-    }
-
-    func fail(_ message: String, request: String) {
+    func fail(_ message: String) {
         switch self {
         case .diff(let model):
-            model.failed(message, request: request)
+            model.failed(message)
         case .branches(let model):
             model.branchesLoaded([])
         case .directory(let model, let relative):
             model.failed(message, relative: relative)
         case .file(let model):
-            model.failed(message, request: request)
+            model.failed(message)
         case .pulls(let model):
-            model.failed(message, request: request)
+            model.failed(message)
         case .pullDetail(let model):
-            model.failed(message, request: request)
+            model.failed(message)
         case .devices(let model):
-            model.failed(message, request: request)
-        case .deviceAction(let model, let device):
-            model.actionFinished(device: device, message: message, failed: true)
+            model.failed(message)
         case .terminal(let session):
             session.failed(message)
         case .terminalText:
@@ -244,9 +240,7 @@ final class PanelState {
     static let miniPlayerMinimumWidth: CGFloat = 240
 
     func updateSettings(_ change: (inout Settings) -> Void) {
-        guard var settings = pages?.settings else { return }
-        change(&settings)
-        workspace?.command { $0.updateSettings(settings: settings) }
+        pages?.send(change)
     }
 
     var rightPanelOpen = false
@@ -308,7 +302,7 @@ final class PanelState {
     }
 
     var project: String? {
-        if let info = conversation?.info, info.thread == thread, info.thread == conversation?.thread {
+        if let info = conversation?.info, info.thread == thread {
             return info.project
         }
         guard let thread else { return inbox?.currentProject }
@@ -330,8 +324,7 @@ final class PanelState {
     }
 
     var liveAgentCount: Int {
-        guard let thread else { return 0 }
-        return inbox?.threads.first { $0.id == thread }.map { Int($0.liveAgents) } ?? agents.filter(\.running).count
+        inbox?.threads.first { $0.id == thread }.map { Int($0.liveAgents) } ?? agents.filter(\.running).count
     }
 
     private(set) var cancelling: Set<String> = []
@@ -368,7 +361,7 @@ final class PanelState {
     }
 
     var settledTurns: [UInt64] {
-        guard let conversation, conversation.thread == thread else { return [] }
+        guard let conversation else { return [] }
         return conversation.items.reversed().compactMap { item in
             if case .turnSummary(let turn, _, _, _) = item.kind { return turn }
             return nil
@@ -385,8 +378,7 @@ final class PanelState {
     }
 
     func isGit(_ project: String?) -> Bool {
-        guard let project else { return false }
-        return workspace?.gitStatus[project]?.isRepo ?? inbox?.project(project)?.isGit ?? false
+        gitStatus(project)?.isRepo ?? inbox?.project(project)?.isGit ?? false
     }
 
     var activeContent: PanelSurface? {
@@ -490,13 +482,15 @@ final class PanelState {
     }
 
     func togglePreview() {
-        if isShowing(.browser) {
-            userRevision += 1
+        toggle(.browser)
+    }
+
+    private func toggle(_ kind: PanelSurfaceKind) {
+        userRevision += 1
+        if isShowing(kind) {
             closePanel()
-        } else if let existing = surfaces.first(where: { $0.kind == .browser }) {
-            show(existing.id)
         } else {
-            openSurface(.browser)
+            openSurface(kind)
         }
     }
 
@@ -526,32 +520,24 @@ final class PanelState {
     }
 
     func toggleDiff() {
-        userRevision += 1
-        if isShowing(.diff) {
-            closePanel()
-        } else {
-            openSurface(.diff)
-        }
+        toggle(.diff)
     }
 
     func openDiff(path: String) {
         guard let model = openedDiff() else { return }
-        if model.thread != nil, model.scope != .latestTurn {
-            model.scope = .latestTurn
+        if let thread = model.thread {
+            model.scope = .latestTurn(thread: thread)
         }
         model.focus(path: path)
     }
 
     func openTurnDiff() {
-        guard let model = openedDiff(), model.thread != nil else { return }
-        Self.load(model, scope: .sincePrompt)
+        guard let model = openedDiff(), let thread = model.thread else { return }
+        Self.load(model, scope: .sincePrompt(thread: thread))
     }
 
     private func openedDiff() -> DiffModel? {
-        userRevision += 1
-        if !isShowing(.diff) {
-            openSurface(.diff)
-        }
+        openSurface(.diff)
         guard case .diff(let model) = activeContent?.content else { return nil }
         return model
     }
@@ -565,23 +551,24 @@ final class PanelState {
     }
 
     func reloadTurnDiff() {
-        guard case .diff(let model) = activeContent?.content, model.scope == .sincePrompt else { return }
+        guard case .diff(let model) = activeContent?.content, case .sincePrompt = model.scope else { return }
         model.load()
     }
 
     func launcherActions() -> [PanelLauncherAction] {
         let project = project
-        let status = gitStatus(project)
-        return PanelSurfaceKind.launcher.map { kind in
-            let available = switch kind {
-            case .browser, .device: true
-            case .terminal, .files: project != nil
-            case .diff, .pullRequests: isGit(project)
-            case .pullRequest: status?.pullRequest != nil
-            case .agents: thread != nil
-            case .file: false
-            }
-            return PanelLauncherAction(kind: kind, available: available, badge: kind == .agents ? liveAgentCount : 0)
+        return PanelSurfaceKind.allCases.map { kind in
+            PanelLauncherAction(kind: kind, unavailable: unavailableHint(kind, in: project), badge: kind == .agents ? liveAgentCount : 0)
+        }
+    }
+
+    private func unavailableHint(_ kind: PanelSurfaceKind, in project: String?) -> String? {
+        switch kind {
+        case .browser, .device: nil
+        case .terminal, .files: project == nil ? "Available when a project is open." : nil
+        case .diff, .pullRequests: isGit(project) ? nil : "Available for Git repositories."
+        case .pullRequest: gitStatus(project)?.pullRequest == nil ? "No pull request on this branch yet." : nil
+        case .agents: thread == nil ? "Available from a thread." : nil
         }
     }
 
@@ -591,7 +578,7 @@ final class PanelState {
     }
 
     private func present(_ kind: PanelSurfaceKind) {
-        guard let action = launcherActions().first(where: { $0.kind == kind }), action.available else { return }
+        guard unavailableHint(kind, in: project) == nil else { return }
         if kind != .terminal, let existing = surfaces.first(where: { $0.kind == kind }) {
             show(existing.id)
             return
@@ -703,10 +690,7 @@ final class PanelState {
     }
 
     func evaluateProactive() {
-        guard let conversation, conversation.thread == thread else {
-            wasBusy = false
-            return
-        }
+        guard let conversation else { return }
         let busy = conversation.info?.thread == thread && conversation.info?.busy == true
         if busy, !wasBusy {
             turnRevision = userRevision
@@ -725,8 +709,8 @@ final class PanelState {
               activeContent?.kind != .pullRequest, activeContent?.kind != .pullRequests,
               Self.turnWarrantsDiff(conversation.items) else { return }
         reveal(.diff)
-        if case .diff(let model) = activeContent?.content, model.thread != nil {
-            Self.load(model, scope: .latestTurn)
+        if case .diff(let model) = activeContent?.content, let thread = model.thread {
+            Self.load(model, scope: .latestTurn(thread: thread))
         }
     }
 
@@ -760,7 +744,7 @@ final class PanelState {
         case .terminal:
             guard let project else { return nil }
             let group = TerminalGroup(deck: deck(for: project))
-            group.add(axis: nil)
+            group.add(axis: .sideBySide)
             return .terminal(group)
         case .files:
             guard let project else { return nil }
@@ -788,8 +772,6 @@ final class PanelState {
             let model = DeviceModel(workspace: workspace)
             model.load()
             return .device(model)
-        case .file:
-            return nil
         }
     }
 }

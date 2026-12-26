@@ -137,13 +137,17 @@ enum PageFormat {
 
 extension Sequence {
     func groupedInOrder<Key: Hashable>(by key: (Element) -> Key) -> [(key: Key, items: [Element])] {
-        var order: [Key] = []
-        var groups: [Key: [Element]] = [:]
+        var positions: [Key: Int] = [:]
+        var groups: [(key: Key, items: [Element])] = []
         for element in self {
             let value = key(element)
-            if groups[value] == nil { order.append(value) }
-            groups[value, default: []].append(element)
+            if let position = positions[value] {
+                groups[position].items.append(element)
+            } else {
+                positions[value] = groups.count
+                groups.append((key: value, items: [element]))
+            }
         }
-        return order.map { ($0, groups[$0] ?? []) }
+        return groups
     }
 }

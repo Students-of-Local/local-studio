@@ -15,17 +15,20 @@ struct ComposerView: View {
     var body: some View {
         let conversation = store.conversation
         let draft = conversation.composer(project: project)
-        let source = ComposerSuggestionSource(store: store)
-        let suggestions = trigger.map { source.items(for: $0) } ?? []
+        let menu = trigger.map { ComposerSuggestionSource(store: store).menu(for: $0) }
+        let suggestions = menu?.items ?? []
         let resting = isResting(draft)
         let expanded = min(max(height, lineHeight), 220)
         let textHeight = resting ? lineHeight : expanded
+        let insets = resting
+            ? EdgeInsets(top: restingInset, leading: 16, bottom: restingInset, trailing: 48)
+            : EdgeInsets(top: Self.textTop, leading: 16, bottom: Self.controlsBand, trailing: 16)
         VStack(alignment: .leading, spacing: 0) {
-            if let trigger, !resting {
+            if let menu {
                 SuggestionList(
                     suggestions: suggestions,
                     highlighted: min(highlighted, max(suggestions.count - 1, 0)),
-                    empty: source.emptyText(for: trigger)
+                    empty: menu.empty
                 ) { accept($0, draft: draft) }
                 Hairline()
             }
@@ -58,10 +61,7 @@ struct ComposerView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .padding(.leading, 16)
-            .padding(.trailing, resting ? 48 : 16)
-            .padding(.top, resting ? restingInset : Self.textTop)
-            .padding(.bottom, resting ? restingInset : Self.controlsBand)
+            .padding(insets)
         }
         .overlay(alignment: .bottom) {
             HStack(spacing: 2) {
@@ -82,7 +82,7 @@ struct ComposerView: View {
         }
         .cardSurface(radius: 20, stroke: Theme.input)
         .onHover { hovering = $0 }
-        .animation(Self.motion, value: resting)
+        .animation(Motion.structural, value: resting)
         .frame(height: resting ? Self.textTop + expanded + Self.controlsBand : nil, alignment: .bottom)
         .task(id: project) {
             conversation.draftProject = project
@@ -129,10 +129,6 @@ struct ComposerView: View {
 
     private var restingInset: CGFloat {
         Self.controlsBottom + Self.controlsHeight / 2 - lineHeight / 2
-    }
-
-    private static var motion: Animation? {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .smooth(duration: 0.22)
     }
 
     private var placeholder: String {
@@ -197,21 +193,24 @@ struct ComposerView: View {
 
     private func handle(_ key: ComposerKey, caret: Int, draft: ComposerDraft, suggestions: [ComposerSuggestion]) -> Bool {
         if trigger != nil {
-            switch key {
-            case .up where !suggestions.isEmpty:
-                highlighted = max(min(highlighted, suggestions.count - 1) - 1, 0)
-                return true
-            case .down where !suggestions.isEmpty:
-                highlighted = min(highlighted + 1, suggestions.count - 1)
-                return true
-            case .enter(false, false, false) where !suggestions.isEmpty, .tab where !suggestions.isEmpty:
-                accept(suggestions[min(highlighted, suggestions.count - 1)], draft: draft)
-                return true
-            case .escape:
+            if case .escape = key {
                 trigger = nil
                 return true
-            default:
-                break
+            }
+            if !suggestions.isEmpty {
+                switch key {
+                case .up:
+                    highlighted = max(min(highlighted, suggestions.count - 1) - 1, 0)
+                    return true
+                case .down:
+                    highlighted = min(highlighted + 1, suggestions.count - 1)
+                    return true
+                case .enter(false, false, false), .tab:
+                    accept(suggestions[min(highlighted, suggestions.count - 1)], draft: draft)
+                    return true
+                default:
+                    break
+                }
             }
         }
         switch key {
@@ -300,16 +299,12 @@ enum SubmitIntent {
 
     static func resolve(shift: Bool, command: Bool, running: Bool, shortcut: SendShortcut, text: String) -> SubmitIntent? {
         let requiresModifier = shortcut == .modEnter || (shortcut == .modEnterMultiline && text.contains(where: \.isNewline))
-        if requiresModifier, !command {
-            return nil
+        if requiresModifier {
+            guard command, !shift || running else { return nil }
+            return shift ? .alternate : .send
         }
-        if shift, !(requiresModifier && command && running) {
-            return nil
-        }
-        if running, command, !requiresModifier || shift {
-            return .alternate
-        }
-        return .send
+        guard !shift else { return nil }
+        return running && command ? .alternate : .send
     }
 }
 

@@ -199,7 +199,7 @@ final class ThemeStore {
         didSet { if preview != oldValue { rebuild() } }
     }
 
-    @ObservationIgnored private(set) var palettes: [ThemeAppearance: ThemePalette] = [.dark: LegacyPalette.dark, .light: LegacyPalette.light]
+    @ObservationIgnored private(set) var palettes = (dark: LegacyPalette.dark, light: LegacyPalette.light)
     @ObservationIgnored private var snapshot: ThemeSettingsSnapshot?
     @ObservationIgnored let builtIns = ThemeLibrary.builtIns
 
@@ -226,7 +226,7 @@ final class ThemeStore {
             interfaceFontSize: settings.interfaceFontSize, codeFont: settings.codeFont, codeFontSize: settings.codeFontSize,
             smoothing: settings.fontSmoothing
         )
-        if !editorOpen, preview != nil { preview = nil }
+        if !editorOpen { preview = nil }
         guard next != snapshot else { return }
         let previous = snapshot
         snapshot = next
@@ -281,23 +281,21 @@ final class ThemeStore {
         let theme = preview ?? active
         let dark = shownPalette(theme, .dark)
         let light = shownPalette(theme, .light)
-        palettes = [.dark: dark, .light: light]
+        palettes = (dark: dark, light: light)
         ThemeTokens.shared.publish(dark: dark, light: light)
         if let scheme = snapshot?.scheme { applyAppearance(scheme) }
     }
 
     private func shownPalette(_ theme: ThemeDefinition, _ appearance: ThemeAppearance) -> ThemePalette {
-        var palette = theme.id == ThemeLibrary.defaultId
-            ? LegacyPalette.palette(appearance)
-            : Self.resolve(theme, appearance)
-        palette = Self.adjust(palette, contrast: Double(contrast), appearance: appearance)
+        var palette = Self.adjust(Self.resolve(theme, appearance), contrast: Double(contrast), appearance: appearance)
         palette.colors[.overlay]?.alpha = 0.7 + 0.3 * Double(min(glass, 100)) / 100
         return palette
     }
 
     static func resolve(_ theme: ThemeDefinition, _ appearance: ThemeAppearance) -> ThemePalette {
-        let source = theme.colors(for: appearance) ?? theme.colors(for: theme.appearance) ?? [:]
-        let standard = ThemeLibrary.bundle?.standard[appearance.rawValue] ?? [:]
+        guard theme.id != ThemeLibrary.defaultId else { return LegacyPalette.palette(appearance) }
+        let source = theme.colors(for: appearance) ?? theme.colors
+        let standard = ThemeLibrary.standardColors(appearance)
         func role(_ name: String) -> RGBA? {
             (source[name] ?? standard[name]).flatMap(ThemeColorParser.parse)
         }

@@ -7,7 +7,7 @@ final class MarkdownLayoutManager: NSLayoutManager {
     var drawsTable = false
 
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int, forCharacterRange charRange: NSRange, color: NSColor) {
-        guard !drawsTable, let container = textContainers.first else {
+        guard !drawsTable else {
             super.fillBackgroundRectArray(rectArray, count: rectCount, forCharacterRange: charRange, color: color)
             return
         }
@@ -15,7 +15,7 @@ final class MarkdownLayoutManager: NSLayoutManager {
         let text = (textStorage?.string ?? "") as NSString
         let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
         var rects: [NSRect] = []
-        enumerateLineFragments(forGlyphRange: glyphs) { fragment, used, _, line, _ in
+        enumerateLineFragments(forGlyphRange: glyphs) { fragment, used, container, line, _ in
             let range = NSIntersectionRange(line, glyphs)
             guard range.length > 0 else { return }
             var characters = self.characterRange(forGlyphRange: range, actualGlyphRange: nil)
@@ -70,17 +70,7 @@ extension NSResponder {
     }
 }
 
-final class MarkdownCellMark: NSObject {
-    let table: Int
-    let row: Int
-    let column: Int
-
-    init(table: Int, row: Int, column: Int) {
-        self.table = table
-        self.row = row
-        self.column = column
-    }
-}
+final class MarkdownCellMark: NSObject {}
 
 struct MarkdownSource: Hashable {
     let text: String
@@ -225,7 +215,6 @@ private struct MarkdownStringBuilder {
     var codeBlocks: [MarkdownCodeBlock] = []
     var pending: [HighlightKey] = []
     private var group = 0
-    private var tables = 0
     private let textColor: NSColor
     private let secondaryColor: NSColor
     private let inlineCodeBackground: NSColor
@@ -269,17 +258,14 @@ private struct MarkdownStringBuilder {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 3
         style.paragraphSpacingBefore = spacing
-        let base = CGFloat(quote) * MarkdownMetrics.quoteIndent + CGFloat(max(depth - 1, 0)) * MarkdownMetrics.listIndent
+        let indent = CGFloat(quote) * MarkdownMetrics.quoteIndent + CGFloat(depth) * MarkdownMetrics.listIndent
+        style.firstLineHeadIndent = indent
+        style.headIndent = indent
         if depth > 0 {
-            style.firstLineHeadIndent = marker == nil ? base + MarkdownMetrics.listIndent : base
-            style.headIndent = base + MarkdownMetrics.listIndent
             style.tabStops = [
-                NSTextTab(textAlignment: .right, location: base + 14),
-                NSTextTab(textAlignment: .left, location: base + MarkdownMetrics.listIndent),
+                NSTextTab(textAlignment: .right, location: indent - MarkdownMetrics.listIndent + 14),
+                NSTextTab(textAlignment: .left, location: indent),
             ]
-        } else {
-            style.firstLineHeadIndent = base
-            style.headIndent = base
         }
         let font = NSFont.systemFont(ofSize: size)
         var attributes: [NSAttributedString.Key: Any] = [
@@ -292,7 +278,8 @@ private struct MarkdownStringBuilder {
             attributes[.foregroundColor] = secondaryColor
             attributes[.markdownQuote] = quote
         }
-        if depth > 0, let marker {
+        if let marker {
+            style.firstLineHeadIndent = indent - MarkdownMetrics.listIndent
             var markerAttributes = attributes
             markerAttributes[.foregroundColor] = secondaryColor
             markerAttributes[.font] = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
@@ -317,7 +304,7 @@ private struct MarkdownStringBuilder {
     private mutating func code(_ code: String, language: String?, spacing: CGFloat) {
         let lines = (code.isEmpty ? "\u{200B}" : code).components(separatedBy: "\n")
         let font = Theme.codeFont(ThemeStore.shared.codeFontSize)
-        let key = HighlightKey(text: code, language: language, path: nil)
+        let key = HighlightKey(text: code, language: language)
         let segments = code.isEmpty ? [] : SyntaxHighlighter.shared.cachedSegments(key)
         let start = output.length
         for (index, line) in lines.enumerated() {
@@ -371,15 +358,15 @@ private struct MarkdownStringBuilder {
 
     private mutating func table(_ rows: [[AttributedString]], spacing: CGFloat) {
         let table = NSTextTable()
-        table.numberOfColumns = max(rows.map(\.count).max() ?? 1, 1)
+        table.numberOfColumns = rows.reduce(1) { max($0, $1.count) }
         table.collapsesBorders = true
         table.hidesEmptyCells = false
         table.setWidth(spacing, type: .absoluteValueType, for: .margin, edge: .minY)
         table.setWidth(1, type: .absoluteValueType, for: .margin, edge: .maxX)
-        tables += 1
         let hairline = NSColor(Theme.hairline)
         let header = NSColor(Theme.message)
         for (row, cells) in rows.enumerated() {
+            let mark = MarkdownCellMark()
             for (column, cell) in cells.enumerated() {
                 let block = MarkdownTableCell(table: table, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
                 block.setBorderColor(hairline)
@@ -399,7 +386,7 @@ private struct MarkdownStringBuilder {
                     .font: font,
                     .foregroundColor: textColor,
                     .paragraphStyle: style,
-                    .markdownCell: MarkdownCellMark(table: tables, row: row, column: column),
+                    .markdownCell: mark,
                     .markdownGroup: group,
                 ]
                 append(cell, attributes: attributes, font: font)
@@ -501,40 +488,24 @@ enum MarkdownCopy {
 
     private static func text(_ string: NSAttributedString, range: NSRange) -> String {
         let source = string.string as NSString
-        var parts: [(group: Int, text: String)] = []
-        var row: (table: Int, row: Int)?
-        var cells: [String] = []
-        var rowGroup = 0
-
-        func flushRow() {
-            guard row != nil else { return }
-            parts.append((rowGroup, cells.joined(separator: "\t")))
-            row = nil
-            cells = []
-        }
-
+        var parts: [(group: Int, cell: MarkdownCellMark?, text: String)] = []
         source.enumerateSubstrings(in: range, options: [.byParagraphs, .substringNotRequired]) { _, paragraph, _, _ in
-            guard paragraph.length > 0 || paragraph.location < source.length else { return }
-            let location = min(paragraph.location, max(source.length - 1, 0))
-            let attributes = string.attributes(at: location, effectiveRange: nil)
-            let group = attributes[.markdownGroup] as? Int ?? 0
-            let cell = attributes[.markdownCell] as? MarkdownCellMark
-            if let current = row, cell.map({ ($0.table, $0.row) != (current.table, current.row) }) ?? true {
-                flushRow()
-            }
+            guard paragraph.location < source.length else { return }
+            let attributes = string.attributes(at: paragraph.location, effectiveRange: nil)
             guard attributes[.markdownRule] == nil else { return }
+            let group = attributes[.markdownGroup] as? Int ?? 0
             let text = visible(string, paragraph)
-            if let cell {
-                if row == nil {
-                    row = (cell.table, cell.row)
-                    rowGroup = group
-                }
-                cells.append(text.trimmingCharacters(in: .whitespaces))
+            guard let cell = attributes[.markdownCell] as? MarkdownCellMark else {
+                parts.append((group, nil, text))
+                return
+            }
+            let trimmed = text.trimmingCharacters(in: .whitespaces)
+            if parts.last?.cell === cell {
+                parts[parts.count - 1].text += "\t" + trimmed
             } else {
-                parts.append((group, text))
+                parts.append((group, cell, trimmed))
             }
         }
-        flushRow()
         var result = ""
         var previous: Int?
         for part in parts {
@@ -638,10 +609,10 @@ final class MarkdownNSTextView: NSTextView {
             selectedRanges = selection
         }
         measured = nil
-        syncHeaders()
+        syncHeaders(next.codeBlocks)
         needsLayout = true
         needsDisplay = true
-        highlightPending()
+        highlightPending(next.pending)
     }
 
     func height(for width: CGFloat) -> CGFloat {
@@ -653,9 +624,9 @@ final class MarkdownNSTextView: NSTextView {
         }
         layoutManager.ensureLayout(for: textContainer)
         let boxes = rawCodeBoxes()
-        offset = max(0, -(boxes.map(\.minY).min() ?? 0))
+        offset = boxes.reduce(0) { max($0, -$1.minY) }
         (layoutManager as? MarkdownLayoutManager)?.containerOrigin = NSPoint(x: 0, y: offset)
-        let bottom = max(layoutManager.usedRect(for: textContainer).maxY, boxes.map(\.maxY).max() ?? 0)
+        let bottom = boxes.reduce(layoutManager.usedRect(for: textContainer).maxY) { max($0, $1.maxY) }
         let height = ceil(bottom + offset)
         measured = (width, height)
         return height
@@ -770,8 +741,7 @@ final class MarkdownNSTextView: NSTextView {
         return rawCodeBoxes().map { $0.offsetBy(dx: origin.x, dy: origin.y) }
     }
 
-    private func syncHeaders() {
-        let blocks = rendering?.codeBlocks ?? []
+    private func syncHeaders(_ blocks: [MarkdownCodeBlock]) {
         while headers.count > blocks.count {
             headers.removeLast().removeFromSuperview()
         }
@@ -790,10 +760,9 @@ final class MarkdownNSTextView: NSTextView {
         }
     }
 
-    private func highlightPending() {
-        guard let rendering, !rendering.pending.isEmpty, !highlighting else { return }
+    private func highlightPending(_ keys: [HighlightKey]) {
+        guard !keys.isEmpty, !highlighting else { return }
         highlighting = true
-        let keys = rendering.pending
         Task { [weak self] in
             for key in keys {
                 _ = await SyntaxHighlighter.shared.segments(key)
@@ -813,7 +782,7 @@ struct CodeBlockHeader: View, Equatable {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(language?.isEmpty == false ? language ?? "" : "text")
+            Text(language?.nonEmpty ?? "text")
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.secondaryText)
             Spacer(minLength: 8)

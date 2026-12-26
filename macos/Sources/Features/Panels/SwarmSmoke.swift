@@ -59,7 +59,7 @@ final class SwarmSmoke {
     }
 
     private func finished() async throws {
-        store.conversation.send(Self.sum, project: store.inbox.currentProject, steer: false)
+        store.conversation.send(Self.sum, project: store.inbox.currentProject)
         try await wait("an agent of the swarm works", Self.turn) { working(besides: []) != nil }
         try await wait("the Agents panel opened by itself", 5) { panels.rightPanelOpen && panels.activeContent?.kind == .agents }
         try await picture("running")
@@ -78,7 +78,7 @@ final class SwarmSmoke {
 
     private func stopped() async throws {
         let known = Set(panels.swarms.map(\.id))
-        store.conversation.send(Self.slow, project: store.inbox.currentProject, steer: false)
+        store.conversation.send(Self.slow, project: store.inbox.currentProject)
         try await wait("an agent of a second swarm works", Self.turn) { working(besides: known) != nil }
         guard let run = working(besides: known) else { throw Failure(message: "the second swarm ended before Stop") }
         try await picture("before-stop")
@@ -144,7 +144,6 @@ final class SwarmSmoke {
     }
 
     private func finish(passed: Bool, _ detail: String) {
-        print(passed ? "PASS macOS swarm smoke: \(detail)" : "FAIL macOS swarm smoke: \(detail)")
-        store.quitAutomation(passed: passed)
+        store.quitAutomation("macOS swarm smoke", passed: passed, detail)
     }
 }

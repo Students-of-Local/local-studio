@@ -19,26 +19,8 @@ struct InboxSections: Equatable {
         rows.isEmpty
     }
 
-    subscript(shelf: InboxShelf) -> [ThreadRow] {
-        switch shelf {
-        case .working: working
-        case .snoozed: snoozed
-        case .settled: settled
-        }
-    }
-}
-
-enum InboxShelf: String, CaseIterable {
-    case working
-    case snoozed
-    case settled
-
-    var title: String {
-        switch self {
-        case .working: "Working"
-        case .snoozed: "Snoozed"
-        case .settled: "Settled"
-        }
+    subscript(shelf: Shelf) -> [ThreadRow] {
+        rows[shelf, default: []]
     }
 }
 
@@ -46,8 +28,7 @@ enum InboxChange: Equatable {
     case pinned(Bool)
     case settled(Bool)
     case archived(Bool)
-    case snoozed(until: Int64?)
-    case restoredSnooze([String: Int64?])
+    case snoozed(until: [String: Int64])
     case unread(Bool)
 
     func apply(to studio: Studio, thread: String) {
@@ -55,8 +36,7 @@ enum InboxChange: Equatable {
         case .pinned(let value): studio.setPinned(thread: thread, pinned: value)
         case .settled(let value): studio.setSettled(thread: thread, settled: value)
         case .archived(let value): studio.setArchived(thread: thread, archived: value)
-        case .snoozed(let until): studio.snooze(thread: thread, until: until)
-        case .restoredSnooze(let previous): studio.snooze(thread: thread, until: previous[thread] ?? nil)
+        case .snoozed(let until): studio.snooze(thread: thread, until: until[thread])
         case .unread(let value): studio.markUnread(thread: thread, unread: value)
         }
     }
@@ -86,6 +66,7 @@ struct FanOutPosition: Equatable {
 @Observable
 final class InboxStore {
     static let settledPage = 10
+    private static let shelves: [Shelf] = [.working, .snoozed, .settled]
 
     private(set) var projects: [Project] = []
     private(set) var threads: [ThreadRow] = []
@@ -105,7 +86,7 @@ final class InboxStore {
     var query = "" {
         didSet {
             guard query != oldValue else { return }
-            search = nil
+            searchRequest = nil
             threadSearch = []
             searchingMessages = !trimmedQuery.isEmpty
             rebuild()
@@ -114,7 +95,7 @@ final class InboxStore {
     var projectFilter: String? {
         didSet { if projectFilter != oldValue { rebuild() } }
     }
-    var collapsed: Set<InboxShelf> = [] {
+    var collapsed: Set<Shelf> = [] {
         didSet { if collapsed != oldValue { rebuildOrder() } }
     }
     var settledLimit = InboxStore.settledPage {
@@ -134,7 +115,7 @@ final class InboxStore {
     @ObservationIgnored private var projectChosen = false
     private var index: [String: ThreadRow] = [:]
     @ObservationIgnored private var titleMatches: [ThreadRow] = []
-    @ObservationIgnored private var search: (request: String, query: String)?
+    @ObservationIgnored private(set) var searchRequest: String?
     @ObservationIgnored private(set) var threadsRevision = 0
     @ObservationIgnored private var pendingRows: [ThreadRow] = []
     private var pendingIndex: [String: ThreadRow] = [:]
@@ -163,8 +144,7 @@ final class InboxStore {
     }
 
     func setProjectIcon(_ project: String, _ icon: String?) {
-        let value = icon?.trimmingCharacters(in: .whitespacesAndNewlines)
-        core.run { $0.setProjectIcon(project: project, icon: value?.isEmpty == true ? nil : value) }
+        core.run { $0.setProjectIcon(project: project, icon: icon) }
     }
 
     private(set) var projectScripts: [String: [ProjectScript]] = [:]
@@ -174,10 +154,6 @@ final class InboxStore {
     private(set) var computer: [String: ComputerUse] = [:]
     private(set) var computerBar: String?
     private(set) var computerSwitch: Bool?
-
-    var searchRequest: String? {
-        search?.request
-    }
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -213,19 +189,11 @@ final class InboxStore {
 
     func searchMessages() {
         let needle = trimmedQuery
-        guard !needle.isEmpty else {
-            search = nil
-            searchingMessages = false
-            return
-        }
-        guard search?.query != needle else { return }
-        if let replaced = search?.request {
-            requests.settle(replaced)
-        }
+        guard !needle.isEmpty, searchRequest == nil else { return }
         let request = requests.issue { [weak self] outcome in
             if case .failed = outcome { self?.searchingMessages = false }
         }
-        search = (request, needle)
+        searchRequest = request
         searchingMessages = true
         core.run { $0.searchThreads(request: request, query: needle, limit: 40) }
     }
@@ -312,11 +280,6 @@ final class InboxStore {
         computer[thread] = state
     }
 
-    var driving: (thread: String, state: ComputerUse)? {
-        guard let thread = computerBar, let state = computer[thread] else { return nil }
-        return (thread, state)
-    }
-
     func setComputerBar(_ thread: String?) {
         computerBar = thread
     }
@@ -386,8 +349,9 @@ final class InboxStore {
     }
 
     func snooze(_ ids: [String], until: Int64?) {
-        let previous = Dictionary(ids.map { ($0, index[$0]?.snoozedUntil) }, uniquingKeysWith: { first, _ in first })
-        commit(ids, .snoozed(until: until), until == nil ? "Woke" : "Snoozed", revert: .restoredSnooze(previous))
+        let previous: [String: Int64] = ids.reduce(into: [:]) { $0[$1] = index[$1]?.snoozedUntil }
+        let next: [String: Int64] = ids.reduce(into: [:]) { $0[$1] = until }
+        commit(ids, .snoozed(until: next), until == nil ? "Woke" : "Snoozed", revert: .snoozed(until: previous))
     }
 
     func markUnread(_ ids: [String], _ unread: Bool) {
@@ -400,7 +364,6 @@ final class InboxStore {
     }
 
     func delete(_ ids: [String]) {
-        guard !ids.isEmpty else { return }
         core.run { studio in ids.forEach { studio.deleteThread(thread: $0) } }
         selection.subtract(ids)
         undo = nil
@@ -423,7 +386,7 @@ final class InboxStore {
         undo = nil
     }
 
-    func toggleShelf(_ shelf: InboxShelf) {
+    func toggleShelf(_ shelf: Shelf) {
         collapsed.formSymmetricDifference([shelf])
     }
 
@@ -431,7 +394,7 @@ final class InboxStore {
         settledLimit += Self.settledPage
     }
 
-    func expandedRows(_ shelf: InboxShelf) -> [ThreadRow] {
+    func expandedRows(_ shelf: Shelf) -> [ThreadRow] {
         Array(sections[shelf].prefix(shelf == .settled ? settledLimit : .max))
     }
 
@@ -528,7 +491,7 @@ final class InboxStore {
     private func rebuildOrder() {
         let order: [String] = if trimmedQuery.isEmpty {
             sections.pinned.map(\.id) + sections.active.map(\.id)
-                + InboxShelf.allCases.filter { !collapsed.contains($0) }.flatMap { expandedRows($0).map(\.id) }
+                + Self.shelves.filter { !collapsed.contains($0) }.flatMap { expandedRows($0).map(\.id) }
         } else {
             searchEntries.map(\.id)
         }

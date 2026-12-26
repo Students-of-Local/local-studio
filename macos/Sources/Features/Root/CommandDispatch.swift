@@ -3,7 +3,6 @@ import LocalStudioKit
 import SwiftUI
 
 extension StudioStore {
-    private static let focusClauses: [ChordClause] = [.terminalFocus, .previewFocus, .modelPickerOpen, .usagePageOpen, .timelineFocus]
     private static let editChords: Set<String> = ["cmd+c", "cmd+x", "cmd+v", "cmd+a"]
 
     func binding(_ command: String) -> Keybinding? {
@@ -30,8 +29,12 @@ extension StudioStore {
         shell.probe.ran(command)
     }
 
+    func hasAction(_ command: String) -> Bool {
+        builtin(command) != nil || commands.canPerform(command)
+    }
+
     func canDispatch(_ command: String) -> Bool {
-        if builtin(command) != nil || commands.canPerform(command) { return true }
+        if hasAction(command) { return true }
         guard let chord = binding(command)?.shortcut else { return false }
         return pages.keybindingIndex.sharing(chord).contains { $0.command != command && commands.canPerform($0.command) }
     }
@@ -46,7 +49,7 @@ extension StudioStore {
         } else {
             let peers = pages.keybindingIndex.sharing(chord).filter { !Self.isFocusScoped($0) }
             if peers.count > 1 {
-                let owner = peers.first { builtin($0.command) != nil || commands.canPerform($0.command) } ?? peers[0]
+                let owner = peers.first { hasAction($0.command) } ?? peers[0]
                 if owner.command != command { return nil }
             }
         }
@@ -54,8 +57,7 @@ extension StudioStore {
     }
 
     private static func isFocusScoped(_ binding: Keybinding) -> Bool {
-        guard let when = binding.when else { return false }
-        return focusClauses.contains(where: when.asserts)
+        specificity(binding.when) > 0
     }
 
     private func clauseHolds(_ binding: Keybinding) -> Bool {
@@ -114,12 +116,8 @@ extension StudioStore {
         case "focus.composer":
             guard shell.route == .thread else { return nil }
             return { self.focus(.composer) }
-        case "rightPanel.previousTab":
-            guard onThread, panels.rightPanelOpen, panels.surfaces.count > 1 else { return nil }
-            return { self.stepPanelTab(-1) }
-        case "rightPanel.nextTab":
-            guard onThread, panels.rightPanelOpen, panels.surfaces.count > 1 else { return nil }
-            return { self.stepPanelTab(1) }
+        case "rightPanel.previousTab": return panelTabStep(-1)
+        case "rightPanel.nextTab": return panelTabStep(1)
         case "timeline.copyMessage":
             guard shell.region == .timeline, shell.timelineCursor != nil else { return nil }
             return { _ = self.copyTimelineMessage() }
@@ -143,6 +141,11 @@ extension StudioStore {
                   let target = inbox.jumpTarget(number) else { return nil }
             return { self.open(target) }
         }
+    }
+
+    private func panelTabStep(_ offset: Int) -> (@MainActor () -> Void)? {
+        guard shell.route == .thread, panels.rightPanelOpen, panels.surfaces.count > 1 else { return nil }
+        return { self.stepPanelTab(offset) }
     }
 
     func togglePalette(_ page: PalettePage) {

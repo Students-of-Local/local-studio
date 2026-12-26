@@ -85,11 +85,11 @@ final class ComposerVim {
         if key.control {
             clearPending()
             if input == "r" {
-                history(redo: true, times: 1, in: textView)
+                history(in: textView) { if $0.canRedo { $0.redo() } }
             }
             return true
         }
-        if input.count == 1, let digit = Int(input), digit > 0 || count > 0 {
+        if let digit = Int(input), digit > 0 || count > 0 {
             count = min(count * 10 + digit, 9_999)
             return true
         }
@@ -108,7 +108,7 @@ final class ComposerVim {
         if let op = pendingOperator {
             let raw = count > 0 || operatorCount > 0 ? max(count, 1) * max(operatorCount, 1) : 0
             clearPending()
-            if motion == nil, input == op.rawValue {
+            if input == op.rawValue {
                 linewise(op, count: max(raw, 1), in: textView)
             } else if let motion {
                 apply(op, motion: motion, raw: raw, in: textView)
@@ -157,7 +157,11 @@ final class ComposerVim {
         case "p", "P":
             put(after: input == "p", count: count, in: textView)
         case "u":
-            history(redo: false, times: count, in: textView)
+            history(in: textView) { manager in
+                for _ in 0 ..< count where manager.canUndo {
+                    manager.undo()
+                }
+            }
         default:
             enter(input, caret: caret, line: line, text: text, in: textView)
         }
@@ -168,7 +172,7 @@ final class ComposerVim {
         case "i":
             enterInsert(at: caret, in: textView)
         case "a":
-            enterInsert(at: caret < line.contentsEnd ? text.next(caret) : caret, in: textView)
+            enterInsert(at: text.advance(caret, by: 1, limit: line.contentsEnd), in: textView)
         case "A":
             enterInsert(at: line.contentsEnd, in: textView)
         case "I":
@@ -233,12 +237,14 @@ final class ComposerVim {
         case .right:
             return text.advance(caret, by: count, limit: line.contentsEnd)
         case .down, .up:
-            guard let destination = vertical(from: line, count: count, down: motion == .down, text: text) else { return nil }
+            let destination = vertical(from: line, count: count, down: motion == .down, text: text)
+            guard destination.start != line.start else { return nil }
             let goal = column ?? caret - line.start
             column = goal
             return destination.start + min(goal, destination.contentsEnd - destination.start)
         case .nextLine:
-            return vertical(from: line, count: count, down: true, text: text).map { text.firstNonBlank($0) }
+            let destination = vertical(from: line, count: count, down: true, text: text)
+            return destination.start == line.start ? nil : text.firstNonBlank(destination)
         case .wordForward:
             return text.repeating(count, from: caret, step: text.wordForward(from:))
         case .wordBackward:
@@ -250,22 +256,22 @@ final class ComposerVim {
         case .firstNonBlank:
             return text.firstNonBlank(line)
         case .lineEnd:
-            return (vertical(from: line, count: count - 1, down: true, text: text) ?? line).contentsEnd
-        case .documentStart:
-            return text.firstNonBlank(raw > 0 ? text.line(number: raw) : text.line(at: 0))
-        case .documentEnd:
-            return text.firstNonBlank(raw > 0 ? text.line(number: raw) : text.lastLine)
+            return vertical(from: line, count: count - 1, down: true, text: text).contentsEnd
+        case .documentEnd where raw == 0:
+            return text.firstNonBlank(text.lastLine)
+        case .documentStart, .documentEnd:
+            return text.firstNonBlank(vertical(from: text.line(at: 0), count: raw - 1, down: true, text: text))
         }
     }
 
-    private func vertical(from line: VimLine, count: Int, down: Bool, text: VimText) -> VimLine? {
+    private func vertical(from line: VimLine, count: Int, down: Bool, text: VimText) -> VimLine {
         var current = line
         var moved = 0
         while moved < count, let next = down ? text.lineBelow(current) : text.lineAbove(current) {
             current = next
             moved += 1
         }
-        return moved == 0 && count > 0 ? nil : current
+        return current
     }
 }
 
@@ -292,7 +298,7 @@ extension ComposerVim {
     private func linewise(_ op: VimOperator, count: Int, in textView: NSTextView) {
         let text = VimText(textView.string)
         let first = text.line(at: text.rest(textView.selectedRange().location))
-        let last = vertical(from: first, count: max(count, 1) - 1, down: true, text: text) ?? first
+        let last = vertical(from: first, count: count - 1, down: true, text: text)
         lines(op, from: first, to: last, in: textView)
     }
 
@@ -311,14 +317,8 @@ extension ComposerVim {
             replace(NSRange(start ..< max(start, last.contentsEnd)), with: "", in: textView)
             enterInsert(at: start, in: textView)
         case .delete:
-            let range: NSRange
-            if last.hasBreak {
-                range = NSRange(first.start ..< last.end)
-            } else if first.start > 0 {
-                range = NSRange(first.start - 1 ..< last.contentsEnd)
-            } else {
-                range = NSRange(location: 0, length: text.length)
-            }
+            let start = last.hasBreak ? first.start : max(first.start - 1, 0)
+            let range = NSRange(start ..< last.end)
             guard replace(range, with: "", in: textView) else { return }
             let updated = VimText(textView.string)
             place(updated.rest(updated.firstNonBlank(updated.line(at: range.location))), in: textView)
@@ -333,41 +333,36 @@ extension ComposerVim {
         let body = String(repeating: register.text, count: count)
         let length = (body as NSString).length
         guard register.linewise else {
-            let location = after && caret < line.contentsEnd ? text.next(caret) : caret
+            let location = after ? text.advance(caret, by: 1, limit: line.contentsEnd) : caret
             guard replace(NSRange(location: location, length: 0), with: body, in: textView) else { return }
             place(VimText(textView.string).rest(location + length - 1), in: textView)
             return
         }
         let location: Int
+        let start: Int
         let inserted: String
         if !after {
             location = line.start
+            start = location
             inserted = body
         } else if line.hasBreak {
             location = line.end
+            start = location
             inserted = body
         } else {
             location = line.contentsEnd
+            start = location + 1
             inserted = "\n" + (body as NSString).substring(to: length - 1)
         }
         guard replace(NSRange(location: location, length: 0), with: inserted, in: textView) else { return }
         let updated = VimText(textView.string)
-        let start = after && !line.hasBreak ? location + 1 : location
         place(updated.rest(updated.firstNonBlank(updated.line(at: start))), in: textView)
     }
 
-    private func history(redo: Bool, times: Int, in textView: NSTextView) {
+    private func history(in textView: NSTextView, step: (UndoManager) -> Void) {
         guard let undoManager = textView.undoManager else { return }
         textView.breakUndoCoalescing()
-        for _ in 0 ..< max(times, 1) {
-            if redo, undoManager.canRedo {
-                undoManager.redo()
-            } else if !redo, undoManager.canUndo {
-                undoManager.undo()
-            } else {
-                break
-            }
-        }
+        step(undoManager)
         column = nil
         place(VimText(textView.string).rest(textView.selectedRange().location), in: textView)
     }
@@ -408,7 +403,6 @@ extension ComposerVim {
     }
 
     private func setMode(_ next: VimMode) {
-        guard mode != next else { return }
         mode = next
         onMode?(next)
     }

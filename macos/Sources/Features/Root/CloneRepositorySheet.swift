@@ -39,7 +39,7 @@ struct CloneRepositorySheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button(busy ? "Cloning…" : "Clone") { clone() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(busy || url.trimmingCharacters(in: .whitespaces).isEmpty || parent.isEmpty)
+                    .disabled(busy || url.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .padding(16)
         }
@@ -51,13 +51,10 @@ struct CloneRepositorySheet: View {
     }
 
     private func chooseParent() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Choose"
-        panel.directoryURL = URL(fileURLWithPath: parent, isDirectory: true)
-        guard panel.runModal() == .OK, let chosen = panel.url else { return }
+        guard let chosen = Desktop.chooseFolder(prompt: "Choose", configure: { panel in
+            panel.canCreateDirectories = true
+            panel.directoryURL = URL(fileURLWithPath: parent, isDirectory: true)
+        }) else { return }
         parent = chosen.path
     }
 

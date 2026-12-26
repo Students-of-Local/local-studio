@@ -6,7 +6,7 @@ struct PullRequestsPage: View {
     let store: StudioStore
     var leadingInset: CGFloat = 0
     var tab: PullRequestTab = .summary
-    @State private var filter: PullFilter = .open
+    @State private var filter: PullState? = .open
     @State private var query = ""
     @State private var selected: UInt64?
 
@@ -16,8 +16,8 @@ struct PullRequestsPage: View {
         content
             .pageHeader {
                 PageHeader("Pull Requests", leadingInset: leadingInset) {
-                    if !store.inbox.projects.isEmpty {
-                        Picker("Project", selection: Binding(get: { project ?? "" }, set: { pages.loadPullRequests(project: $0) })) {
+                    if let project, !store.inbox.projects.isEmpty {
+                        Picker("Project", selection: Binding(get: { project }, set: { pages.loadPullRequests(project: $0) })) {
                             ForEach(store.inbox.projects, id: \.id) { project in
                                 Text(project.name).tag(project.id)
                             }
@@ -25,15 +25,15 @@ struct PullRequestsPage: View {
                         .labelsHidden()
                         .fixedSize()
                         Picker("State", selection: $filter) {
-                            ForEach(PullFilter.allCases, id: \.self) { filter in
-                                Text(filter.title).tag(filter)
+                            ForEach(PullState.allCases, id: \.self) { state in
+                                Text(state.label).tag(Optional(state))
                             }
+                            Text("All").tag(PullState?.none)
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
                         .fixedSize()
                         ChromeIconButton("Refresh", symbol: "arrow.clockwise") {
-                            guard let project else { return }
                             pages.loadPullRequests(project: project)
                             if let number = current?.number { pages.loadPullRequest(project: project, number: number) }
                         }
@@ -59,7 +59,7 @@ struct PullRequestsPage: View {
 
     private var visible: [PullRequest] {
         (pulls ?? []).filter { pull in
-            filter.includes(pull.state)
+            (filter == nil || PullState(rawValue: pull.state) == filter)
                 && (query.isEmpty || pull.title.localizedCaseInsensitiveContains(query) || "#\(pull.number)".contains(query)
                     || pull.head.localizedCaseInsensitiveContains(query))
         }
@@ -120,28 +120,6 @@ struct PullRequestsPage: View {
             }
         } else {
             PageEmptyState.loading("Loading pull requests…")
-        }
-    }
-}
-
-enum PullFilter: CaseIterable {
-    case open, merged, closed, all
-
-    var title: String {
-        switch self {
-        case .open: "Open"
-        case .merged: "Merged"
-        case .closed: "Closed"
-        case .all: "All"
-        }
-    }
-
-    func includes(_ state: String) -> Bool {
-        switch self {
-        case .open: PullState(state) == .open
-        case .merged: PullState(state) == .merged
-        case .closed: PullState(state) == .closed
-        case .all: true
         }
     }
 }
@@ -232,7 +210,7 @@ private struct PullDetailView: View {
         .onChange(of: detail?.files, initial: true) { _, files in
             guard let files else { return }
             let model = DiffModel(project: project, thread: nil, workspace: store.workspace, settings: store.pages.settings)
-            model.loaded(files, request: nil)
+            model.loaded(files)
             diff = model
         }
     }
@@ -293,8 +271,7 @@ private struct PullDetailView: View {
         if detail.files.isEmpty {
             PageEmptyState(symbol: "checkmark", title: "No file changes in this pull request.")
         } else if let diff {
-            let settings = store.pages.settings
-            DiffList(model: diff, palette: PanelPalette.diff(settings?.diffColors), fontSize: CGFloat(settings?.codeFontSize ?? 12), panels: store.panels)
+            DiffList(model: diff, settings: store.pages.settings, panels: store.panels)
         }
     }
 }
@@ -321,7 +298,7 @@ private struct PullSummary: View {
                     GridRow {
                         Text("Checks").foregroundStyle(Theme.secondaryText)
                         HStack(spacing: 5) {
-                            ChecksGlyph(summary: detail.checks.isEmpty ? detail.pull.checksSummary : PullChecks.aggregate(detail.checks))
+                            ChecksGlyph(summary: PullChecks.aggregate(detail.checks))
                             Text(PullChecks.summary(detail.checks))
                         }
                     }
@@ -426,10 +403,6 @@ private struct PullTimeline: View {
                         }
                         .padding(.bottom, 14)
                     }
-                }
-                if detail.timeline.isEmpty {
-                    Text("No activity yet.")
-                        .foregroundStyle(Theme.secondaryText)
                 }
             }
             .padding(20)

@@ -5,9 +5,8 @@ struct ComputerUseBar: View {
     let store: StudioStore
 
     var body: some View {
-        if let driving = store.inbox.driving,
-           case .driving(_, let label, let since, let screen) = driving.state {
-            let thread = driving.thread
+        if let thread = store.inbox.computerBar,
+           case .driving(_, let label, let since, let screen) = store.inbox.computer[thread] {
             let here = thread == store.conversation.selectedID
             HStack(spacing: 10) {
                 Image(systemName: "desktopcomputer")

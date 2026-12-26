@@ -4,7 +4,6 @@ import SwiftUI
 
 struct RightPanelView: View {
     let store: StudioStore
-    var leadingInset: CGFloat = 0
     @State private var dragOrigin: CGFloat?
 
     private var panels: PanelState { store.workspace.panels }
@@ -15,7 +14,7 @@ struct RightPanelView: View {
                 ResizeHandle(axis: .horizontal, cursor: .columnResize, gesture: resize)
             }
             VStack(spacing: 0) {
-                PanelTabStrip(panels: panels, leadingInset: panels.rightPanelCovers ? leadingInset : 0)
+                PanelTabStrip(panels: panels)
                 Hairline()
                 Group {
                     if let surface = panels.activeContent {
@@ -76,7 +75,6 @@ struct ResizeHandle<G: Gesture>: View {
 
 private struct PanelTabStrip: View {
     let panels: PanelState
-    let leadingInset: CGFloat
 
     var body: some View {
         let maximize = panels.rightPanelMaximized
@@ -127,10 +125,9 @@ private struct PanelTabStrip: View {
                 }
             }
         }
-        .padding(.leading, leadingInset)
         .padding(.trailing, PanelState.trailingChromeInset)
         .frame(height: Theme.Metrics.titlebarHeight)
-        .background(PanelDragArea())
+        .background(TitlebarDragArea())
     }
 
     private func reveal(_ proxy: ScrollViewProxy) {
@@ -152,7 +149,7 @@ private struct PanelTab: View {
                 panels.show(surface.id)
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: surface.kind.symbol)
+                    Image(systemName: surface.kind?.symbol ?? "doc")
                         .icon(.inline)
                         .accessibilityHidden(true)
                     Text(Self.clip(surface.title))
@@ -208,15 +205,6 @@ private struct PanelTab: View {
     private static func clip(_ title: String) -> String {
         guard title.count > 26 else { return title }
         return "\(title.prefix(12))…\(title.suffix(12))"
-    }
-}
-
-struct PanelDragArea: View {
-    var body: some View {
-        Color.clear
-            .contentShape(Rectangle())
-            .gesture(WindowDragGesture())
-            .allowsWindowActivationEvents(true)
     }
 }
 
@@ -324,8 +312,7 @@ private struct LauncherRow: View {
 
     private var copy: Copy {
         let kind = action.kind
-        guard action.available else {
-            let hint = kind.unavailableHint
+        if let hint = action.unavailable {
             return Copy(detail: hint, help: hint, value: hint, hint: hint)
         }
         return Copy(
@@ -349,7 +336,7 @@ private struct PanelSurfaceView: View {
         case .terminal(let group):
             TerminalGroupSurfaceView(group: group, panels: panels, surface: surface.id)
         case .files(let model):
-            FilesSurfaceView(model: model, panels: panels)
+            FilesSurfaceView(model: model)
         case .diff(let model):
             DiffSurfaceView(model: model, panels: panels)
         case .file(let model):
@@ -385,15 +372,14 @@ struct PanelMessage: View {
     let symbol: String?
     let title: String
     var detail: String?
-    var actionTitle: String?
-    var action: (() -> Void)?
+    var action: (title: String, run: () -> Void)?
 
     static func loading(_ title: String) -> PanelMessage {
         PanelMessage(symbol: nil, title: title)
     }
 
     static func failure(_ title: String, detail: String, retry: @escaping () -> Void) -> PanelMessage {
-        PanelMessage(symbol: "exclamationmark.triangle.fill", title: title, detail: detail, actionTitle: "Try Again", action: retry)
+        PanelMessage(symbol: "exclamationmark.triangle.fill", title: title, detail: detail, action: (title: "Try Again", run: retry))
     }
 
     var body: some View {
@@ -418,8 +404,8 @@ struct PanelMessage: View {
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
             }
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
+            if let action {
+                Button(action.title, action: action.run)
                     .controlSize(.small)
                     .padding(.top, 4)
             }
@@ -449,7 +435,7 @@ struct PanelIconButton: View {
             Image(systemName: symbol)
                 .icon(.control, .primary)
                 .frame(width: 26, height: 26)
-                .background(hovering && enabled ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .hoverSurface(hovering && enabled, radius: 6)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -572,20 +558,18 @@ private struct AgentRow: View {
                     }
                 }
                 if hasDetail {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .icon(.inline, .secondary)
+                    DisclosureChevron(expanded: expanded)
                         .frame(height: 18)
-                        .accessibilityHidden(true)
                 }
             }
             if expanded, hasDetail {
                 VStack(alignment: .leading, spacing: 6) {
-                    if let note = agent.note, !note.isEmpty {
+                    if let note = agent.note {
                         Text(note)
                             .font(.system(size: 12))
                             .textSelection(.enabled)
                     }
-                    if let answer = agent.answer, !answer.isEmpty {
+                    if let answer = agent.answer {
                         MarkdownView(text: String(answer.suffix(6000)), size: 12.5)
                             .textSelection(.enabled)
                     }
@@ -607,7 +591,7 @@ private struct AgentRow: View {
     }
 
     private var hasDetail: Bool {
-        !(agent.note ?? "").isEmpty || !(agent.answer ?? "").isEmpty
+        agent.note != nil || agent.answer != nil
     }
 
     @ViewBuilder private var meta: some View {

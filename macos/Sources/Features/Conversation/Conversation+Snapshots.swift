@@ -7,7 +7,7 @@ extension SnapshotCatalog {
     @MainActor static var conversation: [SnapshotEntry] {
         let thread: @MainActor (StudioStore) -> AnyView = { store in
             store.receive([.connection(state: .ready)])
-            return AnyView(ThreadView(store: store, leadingInset: 0))
+            return AnyView(ThreadView(store: store))
         }
         let fixtures = ConversationFixtures.self
         return [
@@ -431,7 +431,7 @@ extension SnapshotCatalog {
                 updates: [],
                 view: { _ in
                     let rows = ThinkingMenu.rows(levels: ["off", "low", "medium", "high", "xhigh"], current: "high") { _ in }
-                    return AnyView(PickerPanel(title: "Thinking", rows: rows, width: 220) {}.background(Theme.card))
+                    return AnyView(PickerPanel(rows: rows, width: 220) {}.background(Theme.card))
                 }
             ),
             SnapshotEntry(

@@ -12,7 +12,7 @@ final class PullRequestActionState {
 
     private(set) var busy: Busy?
     private(set) var worktree: String?
-    private(set) var notice: ActionNotice?
+    private(set) var notice: RequestOutcome?
     @ObservationIgnored private(set) var request: String?
 
     func checkOut(_ store: StudioStore, project: String, number: UInt64) {
@@ -26,7 +26,7 @@ final class PullRequestActionState {
 
     func merge(_ store: StudioStore, project: String, number: UInt64, method: MergeMethod, finished: @escaping () -> Void) {
         run(store, .merge(method)) { [weak self] text in
-            self?.notice = .done(text.isEmpty ? "Merged #\(number)." : text)
+            self?.notice = .done(text)
             finished()
         } call: { studio, request in
             studio.mergePullRequest(request: request, project: project, number: number, method: method)
@@ -57,7 +57,7 @@ final class PullRequestActionState {
     }
 }
 
-extension ActionNotice {
+extension RequestOutcome {
     func style(done tint: Color) -> (text: String, symbol: String, tint: Color) {
         switch self {
         case .done(let text): (text, "checkmark", tint)

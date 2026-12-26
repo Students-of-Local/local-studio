@@ -4,7 +4,7 @@ import SwiftUI
 
 extension StudioStore {
     func openProjectSettings(_ project: String?) {
-        shell.settingsProject = project ?? inbox.currentProject
+        shell.settingsProject = project
         openSettings(.project)
     }
 
@@ -23,7 +23,7 @@ struct ProjectSettingsPane: View {
         SettingsForm {
             if let project {
                 Section {
-                    Picker("Project", selection: projectBinding) {
+                    Picker("Project", selection: projectBinding(project)) {
                         ForEach(store.inbox.projects, id: \.id) { item in
                             Text(item.name).tag(item.id)
                         }
@@ -101,8 +101,8 @@ struct ProjectSettingsPane: View {
         store.inbox.project(store.shell.settingsProject) ?? store.inbox.project(store.focusedProject) ?? store.inbox.projects.first
     }
 
-    private var projectBinding: Binding<String> {
-        Binding { project?.id ?? "" } set: { store.shell.settingsProject = $0 }
+    private func projectBinding(_ project: Project) -> Binding<String> {
+        Binding { project.id } set: { store.shell.settingsProject = $0 }
     }
 
     private func repositoryText(_ project: Project) -> String {

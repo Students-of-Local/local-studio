@@ -22,7 +22,7 @@ struct StatusBadge: View {
                         .motion(Motion.confirm, value: attention)
                         .accessibilityHidden(true)
                 }
-                if row.status == .working, row.statusSince != nil {
+                if workingSince != nil {
                     TimelineView(.aligned(every: 1)) { context in
                         let text = label(glyph.title, now: context.date)
                         TickingText(text)
@@ -60,8 +60,12 @@ struct StatusBadge: View {
         }
     }
 
+    private var workingSince: Int64? {
+        row.status == .working ? row.statusSince : nil
+    }
+
     private func label(_ title: String, now: Date) -> String {
-        guard row.status == .working, let since = store.conversation.runStart(row.id, reported: row.statusSince) else { return title }
+        guard let since = store.conversation.runStart(row.id, reported: workingSince) else { return title }
         return "\(title) \(RelativeAge.duration(since: since, now: now))"
     }
 
@@ -135,14 +139,8 @@ struct RowSnoozeMenu: View {
 }
 
 struct InboxRowView: View, Equatable {
-    enum Variant {
-        case card
-        case slim
-    }
-
     let store: StudioStore
     let row: ThreadRow
-    let variant: Variant
     let now: Date
     let jump: Int?
     private let renaming: Bool
@@ -152,10 +150,9 @@ struct InboxRowView: View, Equatable {
     private let computer: String?
     @State private var hovering = false
 
-    init(store: StudioStore, row: ThreadRow, variant: Variant, now: Date, jump: Int?) {
+    init(store: StudioStore, row: ThreadRow, now: Date, jump: Int?) {
         self.store = store
         self.row = row
-        self.variant = variant
         self.now = now
         self.jump = jump
         let inbox = store.inbox
@@ -167,16 +164,19 @@ struct InboxRowView: View, Equatable {
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.row == rhs.row && lhs.variant == rhs.variant && lhs.now == rhs.now && lhs.jump == rhs.jump
+        lhs.row == rhs.row && lhs.now == rhs.now && lhs.jump == rhs.jump
             && lhs.renaming == rhs.renaming && lhs.pending == rhs.pending && lhs.project == rhs.project
             && lhs.fanOut == rhs.fanOut && lhs.computer == rhs.computer
     }
 
     var body: some View {
         Group {
-            switch variant {
-            case .card: card
-            case .slim: slim
+            switch row.shelf {
+            case .pinned, .active, .working: card
+            case .snoozed:
+                slim(RowActionButton(title: "Wake Thread Now", symbol: "alarm") { store.inbox.snooze([row.id], until: nil) })
+            case .settled:
+                slim(RowActionButton(title: "Un-settle", symbol: "arrow.uturn.backward") { store.inbox.setSettled([row.id], false) })
             }
         }
         .contentShape(Rectangle())
@@ -251,7 +251,7 @@ struct InboxRowView: View, Equatable {
         .frame(minHeight: hasMeta ? Theme.Metrics.cardRowHeight : 46, alignment: .leading)
     }
 
-    private var slim: some View {
+    private func slim(_ action: RowActionButton) -> some View {
         HStack(spacing: 8) {
             InboxRowHighlight(store: store, id: row.id) { highlighted in
                 ProjectTile(project: project, size: 14)
@@ -261,16 +261,11 @@ struct InboxRowView: View, Equatable {
                 UnreadDot()
             }
             titleText(weight: .regular)
-            if row.pinned {
-                Image(systemName: "pin.fill")
-                    .icon(.inline, .secondary)
-                    .accessibilityHidden(true)
-            }
             Spacer(minLength: 4)
             if let jump {
                 JumpHint(number: jump)
             } else if hovering {
-                slimAction
+                action
             } else if row.status == .woke {
                 Text("Woke")
                     .font(.system(size: 10.5, weight: .medium))
@@ -278,7 +273,7 @@ struct InboxRowView: View, Equatable {
                     .padding(.horizontal, 6)
                     .frame(height: 17)
                     .background(Theme.woke.opacity(0.14), in: Capsule())
-            } else if row.shelf == .snoozed, let until = row.snoozedUntil {
+            } else if let until = row.snoozedUntil {
                 IconLabel(RelativeAge.countdown(millis: until, now: now), symbol: "clock")
                     .labelStyle(.titleAndIcon)
                     .font(.system(size: 11.5))
@@ -302,19 +297,6 @@ struct InboxRowView: View, Equatable {
             }
         } else {
             StatusBadge(row: row, now: now, store: store)
-        }
-    }
-
-    @ViewBuilder private var slimAction: some View {
-        switch pending ? nil : row.shelf {
-        case nil:
-            StatusBadge(row: row, now: now, store: store)
-        case .snoozed:
-            RowActionButton(title: "Wake Thread Now", symbol: "alarm") { store.inbox.snooze([row.id], until: nil) }
-        case .settled:
-            RowActionButton(title: "Un-settle", symbol: "arrow.uturn.backward") { store.inbox.setSettled([row.id], false) }
-        case .pinned, .active, .working:
-            RowActionButton(title: "Settle", symbol: "checkmark") { store.inbox.setSettled([row.id], true) }
         }
     }
 
@@ -494,21 +476,17 @@ struct InlineRenameField: View {
                 text = title
                 focused = true
             }
-            .onSubmit { finish(commit: true) }
-            .onExitCommand { finish(commit: false) }
+            .onSubmit { finish { commit(text) } }
+            .onExitCommand { finish(cancel) }
             .onChange(of: focused) { _, isFocused in
-                if !isFocused { finish(commit: true) }
+                if !isFocused { finish { commit(text) } }
             }
     }
 
-    private func finish(commit shouldCommit: Bool) {
+    private func finish(_ end: () -> Void) {
         guard !finished else { return }
         finished = true
-        if shouldCommit {
-            commit(text)
-        } else {
-            cancel()
-        }
+        end()
     }
 }
 
@@ -547,7 +525,7 @@ struct DraftRow: View {
 }
 
 struct ShelfHeader: View {
-    let shelf: InboxShelf
+    let title: String
     let count: Int
     let expanded: Bool
     let toggle: () -> Void
@@ -559,7 +537,7 @@ struct ShelfHeader: View {
                     .icon(.inline)
                     .frame(width: 14)
                     .accessibilityHidden(true)
-                Text(shelf.title)
+                Text(title)
                     .font(.system(size: 11.5, weight: .semibold))
                 Text("\(count)")
                     .font(.system(size: 11.5))
@@ -572,7 +550,7 @@ struct ShelfHeader: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(shelf.title), \(count) threads, \(expanded ? "expanded" : "collapsed")")
+        .accessibilityLabel("\(title), \(count) threads, \(expanded ? "expanded" : "collapsed")")
     }
 }
 
@@ -598,8 +576,8 @@ private struct PinnedDropTarget: ViewModifier {
             }
             .dropDestination(for: String.self) { items, _ in
                 target = nil
-                guard let id = items.first, store.inbox.thread(id) != nil else { return false }
-                store.inbox.movePinned(id, before: before)
+                guard let row = store.inbox.thread(items.first) else { return false }
+                store.inbox.movePinned(row.id, before: before)
                 return true
             } isTargeted: { inside in
                 if inside {
@@ -644,7 +622,7 @@ struct PullRequestBadge: View {
     }
 
     private var style: (symbol: String, tint: Color) {
-        let state = PullState(pull.state.uppercased()) ?? .open
+        let state = PullState(forge: pull.state)
         switch state {
         case .merged: return (state.symbol, Theme.primary)
         case .closed: return (state.symbol, Theme.danger)

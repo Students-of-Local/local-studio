@@ -117,8 +117,8 @@ private struct ShortcutRecorder: View {
         Button {
             recording.toggle()
         } label: {
-            Text(recording ? "Press shortcut…" : ShortcutFormat.label(shortcut))
-                .font(.system(size: 12, weight: .medium, design: recording ? .default : .rounded))
+            Text(face.title)
+                .font(.system(size: 12, weight: .medium, design: face.design))
                 .foregroundStyle(recording ? Theme.primary : (shortcut == nil ? Theme.secondaryText : .primary))
                 .padding(.horizontal, 8)
                 .frame(minWidth: 64, minHeight: 22)
@@ -131,11 +131,16 @@ private struct ShortcutRecorder: View {
                 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(recording ? "Recording shortcut" : "Shortcut \(ShortcutFormat.label(shortcut))")
+        .accessibilityLabel(face.accessibility)
         .onChange(of: recording) { _, active in
             active ? start() : stop()
         }
         .onDisappear(perform: stop)
+    }
+
+    private var face: (title: String, design: Font.Design, accessibility: String) {
+        let label = ShortcutFormat.label(shortcut)
+        return recording ? ("Press shortcut…", .default, "Recording shortcut") : (label, .rounded, "Shortcut \(label)")
     }
 
     private func start() {
@@ -186,7 +191,7 @@ enum ShortcutFormat {
     }
 
     static func display(_ shortcut: String?) -> String {
-        guard let shortcut, !shortcut.isEmpty else { return "" }
+        guard let shortcut else { return "" }
         let (held, key) = parse(shortcut)
         let glyphs = modifierGlyphs.filter { held.contains($0.name) }.map(\.glyph).joined()
         return glyphs + (names[key] ?? key.uppercased())
@@ -211,7 +216,7 @@ enum ShortcutFormat {
         let key: String
         if let named = keyCodes[event.keyCode] {
             key = named
-        } else if let base = event.characters(byApplyingModifiers: [])?.lowercased(), let first = base.first, !first.isWhitespace {
+        } else if let first = event.characters(byApplyingModifiers: [])?.lowercased().first, !first.isWhitespace {
             key = String(first)
         } else {
             return nil
@@ -230,15 +235,15 @@ enum ShortcutFormat {
 
 enum WhenClause {
     static func describe(_ clause: String) -> String {
-        let terms: [(String, String)] = [
-            ("!terminalFocus", "outside the terminal"), ("terminalFocus", "in the terminal"),
-            ("!editableFocus", "outside text fields"), ("previewFocus", "in the browser"),
-            ("modelPickerOpen", "with the model picker open"), ("usagePageOpen", "on the Usage page"),
-            ("isDesktop", "in the app"),
+        let terms: [String: String] = [
+            "!terminalFocus": "outside the terminal", "terminalFocus": "in the terminal",
+            "!editableFocus": "outside text fields", "previewFocus": "in the browser",
+            "modelPickerOpen": "with the model picker open", "usagePageOpen": "on the Usage page",
+            "isDesktop": "in the app",
         ]
         let described = clause.components(separatedBy: "&&").map { part -> String in
             let trimmed = part.trimmingCharacters(in: .whitespaces)
-            return terms.first { $0.0 == trimmed }?.1 ?? trimmed
+            return terms[trimmed] ?? trimmed
         }
         let joined = described.joined(separator: ", ")
         return joined.prefix(1).uppercased() + joined.dropFirst()

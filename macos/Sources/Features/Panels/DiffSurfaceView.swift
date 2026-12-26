@@ -24,7 +24,7 @@ struct DiffSurfaceView: View {
             }
         }
         .onChange(of: panels.settledTurns.first) {
-            if model.scope == .latestTurn {
+            if case .latestTurn = model.scope {
                 model.load()
             }
         }
@@ -34,9 +34,12 @@ struct DiffSurfaceView: View {
         PanelToolbar {
             Picker("Scope", selection: $model.scope) {
                 scopeOptions([.workingTree, .branch])
-                if model.thread != nil {
+                if let thread = model.thread {
                     Divider()
-                    scopeOptions([DiffScopeChoice.sincePrompt, .latestTurn] + panels.settledTurns.map(DiffScopeChoice.turn))
+                    scopeOptions(
+                        [DiffScopeChoice.sincePrompt(thread: thread), .latestTurn(thread: thread)]
+                            + panels.settledTurns.map { DiffScopeChoice.turn(thread: thread, turn: $0) }
+                    )
                 }
             }
             .labelsHidden()
@@ -101,7 +104,7 @@ struct DiffSurfaceView: View {
             PanelMessage(symbol: "plusminus", title: "This project is not a git repository.")
         } else if model.files.isEmpty {
             switch model.phase {
-            case .idle, .loading:
+            case .loading:
                 PanelMessage.loading("Loading changes…")
             case .failed(let message):
                 PanelMessage.failure("Couldn’t load the diff.", detail: message) { model.load() }
@@ -109,7 +112,7 @@ struct DiffSurfaceView: View {
                 PanelMessage(symbol: "checkmark", title: model.emptyMessage)
             }
         } else {
-            DiffList(model: model, palette: PanelPalette.diff(settings?.diffColors), fontSize: CGFloat(settings?.codeFontSize ?? 12), panels: panels)
+            DiffList(model: model, settings: settings, panels: panels)
         }
     }
 }
@@ -138,14 +141,14 @@ struct DiffLayoutButtons: View {
 
 struct DiffList: View {
     let model: DiffModel
-    let palette: PanelPalette.Diff
-    let fontSize: CGFloat
+    let settings: LocalStudioKit.Settings?
     let panels: PanelState?
     @State private var viewport: CGFloat = 0
 
     var body: some View {
         let wrap = model.wrap || model.layout == .split
-        let metrics = DiffMetrics(fontSize: fontSize, digits: model.gutterDigits)
+        let palette = PanelPalette.diff(settings?.diffColors)
+        let metrics = DiffMetrics(fontSize: CGFloat(settings?.codeFontSize ?? 12), digits: model.gutterDigits)
         let width: (min: CGFloat?, max: CGFloat?) = wrap ? (nil, .infinity) : (viewport, nil)
         ScrollView(wrap ? [.vertical] : [.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
@@ -219,30 +222,18 @@ private struct DiffFileHeaderView: View {
     @State private var hovering = false
 
     var body: some View {
-        let directory = (header.path as NSString).deletingLastPathComponent
-        let name = (header.path as NSString).lastPathComponent
         let toggleTitle = header.collapsed ? "Expand" : "Collapse"
         VStack(spacing: 0) {
             HStack(spacing: 7) {
-                Image(systemName: header.collapsed ? "chevron.right" : "chevron.down")
-                    .icon(.inline, .secondary)
+                DisclosureChevron(expanded: !header.collapsed)
                     .frame(width: 16)
-                    .accessibilityHidden(true)
                 Text(status.letter)
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(status.color)
                     .frame(width: 12)
                     .accessibilityHidden(true)
-                HStack(spacing: 0) {
-                    if !directory.isEmpty {
-                        Text(directory + "/")
-                            .foregroundStyle(Theme.secondaryText)
-                    }
-                    Text(name)
-                }
-                .font(.system(size: 12))
-                .lineLimit(1)
-                .truncationMode(.head)
+                PathLabel(path: header.path)
+                    .font(.system(size: 12))
                 if let old = header.oldPath, old != header.path {
                     Text("from \((old as NSString).lastPathComponent)")
                         .font(.system(size: 11))

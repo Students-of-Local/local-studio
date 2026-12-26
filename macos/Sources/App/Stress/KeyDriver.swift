@@ -12,12 +12,11 @@ struct KeyChord: Equatable, CustomStringConvertible {
     }
 
     static func parse(_ spec: String) -> KeyChord? {
-        guard let parts = CoreShortcut.split(spec), var flags = CoreShortcut.eventFlags(parts.modifiers) else { return nil }
+        guard let parts = CoreShortcut.split(spec), let flags = CoreShortcut.eventFlags(parts.modifiers) else { return nil }
         let name = parts.key
         if let special = special[name] {
             let text = String(Character(UnicodeScalar(special.scalar) ?? " "))
-            if special.function { flags.formUnion([.function]) }
-            return KeyChord(keyCode: special.code, characters: text, flags: flags, spec: spec)
+            return KeyChord(keyCode: special.code, characters: text, flags: flags.union(special.flags), spec: spec)
         }
         let lower = name.lowercased()
         if let key = layout.first(where: { $0.plain == lower }) {
@@ -52,36 +51,34 @@ struct KeyChord: Equatable, CustomStringConvertible {
         if let code = codes[text] {
             return KeyChord(keyCode: code, characters: text, flags: [], spec: text)
         }
-        if let base = shifted.first(where: { $0.value == text })?.key ?? (text.lowercased() != text ? text.lowercased() : nil),
-           let code = codes[base] {
-            return KeyChord(keyCode: code, characters: text, flags: .shift, spec: "shift+\(base)")
-        }
-        return nil
+        let base = shifted.first(where: { $0.value == text })?.key ?? text.lowercased()
+        guard let code = codes[base] else { return nil }
+        return KeyChord(keyCode: code, characters: text, flags: .shift, spec: "shift+\(base)")
     }
 
     private struct Special {
         let code: UInt16
         let scalar: Int
-        let function: Bool
+        let flags: NSEvent.ModifierFlags
     }
 
     private static let special: [String: Special] = {
         var keys: [String: Special] = [
-            "return": Special(code: 36, scalar: 13, function: false),
-            "enter": Special(code: 36, scalar: 13, function: false),
-            "tab": Special(code: 48, scalar: 9, function: false),
-            "space": Special(code: 49, scalar: 32, function: false),
-            "escape": Special(code: 53, scalar: 27, function: false),
-            "delete": Special(code: 51, scalar: 127, function: false),
-            "backspace": Special(code: 51, scalar: 127, function: false),
-            "left": Special(code: 123, scalar: NSLeftArrowFunctionKey, function: true),
-            "right": Special(code: 124, scalar: NSRightArrowFunctionKey, function: true),
-            "down": Special(code: 125, scalar: NSDownArrowFunctionKey, function: true),
-            "up": Special(code: 126, scalar: NSUpArrowFunctionKey, function: true),
+            "return": Special(code: 36, scalar: 13, flags: []),
+            "enter": Special(code: 36, scalar: 13, flags: []),
+            "tab": Special(code: 48, scalar: 9, flags: []),
+            "space": Special(code: 49, scalar: 32, flags: []),
+            "escape": Special(code: 53, scalar: 27, flags: []),
+            "delete": Special(code: 51, scalar: 127, flags: []),
+            "backspace": Special(code: 51, scalar: 127, flags: []),
+            "left": Special(code: 123, scalar: NSLeftArrowFunctionKey, flags: .function),
+            "right": Special(code: 124, scalar: NSRightArrowFunctionKey, flags: .function),
+            "down": Special(code: 125, scalar: NSDownArrowFunctionKey, flags: .function),
+            "up": Special(code: 126, scalar: NSUpArrowFunctionKey, flags: .function),
         ]
         let functionCodes: [UInt16] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
         for (index, code) in functionCodes.enumerated() {
-            keys["f\(index + 1)"] = Special(code: code, scalar: NSF1FunctionKey + index, function: true)
+            keys["f\(index + 1)"] = Special(code: code, scalar: NSF1FunctionKey + index, flags: .function)
         }
         return keys
     }()
@@ -101,8 +98,8 @@ struct KeyChord: Equatable, CustomStringConvertible {
 
 @MainActor
 enum KeyDriver {
-    static var keyMonitor: ((NSEvent) -> Bool)?
-    static var flagsMonitor: ((NSEvent) -> Void)?
+    static var keyMonitor: (NSEvent) -> Bool = { _ in false }
+    static var flagsMonitor: (NSEvent) -> Void = { _ in }
     private(set) static var native = 0
     private(set) static var emulated = 0
 
@@ -124,10 +121,10 @@ enum KeyDriver {
         }
         switch event.type {
         case .flagsChanged:
-            flagsMonitor?(event)
+            flagsMonitor(event)
             window.sendEvent(event)
         case .keyDown:
-            if keyMonitor?(event) == true { return }
+            if keyMonitor(event) { return }
             if !event.modifierFlags.isDisjoint(with: [.command, .control]) {
                 if window.performKeyEquivalent(with: event) { return }
                 if NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return }

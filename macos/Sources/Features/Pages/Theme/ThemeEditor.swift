@@ -58,7 +58,7 @@ final class ThemeEditorModel {
 
     func value(_ role: String) -> RGBA {
         let colors = draft.colors(for: editing) ?? draft.colors
-        let standard = ThemeLibrary.bundle?.standard[editing.rawValue] ?? [:]
+        let standard = ThemeLibrary.standardColors(editing)
         return (colors[role] ?? standard[role]).flatMap(ThemeColorParser.parse) ?? .black
     }
 
@@ -77,10 +77,9 @@ final class ThemeEditorModel {
     }
 
     func addVariant(_ appearance: ThemeAppearance) {
-        guard draft.colors(for: appearance) == nil else { return }
         var next = draft
         var variants = next.variants ?? [:]
-        variants[appearance.rawValue] = ThemeLibrary.bundle?.standard[appearance.rawValue] ?? next.colors
+        variants[appearance.rawValue] = ThemeLibrary.standardColors(appearance)
         next.variants = variants
         draft = next
         editing = appearance
@@ -183,11 +182,11 @@ final class ThemeEditorWindow: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
 
     func toggle(pages: PagesStore) {
-        if panel != nil {
-            panel?.close()
-            return
+        if let panel {
+            panel.close()
+        } else {
+            open(pages: pages)
         }
-        open(pages: pages)
     }
 
     func open(pages: PagesStore, source: ThemeDefinition? = nil) {

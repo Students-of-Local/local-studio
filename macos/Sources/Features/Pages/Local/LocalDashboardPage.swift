@@ -66,7 +66,7 @@ struct LocalPage: View {
             .font(.system(size: 12.5))
             .padding(.bottom, 12)
         }
-        if let snapshot = pages.local, !snapshot.controllers.isEmpty {
+        if let snapshot = pages.local, let current {
             if let error = snapshot.error {
                 IconLabel(error, symbol: "exclamationmark.triangle.fill")
                     .font(.system(size: 12.5))
@@ -75,9 +75,9 @@ struct LocalPage: View {
                     .padding(.bottom, 10)
             }
             HStack(spacing: 6) {
-                LocalMachineTabs(controllers: snapshot.controllers, selected: current?.url) { selected = $0 }
+                LocalMachineTabs(controllers: snapshot.controllers, selected: current.url) { selected = $0 }
                 Spacer(minLength: 12)
-                if let current, current.controllerAnswers {
+                if current.controllerAnswers {
                     Text(TokenSummary.since(dashboard(current)?.tokens))
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.secondaryText)
@@ -85,24 +85,22 @@ struct LocalPage: View {
                 }
             }
             .padding(.leading, -7)
-            if let current {
-                if !current.hasController {
-                    LocalEngineMachine(controller: current, select: { selected = $0 }, addController: { store.openSettings(.local) })
-                        .id(current.url)
-                } else if current.reachable {
-                    LocalMachineDashboard(
-                        controller: current,
-                        dashboard: dashboard(current),
-                        pages: pages,
-                        models: store.conversation.models,
-                        select: { selected = $0 }
-                    )
+            if let note = current.note {
+                LocalEngineMachine(controller: current, note: note, select: { selected = $0 }, addController: { store.openSettings(.local) })
                     .id(current.url)
-                } else {
-                    LocalOfflineMachine(controller: current)
-                }
+            } else if current.reachable {
+                LocalMachineDashboard(
+                    controller: current,
+                    dashboard: dashboard(current),
+                    pages: pages,
+                    models: store.conversation.models,
+                    select: { selected = $0 }
+                )
+                .id(current.url)
+            } else {
+                LocalOfflineMachine(controller: current)
             }
-        } else if let error = pages.local?.error ?? pages.localError {
+        } else if let error = pages.localError {
             PageEmptyState(symbol: "exclamationmark.triangle.fill", title: "No Local controller answers", message: error)
                 .frame(minHeight: 360)
         } else {
@@ -131,13 +129,13 @@ extension LocalController {
 }
 
 extension LocalMachineStatus {
-    var label: String {
+    var presentation: (label: String, symbol: String) {
         switch self {
-        case .serving: "serving"
-        case .loading: "loading"
-        case .engineUnreachable: "engine not answering"
-        case .noModel: "idle"
-        case .offline: "offline"
+        case .serving: ("serving", "checkmark")
+        case .loading: ("loading", "hourglass")
+        case .engineUnreachable: ("engine not answering", "exclamationmark")
+        case .noModel: ("idle", "minus")
+        case .offline: ("offline", "xmark")
         }
     }
 }
@@ -148,7 +146,7 @@ struct MachineDot: View {
 
     var body: some View {
         if differentiate {
-            Image(systemName: symbol)
+            Image(systemName: status.presentation.symbol)
                 .icon(.inline, .primary)
                 .accessibilityHidden(true)
         } else {
@@ -162,16 +160,6 @@ struct MachineDot: View {
                 }
             }
             .frame(width: 7, height: 7)
-        }
-    }
-
-    private var symbol: String {
-        switch status {
-        case .serving: "checkmark"
-        case .loading: "hourglass"
-        case .engineUnreachable: "exclamationmark"
-        case .noModel: "minus"
-        case .offline: "xmark"
         }
     }
 }
@@ -188,7 +176,7 @@ private struct LocalMachineTabs: View {
                     DashboardTab(
                         title: controller.name,
                         active: controller.url == selected,
-                        accessibility: "\(controller.name), \(controller.status.label)",
+                        accessibility: "\(controller.name), \(controller.status.presentation.label)",
                         select: { select(controller.url) },
                         leading: { MachineDot(status: controller.status) }
                     )
@@ -291,8 +279,7 @@ private struct LocalMachineDashboard: View {
                     .padding(.horizontal, 44)
                 TokenSummary(
                     tokens: dashboard?.tokens,
-                    empty: "Counted from engine metrics as models serve requests.",
-                    titled: false
+                    empty: "Counted from engine metrics as models serve requests."
                 )
                 .padding(.top, 32)
                 .frame(width: 244, alignment: .leading)
@@ -409,7 +396,7 @@ private struct LocalMachineDashboard: View {
             label: "In flight",
             value: running.map { "\($0)" },
             unit: running == 1 ? "request" : "requests",
-            hint: peak.map { [$0, waiting].compactMap { $0 }.joined(separator: ", ") } ?? waiting
+            hint: [peak, waiting].compactMap { $0 }.joined(separator: ", ").nonEmpty
         )
     }
 
@@ -428,7 +415,7 @@ private struct LocalMachineDashboard: View {
         return DashboardFigure(
             label: "GPUs",
             value: "\(count)",
-            unit: count == 1 ? "card" : "cards",
+            unit: count.plural("card"),
             hint: dashboard.gpuName.isEmpty ? "No NVIDIA GPU reported" : dashboard.gpuName
         )
     }
@@ -444,30 +431,29 @@ private struct LocalMachineDashboard: View {
     private var powerFigure: DashboardFigure {
         guard let dashboard, let watts = dashboard.powerWatts else { return DashboardFigure(label: "Power", value: nil, unit: "W") }
         let limit = dashboard.powerLimitWatts.map { "limit \(LocalFormat.whole($0)) W" }
-        guard let flag = LocalGpuFlag.worst(dashboard.gpus) else {
-            return DashboardFigure(label: "Power", value: LocalFormat.whole(watts), unit: "W", hint: limit)
-        }
-        return DashboardFigure(label: "Power", value: LocalFormat.whole(watts), unit: "W", hint: flag.text, tone: flag.tone)
+        return DashboardFigure(label: "Power", value: LocalFormat.whole(watts), unit: "W", hint: limit, flag: LocalGpuFlag.worst(dashboard.gpus))
     }
 }
 
 struct LocalGpuFlag {
     let text: String
-    let tone: DashboardTone
+    let tone: Color
     let rank: Int
 
     static func worst(_ gpus: [LocalGpuTelemetry]) -> LocalGpuFlag? {
         var flags: [LocalGpuFlag] = []
         for gpu in gpus {
             let name = "G\(gpu.index)"
-            if let temperature = gpu.temperatureC, temperature >= 88 {
-                flags.append(LocalGpuFlag(text: "\(name) too hot, \(LocalFormat.whole(temperature)) °C", tone: .danger, rank: 3))
+            if let temperature = gpu.temperatureC, temperature >= 80 {
+                let shown = LocalFormat.whole(temperature)
+                flags.append(
+                    temperature >= 88
+                        ? LocalGpuFlag(text: "\(name) too hot, \(shown) °C", tone: Theme.danger, rank: 3)
+                        : LocalGpuFlag(text: "\(name) running warm, \(shown) °C", tone: Theme.warning, rank: 1)
+                )
             }
             if let watts = gpu.powerWatts, let limit = gpu.powerLimitWatts, watts.rounded() > limit.rounded() {
-                flags.append(LocalGpuFlag(text: "\(name) \(LocalFormat.whole(watts.rounded() - limit.rounded())) W over limit", tone: .warning, rank: 2))
-            }
-            if let temperature = gpu.temperatureC, (80..<88).contains(temperature) {
-                flags.append(LocalGpuFlag(text: "\(name) running warm, \(LocalFormat.whole(temperature)) °C", tone: .warning, rank: 1))
+                flags.append(LocalGpuFlag(text: "\(name) \(LocalFormat.whole(watts.rounded() - limit.rounded())) W over limit", tone: Theme.warning, rank: 2))
             }
         }
         guard let worst = flags.max(by: { $0.rank < $1.rank }) else { return nil }
@@ -578,11 +564,12 @@ enum LocalFormat {
         dayParser.date(from: day)
     }
 
-    static func day(_ date: Date, year: Bool) -> String {
-        var style = Date.FormatStyle.dateTime.day().month(.abbreviated)
-        if year {
-            style = style.year()
-        }
+    static var dayMonth: Date.FormatStyle {
+        Date.FormatStyle.dateTime.day().month(.abbreviated)
+    }
+
+    static func day(_ date: Date, _ format: Date.FormatStyle = LocalFormat.dayMonth.year()) -> String {
+        var style = format
         style.timeZone = .gmt
         return date.formatted(style)
     }
@@ -599,6 +586,6 @@ enum LocalFormat {
 
     static func loaded(_ milliseconds: Int64) -> String {
         guard let age = RelativeAge.age(millis: milliseconds) else { return "Loaded just now" }
-        return "Loaded \(age.count.formatted()) \(age.unit.word)\(age.count == 1 ? "" : "s") ago"
+        return "Loaded \(age.count.formatted()) \(age.count.plural(age.unit.rawValue)) ago"
     }
 }

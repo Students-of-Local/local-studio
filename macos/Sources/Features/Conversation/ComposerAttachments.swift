@@ -10,23 +10,13 @@ struct AttachmentStrip: View {
             HStack(spacing: 8) {
                 ForEach(draft.images) { image in
                     ZStack(alignment: .topTrailing) {
-                        Group {
-                            if let thumbnail = ThumbnailCache.image(image.data) {
-                                Image(nsImage: thumbnail)
-                                    .resizable()
-                                    .scaledToFill()
-                            } else {
-                                Image(systemName: "photo")
-                                    .icon(.control, .secondary)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .frame(width: 52, height: 52)
-                        .background(Theme.message)
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline))
-                        .accessibilityElement()
-                        .accessibilityLabel("Attached image")
+                        ThumbnailFace(image: ThumbnailCache.image(image.data))
+                            .frame(width: 52, height: 52)
+                            .background(Theme.message)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline))
+                            .accessibilityElement()
+                            .accessibilityLabel("Attached image")
                         RemoveBadge(title: "Remove image") {
                             draft.images.removeAll { $0.id == image.id }
                         }

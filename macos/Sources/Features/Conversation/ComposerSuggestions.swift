@@ -18,14 +18,9 @@ struct ComposerTrigger: Equatable, Hashable {
     static func detect(in text: String, caret: Int, project: Bool) -> ComposerTrigger? {
         let string = text as NSString
         guard caret <= string.length else { return nil }
-        var start = caret
-        while start > 0 {
-            let scalar = string.character(at: start - 1)
-            if let unicode = Unicode.Scalar(scalar), CharacterSet.whitespacesAndNewlines.contains(unicode) {
-                break
-            }
-            start -= 1
-        }
+        let searched = NSRange(location: 0, length: caret)
+        let space = string.rangeOfCharacter(from: .whitespacesAndNewlines, options: [.backwards, .literal], range: searched)
+        let start = space.location == NSNotFound ? 0 : NSMaxRange(space)
         let token = string.substring(with: NSRange(location: start, length: caret - start))
         let kind: Kind? = switch token.first {
         case "/"? where start == 0: .command
@@ -54,11 +49,16 @@ struct ComposerSuggestion: Identifiable {
     let action: Action
 }
 
+struct SuggestionMenu {
+    let items: [ComposerSuggestion]
+    let empty: String
+}
+
 @MainActor
 struct ComposerSuggestionSource {
     let store: StudioStore
 
-    func items(for trigger: ComposerTrigger) -> [ComposerSuggestion] {
+    func menu(for trigger: ComposerTrigger) -> SuggestionMenu {
         let query = trigger.query.lowercased()
         let conversation = store.conversation
         switch trigger.kind {
@@ -69,10 +69,11 @@ struct ComposerSuggestionSource {
             if conversation.thread != nil {
                 items.append(ComposerSuggestion(id: "builtin:compact", title: "/compact", detail: "Compact the conversation context", symbol: "command", badge: "Built-in", action: .compact))
             }
+            let builtIn = Set(items.map(\.title))
             let showsSkills = store.pages.settings?.showSkillsInSlashMenu ?? true
             for command in conversation.commands where showsSkills || command.kind != .skill {
                 let name = String(command.name.trimmingPrefix("/"))
-                guard name != "model", name != "compact" || conversation.thread == nil else { continue }
+                guard !builtIn.contains("/" + name) else { continue }
                 let label = Self.label(command.kind)
                 items.append(ComposerSuggestion(
                     id: "command:\(command.source):\(name)",
@@ -83,7 +84,10 @@ struct ComposerSuggestionSource {
                     action: .insert("/" + name + " ")
                 ))
             }
-            return Self.ranked(items, query: query) { String($0.title.dropFirst()) }
+            return SuggestionMenu(
+                items: Self.ranked(items, query: query),
+                empty: conversation.commandsLoaded ? "No matching command." : "Loading commands…"
+            )
         case .skill:
             let items = conversation.skills.map { skill in
                 ComposerSuggestion(
@@ -91,56 +95,37 @@ struct ComposerSuggestionSource {
                     badge: Self.source(skill.source), action: .insert("$" + skill.name + " ")
                 )
             }
-            return Self.ranked(items, query: query) { String($0.title.dropFirst()) }
+            return SuggestionMenu(
+                items: Self.ranked(items, query: query),
+                empty: conversation.skillsLoaded ? "No matching skill." : "Loading skills…"
+            )
         case .mention:
-            return (mentionHits ?? []).map { hit in
+            let hits = conversation.mentionRequest.flatMap { store.workspace.searchResults[$0] }
+            let items: [ComposerSuggestion] = (hits ?? []).map { hit in
                 let name = URL(fileURLWithPath: hit.relative).lastPathComponent
                 return ComposerSuggestion(
                     id: "file:\(hit.relative)",
-                    title: name.isEmpty ? hit.relative : name,
+                    title: name,
                     detail: hit.preview,
                     symbol: hit.relative.hasSuffix("/") ? "folder" : "doc",
                     action: .insert("@" + hit.relative + " ")
                 )
             }
+            return SuggestionMenu(items: items, empty: hits == nil ? "Searching workspace files…" : "No matching files or folders.")
         case .pullRequest:
+            let pulls = conversation.pullsRequest.flatMap { store.workspace.pullRequests[$0] }
             let matching = (pulls ?? []).filter { pull in
-                query.isEmpty || String(pull.number).hasPrefix(query) || pull.title.lowercased().contains(query)
+                String(pull.number).hasPrefix(query) || pull.title.lowercased().contains(query)
             }
-            return matching.prefix(30).map { pull in
+            let items = matching.prefix(30).map { pull in
                 ComposerSuggestion(
                     id: "pull:\(pull.number)", title: "#\(pull.number)", detail: pull.title,
                     symbol: "arrow.triangle.pull", badge: pull.state.capitalized, action: .pullRequest(pull)
                 )
             }
+            let unmatched = pulls == nil ? "Loading pull requests…" : "No matching pull requests."
+            return SuggestionMenu(items: items, empty: conversation.pullsError.map { "Couldn’t load pull requests: \($0)" } ?? unmatched)
         }
-    }
-
-    func emptyText(for trigger: ComposerTrigger) -> String {
-        let conversation = store.conversation
-        switch trigger.kind {
-        case .command:
-            return conversation.commandsLoaded ? "No matching command." : "Loading commands…"
-        case .skill:
-            return conversation.skillsLoaded ? "No matching skill." : "Loading skills…"
-        case .mention:
-            return mentionHits == nil
-                ? "Searching workspace files…" : "No matching files or folders."
-        case .pullRequest:
-            if let error = conversation.pullsError {
-                return "Couldn’t load pull requests: \(error)"
-            }
-            return pulls == nil
-                ? "Loading pull requests…" : "No matching pull requests."
-        }
-    }
-
-    private var mentionHits: [SearchHit]? {
-        store.conversation.mentionRequest.flatMap { store.workspace.searchResults[$0] }
-    }
-
-    private var pulls: [PullRequest]? {
-        store.conversation.pullsRequest.flatMap { store.workspace.pullRequests[$0] }
     }
 
     private static func label(_ kind: CommandKind) -> (badge: String, symbol: String) {
@@ -161,10 +146,10 @@ struct ComposerSuggestionSource {
         }
     }
 
-    private static func ranked(_ items: [ComposerSuggestion], query: String, key: (ComposerSuggestion) -> String) -> [ComposerSuggestion] {
-        guard !query.isEmpty else { return items }
-        let prefixed = items.filter { key($0).lowercased().hasPrefix(query) }
-        let contained = items.filter { !key($0).lowercased().hasPrefix(query) && key($0).lowercased().contains(query) }
+    private static func ranked(_ items: [ComposerSuggestion], query: String) -> [ComposerSuggestion] {
+        let name = { (item: ComposerSuggestion) in String(item.title.dropFirst()).lowercased() }
+        let prefixed = items.filter { name($0).hasPrefix(query) }
+        let contained = items.filter { !name($0).hasPrefix(query) && name($0).contains(query) }
         return prefixed + contained
     }
 }

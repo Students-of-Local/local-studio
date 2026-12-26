@@ -206,16 +206,12 @@ final class ComposerNSTextView: NSTextView {
     private(set) var keyFlags: NSEvent.ModifierFlags?
     private(set) lazy var vim = ComposerVim()
     var vimEnabled = false {
-        didSet {
-            if !vimEnabled {
-                vim.reset()
-            }
-        }
+        didSet { vim.reset() }
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard let ghost, !ghost.isEmpty, let layout = layoutManager, let container = textContainer else { return }
+        guard let ghost, let layout = layoutManager, let container = textContainer else { return }
         let length = (string as NSString).length
         guard length > 0 else { return }
         let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: length - 1, length: 1), actualCharacterRange: nil)

@@ -44,8 +44,7 @@ struct UsageDashboard: View {
                 TokenSummary(
                     tokens: report.lifetime,
                     empty: "Counted from saved agent sessions as models answer.",
-                    rows: [("Lifetime cost", PageFormat.cost(report.lifetimeCostUsd))],
-                    titled: false
+                    rows: [("Lifetime cost", PageFormat.cost(report.lifetimeCostUsd))]
                 )
                 .padding(.top, 32)
                 .frame(width: 244, alignment: .leading)
@@ -144,7 +143,7 @@ struct UsageDashboard: View {
         DashboardFigure(
             label: "Requests",
             value: PageFormat.count(report.requests),
-            unit: report.requests == 1 ? "request" : "requests",
+            unit: report.requests.plural("request"),
             hint: report.sessions > 0 ? "in \(Self.plural(report.sessions, "session"))" : nil
         )
     }
@@ -161,23 +160,25 @@ struct UsageDashboard: View {
     }
 
     private var read: DashboardFigure {
-        let cached = report.inputTokens > 0 ? Double(report.cacheReadTokens) / Double(report.inputTokens) * 100 : nil
-        return DashboardFigure(
+        DashboardFigure(
             label: "Read",
             value: LocalFormat.compact(report.inputTokens),
             unit: "tokens",
-            hint: cached.map { "\(LocalFormat.percent($0)) from cache" }
+            hint: Self.share(report.cacheReadTokens, of: report.inputTokens).map { "\($0) from cache" }
         )
     }
 
     private var written: DashboardFigure {
-        let share = report.totalTokens > 0 ? Double(report.outputTokens) / Double(report.totalTokens) * 100 : nil
-        return DashboardFigure(
+        DashboardFigure(
             label: "Written",
             value: LocalFormat.compact(report.outputTokens),
             unit: "tokens",
-            hint: share.map { "\(LocalFormat.percent($0)) of all tokens" }
+            hint: Self.share(report.outputTokens, of: report.totalTokens).map { "\($0) of all tokens" }
         )
+    }
+
+    private static func share(_ part: UInt64, of whole: UInt64) -> String? {
+        whole > 0 ? LocalFormat.percent(Double(part) / Double(whole) * 100) : nil
     }
 
     private var perRequest: DashboardFigure {
@@ -192,7 +193,7 @@ struct UsageDashboard: View {
     }
 
     private static func plural(_ count: UInt64, _ noun: String) -> String {
-        "\(count.formatted()) \(noun)\(count == 1 ? "" : "s")"
+        "\(count.formatted()) \(count.plural(noun))"
     }
 }
 
@@ -339,7 +340,7 @@ private struct LimitRow: View {
                     .frame(width: 160, height: 5)
                     .overlay(alignment: .leading) {
                         Capsule()
-                            .fill(limit.parked ? Theme.warning : Theme.primary)
+                            .fill(Theme.warning)
                             .frame(width: 160 * min(1, max(0, used / 100)), height: 5)
                     }
                 Text(LocalFormat.percent(used))
@@ -352,17 +353,9 @@ private struct LimitRow: View {
     }
 
     private var detail: String {
-        var parts = [limit.window.prefix(1).uppercased() + limit.window.dropFirst()]
-        if limit.parked {
-            if let resets = limit.resetsAt {
-                let date = Date(timeIntervalSince1970: TimeInterval(resets) / 1000)
-                parts.append("parked until \(date.formatted(date: .omitted, time: .shortened)) (\(PageFormat.until(resets)))")
-            } else {
-                parts.append("parked")
-            }
-        } else if let resets = limit.resetsAt {
-            parts.append("resets \(PageFormat.until(resets))")
-        }
-        return parts.joined(separator: " · ")
+        let window: String = limit.window.prefix(1).uppercased() + limit.window.dropFirst()
+        guard let resets = limit.resetsAt else { return "\(window) · parked" }
+        let date = Date(timeIntervalSince1970: TimeInterval(resets) / 1000)
+        return "\(window) · parked until \(date.formatted(date: .omitted, time: .shortened)) (\(PageFormat.until(resets)))"
     }
 }

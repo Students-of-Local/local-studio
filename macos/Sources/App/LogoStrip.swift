@@ -15,9 +15,7 @@ enum LogoStrip {
             for (suffix, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
                 guard let appearance = NSAppearance(named: appearance), let image = render(style, appearance: appearance) else { continue }
                 let url = directory.appendingPathComponent("logo-\(name)-\(suffix).png")
-                guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { continue }
-                CGImageDestinationAddImage(destination, image, nil)
-                if CGImageDestinationFinalize(destination) {
+                if save(image, to: url) {
                     written.append(url)
                 }
             }
@@ -25,13 +23,17 @@ enum LogoStrip {
         return written
     }
 
+    static func save(_ image: CGImage, to url: URL) -> Bool {
+        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return false }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination)
+    }
+
     private static func render(_ style: LogoMarkView.Style, appearance: NSAppearance) -> CGImage? {
         let columns = sizes.count + frames
         let width = Int(cell * CGFloat(columns) * scale)
         let height = Int(cell * scale)
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        guard let context = MotionCheck.canvas(width: width, height: height) else { return nil }
         context.scaleBy(x: scale, y: scale)
         var background = NSColor.black.cgColor
         var tint = NSColor.white.cgColor

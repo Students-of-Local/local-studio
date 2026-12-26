@@ -38,6 +38,22 @@ struct ThumbnailGrid: View {
     }
 }
 
+struct ThumbnailFace: View {
+    let image: NSImage?
+
+    var body: some View {
+        if let image {
+            Image(nsImage: image)
+                .resizable()
+                .scaledToFill()
+        } else {
+            Image(systemName: "photo")
+                .icon(.control, .secondary)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 private struct ThumbnailTile: View {
     let thumbnail: ImageThumbnail
     let single: Bool
@@ -46,22 +62,12 @@ private struct ThumbnailTile: View {
 
     var body: some View {
         Button(action: action) {
-            Group {
-                if let image = ThumbnailCache.image(thumbnail.data) {
-                    Image(nsImage: image)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    Image(systemName: "photo")
-                        .icon(.control, .secondary)
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(width: single ? 240 : 150, height: single ? 180 : 112)
-            .background(Theme.message)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(hovering ? Theme.input : Theme.hairline))
-            .contentShape(Rectangle())
+            ThumbnailFace(image: ThumbnailCache.image(thumbnail.data))
+                .frame(width: single ? 240 : 150, height: single ? 180 : 112)
+                .background(Theme.message)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(hovering ? Theme.input : Theme.hairline))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
@@ -137,16 +143,7 @@ struct ImageGalleryView: View {
 
     private func load(_ index: Int) {
         guard requests[index] == nil else { return }
-        let conversation = store.conversation
-        let request = gallery.blocks == nil
-            ? conversation.loadMessageImage(entry: gallery.entry, index: index)
-            : conversation.loadToolImage(call: gallery.entry, index: block(index))
-        guard let request else { return }
-        requests[index] = request
-    }
-
-    private func block(_ index: Int) -> Int {
-        gallery.blocks?[index] ?? index
+        requests[index] = gallery.load(store.conversation, gallery.blocks[index])
     }
 
     private func step(_ delta: Int) {

@@ -84,7 +84,7 @@ private struct TerminalDeckView: View {
                 TerminalGroupView(group: group, settings: settings, actions: actions)
                     .id(group.id)
             } else {
-                PanelMessage(symbol: "terminal", title: "No terminal sessions for this thread yet.", actionTitle: "New Terminal", action: actions.new)
+                PanelMessage(symbol: "terminal", title: "No terminal sessions for this thread yet.", action: (title: "New Terminal", run: actions.new))
             }
         }
     }
@@ -172,9 +172,7 @@ struct TerminalGroupSurfaceView: View {
             splitSideBySide: { group.add(axis: .sideBySide) },
             splitStacked: { group.add(axis: .stacked) },
             close: {
-                if let session = group.focusedSession {
-                    group.close(session)
-                }
+                group.closeFocused()
                 if group.sessions.isEmpty {
                     panels.close(surface)
                 }
@@ -193,11 +191,7 @@ struct TerminalGroupSurfaceView: View {
                 Spacer()
                 TerminalToolbarButtons(actions: actions, focused: group.focusedSession)
             }
-            if group.sessions.isEmpty {
-                PanelMessage(symbol: "terminal", title: "No terminal sessions for this thread yet.", actionTitle: "New Terminal") { group.add(axis: nil) }
-            } else {
-                TerminalGroupView(group: group, settings: panels.settings, actions: actions)
-            }
+            TerminalGroupView(group: group, settings: panels.settings, actions: actions)
         }
     }
 }
@@ -333,8 +327,8 @@ private struct TerminalPane: NSViewRepresentable {
     }
 
     private var palette: ThemePalette {
-        let appearance: ThemeAppearance = colorScheme == .dark ? .dark : .light
-        return ThemeStore.shared.palettes[appearance] ?? LegacyPalette.palette(appearance)
+        let palettes = ThemeStore.shared.palettes
+        return colorScheme == .dark ? palettes.dark : palettes.light
     }
 }
 

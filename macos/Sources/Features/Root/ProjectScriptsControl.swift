@@ -8,6 +8,13 @@ extension StudioStore {
     }
 }
 
+extension ProjectScript {
+    @MainActor var symbol: String {
+        guard let icon, NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil else { return "play.fill" }
+        return icon
+    }
+}
+
 struct ProjectScriptsControl: View {
     let store: StudioStore
     let project: String
@@ -34,7 +41,7 @@ struct ProjectScriptsControl: View {
                     Button("Import from local-studio.json") { importScripts() }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: symbol(preferred))
+                        Image(systemName: preferred.symbol)
                             .icon(.inline)
                             .accessibilityHidden(true)
                         Text(preferred.name)
@@ -66,11 +73,6 @@ struct ProjectScriptsControl: View {
                 store.inbox.loadProjectSettings(project)
             }
         }
-    }
-
-    private func symbol(_ script: ProjectScript) -> String {
-        guard let icon = script.icon, NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil else { return "play.fill" }
-        return icon
     }
 
     private func importScripts() {

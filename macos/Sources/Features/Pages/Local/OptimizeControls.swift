@@ -27,18 +27,11 @@ extension OptimizeGoal {
 }
 
 extension OptimizeOutcome {
-    var summary: String {
+    var notice: (level: NoticeLevel, text: String) {
         switch self {
-        case .measured: "The optimizer found a best configuration."
-        case .noResult: "The optimizer run ended without a best configuration."
-        case .failed(let message): "The optimizer run failed: \(message)"
-        }
-    }
-
-    var noticeLevel: NoticeLevel {
-        switch self {
-        case .measured, .noResult: .info
-        case .failed: .error
+        case .measured: (.info, "The optimizer found a best configuration.")
+        case .noResult: (.info, "The optimizer run ended without a best configuration.")
+        case .failed(let message): (.error, "The optimizer run failed: \(message)")
         }
     }
 }
@@ -132,9 +125,9 @@ struct OptimizerResultRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(run.outcome?.summary ?? "The optimizer is measuring this engine.")
+            Text(run.outcome?.notice.text ?? "The optimizer is measuring this engine.")
                 .font(.system(size: 11.5))
-                .foregroundStyle(run.outcome?.noticeLevel == .error ? Theme.danger : Theme.secondaryText)
+                .foregroundStyle(run.outcome?.notice.level == .error ? Theme.danger : Theme.secondaryText)
                 .lineLimit(2)
                 .textSelection(.enabled)
             Spacer(minLength: 8)

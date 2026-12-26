@@ -24,7 +24,7 @@ extension StudioStore {
     func completeOnboarding() {
         shell.onboarding = .dismissed
         guard pages.settings?.onboardingCompleted == false else { return }
-        sendSettings { $0.onboardingCompleted = true }
+        pages.send { $0.onboardingCompleted = true }
     }
 }
 
@@ -62,7 +62,8 @@ struct OnboardingView: View {
             OnboardingPage(symbol: "cpu", title: "Model providers", detail: providerDetail) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(onboardingProviders, id: \.id) { provider in
-                        StatusLine(tint: provider.configured ? Theme.success : Theme.tertiaryText, symbol: provider.configured ? "checkmark" : "minus", text: "\(provider.name) · \(provider.modelCount.counted("model"))")
+                        let (tint, symbol) = provider.configured ? (Theme.success, "checkmark") : (Theme.tertiaryText, "minus")
+                        StatusLine(tint: tint, symbol: symbol, text: "\(provider.name) · \(provider.modelCount.counted("model"))")
                     }
                     if configuredProviders == 0 {
                         Text("Paste an API key or add an OpenAI-compatible endpoint in Settings → Providers, or run `eukhe` in Terminal and use `/login` for a subscription, then check again.")
@@ -70,8 +71,8 @@ struct OnboardingView: View {
                             .foregroundStyle(Theme.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
                         HStack {
-                            Button("Add Provider…") { store.openProvidersSettings() }
-                            Button("Open Terminal") { openTerminal() }
+                            Button("Add Provider…") { store.openSettings(.providers) }
+                            Button("Open Terminal") { Desktop.openTerminal() }
                             Button("Check Again") { store.core.run { $0.loadProviders() } }
                         }
                         .padding(.top, 4)
@@ -172,18 +173,8 @@ struct OnboardingView: View {
     }
 
     private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Add Project"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = Desktop.chooseFolder(prompt: "Add Project", configure: { $0.canCreateDirectories = true }) else { return }
         store.inbox.addProject(path: url.path)
-    }
-
-    private func openTerminal() {
-        guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
-        NSWorkspace.shared.openApplication(at: terminal, configuration: NSWorkspace.OpenConfiguration())
     }
 
     private func finish() {

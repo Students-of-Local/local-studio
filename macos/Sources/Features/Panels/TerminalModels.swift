@@ -12,10 +12,9 @@ enum TerminalStatus: Equatable {
 
     var banner: (symbol: String, text: String)? {
         switch self {
-        case .starting, .running: nil
+        case .starting, .running, .closed: nil
         case .exited(let code?) where code != 0: ("stop.fill", "Process exited with code \(code)")
         case .exited: ("stop.fill", "Process exited")
-        case .closed: ("xmark", "Terminal closed")
         case .failed(let message): ("stop.fill", message)
         }
     }
@@ -122,11 +121,11 @@ final class TerminalSession: Identifiable {
     var rows: UInt16 { size.rows }
 
     func bind(_ terminal: String) {
-        self.terminal = terminal
         guard status == .starting else {
             workspace?.command { $0.closeTerminal(terminal: terminal) }
             return
         }
+        self.terminal = terminal
         status = .running
         if sizeDirty {
             sizeDirty = false
@@ -235,9 +234,7 @@ final class TerminalSession: Identifiable {
     }
 
     func exited(code: Int32?) {
-        if status != .closed {
-            status = .exited(code)
-        }
+        status = .exited(code)
     }
 
     func failed(_ message: String) {
@@ -245,27 +242,16 @@ final class TerminalSession: Identifiable {
     }
 
     func close() {
-        switch status {
-        case .starting, .running, .exited:
-            status = .closed
-            if let terminal {
-                workspace?.command { $0.closeTerminal(terminal: terminal) }
-            }
-        case .closed, .failed:
-            break
-        }
-        workspace?.forget(self)
+        status = .closed
         sink = nil
+        guard let terminal else { return }
+        self.terminal = nil
+        workspace?.close(terminal)
     }
 
     private func send(_ call: @escaping (Studio, String) -> Void) {
         guard let terminal else { return }
-        switch status {
-        case .running, .exited:
-            workspace?.command { call($0, terminal) }
-        case .starting, .closed, .failed:
-            break
-        }
+        workspace?.command { call($0, terminal) }
     }
 }
 
@@ -292,14 +278,10 @@ final class TerminalGroup: Identifiable {
         sessions.first { $0.id == focused } ?? sessions.last
     }
 
-    @discardableResult
-    func add(axis: TerminalAxis?) -> TerminalSession? {
-        guard let session = deck?.makeSession() else { return nil }
-        if let axis {
-            self.axis = axis
-        }
+    func add(axis: TerminalAxis) {
+        guard let session = deck?.makeSession() else { return }
+        self.axis = axis
         insert(session)
-        return session
     }
 
     func insert(_ session: TerminalSession) {
@@ -307,12 +289,11 @@ final class TerminalGroup: Identifiable {
         focused = session.id
     }
 
-    func close(_ session: TerminalSession) {
+    func closeFocused() {
+        guard let session = focusedSession else { return }
         session.close()
         sessions.removeAll { $0.id == session.id }
-        if focused == session.id {
-            focused = sessions.last?.id
-        }
+        focused = sessions.last?.id
     }
 
     func closeAll() {
@@ -376,12 +357,8 @@ final class TerminalDeck {
     }
 
     func closeFocused() {
-        guard let group = activeGroup, let session = group.focusedSession else { return }
-        close(session, in: group)
-    }
-
-    func close(_ session: TerminalSession, in group: TerminalGroup) {
-        group.close(session)
+        guard let group = activeGroup else { return }
+        group.closeFocused()
         if group.sessions.isEmpty {
             remove(group)
         }

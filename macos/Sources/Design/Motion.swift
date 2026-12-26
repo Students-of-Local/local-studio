@@ -10,15 +10,19 @@ enum Motion {
     }
 
     static var structural: Animation? {
-        reduced ? nil : .smooth(duration: 0.22)
+        unlessReduced(.smooth(duration: 0.22))
     }
 
     static var reorder: Animation? {
-        reduced ? nil : .snappy(duration: 0.3)
+        unlessReduced(.snappy(duration: 0.3))
     }
 
     static var confirm: Animation? {
-        reduced ? nil : .snappy(duration: 0.2)
+        unlessReduced(.snappy(duration: 0.2))
+    }
+
+    private static func unlessReduced(_ animation: Animation) -> Animation? {
+        reduced ? nil : animation
     }
 }
 

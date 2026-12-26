@@ -154,19 +154,13 @@ extension StudioStore {
     private func moveCursor(_ list: CursorList, _ offset: Int) {
         switch list {
         case .sidebar:
-            let order = inbox.visibleOrder
-            guard !order.isEmpty else { return }
-            shell.sidebarCursor = Self.step(order, from: shell.sidebarCursor, by: offset, unplaced: offset > 0 ? order.first : order.last)
+            shell.sidebarCursor = inbox.neighbor(of: shell.sidebarCursor, offset: offset) ?? shell.sidebarCursor
         case .timeline:
-            let ids = conversation.rows.map(\.id)
-            guard !ids.isEmpty else { return }
-            shell.timelineCursor = Self.step(ids, from: shell.timelineCursor, by: offset, unplaced: ids.last)
+            let rows = conversation.rows
+            guard let last = rows.last else { return }
+            let index = rows.firstIndex { $0.id == shell.timelineCursor }
+            shell.timelineCursor = index.map { rows[min(max($0 + offset, 0), rows.count - 1)].id } ?? last.id
         }
-    }
-
-    private static func step<ID: Equatable>(_ ids: [ID], from cursor: ID?, by offset: Int, unplaced: ID?) -> ID? {
-        guard let cursor, let index = ids.firstIndex(of: cursor) else { return unplaced }
-        return ids[min(max(index + offset, 0), ids.count - 1)]
     }
 
     private func cursorEdge(_ list: CursorList, top: Bool) {
@@ -179,8 +173,8 @@ extension StudioStore {
     }
 
     func openSidebarCursor(peek: Bool) {
-        guard let cursor = shell.sidebarCursor, inbox.thread(cursor) != nil else { return }
-        open(cursor)
+        guard let row = inbox.thread(shell.sidebarCursor) else { return }
+        open(row.id)
         if peek {
             shell.region = .sidebar
         } else {
@@ -189,12 +183,12 @@ extension StudioStore {
     }
 
     func archiveSidebarCursor() {
-        guard let cursor = shell.sidebarCursor, let row = inbox.thread(cursor), row.archivable else { return }
+        guard let row = inbox.thread(shell.sidebarCursor), row.archivable else { return }
         shell.confirmation = .archive([row.id])
     }
 
-    private var timelineCursorRow: TimelineRow? {
-        shell.timelineCursor.flatMap { cursor in conversation.rows.first { $0.id == cursor } }
+    var timelineCursorRow: TimelineRow? {
+        conversation.rows.first { $0.id == shell.timelineCursor }
     }
 
     func activateTimelineCursor() {
@@ -231,11 +225,7 @@ extension ItemKind {
         switch self {
         case .user(let text, _, _, _): text
         case .assistant(let blocks, _, let error, _):
-            blocks.compactMap { block in
-                if case .text(let text) = block { return text }
-                return nil
-            }
-            .joined(separator: "\n\n") + (error.map { "\n\n" + $0 } ?? "")
+            blocks.compactMap(\.answerText).joined(separator: "\n\n") + (error.map { "\n\n" + $0 } ?? "")
         case .tool(_, _, _, let summary, _, _, _, _, _, _, _): summary
         case .notice(_, let text): text
         case .compaction(let summary, _): summary

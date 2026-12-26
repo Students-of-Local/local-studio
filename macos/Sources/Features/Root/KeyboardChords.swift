@@ -33,7 +33,7 @@ extension StudioStore {
             return parsed.key == chord.key && parsed.modifiers == chord.modifiers && clause(binding.when, responder: responder)
         }
         let ordered = candidates.sorted { Self.specificity($0.when) > Self.specificity($1.when) }
-        return ordered.first { builtin($0.command) != nil || commands.canPerform($0.command) }?.command
+        return ordered.first { hasAction($0.command) }?.command
     }
 
     func clause(_ when: String?, responder: NSResponder?) -> Bool {
@@ -41,7 +41,7 @@ extension StudioStore {
         return when.components(separatedBy: "&&").allSatisfy { part in
             let token = part.trimmingCharacters(in: .whitespaces)
             let negated = token.hasPrefix("!")
-            let name = negated ? String(token.dropFirst()) : token
+            let name = String(token.trimmingPrefix("!"))
             return holds(name, responder: responder) != negated
         }
     }
@@ -62,7 +62,7 @@ extension StudioStore {
         shell.route == .thread && shell.region == region && responder?.capturesKeys != true
     }
 
-    private static func specificity(_ when: String?) -> Int {
+    static func specificity(_ when: String?) -> Int {
         guard let when else { return 0 }
         return ChordClause.allCases.filter(when.asserts).count
     }

@@ -242,9 +242,7 @@ struct StudioCommands: Commands {
         }
         CommandGroup(replacing: .help) {
             Button("Supported Hardware and Models") {
-                if let url = URL(string: "https://local-ai-registry.vercel.app/?topic=hardware") {
-                    NSWorkspace.shared.open(url)
-                }
+                Desktop.open("https://local-ai-registry.vercel.app/?topic=hardware")
             }
         }
     }
@@ -259,13 +257,13 @@ struct StudioCommands: Commands {
         } else {
             Menu("Snooze") {
                 ForEach(SnoozePreset.resolve(timeFormat: state.timeFormat)) { choice in
-                    Button(choice.label) {
-                        guard let id = store.focusedThread, let preset = SnoozePreset.resolve().first(where: { $0.id == choice.id }) else { return }
-                        store.inbox.snooze([id], until: preset.millis)
+                    rowButton(choice.label, row) { row in
+                        guard let preset = SnoozePreset.resolve().first(where: { $0.id == choice.id }) else { return }
+                        store.inbox.snooze([row.id], until: preset.millis)
                     }
                 }
                 Divider()
-                Button("Custom…") { if let id = store.focusedThread { store.shell.snoozeTargets = [id] } }
+                rowButton("Custom…", row) { store.shell.snoozeTargets = [$0.id] }
             }
             .disabled(row == nil)
         }
@@ -283,7 +281,7 @@ struct StudioCommands: Commands {
         button("Previous Recent Thread", "thread.recentPrevious")
         Menu("Go to Thread") {
             ForEach(1...9, id: \.self) { number in
-                button(state.jumpTitles.indices.contains(number - 1) ? state.jumpTitles[number - 1] : "Thread \(number)", "thread.jump.\(number)")
+                button(state.jumpTitles[number - 1], "thread.jump.\(number)")
             }
         }
         Divider()

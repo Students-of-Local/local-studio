@@ -106,34 +106,36 @@ struct RootView: View {
         let role: ButtonRole?
     }
 
+    private static func noun(_ threads: [String]) -> String {
+        threads.count == 1 ? "this thread" : "\(threads.count) threads"
+    }
+
     private static func prompt(_ confirmation: ShellConfirmation) -> ConfirmationPrompt {
-        let count = confirmation.threads.count
-        let noun = count == 1 ? "this thread" : "\(count) threads"
         switch confirmation {
-        case .delete:
+        case .delete(let ids):
             return ConfirmationPrompt(
-                title: "Delete \(noun)?",
+                title: "Delete \(noun(ids))?",
                 message: "The conversation history is removed permanently. This can't be undone.",
                 action: "Delete",
                 role: .destructive
             )
-        case .stopAndDelete:
+        case .stopAndDelete(let ids):
             return ConfirmationPrompt(
-                title: "Stop and delete \(noun)?",
+                title: "Stop and delete \(noun(ids))?",
                 message: "A running thread is stopped first, then its conversation history is removed permanently. This can't be undone.",
                 action: "Stop and Delete",
                 role: .destructive
             )
-        case .archive:
+        case .archive(let ids):
             return ConfirmationPrompt(
-                title: "Archive \(noun)?",
+                title: "Archive \(noun(ids))?",
                 message: "Archived threads leave the inbox. You can restore them from Archive.",
                 action: "Archive",
                 role: nil
             )
-        case .unpin:
+        case .unpin(let ids):
             return ConfirmationPrompt(
-                title: "Unpin \(noun)?",
+                title: "Unpin \(noun(ids))?",
                 message: "The thread moves back to the Active list.",
                 action: "Unpin",
                 role: nil
@@ -170,7 +172,7 @@ private struct MainColumn: View {
                     VStack(alignment: .leading, spacing: 0) {
                         ThreadHeaderBar(store: store, leadingInset: leading, trailingInset: panels.rightPanelOpen ? 10 : Theme.Metrics.trailingChromeInset)
                             .zIndex(1)
-                        ThreadView(store: store, leadingInset: 0)
+                        ThreadView(store: store)
                             .focusRegionFrame(.timeline, in: shell)
                         if panels.terminalOpen {
                             TerminalDrawerView(store: store)

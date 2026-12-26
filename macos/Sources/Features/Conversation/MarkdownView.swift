@@ -20,15 +20,15 @@ struct MarkdownView: View {
 struct CodeBlockView: View {
     let language: String?
     let code: String
-    @State private var settled: CodeHighlight?
+    @State private var segments: [CodeSegment] = []
 
     var body: some View {
-        let key = HighlightKey(text: code, language: language, path: nil)
+        let key = HighlightKey(text: code, language: language)
         VStack(alignment: .leading, spacing: 0) {
             CodeBlockHeader(language: language, code: code)
             Hairline()
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(rendered(key))
+                Text(SyntaxStyle.line(code, SyntaxHighlighter.shared.cachedSegments(key) ?? segments))
                     .font(.code(ThemeStore.shared.codeFontSize))
                     .lineSpacing(2.5)
                     .selectableText()
@@ -39,29 +39,7 @@ struct CodeBlockView: View {
         }
         .background(Theme.code, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline))
-        .task(id: key) { await highlight(key) }
-    }
-
-    private func rendered(_ key: HighlightKey) -> AttributedString {
-        let revision = ThemeTokens.shared.revision
-        if let full = SyntaxHighlighter.shared.rendered(key, revision: revision) {
-            return full
-        }
-        guard let settled, code.hasPrefix(settled.text) else { return SyntaxStyle.plain(code) }
-        var result = SyntaxStyle.attributed(settled.segments)
-        result.append(SyntaxStyle.plain(String(code.dropFirst(settled.text.count))))
-        return result
-    }
-
-    private func highlight(_ key: HighlightKey) async {
-        guard !SyntaxHighlighter.shared.contains(key) else { return }
-        if settled != nil {
-            try? await Task.sleep(for: .milliseconds(80))
-            guard !Task.isCancelled else { return }
-        }
-        let segments = await SyntaxHighlighter.shared.segments(key)
-        guard !Task.isCancelled else { return }
-        settled = CodeHighlight(text: key.text, segments: segments)
+        .task(id: key) { segments = await SyntaxHighlighter.shared.segments(key) }
     }
 }
 
@@ -106,7 +84,7 @@ struct MessageActionButton: View {
                 .icon(size)
                 .foregroundStyle(hovering ? Color.primary : Theme.text)
                 .frame(width: 26, height: 26)
-                .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .hoverSurface(hovering, radius: 6)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -185,6 +163,28 @@ enum MarkdownParser {
                 break
             }
         }
+
+        mutating func appendCell(_ fragment: AttributedString, components: [PresentationIntent.IntentType]) {
+            guard case .table(var rows) = kind else { return }
+            var cell = (row: 0, column: 0)
+            for component in components {
+                switch component.kind {
+                case .tableCell(let index): cell.column = index
+                case .tableRow(let index): cell.row = index
+                default: break
+                }
+            }
+            while rows.count <= cell.row {
+                rows.append([])
+            }
+            if let table, table == cell {
+                rows[cell.row][rows[cell.row].count - 1] += fragment
+            } else {
+                rows[cell.row].append(fragment)
+            }
+            kind = .table(rows)
+            table = cell
+        }
     }
 
     static func openBlock(in text: Substring) -> String.Index {
@@ -261,7 +261,7 @@ enum MarkdownParser {
                     flush()
                     pending = Pending(leaf: table.identity, kind: .table([]))
                 }
-                appendCell(fragment, components: components, pending: &pending)
+                pending?.appendCell(fragment, components: components)
                 continue
             }
             if pending?.leaf == leaf.identity {
@@ -305,34 +305,6 @@ enum MarkdownParser {
             return MarkdownBlock(kind: .code(language, body), spacing: block.spacing)
         }
         return MarkdownDocument(blocks: trimmed)
-    }
-
-    private static func appendCell(
-        _ fragment: AttributedString,
-        components: [PresentationIntent.IntentType],
-        pending: inout Pending?
-    ) {
-        var row = 0
-        var column = 0
-        for component in components {
-            switch component.kind {
-            case .tableCell(let index): column = index
-            case .tableRow(let index): row = index
-            case .tableHeaderRow: row = 0
-            default: break
-            }
-        }
-        guard case .table(var rows)? = pending?.kind else { return }
-        while rows.count <= row {
-            rows.append([])
-        }
-        if pending?.table?.row == row, pending?.table?.column == column, !rows[row].isEmpty {
-            rows[row][rows[row].count - 1] += fragment
-        } else {
-            rows[row].append(fragment)
-        }
-        pending?.kind = .table(rows)
-        pending?.table = (row, column)
     }
 
     private static func style(_ fragment: inout AttributedString, inline: InlinePresentationIntent?) {

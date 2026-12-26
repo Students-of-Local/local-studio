@@ -89,16 +89,6 @@ struct VimText {
         return VimLine(start: start, end: end, contentsEnd: contentsEnd)
     }
 
-    func line(number: Int) -> VimLine {
-        var current = line(at: 0)
-        var remaining = number - 1
-        while remaining > 0, let below = lineBelow(current) {
-            current = below
-            remaining -= 1
-        }
-        return current
-    }
-
     func lineBelow(_ line: VimLine) -> VimLine? {
         line.hasBreak ? self.line(at: line.end) : nil
     }
@@ -127,7 +117,7 @@ struct VimText {
     }
 
     func kind(at location: Int) -> VimCharKind {
-        guard location >= 0, location < length else { return .space }
+        guard location < length else { return .space }
         guard let scalar = Unicode.Scalar(string.character(at: location)) else { return .word }
         if CharacterSet.whitespacesAndNewlines.contains(scalar) {
             return .space

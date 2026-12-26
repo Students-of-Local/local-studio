@@ -20,7 +20,6 @@ struct StressSeed {
     let store: StudioStore
     private(set) var prompts: [String: String] = [:]
 
-    static let realSendLimit = 36
     static let plans = [Plan(project: "alpha", turns: 3), Plan(project: "beta", turns: 2), Plan(project: "gamma", turns: 2), Plan(project: "alpha", turns: 2)]
 
     static var seedSends: Int {
@@ -53,8 +52,7 @@ struct StressSeed {
     typealias Sender = (_ text: String, _ project: String, _ thread: String?) async throws -> String
 
     static func projectPath(_ name: String) -> String {
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-        let path = (home as NSString).appendingPathComponent("stress/\(name)")
+        let path = (SmokeFixture.home as NSString).appendingPathComponent("stress/\(name)")
         try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
         return path
     }
@@ -93,8 +91,9 @@ struct StressSeed {
                 try? "# \(name)\n\nScratch project for the Local Studio stress harness.\n".write(toFile: readme, atomically: true, encoding: .utf8)
             }
             if name == "alpha" {
-                Self.git(["init", "-q"], in: path)
-                Self.git(["-c", "user.name=Stress", "-c", "user.email=stress@local", "commit", "-q", "--allow-empty", "-m", "init"], in: path)
+                let directory = URL(fileURLWithPath: path)
+                try? SmokeFixture.git(["init", "-q"], in: directory)
+                try? SmokeFixture.git(["-c", "user.name=Stress", "-c", "user.email=stress@local", "commit", "-q", "--allow-empty", "-m", "init"], in: directory)
             }
             projects[name] = try await Self.addProject(name, at: path, to: store)
         }
@@ -131,7 +130,7 @@ struct StressSeed {
         if thread == nil {
             try await Self.submitNewThread(text, project: project, to: store)
         } else {
-            conversation.send(text, project: project, steer: false)
+            conversation.send(text, project: project)
         }
         guard let id = conversation.thread else { throw StressFailure("“\(text)” has no thread") }
         try await idle(id, text)
@@ -142,18 +141,9 @@ struct StressSeed {
         let conversation = store.conversation
         try await until("the reply to “\(text)”", 120) {
             guard conversation.thread == thread, let info = SmokeModel.settled(conversation), info.thread == thread,
-                  conversation.queued.isEmpty, conversation.items.contains(where: { if case .user(text, _, _, _) = $0.kind { true } else { false } }) else { return false }
+                  conversation.queued.isEmpty, conversation.items.contains(where: { $0.kind.userText == text }) else { return false }
             return true
         }
-    }
-
-    private static func git(_ arguments: [String], in path: String) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = arguments
-        process.currentDirectoryURL = URL(fileURLWithPath: path)
-        guard (try? process.run()) != nil else { return }
-        process.waitUntilExit()
     }
 
     private static func canonical(_ path: String) -> String {
@@ -190,12 +180,11 @@ func until(_ label: String, _ timeout: TimeInterval, _ condition: () -> Bool) as
 @MainActor
 func launchedMainWindow(_ store: StudioStore) async throws -> NSWindow {
     do {
-        try await until("the main window to appear at launch", 20) { visibleMainWindow(store) != nil }
+        return try await frontMainWindow(store, "the main window to appear at launch")
     } catch {
         let windows = NSApp.windows.map { "\($0.identifier?.rawValue ?? "-") “\($0.title)” visible=\($0.isVisible) \(Int($0.frame.width))×\(Int($0.frame.height))" }
         throw StressFailure("no main window at launch (active=\(NSApp.isActive), windows: \(windows.joined(separator: "; ")))")
     }
-    return try frontMainWindow(store, missing: "no main window at launch")
 }
 
 @MainActor
@@ -209,21 +198,18 @@ func skipOnboarding(_ store: StudioStore, _ window: NSWindow) async throws {
 
 @MainActor
 func reopenMainWindow(_ store: StudioStore) async throws -> NSWindow {
-    if visibleMainWindow(store) == nil {
-        let reopen = NSAppleEventDescriptor(
-            eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
-            targetDescriptor: NSAppleEventDescriptor(processIdentifier: ProcessInfo.processInfo.processIdentifier),
-            returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
-        )
-        _ = try? reopen.sendEvent(options: [.noReply], timeout: 2)
-    }
-    try await until("the main window to reopen", 20) { visibleMainWindow(store) != nil }
-    return try frontMainWindow(store, missing: "no main window after reopen")
+    let reopen = NSAppleEventDescriptor(
+        eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+        targetDescriptor: NSAppleEventDescriptor(processIdentifier: ProcessInfo.processInfo.processIdentifier),
+        returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+    )
+    _ = try? reopen.sendEvent(options: [.noReply], timeout: 2)
+    return try await frontMainWindow(store, "the main window to reopen")
 }
 
 @MainActor
-private func frontMainWindow(_ store: StudioStore, missing: String) throws -> NSWindow {
-    guard let window = visibleMainWindow(store) else { throw StressFailure(missing) }
+private func frontMainWindow(_ store: StudioStore, _ label: String) async throws -> NSWindow {
+    let window = try await untilValue(label, 20) { visibleMainWindow(store) }
     window.orderFront(nil)
     return window
 }

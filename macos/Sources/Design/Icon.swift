@@ -75,6 +75,16 @@ struct IconLabel: View {
     }
 }
 
+struct DisclosureChevron: View {
+    let expanded: Bool
+
+    var body: some View {
+        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .icon(.inline, .secondary)
+            .accessibilityHidden(true)
+    }
+}
+
 struct CloseIconButton: View {
     let title: String
     let action: () -> Void
@@ -100,10 +110,10 @@ extension View {
 
 @MainActor
 extension Image {
-    func toolbarIcon(_ tone: IconTone = .primary) -> some View {
+    func toolbarIcon() -> some View {
         resizable()
             .scaledToFit()
-            .icon(.toolbar, tone)
+            .icon(.toolbar, .primary)
             .frame(width: Theme.Metrics.chromeGlyph.width, height: Theme.Metrics.chromeGlyph.height)
     }
 }

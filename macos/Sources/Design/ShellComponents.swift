@@ -58,8 +58,8 @@ struct ProjectTile: View {
 
 enum TimeFormatting {
     static func time(_ date: Date, _ format: TimeFormat?) -> String {
-        switch format ?? .locale {
-        case .locale: date.formatted(date: .omitted, time: .shortened)
+        switch format {
+        case .locale, nil: date.formatted(date: .omitted, time: .shortened)
         case .twelveHour: fixed("h:mm a").string(from: date)
         case .twentyFourHour: fixed("HH:mm").string(from: date)
         }
@@ -77,23 +77,11 @@ enum TimeFormatting {
     }
 }
 
-enum AgeUnit {
+enum AgeUnit: String {
     case minute, hour, day
 
     var letter: String {
-        switch self {
-        case .minute: "m"
-        case .hour: "h"
-        case .day: "d"
-        }
-    }
-
-    var word: String {
-        switch self {
-        case .minute: "minute"
-        case .hour: "hour"
-        case .day: "day"
-        }
+        String(rawValue.prefix(1))
     }
 }
 
@@ -116,7 +104,7 @@ enum RelativeAge {
         let remaining = TimeInterval(millis) / 1_000 - now.timeIntervalSince1970
         guard remaining > 0 else { return "now" }
         switch remaining {
-        case ..<3_600: return "\(max(1, Int((remaining / 60).rounded(.up))))m"
+        case ..<3_600: return "\(Int((remaining / 60).rounded(.up)))m"
         case ..<86_400: return "\(Int((remaining / 3_600).rounded(.up)))h"
         default: return "\(Int((remaining / 86_400).rounded(.up)))d"
         }
@@ -132,9 +120,17 @@ enum RelativeAge {
     }
 }
 
+extension String {
+    var nonEmpty: String? { isEmpty ? nil : self }
+}
+
 extension BinaryInteger {
     func counted(_ noun: String) -> String {
-        "\(self) \(noun)\(self == 1 ? "" : "s")"
+        "\(self) \(plural(noun))"
+    }
+
+    func plural(_ noun: String) -> String {
+        self == 1 ? noun : "\(noun)s"
     }
 }
 
@@ -167,8 +163,8 @@ struct MenuNode: Identifiable {
         MenuNode(id: title, title: title, symbol: symbol, destructive: destructive, enabled: enabled, checked: checked, detail: detail, kind: .action(perform))
     }
 
-    static func submenu(_ title: String, symbol: String? = nil, enabled: Bool = true, _ children: [MenuNode]) -> MenuNode {
-        MenuNode(id: title, title: title, symbol: symbol, enabled: enabled, kind: .submenu(children))
+    static func submenu(_ title: String, symbol: String? = nil, _ children: [MenuNode]) -> MenuNode {
+        MenuNode(id: title, title: title, symbol: symbol, kind: .submenu(children))
     }
 
     static func divider(_ id: String) -> MenuNode {
@@ -206,7 +202,6 @@ struct MenuNodes: View {
                 } label: {
                     Self.label(node.title, symbol: node.symbol)
                 }
-                .disabled(!node.enabled)
             }
         }
     }
@@ -272,7 +267,7 @@ enum NativeMenu {
     static func popUp(_ nodes: [MenuNode], below view: NSView?) {
         guard let view else { return }
         let menu = build(nodes)
-        let location = NSPoint(x: 0, y: view.isFlipped ? view.bounds.maxY + 4 : -4)
+        let location = NSPoint(x: 0, y: -4)
         menu.popUp(positioning: nil, at: location, in: view)
     }
 }
@@ -365,7 +360,7 @@ struct CoreShortcut {
 
     private static func key(_ name: String) -> KeyEquivalent? {
         if let named = namedKeys.first(where: { $0.names.contains(name) }) { return named.key }
-        if name.count > 1, name.first == "f", let number = Int(name.dropFirst()), (1...12).contains(number),
+        if name.first == "f", let number = Int(name.dropFirst()), (1...12).contains(number),
            let scalar = UnicodeScalar(NSF1FunctionKey + number - 1) {
             return KeyEquivalent(Character(scalar))
         }
@@ -405,6 +400,21 @@ enum Desktop {
         if let url = URL(string: link) {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    static func chooseFolder(prompt: String, configure: @MainActor (NSOpenPanel) -> Void = { _ in }) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = prompt
+        configure(panel)
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    static func openTerminal() {
+        guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
+        NSWorkspace.shared.openApplication(at: terminal, configuration: NSWorkspace.OpenConfiguration())
     }
 
     static func reveal(_ path: String) {

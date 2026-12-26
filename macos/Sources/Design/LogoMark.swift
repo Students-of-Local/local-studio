@@ -54,15 +54,13 @@ enum LogoMotion {
     static func sample(_ times: [Double], _ values: [Double], at fraction: Double, eased: Bool) -> Double {
         let clamped = min(max(fraction, 0), 1)
         guard let upper = times.firstIndex(where: { $0 >= clamped }), upper > 0 else { return values.first ?? 0 }
-        let span = times[upper] - times[upper - 1]
-        let local = span > 0 ? (clamped - times[upper - 1]) / span : 1
+        let local = (clamped - times[upper - 1]) / (times[upper] - times[upper - 1])
         let progress = eased ? easeInOut(local) : local
         return values[upper - 1] + (values[upper] - values[upper - 1]) * progress
     }
 
     static func leafFraction(_ index: Int, at time: CFTimeInterval) -> Double {
         let local = time - Double(index) * leafDelay
-        guard local > 0 else { return 0 }
         return local.truncatingRemainder(dividingBy: leavesDuration) / leavesDuration
     }
 
@@ -89,13 +87,7 @@ final class LogoMarkView: NSView {
         case coin
     }
 
-    var style: Style {
-        didSet {
-            guard style != oldValue else { return }
-            stopAnimating()
-            needsLayout = true
-        }
-    }
+    private let style: Style
 
     var tint: NSColor = .controlAccentColor {
         didSet {
@@ -107,7 +99,6 @@ final class LogoMarkView: NSView {
     private let body = CAShapeLayer()
     private let leaves = (0..<3).map { _ in CAShapeLayer() }
     private var animating = false
-    private weak var observedWindow: NSWindow?
 
     init(style: Style) {
         self.style = style
@@ -141,10 +132,7 @@ final class LogoMarkView: NSView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if let observedWindow {
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: observedWindow)
-        }
-        observedWindow = nil
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
     }
 
     override func viewDidMoveToWindow() {
@@ -153,7 +141,6 @@ final class LogoMarkView: NSView {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(occlusionChanged(_:)), name: NSWindow.didChangeOcclusionStateNotification, object: window
             )
-            observedWindow = window
         }
         updateAnimation()
     }
@@ -286,7 +273,6 @@ struct LogoMark: NSViewRepresentable {
     }
 
     func updateNSView(_ view: LogoMarkView, context: Context) {
-        view.style = style
         view.tint = NSColor(tint)
     }
 }

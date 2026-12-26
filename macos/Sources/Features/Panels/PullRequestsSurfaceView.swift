@@ -22,33 +22,33 @@ struct PullRequestsSurfaceView: View {
                 Spacer()
                 PanelIconButton("Refresh", symbol: "arrow.clockwise") { model.load() }
             }
-            switch model.phase {
-            case .idle, .loading where model.pulls.isEmpty:
-                PanelMessage.loading("Loading pull requests…")
-            case .failed(let message) where model.pulls.isEmpty:
-                PanelMessage.failure("Couldn’t load pull requests.", detail: message) { model.load() }
-            default:
-                if model.pulls.isEmpty {
+            if model.pulls.isEmpty {
+                switch model.phase {
+                case .loading:
+                    PanelMessage.loading("Loading pull requests…")
+                case .failed(let message):
+                    PanelMessage.failure("Couldn’t load pull requests.", detail: message) { model.load() }
+                case .loaded:
                     PanelMessage(symbol: "arrow.triangle.pull", title: "No pull requests for this repository.")
-                } else {
-                    VSplitView {
-                        ScrollView {
-                            LazyVStack(spacing: 2) {
-                                ForEach(model.pulls, id: \.number) { pull in
-                                    PullRequestRow(pull: pull, selected: pull.number == model.selection) {
-                                        model.selection = pull.number
-                                    }
+                }
+            } else {
+                VSplitView {
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(model.pulls, id: \.number) { pull in
+                                PullRequestRow(pull: pull, selected: pull.number == model.selection) {
+                                    model.selection = pull.number
                                 }
                             }
-                            .padding(6)
                         }
-                        .frame(minHeight: 110, idealHeight: 200)
-                        if let detail = model.selectedDetail {
-                            PullRequestDetailView(model: detail, store: store, settings: settings) {
-                                model.load()
-                            }
-                            .frame(minHeight: 260)
+                        .padding(6)
+                    }
+                    .frame(minHeight: 110, idealHeight: 200)
+                    if let detail = model.selectedDetail {
+                        PullRequestDetailView(model: detail, store: store, settings: settings) {
+                            model.load()
                         }
+                        .frame(minHeight: 260)
                     }
                 }
             }
@@ -173,7 +173,7 @@ struct PullRequestDetailView: View {
 
     @ViewBuilder private var content: some View {
         switch model.phase {
-        case .idle, .loading:
+        case .loading:
             PanelMessage.loading("Loading pull request…")
         case .failed(let message):
             PanelMessage.failure("Couldn’t load this pull request.", detail: message) { model.load() }
@@ -192,7 +192,7 @@ struct PullRequestDetailView: View {
                                 Spacer()
                                 DiffLayoutButtons(model: model.code)
                             }
-                            DiffList(model: model.code, palette: PanelPalette.diff(settings?.diffColors), fontSize: CGFloat(settings?.codeFontSize ?? 12), panels: nil)
+                            DiffList(model: model.code, settings: settings, panels: nil)
                         }
                     }
                 case .timeline:
@@ -303,49 +303,45 @@ private struct PullRequestTimeline: View {
     let events: [PrEvent]
 
     var body: some View {
-        if events.isEmpty {
-            PanelMessage(symbol: "clock", title: "No activity yet.")
-        } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(events.enumerated()), id: \.offset) { _, event in
-                        let style = EventStyle(event.kind)
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Image(systemName: style.symbol)
-                                .icon(.inline)
-                                .foregroundStyle(style.tint)
-                                .frame(width: 20)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 4) {
-                                    Text(event.actor ?? "Someone")
-                                        .fontWeight(.medium)
-                                    Text(style.verb)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(events.enumerated()), id: \.offset) { _, event in
+                    let style = EventStyle(event.kind)
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: style.symbol)
+                            .icon(.inline)
+                            .foregroundStyle(style.tint)
+                            .frame(width: 20)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+                                Text(event.actor ?? "Someone")
+                                    .fontWeight(.medium)
+                                Text(style.verb)
+                                    .foregroundStyle(Theme.secondaryText)
+                                Spacer(minLength: 4)
+                                if let created = event.createdAt {
+                                    Text(date(created), style: .relative)
+                                        .font(.system(size: 11))
                                         .foregroundStyle(Theme.secondaryText)
-                                    Spacer(minLength: 4)
-                                    if let created = event.createdAt {
-                                        Text(date(created), style: .relative)
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(Theme.secondaryText)
-                                    }
-                                }
-                                .font(.system(size: 12.5))
-                                if !event.text.isEmpty {
-                                    Text(event.text)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(event.kind == "commit" ? Color.primary : Theme.secondaryText)
-                                        .lineLimit(3)
-                                        .textSelection(.enabled)
                                 }
                             }
+                            .font(.system(size: 12.5))
+                            if !event.text.isEmpty {
+                                Text(event.text)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(event.kind == "commit" ? Color.primary : Theme.secondaryText)
+                                    .lineLimit(3)
+                                    .textSelection(.enabled)
+                            }
                         }
-                        .padding(.vertical, 8)
-                        .accessibilityElement(children: .combine)
                     }
+                    .padding(.vertical, 8)
+                    .accessibilityElement(children: .combine)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
         }
     }
 }
@@ -475,23 +471,23 @@ extension PullRequest {
     }
 }
 
-enum PullState {
-    case open, merged, closed
+enum PullState: String, CaseIterable {
+    case open = "OPEN"
+    case merged = "MERGED"
+    case closed = "CLOSED"
 
-    init?(_ raw: String) {
-        switch raw {
-        case "OPEN": self = .open
-        case "MERGED": self = .merged
-        case "CLOSED": self = .closed
-        default: return nil
-        }
+    init(forge state: String) {
+        self = PullState(rawValue: state.uppercased()) ?? .open
     }
 
-    var symbol: String {
+    var symbol: String { traits.symbol }
+    var label: String { traits.label }
+
+    private var traits: (symbol: String, label: String) {
         switch self {
-        case .open: "arrow.triangle.pull"
-        case .merged: "arrow.triangle.merge"
-        case .closed: "xmark"
+        case .open: ("arrow.triangle.pull", "Open")
+        case .merged: ("arrow.triangle.merge", "Merged")
+        case .closed: ("xmark", "Closed")
         }
     }
 }
@@ -531,12 +527,13 @@ private struct PullStateStyle {
     let label: String
 
     init(_ state: String) {
-        let pull = PullState(state.uppercased()) ?? .open
+        let pull = PullState(forge: state)
         symbol = pull.symbol
+        label = pull.label
         switch pull {
-        case .merged: (tint, label) = (Theme.primary, "Merged")
-        case .closed: (tint, label) = (Theme.diffRemoved, "Closed")
-        case .open: (tint, label) = (Theme.diffAdded, "Open")
+        case .merged: tint = Theme.primary
+        case .closed: tint = Theme.diffRemoved
+        case .open: tint = Theme.diffAdded
         }
     }
 }

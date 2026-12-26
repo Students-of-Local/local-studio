@@ -21,13 +21,11 @@ struct ArchivePage: View {
         .confirmationDialog(
             "Delete “\(pendingDelete?.title ?? "")”?",
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Delete Thread", role: .destructive) {
-                if let thread = pendingDelete { pages.deleteArchived(thread.id) }
-                pendingDelete = nil
-            }
-        } message: {
+            titleVisibility: .visible,
+            presenting: pendingDelete
+        ) { thread in
+            Button("Delete Thread", role: .destructive) { pages.deleteArchived(thread.id) }
+        } message: { _ in
             Text("The thread and its saved session are removed permanently.")
         }
     }
@@ -39,7 +37,7 @@ struct ArchivePage: View {
             PageEmptyState(symbol: "archivebox", title: "No archived threads", message: "Archived threads leave the sidebar and wait here until you restore or delete them.")
         } else {
             SettingsForm {
-                ForEach(groups, id: \.id) { group in
+                ForEach(groups, id: \.project) { group in
                     Section(group.name) {
                         ForEach(group.threads, id: \.id) { thread in
                             ArchiveRow(thread: thread) {
@@ -62,15 +60,14 @@ struct ArchivePage: View {
         pages.archived.count.counted("thread")
     }
 
-    private var groups: [(id: String, name: String, threads: [ThreadRow])] {
+    private var groups: [(project: String?, name: String, threads: [ThreadRow])] {
         let filter = embedded && !SettingKey.archivedThreads.matches(query) ? query : ""
         return pages.archived
             .filter { filter.isEmpty || $0.title.localizedCaseInsensitiveContains(filter) }
-            .groupedInOrder { $0.project ?? "" }
+            .groupedInOrder(by: \.project)
             .map { group in
-                let key = group.key
-                let name = key.isEmpty ? "No project" : (store.inbox.project(key)?.name ?? URL(filePath: key).lastPathComponent)
-                return (key, name, group.items)
+                let name = group.key.map { store.inbox.project($0)?.name ?? URL(filePath: $0).lastPathComponent } ?? "No project"
+                return (group.key, name, group.items)
             }
     }
 }

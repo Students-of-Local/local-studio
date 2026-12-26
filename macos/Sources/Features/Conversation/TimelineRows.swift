@@ -167,7 +167,7 @@ private struct UserBubble: View {
     }
 
     private var collapsible: Bool {
-        text.count > 1_200 || text.reduce(0) { $1 == "\n" ? $0 + 1 : $0 } > 16
+        text.count > 1_200 || text.filter { $0 == "\n" }.count > 16
     }
 }
 
@@ -299,11 +299,9 @@ private struct AssistantMessage: View {
     }
 
     private var answer: String {
-        blocks.compactMap { block in
-            if case .text(let text) = block { text } else { nil }
-        }
-        .joined(separator: "\n\n")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+        blocks.compactMap(\.answerText)
+            .joined(separator: "\n\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -339,6 +337,10 @@ extension View {
 }
 
 extension Block {
+    var answerText: String? {
+        if case .text(let text) = self { text } else { nil }
+    }
+
     var isThinking: Bool {
         if case .thinking = self { true } else { false }
     }
@@ -364,9 +366,7 @@ private struct ThinkingBlock: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .icon(.inline, .secondary)
-                        .accessibilityHidden(true)
+                    DisclosureChevron(expanded: expanded)
                 }
                 .font(.system(size: 12.5))
                 .contentShape(Rectangle())
@@ -421,8 +421,8 @@ private struct ToolGroupView: View {
                 .buttonStyle(.plain)
             }
             ForEach(entries.suffix(entries.count - hidden)) { entry in
-                if entry.isAgentCall {
-                    AgentSpawnRow(entry: entry, store: store)
+                if case .tool(_, let name, .agent, let summary, _, let state, _, _, _, let started, let ended) = entry.item.kind {
+                    AgentSpawnRow(name: name, summary: summary, state: state, started: started, ended: ended, store: store)
                 } else {
                     ToolRow(entry: entry, store: store)
                 }
@@ -461,11 +461,9 @@ private struct ToolRow: View {
                         }
                         Spacer(minLength: 8)
                         ToolStateGlyph(state: state)
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .icon(.inline, .secondary)
+                        DisclosureChevron(expanded: expanded)
                             .frame(width: 14)
                             .opacity(emphasized ? 1 : 0)
-                            .accessibilityHidden(true)
                     }
                     .font(.system(size: 12.5))
                     .frame(height: 26)
@@ -486,7 +484,8 @@ private struct ToolRow: View {
                         .padding(.bottom, 4)
                 }
                 if expanded {
-                    ToolOutput(text: detail(arguments: arguments, output: output, change: change), diff: change != nil && output.isEmpty, path: change?.path)
+                    let detail = detail(arguments: arguments, output: output, change: change)
+                    ToolOutput(text: detail.text, diffPath: detail.diffPath)
                         .padding(.leading, 24)
                         .padding(.bottom, 6)
                 }
@@ -504,14 +503,10 @@ private struct ToolRow: View {
         return refusal
     }
 
-    private func detail(arguments: String, output: String, change: FileChange?) -> String {
-        if !output.isEmpty {
-            return output
-        }
-        if let change, !change.diff.isEmpty {
-            return change.diff
-        }
-        return arguments
+    private func detail(arguments: String, output: String, change: FileChange?) -> (text: String, diffPath: String?) {
+        guard output.isEmpty else { return (output, nil) }
+        guard let change else { return (arguments, nil) }
+        return (change.diff.isEmpty ? arguments : change.diff, change.path)
     }
 }
 
@@ -587,7 +582,7 @@ private struct InlineDiff: Equatable, Sendable {
     let text: String
     let lines: [[CodeSegment]?]
 
-    init(_ text: String, path: String?) {
+    init(_ text: String, path: String) {
         let raw = text.split(separator: "\n", omittingEmptySubsequences: false)
         var old: [String] = []
         var new: [String] = []
@@ -629,8 +624,7 @@ private struct InlineDiff: Equatable, Sendable {
 
 private struct ToolOutput: View {
     let text: String
-    let diff: Bool
-    let path: String?
+    let diffPath: String?
     @State private var highlighted: InlineDiff?
 
     private static let limit = 24_000
@@ -650,11 +644,10 @@ private struct ToolOutput: View {
         .fixedSize(horizontal: false, vertical: true)
         .background(Theme.code, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline))
-        .task(id: diff ? trimmed : "") {
-            guard diff else { return }
+        .task(id: diffPath == nil ? "" : trimmed) {
+            guard let diffPath else { return }
             let text = trimmed
-            let path = path
-            let result = await SyntaxHighlighter.shared.run { InlineDiff(text, path: path) }
+            let result = await SyntaxHighlighter.shared.run { InlineDiff(text, path: diffPath) }
             guard !Task.isCancelled else { return }
             highlighted = result
         }
@@ -668,8 +661,8 @@ private struct ToolOutput: View {
 
     private var rendered: AttributedString {
         let body = trimmed
-        guard diff else { return AttributedString(body) }
-        let segments = highlighted?.text == body ? highlighted?.lines ?? [] : []
+        guard diffPath != nil else { return AttributedString(body) }
+        let shown = highlighted?.text == body ? highlighted : nil
         var result = AttributedString()
         for (index, line) in body.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             var part: AttributedString
@@ -679,8 +672,8 @@ private struct ToolOutput: View {
             case "-"?: (Theme.diffRemoved, Theme.diffRemovedSurface)
             default: nil
             }
-            if let sign, segments.indices.contains(index), let code = segments[index] {
-                part = AttributedString(String(sign))
+            if let code = shown?.lines[index] {
+                part = AttributedString(line.prefix(1))
                 part[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = tint?.text ?? Theme.secondaryText
                 SyntaxStyle.append(code, to: &part)
             } else {
@@ -725,9 +718,7 @@ private struct TurnFoldRow: View {
             HStack(spacing: 6) {
                 Text("Worked for \(WorkDuration(milliseconds: duration).text)")
                     .foregroundStyle(hovering ? Color.primary : Theme.secondaryText)
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .icon(.inline, .secondary)
-                    .accessibilityHidden(true)
+                DisclosureChevron(expanded: expanded)
                 Hairline()
                     .padding(.leading, 6)
             }
@@ -906,45 +897,43 @@ private struct CompactionDivider: View {
 
 struct WorkingRow: View {
     let info: ThreadInfo
-    var probe: RenderProbe?
+    let probe: RenderProbe
 
     var body: some View {
         HStack(spacing: 8) {
             LogoMark()
                 .frame(width: 16, height: 16)
                 .accessibilityHidden(true)
-            if let started = info.runStartedAt, !info.compacting, info.retryAttempt == 0 {
+            if info.compacting {
+                still("Compacting context…")
+            } else if info.retryAttempt > 0 {
+                still("Retrying (attempt \(info.retryAttempt))…")
+            } else if let started = info.runStartedAt {
                 TimelineView(.aligned(every: 1)) { context in
                     let text = "Working for \(elapsed(since: started, now: context.date))"
                     TickingText(text)
                         .monospacedDigit()
                         .onChange(of: text, initial: true) { _, text in
-                            probe?.drew(info.thread, .workingRow, text)
+                            probe.drew(info.thread, .workingRow, text)
                         }
                 }
             } else {
-                Text(label)
-                    .onChange(of: label, initial: true) { _, label in
-                        probe?.drew(info.thread, .workingRow, label)
-                    }
+                still("Working…")
             }
         }
         .font(.system(size: 12.5))
         .foregroundStyle(Theme.secondaryText)
         .frame(height: 22)
         .onDisappear {
-            probe?.drew(info.thread, .workingRow, nil)
+            probe.drew(info.thread, .workingRow, nil)
         }
     }
 
-    private var label: String {
-        if info.compacting {
-            return "Compacting context…"
-        }
-        if info.retryAttempt > 0 {
-            return "Retrying (attempt \(info.retryAttempt))…"
-        }
-        return "Working…"
+    private func still(_ label: String) -> some View {
+        Text(label)
+            .onChange(of: label, initial: true) { _, label in
+                probe.drew(info.thread, .workingRow, label)
+            }
     }
 
     private func elapsed(since started: Int64, now: Date) -> String {

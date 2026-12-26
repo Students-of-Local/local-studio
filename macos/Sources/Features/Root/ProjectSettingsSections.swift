@@ -50,7 +50,7 @@ struct ProjectDefaultsSection: View {
         }
         .disabled(overrides == nil)
         .task(id: project) {
-            if store.conversation.models.isEmpty { store.conversation.loadModels() }
+            store.conversation.loadMissingModels()
         }
     }
 
@@ -130,7 +130,7 @@ struct ProjectScriptsSection: View {
                 }
             }
             HStack {
-                Button("Add Action…") { editing = ScriptDraft(nil) }
+                Button("Add Action…") { editing = ScriptDraft() }
                 Button(importing ? "Importing…" : "Import from local-studio.json") { importScripts() }
                     .disabled(importing)
             }
@@ -180,7 +180,7 @@ private struct ScriptRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: script.icon.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) == nil ? nil : $0 } ?? "play.fill")
+            Image(systemName: script.symbol)
                 .icon(.inline)
                 .frame(width: 20)
                 .accessibilityHidden(true)
@@ -212,30 +212,35 @@ private struct ScriptRow: View {
 
 struct ScriptDraft: Identifiable {
     let id: String
-    var name: String
-    var command: String
+    var name = ""
+    var command = ""
     var icon: String?
-    var keybinding: String
-    var runOnWorktreeSetup: Bool
-    var waitForSetup: Bool
+    var keybinding = ""
+    var runOnWorktreeSetup = false
+    var waitForSetup = false
     let isNew: Bool
 
-    init(_ script: ProjectScript?) {
-        id = script?.id ?? UUID().uuidString.lowercased()
-        name = script?.name ?? ""
-        command = script?.command ?? ""
-        icon = script?.icon
-        keybinding = script?.keybinding ?? ""
-        runOnWorktreeSetup = script?.runOnWorktreeSetup ?? false
-        waitForSetup = script?.waitForSetup ?? false
-        isNew = script == nil
+    init() {
+        id = UUID().uuidString.lowercased()
+        isNew = true
+    }
+
+    init(_ script: ProjectScript) {
+        id = script.id
+        name = script.name
+        command = script.command
+        icon = script.icon
+        keybinding = script.keybinding ?? ""
+        runOnWorktreeSetup = script.runOnWorktreeSetup
+        waitForSetup = script.waitForSetup
+        isNew = false
     }
 
     var script: ProjectScript {
-        let binding = keybinding.trimmingCharacters(in: .whitespaces).lowercased()
-        return ProjectScript(
+        ProjectScript(
             id: id, name: name.trimmingCharacters(in: .whitespaces), command: command, icon: icon,
-            keybinding: binding.isEmpty ? nil : binding, runOnWorktreeSetup: runOnWorktreeSetup, waitForSetup: waitForSetup
+            keybinding: keybinding.trimmingCharacters(in: .whitespaces).lowercased(),
+            runOnWorktreeSetup: runOnWorktreeSetup, waitForSetup: waitForSetup
         )
     }
 }

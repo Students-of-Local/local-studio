@@ -19,7 +19,7 @@ final class FrameMonitor: NSObject {
     var context = "" {
         didSet { watchdog.progress(context: context) }
     }
-    var onFrame: (() -> Void)?
+    var onFrame: () -> Void = {}
 
     private var link: CADisplayLink?
     private var last: CFTimeInterval?
@@ -73,7 +73,7 @@ final class FrameMonitor: NSObject {
             }
         }
         last = link.timestamp
-        onFrame?()
+        onFrame()
     }
 
     func percentile(_ fraction: Double) -> TimeInterval {

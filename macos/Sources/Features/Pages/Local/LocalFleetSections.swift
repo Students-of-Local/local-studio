@@ -92,10 +92,7 @@ struct LocalFleetSections: View {
             Text("Machines")
                 .font(.system(size: 13, weight: .semibold))
             Spacer()
-            Button(pages.isPending(.scan) ? "Scanning…" : "Scan Tailnet") {
-                pages.perform(.scanTailnet, pending: .scan)
-            }
-            .disabled(pages.isPending(.scan))
+            PendingButton(title: "Scan Tailnet", busy: "Scanning…", action: .scanTailnet, key: .scan, pages: pages)
         }
         .onAppear {
             guard !scanned, snapshot?.tailnet == nil else { return }
@@ -336,7 +333,7 @@ private struct MachineDetails: View {
         [
             ("Tokens served", LocalFormat.measuredTokens(controller.tokens, measured: controller.measuredRequests > 0)),
             ("Requests", PageFormat.count(controller.requests)),
-            ("Hardware", controller.hardware.map { $0.gpuSummary.isEmpty ? "\($0.cpus) CPUs" : $0.gpuSummary } ?? "—"),
+            ("Hardware", controller.hardware?.gpuSummary ?? "—"),
             ("Models loaded", "\(controller.endpoints.filter { $0.state == .loaded }.count)"),
         ]
     }
@@ -437,7 +434,7 @@ private struct ModelLoader: View {
 
     var body: some View {
         if controller.recipes.isEmpty {
-            Text(pages.local?.registry == nil ? "Reading the registry…" : "The registry has no recipes for this hardware yet.")
+            Text("The registry has no recipes for this hardware yet.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.secondaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -490,17 +487,16 @@ private struct ModelLoader: View {
     }
 
     private var note: String {
-        var text = picked.map { "Recipe \($0.id) · \($0.detail)" }
-            ?? "None of the \(reference.count) registry recipes for this hardware can load automatically yet. See the supported hardware below."
-        if ui.armed == .load, let picked {
-            text += " Loading \(picked.model) unloads \(controller.servingModels) first."
+        guard let picked else {
+            return "None of the \(reference.count) registry recipes for this hardware can load automatically yet. See the supported hardware below."
         }
-        return text
+        let recipe = "Recipe \(picked.id) · \(picked.detail)"
+        guard ui.armed == .load else { return recipe }
+        return "\(recipe) Loading \(picked.model) unloads \(controller.servingModels) first."
     }
 
     private func referenceDetail(_ recipe: LocalRecipe) -> String {
-        guard let blocked = recipe.blocked, !blocked.isEmpty else { return recipe.detail }
-        let reason = blocked.split(whereSeparator: { $0 == ":" || $0 == ";" }).first.map(String.init) ?? blocked
+        guard let reason = recipe.blocked?.split(whereSeparator: { $0 == ":" || $0 == ";" }).first else { return recipe.detail }
         return "\(recipe.detail) · \(reason)"
     }
 
@@ -511,32 +507,53 @@ private struct ModelLoader: View {
     }
 }
 
+private struct PendingButton: View {
+    let title: String
+    let busy: String
+    let action: LocalAction
+    let key: LocalPendingKey
+    let pages: PagesStore
+
+    var body: some View {
+        let pending = pages.isPending(key)
+        Button(pending ? busy : title) { pages.perform(action, pending: key) }
+            .disabled(pending)
+    }
+}
+
 private struct TailnetRow: View {
     let device: TailnetDevice
     let pages: PagesStore
 
     var body: some View {
+        if let url = device.controllerUrl {
+            row(
+                "Controller found on your tailnet",
+                PendingButton(title: "Connect", busy: "Connecting…", action: .connect(url: url), key: .connect(url), pages: pages)
+            )
+        } else {
+            row(
+                "\(device.os) · no controller yet",
+                PendingButton(
+                    title: "Install", busy: "Installing…", action: .deploy(ip: device.ip, name: device.name),
+                    key: .deploy(device.ip), pages: pages
+                )
+            )
+        }
+    }
+
+    private func row(_ detail: String, _ button: PendingButton) -> some View {
         HStack(spacing: 10) {
             StatusDot(color: Theme.input, help: "Not connected")
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.controllerName ?? device.name)
                     .font(.system(size: 13, weight: .medium))
-                Text(device.controllerUrl != nil ? "Controller found on your tailnet" : "\(device.os) · no controller yet")
+                Text(detail)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondaryText)
             }
             Spacer()
-            if let url = device.controllerUrl {
-                Button(pages.isPending(.connect(url)) ? "Connecting…" : "Connect") {
-                    pages.perform(.connect(url: url), pending: .connect(url))
-                }
-                .disabled(pages.isPending(.connect(url)))
-            } else {
-                Button(pages.isPending(.deploy(device.ip)) ? "Installing…" : "Install") {
-                    pages.perform(.deploy(ip: device.ip, name: device.name), pending: .deploy(device.ip))
-                }
-                .disabled(pages.isPending(.deploy(device.ip)))
-            }
+            button
         }
     }
 }

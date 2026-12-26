@@ -4,41 +4,14 @@ import SwiftUI
 struct PickerRow: Identifiable {
     let id: String
     let title: String
-    let symbol: String?
-    let subtitle: String?
-    let detail: String?
-    let checked: Bool
-    let enabled: Bool
-    let destructive: Bool
-    let keepsOpen: Bool
-    let section: String?
+    var symbol: String?
+    var subtitle: String?
+    var detail: String?
+    var checked = false
+    var enabled = true
+    var destructive = false
+    var section: String?
     let action: @MainActor () -> Void
-
-    init(
-        id: String? = nil,
-        title: String,
-        symbol: String? = nil,
-        subtitle: String? = nil,
-        detail: String? = nil,
-        checked: Bool = false,
-        enabled: Bool = true,
-        destructive: Bool = false,
-        keepsOpen: Bool = false,
-        section: String? = nil,
-        action: @escaping @MainActor () -> Void
-    ) {
-        self.id = id ?? title
-        self.title = title
-        self.symbol = symbol
-        self.subtitle = subtitle
-        self.detail = detail
-        self.checked = checked
-        self.enabled = enabled
-        self.destructive = destructive
-        self.keepsOpen = keepsOpen
-        self.section = section
-        self.action = action
-    }
 }
 
 private struct PickerGroup: Identifiable {
@@ -48,11 +21,10 @@ private struct PickerGroup: Identifiable {
 }
 
 struct PickerPanel: View {
-    let title: String?
     let rows: [PickerRow]
     let query: Binding<String>?
     let prompt: String
-    let emptyText: String?
+    let emptyText: String
     let width: CGFloat
     let maxHeight: CGFloat
     let dismiss: () -> Void
@@ -63,16 +35,14 @@ struct PickerPanel: View {
     @FocusState private var focused: Bool
 
     init(
-        title: String? = nil,
         rows: [PickerRow],
         query: Binding<String>? = nil,
         prompt: String = "Search",
-        emptyText: String? = nil,
+        emptyText: String = "",
         width: CGFloat = 280,
         maxHeight: CGFloat = 380,
         dismiss: @escaping () -> Void
     ) {
-        self.title = title
         self.rows = rows
         self.query = query
         self.prompt = prompt
@@ -90,14 +60,12 @@ struct PickerPanel: View {
                     Hairline()
                 }
                 if rows.isEmpty {
-                    if let emptyText {
-                        Text(emptyText)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(Theme.secondaryText)
-                            .multilineTextAlignment(.center)
-                            .padding(20)
-                            .frame(maxWidth: .infinity)
-                    }
+                    Text(emptyText)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.secondaryText)
+                        .multilineTextAlignment(.center)
+                        .padding(20)
+                        .frame(maxWidth: .infinity)
                 } else {
                     list
                 }
@@ -130,12 +98,9 @@ struct PickerPanel: View {
     private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if let title {
-                    header(title, first: true)
-                }
                 ForEach(groups) { group in
                     if let section = group.title {
-                        header(section, first: group.id == 0 && title == nil)
+                        header(section, first: group.id == 0)
                     } else if group.id > 0 {
                         Hairline()
                             .padding(.horizontal, 4)
@@ -251,9 +216,7 @@ struct PickerPanel: View {
     private func activate(_ row: PickerRow) {
         guard row.enabled else { return }
         row.action()
-        if !row.keepsOpen {
-            dismiss()
-        }
+        dismiss()
     }
 }
 
@@ -391,9 +354,9 @@ struct PickerChipButton<Panel: View>: View {
 }
 
 extension PickerChipButton where Panel == PickerPanel {
-    init(title: String, symbol: String? = nil, help: String, label: String, panelTitle: String? = nil, width: CGFloat = 280, rows: [PickerRow]) {
+    init(title: String, symbol: String? = nil, help: String, label: String, width: CGFloat = 280, rows: [PickerRow]) {
         self.init(title: title, symbol: symbol, help: help, label: label) { dismiss in
-            PickerPanel(title: panelTitle, rows: rows, width: width, dismiss: dismiss)
+            PickerPanel(rows: rows, width: width, dismiss: dismiss)
         }
     }
 }

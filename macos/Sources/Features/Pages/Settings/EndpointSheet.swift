@@ -4,7 +4,6 @@ import SwiftUI
 struct EndpointSeed {
     var name = ""
     var baseUrl = ""
-    var api = ProviderApi.openAiCompatible
     var discovered: [ProviderModel]?
     var error: String?
 }
@@ -12,7 +11,6 @@ struct EndpointSeed {
 struct EndpointSheetRequest: Identifiable {
     let id = UUID()
     let provider: ProviderStatus?
-    var seed: EndpointSeed?
 }
 
 struct EndpointSheet: View {
@@ -38,22 +36,15 @@ struct EndpointSheet: View {
 
     private let presets = endpointPresets()
 
-    init(pages: PagesStore, editing: ProviderStatus?, seed: EndpointSeed? = nil) {
+    init(pages: PagesStore, editing: ProviderStatus?, seed: EndpointSeed = EndpointSeed()) {
         self.pages = pages
         self.editing = editing
-        let seed = seed ?? EndpointSeed(
-            name: editing?.name ?? "",
-            baseUrl: editing?.baseUrl ?? "",
-            api: editing?.api ?? .openAiCompatible
-        )
-        _name = State(initialValue: seed.name)
-        _baseUrl = State(initialValue: seed.baseUrl)
-        _api = State(initialValue: seed.api)
+        _name = State(initialValue: editing?.name ?? seed.name)
+        _baseUrl = State(initialValue: editing?.baseUrl ?? seed.baseUrl)
+        _api = State(initialValue: editing?.api ?? ProviderApi.openAiCompatible)
         _discovery = State(initialValue: seed.discovered.map { Discovery(base: seed.baseUrl, models: $0) })
         _error = State(initialValue: seed.error)
-        let existing = Set(editing?.models.map(\.id) ?? [])
-        let found = Set(seed.discovered?.map(\.id) ?? [])
-        _selected = State(initialValue: existing.isEmpty ? found : existing)
+        _selected = State(initialValue: Set((editing?.models ?? seed.discovered ?? []).map(\.id)))
     }
 
     var body: some View {
@@ -76,13 +67,15 @@ struct EndpointSheet: View {
                     }
                     TextField("Name", text: $name, prompt: Text("My Endpoint"))
                     TextField("Base URL", text: $baseUrl, prompt: Text(verbatim: "https://api.example.com/v1"))
-                        .onChange(of: baseUrl) { _, next in invalidate(unless: next) }
+                        .onChange(of: baseUrl) { _, next in
+                            if next != discovery?.base { invalidate() }
+                        }
                     Picker("API", selection: $api) {
                         Text(ProviderApi.openAiCompatible.title).tag(ProviderApi.openAiCompatible)
                         Text(ProviderApi.openAiResponses.title).tag(ProviderApi.openAiResponses)
                         Text(ProviderApi.anthropic.title).tag(ProviderApi.anthropic)
                     }
-                    .onChange(of: api) { _, _ in invalidate(unless: nil) }
+                    .onChange(of: api) { invalidate() }
                     SecureField("API key", text: $key, prompt: Text(keyPrompt))
                         .disabled(clearKey)
                     if editing?.credential == .storedKey {
@@ -185,8 +178,8 @@ struct EndpointSheet: View {
 
     private var canSave: Bool {
         guard !saving, !trimmedName.isEmpty, !trimmedBase.isEmpty else { return false }
-        if let models = discovery?.models {
-            return !models.isEmpty && !selected.isEmpty
+        if discovery != nil {
+            return !selected.isEmpty
         }
         return editing != nil
     }
@@ -195,7 +188,7 @@ struct EndpointSheet: View {
         var parts: [String] = []
         if model.name != model.id { parts.append(model.id) }
         if model.contextWindow > 0 { parts.append("\(model.contextWindow / 1000)k context") }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        return parts.joined(separator: " · ").nonEmpty
     }
 
     private func binding(_ id: String) -> Binding<Bool> {
@@ -215,8 +208,7 @@ struct EndpointSheet: View {
         api = preset.api
     }
 
-    private func invalidate(unless next: String?) {
-        if let next, next == discovery?.base { return }
+    private func invalidate() {
         discovery = nil
         error = nil
     }
@@ -224,8 +216,7 @@ struct EndpointSheet: View {
     private func test() {
         testing = true
         error = nil
-        let storedKey = editing.flatMap { trimmedKey.isEmpty && !clearKey ? $0.id : nil }
-        pages.discoverModels(baseUrl: trimmedBase, api: api, key: trimmedKey.isEmpty ? nil : trimmedKey, provider: storedKey) { outcome in
+        pages.discoverModels(baseUrl: trimmedBase, api: api, key: trimmedKey, provider: clearKey ? nil : editing?.id) { outcome in
             testing = false
             switch outcome {
             case .models(let base, let models):
@@ -246,7 +237,7 @@ struct EndpointSheet: View {
     private func save() {
         let models = discovery.map { found in found.models.filter { selected.contains($0.id) } }
         let change: ProviderKey = clearKey ? .clear : trimmedKey.isEmpty ? .keep : .set(key: trimmedKey)
-        let provider = CustomProvider(name: trimmedName, baseUrl: discovery?.base ?? trimmedBase, api: api, key: change, models: models)
+        let provider = CustomProvider(name: trimmedName, baseUrl: trimmedBase, api: api, key: change, models: models)
         saving = true
         error = nil
         let finished: (RequestOutcome) -> Void = { outcome in

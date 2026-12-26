@@ -22,8 +22,8 @@ final class ProvidersSmoke {
     private var subscription: AnyCancellable?
     private var poll: Task<Void, Never>?
     private var discovered: (baseUrl: String, models: [ProviderModel])?
-    private var outcomes: [String: RequestOutcome] = [:]
-    private var failure: String?
+    private var added = false
+    private let agent = ProcessInfo.processInfo.environment["EUKHE_CODING_AGENT_DIR"] ?? ""
 
     init(store: StudioStore) {
         self.store = store
@@ -86,18 +86,6 @@ final class ProvidersSmoke {
         store.conversation.models.contains { $0.provider == provider && $0.configured }
     }
 
-    private func record(_ name: String) -> (RequestOutcome) -> Void {
-        { [weak self] outcome in self?.outcomes[name] = outcome }
-    }
-
-    private func succeeded(_ name: String) -> Bool {
-        guard let outcome = outcomes[name] else { return false }
-        if case .failed(let message) = outcome {
-            failure = "\(name) failed: \(message)"
-        }
-        return true
-    }
-
     private func makeSteps() -> [Step] {
         [
             Step(name: "connect", act: { _ in }, done: { $0.store.connection == .ready && $0.stub.port != nil }),
@@ -113,7 +101,7 @@ final class ProvidersSmoke {
                 smoke.pages.discoverModels(baseUrl: "http://127.0.0.1:\(port)", api: .openAiCompatible, key: Self.key, provider: nil) { outcome in
                     switch outcome {
                     case .models(let baseUrl, let models): smoke.discovered = (baseUrl, models)
-                    case .failed(let message): smoke.failure = "discovery failed: \(message)"
+                    case .failed(let message): smoke.finish(passed: false, "discovery failed: \(message)")
                     }
                 }
             }, done: { smoke in
@@ -126,9 +114,14 @@ final class ProvidersSmoke {
                     name: "Smoke Endpoint", baseUrl: discovered.baseUrl, api: .openAiCompatible,
                     key: .set(key: Self.key), models: discovered.models
                 )
-                smoke.pages.addCustomProvider(provider, finished: smoke.record("add"))
+                smoke.pages.addCustomProvider(provider) { outcome in
+                    if case .failed(let message) = outcome {
+                        smoke.finish(passed: false, "add failed: \(message)")
+                    }
+                    smoke.added = true
+                }
             }, done: { smoke in
-                smoke.succeeded("add") && smoke.provider("smoke-endpoint")?.credential == .storedKey
+                smoke.added && smoke.provider("smoke-endpoint")?.credential == .storedKey
                     && smoke.provider("smoke-endpoint")?.modelCount == 2 && smoke.pickerHas("smoke-endpoint")
             }),
             Step(name: "secrets stay private", act: { _ in }, done: { smoke in
@@ -148,27 +141,22 @@ final class ProvidersSmoke {
     }
 
     private func checkFiles() {
-        guard let agent = ProcessInfo.processInfo.environment["EUKHE_CODING_AGENT_DIR"] else { return }
         let manager = FileManager.default
-        for name in ["models.json", "auth.json"] {
+        let models = (try? String(contentsOfFile: (agent as NSString).appendingPathComponent("models.json"), encoding: .utf8)) ?? ""
+        if models.contains(Self.key) {
+            finish(passed: false, "the endpoint key landed in models.json")
+        }
+        for name in ["auth.json", "models.json"] {
             let path = (agent as NSString).appendingPathComponent(name)
             let mode = (try? manager.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue
             if mode != 0o600 {
-                failure = "\(name) is not 0600"
+                finish(passed: false, "\(name) is not 0600")
             }
-        }
-        let models = (try? String(contentsOfFile: (agent as NSString).appendingPathComponent("models.json"), encoding: .utf8)) ?? ""
-        if models.contains(Self.key) {
-            failure = "the endpoint key landed in models.json"
         }
     }
 
     private func advance() {
         while index < steps.count {
-            if let failure {
-                finish(passed: false, failure)
-                return
-            }
             let step = steps[index]
             if !acted {
                 acted = true
@@ -179,11 +167,7 @@ final class ProvidersSmoke {
             index += 1
             acted = false
         }
-        if let failure {
-            finish(passed: false, failure)
-            return
-        }
-        if let agent = ProcessInfo.processInfo.environment["EUKHE_CODING_AGENT_DIR"], Self.storedKeys(agent: agent)?.isEmpty != true {
+        if Self.storedKeys(agent: agent)?.isEmpty != true {
             finish(passed: false, "auth.json still holds keys after the run")
             return
         }
@@ -195,8 +179,7 @@ final class ProvidersSmoke {
         subscription = nil
         poll?.cancel()
         stub.stop()
-        print(passed ? "PASS macOS providers smoke: \(detail)" : "FAIL macOS providers smoke: \(detail)")
-        store.quitAutomation(passed: passed)
+        store.quitAutomation("macOS providers smoke", passed: passed, detail)
     }
 }
 
@@ -231,9 +214,9 @@ private final class SmokeEndpoint {
 
     private nonisolated static func response(to request: String) -> String {
         let models = #"{"object":"list","data":[{"id":"smoke-1","object":"model","context_length":32768},{"id":"smoke-2","object":"model"}]}"#
-        let found = request.hasPrefix("GET /v1/models ")
-        let body = found ? models : #"{"error":{"message":"not found"}}"#
-        let status = found ? "200 OK" : "404 Not Found"
+        let (status, body) = request.hasPrefix("GET /v1/models ")
+            ? ("200 OK", models)
+            : ("404 Not Found", #"{"error":{"message":"not found"}}"#)
         return "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
     }
 }

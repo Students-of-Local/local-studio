@@ -46,8 +46,7 @@ enum ThemeImport {
             variants[mode.rawValue] = roles.compactMapValues { $0 as? String }
         }
         let requested = (object["id"] as? String).map { $0.lowercased() }
-        let builtInIds = Set(ThemeLibrary.builtIns.map(\.id))
-        let id = requested.flatMap { taken.contains($0) || builtInIds.contains($0) ? nil : $0 }
+        let id = requested.flatMap { taken.contains($0) ? nil : $0 }
             ?? ThemeLibrary.identifier(for: name, taken: taken)
         return ThemeDefinition(id: id, label: String(name.prefix(48)), appearance: appearance, colors: colors, variants: variants.isEmpty ? nil : variants)
     }
@@ -84,44 +83,50 @@ enum ThemeImport {
         func solid(_ base: RGBA, _ keys: String...) -> RGBA? {
             pick(keys)?.flattened(over: base)
         }
+        func tinted(_ base: RGBA, _ foreground: RGBA, _ amount: Double, _ keys: String...) -> RGBA {
+            pick(keys)?.flattened(over: base) ?? base.mixed(with: foreground, amount: amount)
+        }
         let text = readable(canvas, canvas.mixed(with: ink, amount: 0.9), "editor.foreground", "foreground")
         let muted = readable(canvas, text.mixed(with: canvas, amount: 0.42), "descriptionForeground", "disabledForeground")
         let sidebar = solid(canvas, "sideBar.background", "activityBar.background")
             ?? (appearance == .dark ? canvas.mixed(with: .black, amount: 0.25) : canvas.mixed(with: text, amount: 0.02))
         let sidebarText = readable(sidebar, text, "sideBar.foreground")
-        var colors = ThemeLibrary.bundle?.standard[appearance.rawValue] ?? [:]
+        var colors = ThemeLibrary.standardColors(appearance)
+        func standard(_ role: String) -> RGBA {
+            colors[role].flatMap(ThemeColorParser.parse) ?? text
+        }
         let accent = solid(canvas, "focusBorder", "button.background", "textLink.foreground", "activityBarBadge.background", "progressBar.background", "badge.background")
-            ?? colors["accent"].flatMap(ThemeColorParser.parse) ?? RGBA(red: 0.2, green: 0.42, blue: 0.94)
+            ?? standard("accent")
         let action = solid(canvas, "button.background") ?? accent
         let terminal = solid(canvas, "terminal.background", "panel.background") ?? canvas
-        let code = solid(canvas, "textCodeBlock.background") ?? canvas.mixed(with: text, amount: 0.035)
+        let code = tinted(canvas, text, 0.035, "textCodeBlock.background")
         let roles: [String: RGBA] = [
             "canvas": canvas, "chrome": canvas, "toolbar": canvas, "toolbarForeground": text,
-            "toolbarBorder": solid(canvas, "panel.border", "editorGroup.border") ?? canvas.mixed(with: text, amount: 0.1),
+            "toolbarBorder": tinted(canvas, text, 0.1, "panel.border", "editorGroup.border"),
             "toolbarControl": canvas.mixed(with: text, amount: 0.04), "toolbarControlForeground": text,
             "toolbarControlHover": canvas.mixed(with: text, amount: 0.07),
-            "surface": solid(canvas, "editorWidget.background") ?? canvas.mixed(with: text, amount: 0.035),
-            "surfaceRaised": solid(canvas, "editorWidget.background", "dropdown.background") ?? canvas.mixed(with: text, amount: 0.035),
-            "surfaceOverlay": solid(canvas, "menu.background", "quickInput.background", "dropdown.background") ?? canvas.mixed(with: text, amount: 0.05),
+            "surface": tinted(canvas, text, 0.035, "editorWidget.background"),
+            "surfaceRaised": tinted(canvas, text, 0.035, "editorWidget.background", "dropdown.background"),
+            "surfaceOverlay": tinted(canvas, text, 0.05, "menu.background", "quickInput.background", "dropdown.background"),
             "text": text, "textMuted": muted, "placeholder": readable(canvas, muted, "input.placeholderForeground"),
             "secondaryLabel": muted, "iconMuted": muted, "mutedForeground": muted,
-            "border": solid(canvas, "panel.border", "editorGroup.border", "contrastBorder") ?? canvas.mixed(with: text, amount: 0.1),
-            "input": solid(canvas, "input.border", "dropdown.border") ?? canvas.mixed(with: text, amount: 0.14),
+            "border": tinted(canvas, text, 0.1, "panel.border", "editorGroup.border", "contrastBorder"),
+            "input": tinted(canvas, text, 0.14, "input.border", "dropdown.border"),
             "focus": accent, "accent": accent, "accentForeground": readable(accent, .white, "button.foreground"),
-            "errorForeground": readable(canvas, colors["errorForeground"].flatMap(ThemeColorParser.parse) ?? text, "editorError.foreground", "errorForeground"),
-            "warningForeground": readable(canvas, colors["warningForeground"].flatMap(ThemeColorParser.parse) ?? text, "editorWarning.foreground"),
-            "accentSurface": solid(canvas, "list.activeSelectionBackground", "list.hoverBackground") ?? canvas.mixed(with: text, amount: 0.07),
+            "errorForeground": readable(canvas, standard("errorForeground"), "editorError.foreground", "errorForeground"),
+            "warningForeground": readable(canvas, standard("warningForeground"), "editorWarning.foreground"),
+            "accentSurface": tinted(canvas, text, 0.07, "list.activeSelectionBackground", "list.hoverBackground"),
             "messageSurface": canvas.mixed(with: text, amount: 0.07), "messageForeground": text,
             "messageAction": action, "messageActionForeground": readable(action, .white, "button.foreground"),
             "codeBackground": code, "codeForeground": text,
             "sidebar": sidebar, "sidebarForeground": sidebarText, "sidebarMutedForeground": sidebarText.mixed(with: sidebar, amount: 0.4),
-            "sidebarBorder": solid(sidebar, "sideBar.border") ?? sidebar.mixed(with: sidebarText, amount: 0.08),
-            "sidebarRowHover": solid(sidebar, "list.hoverBackground") ?? sidebar.mixed(with: sidebarText, amount: 0.05),
-            "sidebarRowActive": solid(sidebar, "list.inactiveSelectionBackground", "list.hoverBackground") ?? sidebar.mixed(with: sidebarText, amount: 0.09),
-            "sidebarRowSelected": solid(sidebar, "list.activeSelectionBackground") ?? sidebar.mixed(with: sidebarText, amount: 0.07),
+            "sidebarBorder": tinted(sidebar, sidebarText, 0.08, "sideBar.border"),
+            "sidebarRowHover": tinted(sidebar, sidebarText, 0.05, "list.hoverBackground"),
+            "sidebarRowActive": tinted(sidebar, sidebarText, 0.09, "list.inactiveSelectionBackground", "list.hoverBackground"),
+            "sidebarRowSelected": tinted(sidebar, sidebarText, 0.07, "list.activeSelectionBackground"),
             "terminalBackground": terminal, "terminalForeground": readable(terminal, text, "terminal.foreground"),
             "terminalCursor": solid(terminal, "terminalCursor.foreground", "editorCursor.foreground") ?? accent,
-            "terminalSelection": solid(terminal, "terminal.selectionBackground", "editor.selectionBackground") ?? terminal.mixed(with: text, amount: 0.2),
+            "terminalSelection": tinted(terminal, text, 0.2, "terminal.selectionBackground", "editor.selectionBackground"),
         ]
         for (role, color) in roles {
             colors[role] = color.hex
@@ -170,9 +175,7 @@ enum ThemeImport {
                 continue
             }
             for scope in scopes {
-                let selector = scope.trimmingCharacters(in: .whitespaces)
-                guard !selector.isEmpty, !selector.contains(" ") else { continue }
-                rules.append((selector, color.flattened(over: code)))
+                rules.append((scope.trimmingCharacters(in: .whitespaces), color.flattened(over: code)))
             }
         }
         func match(_ target: String) -> RGBA? {

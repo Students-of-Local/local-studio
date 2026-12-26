@@ -3,6 +3,7 @@ import SwiftUI
 
 struct LocalEngineMachine: View {
     let controller: LocalController
+    let note: String
     let select: (String) -> Void
     let addController: () -> Void
 
@@ -28,21 +29,19 @@ struct LocalEngineMachine: View {
                 }
             }
             .padding(.top, 36)
-            if let note = controller.note {
-                Hairline()
-                    .padding(.vertical, 32)
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "cpu")
-                        .icon(.toolbar, .secondary)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(note)
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button("Add a controller…", action: addController)
-                            .buttonStyle(DashboardButtonStyle(bordered: true))
-                    }
+            Hairline()
+                .padding(.vertical, 32)
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "cpu")
+                    .icon(.toolbar, .secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(note)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Add a controller…", action: addController)
+                        .buttonStyle(DashboardButtonStyle(bordered: true))
                 }
             }
         }

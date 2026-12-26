@@ -72,13 +72,11 @@ final class ShellSmoke {
                 smoke.store.dispatch("composer.stash")
             }, done: { $0.routed == ["composer.stash", "terminal.split"] }),
             Step(name: "add project", act: { smoke in
-                let home = ProcessInfo.processInfo.environment["HOME"] ?? NSTemporaryDirectory()
-                let path = URL(fileURLWithPath: home).appendingPathComponent("shell-smoke-project").path
+                let path = URL(fileURLWithPath: SmokeFixture.home).appendingPathComponent("shell-smoke-project").path
                 try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-                smoke.project = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
                 smoke.store.inbox.addProject(path: path)
             }, done: { smoke in
-                guard let match = smoke.store.inbox.projects.first(where: { $0.path == smoke.project || $0.id == smoke.project || $0.path.hasSuffix("/shell-smoke-project") }) else { return false }
+                guard let match = smoke.store.inbox.projects.first(where: { $0.path.hasSuffix("/shell-smoke-project") }) else { return false }
                 smoke.project = match.id
                 return true
             }),
@@ -118,7 +116,7 @@ final class ShellSmoke {
             }),
             Step(name: "start thread", act: { smoke in
                 smoke.store.newThread(in: smoke.project)
-                smoke.store.conversation.send(Self.prompt, project: smoke.project, steer: false)
+                smoke.store.conversation.send(Self.prompt, project: smoke.project)
             }, done: { smoke in
                 guard let id = smoke.store.focusedThread, let row = smoke.store.inbox.thread(id) else { return false }
                 smoke.thread = id
@@ -163,7 +161,7 @@ final class ShellSmoke {
             Step(name: "auto-settle on", act: { $0.store.inbox.setAutoSettle($0.thread, true) }, done: { $0.row?.autoSettle == true }),
             Step(name: "second thread", act: { smoke in
                 smoke.store.newThread(in: smoke.project)
-                smoke.store.conversation.send(Self.second, project: smoke.project, steer: false)
+                smoke.store.conversation.send(Self.second, project: smoke.project)
             }, done: { smoke in
                 guard let id = smoke.store.focusedThread, id != smoke.thread, smoke.store.inbox.thread(id) != nil else { return false }
                 smoke.second = id
@@ -249,13 +247,7 @@ final class ShellSmoke {
         guard subscription != nil else { return }
         subscription = nil
         poll?.cancel()
-        guard passed else {
-            print("FAIL macOS shell smoke: \(detail)")
-            store.stop()
-            exit(1)
-        }
-        print("PASS macOS shell smoke: \(detail)")
-        NSApp.terminate(nil)
+        store.quitAutomation("macOS shell smoke", passed: passed, detail)
     }
 }
 

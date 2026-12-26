@@ -100,13 +100,12 @@ extension StudioStore {
         case .sidebar:
             if !shell.sidebarVisible { shell.sidebarVisible = true }
             resignText()
-            if shell.sidebarCursor.map({ inbox.visibleOrder.contains($0) }) != true {
-                shell.sidebarCursor = conversation.thread.flatMap { inbox.visibleOrder.contains($0) ? $0 : nil } ?? inbox.visibleOrder.first
-            }
+            let order = inbox.visibleOrder
+            shell.sidebarCursor = order.first { $0 == shell.sidebarCursor } ?? order.first { $0 == conversation.thread } ?? order.first
         case .timeline:
             guard shell.route == .thread, conversation.thread != nil else { return focus(.composer) }
             resignText()
-            if shell.timelineCursor.map({ id in conversation.rows.contains { $0.id == id } }) != true {
+            if timelineCursorRow == nil {
                 shell.timelineCursor = conversation.rows.last?.id
             }
         case .composer:

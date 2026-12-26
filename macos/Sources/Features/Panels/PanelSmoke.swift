@@ -10,7 +10,6 @@ final class PanelSmoke {
         case connecting
         case project
         case checking
-        case finished
     }
 
     private let store: StudioStore
@@ -36,7 +35,7 @@ final class PanelSmoke {
     func start() {
         subscription = store.didTick.sink { [weak self] in self?.advance() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
-            guard let self, phase != .finished else { return }
+            guard let self, subscription != nil else { return }
             finish(passed: false, "timed out while \(phase.rawValue); passed \(passed.sorted())")
         }
     }
@@ -59,8 +58,6 @@ final class PanelSmoke {
             open()
         case .checking:
             check()
-        case .finished:
-            return
         }
     }
 
@@ -156,7 +153,7 @@ final class PanelSmoke {
                 print("ok list_devices: \(devices.devices.count) devices (\(simulators) iOS simulators)")
             case .failed(let message):
                 return finish(passed: false, "list_devices failed: \(message)")
-            case .idle, .loading:
+            case .loading:
                 break
             }
         }
@@ -250,15 +247,7 @@ final class PanelSmoke {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
         }
         defer { window.close() }
-        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return "no bitmap for \(url.lastPathComponent)" }
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        guard let data = bitmap.representation(using: .png, properties: [:]) else { return "PNG encoding failed" }
-        do {
-            try data.write(to: url)
-        } catch {
-            return error.localizedDescription
-        }
-        return nil
+        return Snapshots.save(host, to: url, subject: url.lastPathComponent)
     }
 
     private static func makeRepository() throws -> String {
@@ -267,9 +256,9 @@ final class PanelSmoke {
         let notes = root.appendingPathComponent("notes.txt")
         let original = (1...10).map { "line \($0)" }
         try (original.joined(separator: "\n") + "\n").write(to: notes, atomically: true, encoding: .utf8)
-        try git(root, ["init", "-q", "-b", "main"])
-        try git(root, ["add", "-A"])
-        try git(root, ["-c", "user.name=Local Studio", "-c", "user.email=smoke@localstudio.invalid", "commit", "-q", "-m", "fixture"])
+        try SmokeFixture.git(["init", "-q", "-b", "main"], in: root)
+        try SmokeFixture.git(["add", "-A"], in: root)
+        try SmokeFixture.git(["-c", "user.name=Local Studio", "-c", "user.email=smoke@localstudio.invalid", "commit", "-q", "-m", "fixture"], in: root)
         var changed = original
         changed[2] = "line 3 changed"
         changed[7] = "line 8 changed"
@@ -280,28 +269,8 @@ final class PanelSmoke {
         return String(cString: resolved)
     }
 
-    private static func git(_ directory: URL, _ arguments: [String]) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = arguments
-        process.currentDirectoryURL = directory
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw CocoaError(.executableLoad, userInfo: [NSLocalizedDescriptionKey: "git \(arguments.joined(separator: " ")) exited \(process.terminationStatus)"])
-        }
-    }
-
     private func finish(passed: Bool, _ detail: String) {
-        phase = .finished
         subscription = nil
-        if passed {
-            print("PASS panels smoke: \(detail)")
-            NSApp.terminate(nil)
-        } else {
-            print("FAIL panels smoke: \(detail)")
-            store.stop()
-            exit(1)
-        }
+        store.quitAutomation("panels smoke", passed: passed, detail)
     }
 }

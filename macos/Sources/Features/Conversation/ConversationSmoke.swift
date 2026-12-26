@@ -19,7 +19,6 @@ final class ConversationSmoke {
         case fanOut
         case setupProject
         case setup
-        case finished
     }
 
     private let store: StudioStore
@@ -41,7 +40,7 @@ final class ConversationSmoke {
     func start() {
         subscription = store.didTick.sink { [weak self] in self?.advance() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 180) { [weak self] in
-            guard let self, phase != .finished else { return }
+            guard let self, subscription != nil else { return }
             finish(passed: false, "timed out while \(phase.rawValue)")
         }
     }
@@ -52,13 +51,13 @@ final class ConversationSmoke {
         case .connecting:
             guard store.connection == .ready else { return }
             move(to: .project, "connected")
-            store.inbox.addProject(path: Self.home)
+            store.inbox.addProject(path: SmokeFixture.home)
             conversation.loadModels()
             conversation.loadCommands(project: nil)
         case .project:
             guard let project = store.inbox.currentProject, !store.inbox.projects.isEmpty, conversation.modelsLoaded else { return }
-            guard !conversation.providerUnavailable, SmokeModel.select(conversation), let model = conversation.currentModel(settings: store.pages.settings),
-                  model.provider == SmokeModel.key.provider, model.id == SmokeModel.key.model else {
+            guard !conversation.providerUnavailable, SmokeModel.select(conversation),
+                  conversation.currentModel(settings: store.pages.settings)?.modelKey == SmokeModel.key else {
                 finish(passed: false, "\(SmokeModel.label) is not a configured model among \(conversation.models.count) models")
                 return
             }
@@ -108,14 +107,14 @@ final class ConversationSmoke {
             for item in items {
                 print("     item \(item.id) turn \(item.turn) \(item.kind)".prefix(400))
             }
-            let users = items.compactMap { item -> String? in if case .user(let text, _, _, _) = item.kind { text } else { nil } }
+            let users = items.compactMap { $0.kind.userText }
             let promptAt = users.firstIndex { $0.contains(Self.prompt) }
             let followUpAt = users.firstIndex { $0.contains(Self.followUp) }
             guard let promptAt, let followUpAt, promptAt < followUpAt, !users.contains(where: { $0.contains(Self.cancelled) }) else {
                 finish(passed: false, "the transcript order of the prompt and the queued follow-up is wrong: \(users)")
                 return
             }
-            let written = (try? String(contentsOfFile: (Self.home as NSString).appendingPathComponent("smoke.txt"), encoding: .utf8)) ?? ""
+            let written = (try? String(contentsOfFile: (SmokeFixture.home as NSString).appendingPathComponent("smoke.txt"), encoding: .utf8)) ?? ""
             guard written.trimmingCharacters(in: .whitespacesAndNewlines) == "smoke-ok" else {
                 finish(passed: false, "the bash call did not write smoke.txt (found “\(written)”)")
                 return
@@ -141,7 +140,7 @@ final class ConversationSmoke {
             conversation.editFromHere(entry: imageLoad.anchor)
             move(to: .editing, "loadMessageImage returned the full \(image.mimeType) (\(image.data.count) bytes); editing from the first prompt")
         case .editing:
-            let rewound = !conversation.items.contains { if case .user(Self.followUp, _, _, _) = $0.kind { true } else { false } }
+            let rewound = !conversation.items.contains { $0.kind.userText == Self.followUp }
             guard let thread, rewound, conversation.composer(project: nil).text == Self.prompt, conversation.thread == thread else { return }
             print("ok   edit from here filled the composer with the first prompt")
             startFanOut()
@@ -180,21 +179,19 @@ final class ConversationSmoke {
                 return
             }
             guard conversation.worktreeSetup[draft] != nil, let project = repositoryProject() else { return }
-            conversation.cancelWorktreeSetup()
+            conversation.cancelWorktreeSetup(draft)
             guard conversation.pendingDraft == nil, conversation.composer(project: project).text == "work in a worktree" else {
                 finish(passed: false, "cancelling the worktree setup did not return the prompt to the composer")
                 return
             }
             finish(passed: true, "cancelWorktreeSetup(\(draft)) stopped the setup and returned the prompt to the composer")
-        case .finished:
-            return
         }
     }
 
     private func repositoryProject() -> String? {
         guard let repository else { return nil }
         let canonical = { (path: String) in URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
-        return store.inbox.projects.first { canonical($0.id) == repository || canonical($0.path) == repository }?.id
+        return store.inbox.projects.first { canonical($0.path) == repository }?.id
     }
 
     private func startFanOut() {
@@ -211,23 +208,13 @@ final class ConversationSmoke {
     }
 
     private static func makeRepository() -> String? {
-        let path = (Self.home as NSString).appendingPathComponent("repo")
+        let path = (SmokeFixture.home as NSString).appendingPathComponent("repo")
         try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
         let steps = [["init", "-q"], ["-c", "user.name=Smoke", "-c", "user.email=smoke@local", "commit", "-q", "--allow-empty", "-m", "init"]]
         for arguments in steps {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            process.arguments = arguments
-            process.currentDirectoryURL = URL(fileURLWithPath: path)
-            guard (try? process.run()) != nil else { return nil }
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return nil }
+            guard (try? SmokeFixture.git(arguments, in: URL(fileURLWithPath: path))) != nil else { return nil }
         }
         return path
-    }
-
-    private static var home: String {
-        ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
     }
 
     private static var png: Data {
@@ -259,9 +246,9 @@ final class ConversationSmoke {
             let found = ComposerTrigger.detect(in: text, caret: (text as NSString).length, project: hasProject)?.kind
             guard found == expected else { return "trigger for “\(text)” was \(String(describing: found))" }
         }
-        let commands = ComposerSuggestionSource(store: store).items(for: ComposerTrigger(kind: .command, query: "mo", start: 0, end: 3))
+        let commands = ComposerSuggestionSource(store: store).menu(for: ComposerTrigger(kind: .command, query: "mo", start: 0, end: 3)).items
         guard commands.first?.title == "/model", commands.first?.badge == "Built-in" else { return "the / menu lost /model" }
-        let skills = ComposerSuggestionSource(store: store).items(for: ComposerTrigger(kind: .skill, query: "", start: 0, end: 1))
+        let skills = ComposerSuggestionSource(store: store).menu(for: ComposerTrigger(kind: .skill, query: "", start: 0, end: 1)).items
         print("ok   triggers / $ @ # detected; / menu \(commands.count) items, $ menu \(skills.count) skills (\(conversation.commands.count) commands loaded)")
         struct Case {
             let shift: Bool
@@ -375,16 +362,8 @@ final class ConversationSmoke {
     }
 
     private func finish(passed: Bool, _ detail: String) {
-        phase = .finished
         subscription = nil
-        if passed {
-            print("PASS conversation smoke: \(detail)")
-            NSApp.terminate(nil)
-        } else {
-            print("FAIL conversation smoke: \(detail)")
-            store.stop()
-            exit(1)
-        }
+        store.quitAutomation("conversation smoke", passed: passed, detail)
     }
 }
 

@@ -41,13 +41,11 @@ extension SnapshotCatalog {
             },
             panelEntry("panels-diff-empty", size: size, updates: PanelFixtures.base) { store in
                 store.workspace.panels.openSurface(.diff)
-                guard case .diff(let model) = store.workspace.panels.activeContent?.content, let request = model.request else { return }
-                store.receive([.diff(request: request, files: [])])
+                PanelFixtures.reply(store) { .diff(request: $0, files: []) }
             },
             panelEntry("panels-diff-error", size: size, updates: PanelFixtures.base) { store in
                 store.workspace.panels.openSurface(.diff)
-                guard case .diff(let model) = store.workspace.panels.activeContent?.content, let request = model.request else { return }
-                store.receive([.requestFailed(request: request, message: "fatal: bad revision 'origin/main'")])
+                PanelFixtures.reply(store) { .requestFailed(request: $0, message: "fatal: bad revision 'origin/main'") }
             },
             panelEntry("panels-files-loading", size: size, updates: PanelFixtures.base) { store in
                 store.workspace.panels.openSurface(.files)
@@ -58,8 +56,7 @@ extension SnapshotCatalog {
             },
             panelEntry("panels-files-error", size: size, updates: PanelFixtures.base) { store in
                 store.workspace.panels.openSurface(.files)
-                guard case .files(let model) = store.workspace.panels.activeContent?.content, let request = model.requests[""] else { return }
-                store.receive([.requestFailed(request: request, message: "Path is outside the project.")])
+                PanelFixtures.reply(store) { .requestFailed(request: $0, message: "Path is outside the project.") }
             },
             panelEntry("panels-file-loading", size: size, updates: PanelFixtures.base) { store in
                 store.workspace.panels.openFile(project: PanelFixtures.project, relative: "core/src/workspace/terminal.rs", line: nil)
@@ -78,8 +75,7 @@ extension SnapshotCatalog {
             },
             panelEntry("panels-file-error", size: size, updates: PanelFixtures.base) { store in
                 store.workspace.panels.openFile(project: PanelFixtures.project, relative: "missing.txt", line: nil)
-                guard case .file(let model) = store.workspace.panels.activeContent?.content, let request = model.request else { return }
-                store.receive([.requestFailed(request: request, message: "No such file or directory (os error 2)")])
+                PanelFixtures.reply(store) { .requestFailed(request: $0, message: "No such file or directory (os error 2)") }
             },
             panelEntry("panels-terminal", size: size, updates: PanelFixtures.base) { store in
                 store.workspace.panels.openSurface(.terminal)
@@ -100,13 +96,11 @@ extension SnapshotCatalog {
             },
             panelEntry("panels-prs-empty", size: size, updates: PanelFixtures.base) { store in
                 store.workspace.panels.openSurface(.pullRequests)
-                guard case .pullRequests(let model) = store.workspace.panels.activeContent?.content, let request = model.request else { return }
-                store.receive([.pullRequests(request: request, pulls: [])])
+                PanelFixtures.reply(store) { .pullRequests(request: $0, pulls: []) }
             },
             panelEntry("panels-prs-error", size: size, updates: PanelFixtures.base) { store in
                 store.workspace.panels.openSurface(.pullRequests)
-                guard case .pullRequests(let model) = store.workspace.panels.activeContent?.content, let request = model.request else { return }
-                store.receive([.requestFailed(request: request, message: "gh: To use GitHub CLI, run: gh auth login")])
+                PanelFixtures.reply(store) { .requestFailed(request: $0, message: "gh: To use GitHub CLI, run: gh auth login") }
             },
             panelEntry("panels-pr-loading", size: size, updates: PanelFixtures.base) { store in
                 store.workspace.panels.openSurface(.pullRequest)
@@ -141,8 +135,7 @@ extension SnapshotCatalog {
             },
             panelEntry("panels-pr-error", size: size, updates: PanelFixtures.base) { store in
                 store.workspace.panels.openSurface(.pullRequest)
-                guard case .pullRequest(let model) = store.workspace.panels.activeContent?.content, let request = model.request else { return }
-                store.receive([.requestFailed(request: request, message: "gh: Could not resolve to a PullRequest with the number of 412.")])
+                PanelFixtures.reply(store) { .requestFailed(request: $0, message: "gh: Could not resolve to a PullRequest with the number of 412.") }
             },
             panelEntry("panels-device-loading", size: size, updates: PanelFixtures.base) { store in
                 store.workspace.panels.openSurface(.device)
@@ -166,8 +159,7 @@ extension SnapshotCatalog {
             },
             panelEntry("panels-device-error", size: size, updates: PanelFixtures.base) { store in
                 store.workspace.panels.openSurface(.device)
-                guard case .device(let model) = store.workspace.panels.activeContent?.content, let request = model.request else { return }
-                store.receive([.requestFailed(request: request, message: "xcrun simctl list timed out after 10 s.")])
+                PanelFixtures.reply(store) { .requestFailed(request: $0, message: "xcrun simctl list timed out after 10 s.") }
             },
             panelEntry("panels-agents-empty", size: size, focus: PanelFixtures.thread, updates: PanelFixtures.base + PanelFixtures.thread(agents: false)) { store in
                 store.workspace.panels.openSurface(.agents)
@@ -273,6 +265,20 @@ extension SnapshotCatalog {
     }
 }
 
+private extension PanelSurfaceContent {
+    var request: String? {
+        switch self {
+        case .diff(let model): model.request
+        case .files(let model): model.requests[""]
+        case .file(let model): model.request
+        case .pullRequest(let model): model.request
+        case .pullRequests(let model): model.request
+        case .device(let model): model.request
+        case .browser, .terminal, .agents: nil
+        }
+    }
+}
+
 @MainActor
 enum PanelFixtures {
     static let project = "/Users/demo/Repos/local-studio"
@@ -288,6 +294,11 @@ enum PanelFixtures {
         head: "feat/panels",
         base: "main"
     )
+
+    static func reply(_ store: StudioStore, _ update: (String) -> Update) {
+        guard let request = store.workspace.panels.activeContent?.content.request else { return }
+        store.receive([update(request)])
+    }
 
     static func feedDetail(_ store: StudioStore, _ model: PullRequestDetailModel?) {
         guard let model, let request = model.request else { return }
@@ -524,8 +535,7 @@ enum PanelFixtures {
     }
 
     static func feedDiff(_ store: StudioStore) {
-        guard case .diff(let model) = store.workspace.panels.activeContent?.content, let request = model.request else { return }
-        store.receive([.diff(request: request, files: diffFiles)])
+        reply(store) { .diff(request: $0, files: diffFiles) }
     }
 
     static func feedFiles(_ store: StudioStore) {
@@ -555,8 +565,7 @@ enum PanelFixtures {
 
     static func feedFile(_ store: StudioStore, relative: String, line: UInt32?, content: FileContent) {
         store.workspace.panels.openFile(project: project, relative: relative, line: line)
-        guard case .file(let model) = store.workspace.panels.activeContent?.content, let request = model.request else { return }
-        store.receive([.fileContent(request: request, path: relative, content: content)])
+        reply(store) { .fileContent(request: $0, path: relative, content: content) }
     }
 
     static func feedTerminal(_ store: StudioStore, session: TerminalSession, terminal: String, output: String, selectedRow: UInt16? = nil) {
@@ -576,7 +585,7 @@ enum PanelFixtures {
         let deck = store.workspace.panels.deck(for: project)
         var index = 0
         for group in deck.groups {
-            for session in group.sessions where session.terminal == nil {
+            for session in group.sessions {
                 index += 1
                 let first = index == 1
                 feedTerminal(store, session: session, terminal: "pty-\(index)", output: first ? terminalOutput : secondOutput, selectedRow: first ? 3 : nil)

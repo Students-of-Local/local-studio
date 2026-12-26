@@ -278,15 +278,12 @@ private struct GeneralSettingsForm: View {
     }
 
     private func chooseBaseDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Choose"
-        if !settings.addProjectBaseDirectory.isEmpty {
-            panel.directoryURL = URL(filePath: settings.addProjectBaseDirectory)
-        }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let start = settings.addProjectBaseDirectory
+        guard let url = Desktop.chooseFolder(prompt: "Choose", configure: { panel in
+            if !start.isEmpty {
+                panel.directoryURL = URL(filePath: start)
+            }
+        }) else { return }
         pages.update { $0.addProjectBaseDirectory = url.path(percentEncoded: false) }
     }
 }
@@ -343,10 +340,7 @@ enum StudioPaths {
     }
 
     static var version: String {
-        let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "Development"
-        guard let build = info?["CFBundleVersion"] as? String, build != short else { return short }
-        return "\(short) (\(build))"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Development"
     }
 
     @MainActor static func reveal(_ url: URL) {

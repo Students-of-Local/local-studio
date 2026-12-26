@@ -4,7 +4,7 @@ import SwiftUI
 struct DashboardTab<Leading: View>: View {
     let title: String
     let active: Bool
-    var accessibility: String?
+    let accessibility: String
     let select: () -> Void
     @ViewBuilder var leading: Leading
 
@@ -27,14 +27,14 @@ struct DashboardTab<Leading: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(accessibility ?? title)
+        .accessibilityLabel(accessibility)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
 extension DashboardTab where Leading == EmptyView {
     init(title: String, active: Bool, select: @escaping () -> Void) {
-        self.init(title: title, active: active, accessibility: nil, select: select) { EmptyView() }
+        self.init(title: title, active: active, accessibility: title, select: select) { EmptyView() }
     }
 }
 
@@ -102,16 +102,12 @@ struct DashboardHero: View {
     }
 }
 
-enum DashboardTone {
-    case plain, warning, danger
-}
-
 struct DashboardFigure {
     let label: String
     let value: String?
     let unit: String
     var hint: String?
-    var tone: DashboardTone = .plain
+    var flag: LocalGpuFlag?
 }
 
 struct DashboardFigureRow: View {
@@ -155,24 +151,17 @@ private struct DashboardFigureView: View {
     }
 
     @ViewBuilder private var hint: some View {
-        switch figure.tone {
-        case .plain:
+        if let flag = figure.flag {
+            IconLabel(flag.text, symbol: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(flag.tone)
+                .lineLimit(1)
+        } else {
             Text(figure.hint ?? " ")
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.secondaryText)
                 .lineLimit(1)
-        case .warning:
-            alert(Theme.warning)
-        case .danger:
-            alert(Theme.danger)
         }
-    }
-
-    private func alert(_ color: Color) -> some View {
-        IconLabel(figure.hint ?? "", symbol: "exclamationmark.triangle.fill")
-            .font(.system(size: 13))
-            .foregroundStyle(color)
-            .lineLimit(1)
     }
 }
 

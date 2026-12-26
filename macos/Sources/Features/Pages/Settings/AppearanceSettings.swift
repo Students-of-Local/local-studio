@@ -172,8 +172,8 @@ private struct SchemeTile: View {
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(selected ? Theme.primary : Theme.selectionStroke, lineWidth: selected ? 2.5 : 1)
-                            .padding(selected ? -3 : 0)
+                            .strokeBorder(ring.color, lineWidth: ring.width)
+                            .padding(ring.inset)
                     }
                 Text(scheme.title)
                     .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
@@ -184,6 +184,10 @@ private struct SchemeTile: View {
         .buttonStyle(.plain)
         .accessibilityLabel(scheme.title)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var ring: (color: Color, width: CGFloat, inset: CGFloat) {
+        selected ? (Theme.primary, 2.5, -3) : (Theme.selectionStroke, 1, 0)
     }
 
     @ViewBuilder private var thumbnail: some View {

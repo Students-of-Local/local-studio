@@ -15,7 +15,7 @@ struct ComposerControls: View {
         let settings = store.composerSettings
         let title = modelTitle
         let levels = conversation.thinkingLevels(settings: settings)
-        let level = conversation.thinkingLevel(settings: settings)
+        let level = levels.isEmpty ? nil : conversation.thinkingLevel(settings: settings)
         HStack(spacing: 2) {
             HStack(spacing: 2) {
                 ComposerIconButton(title: "Attach files", symbol: "paperclip", action: attach)
@@ -45,7 +45,7 @@ struct ComposerControls: View {
             }
         }
         .frame(height: 30)
-        .onChange(of: ComposerProbe(model: title, thinking: levels.first.map { ThinkingMenu.title(level ?? $0) }), initial: true) { _, probe in
+        .onChange(of: ComposerProbe(model: title, thinking: level.map(ThinkingMenu.title)), initial: true) { _, probe in
             store.shell.probe.composer = probe
         }
     }
@@ -119,7 +119,7 @@ struct ComposerIconButton: View {
             Image(systemName: symbol)
                 .icon(.control, .primary)
                 .frame(width: 28, height: 28)
-                .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .hoverSurface(hovering, radius: 8)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -151,7 +151,7 @@ struct ComposerChip: View {
         .foregroundStyle(hovering ? Color.primary : Theme.text)
         .padding(.horizontal, 8)
         .frame(height: 28)
-        .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .hoverSurface(hovering, radius: 8)
         .contentShape(Rectangle())
     }
 }
@@ -287,10 +287,10 @@ struct ModelPickerPanel: View {
                                     let firstAppearance = section.id == "favorites" || !favorite
                                     ModelRow(
                                         model: model,
-                                        selected: multi ? options.isFanOut(model) : current?.provider == model.provider && current?.id == model.id,
+                                        selected: multi ? options.isFanOut(model) : current?.modelKey == model.modelKey,
                                         favorite: favorite,
                                         hidden: conversation.isHidden(model),
-                                        jump: firstAppearance ? jumps.firstIndex { $0.key == model.key }.flatMap { $0 < 9 ? $0 + 1 : nil } : nil
+                                        jump: firstAppearance ? jumps.prefix(9).firstIndex { $0.key == model.key }.map { $0 + 1 } : nil
                                     ) {
                                         choose(model, current: current)
                                     } toggleFavorite: {
@@ -339,7 +339,7 @@ struct ModelPickerPanel: View {
             Hairline()
             AddProviderRow {
                 dismiss()
-                store.openProvidersSettings()
+                store.openSettings(.providers)
             }
         }
         .frame(width: 320)
@@ -353,9 +353,7 @@ struct ModelPickerPanel: View {
             step(1, providers: providers, current: current)
         }
         .task {
-            if conversation.models.isEmpty {
-                conversation.loadModels()
-            }
+            conversation.loadMissingModels()
         }
     }
 
@@ -424,17 +422,8 @@ struct ModelPickerPanel: View {
         if !favorites.isEmpty {
             sections.append(ModelSection(id: "favorites", title: "Favorites", models: favorites))
         }
-        var order: [String] = []
-        var grouped: [String: [ModelOption]] = [:]
-        for model in visible {
-            if grouped[model.provider] == nil {
-                order.append(model.provider)
-            }
-            grouped[model.provider, default: []].append(model)
-        }
-        for provider in order.sorted(by: { providerName($0) < providerName($1) }) {
-            sections.append(ModelSection(id: provider, title: providerName(provider), models: grouped[provider] ?? []))
-        }
+        let groups = visible.groupedInOrder(by: \.provider).sorted { providerName($0.key) < providerName($1.key) }
+        sections += groups.map { ModelSection(id: $0.key, title: providerName($0.key), models: $0.items) }
         let hidden = matching.filter(conversation.isHidden)
         if showsHidden, !hidden.isEmpty {
             sections.append(ModelSection(id: "hidden", title: "Hidden", models: hidden))
@@ -464,7 +453,7 @@ private struct AddProviderRow: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 30)
-            .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .hoverSurface(hovering, radius: 6)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -572,15 +561,13 @@ struct ThinkingMenu: View, Equatable {
     }
 
     var body: some View {
-        if let fallback = levels.first {
-            let current = current ?? fallback
+        if let current {
             let title = Self.title(current)
             let conversation = store.conversation
             PickerChipButton(
                 title: title,
                 help: "Thinking level",
                 label: "Thinking level: \(title)",
-                panelTitle: "Thinking",
                 width: 220,
                 rows: Self.rows(levels: levels, current: current) { conversation.setThinkingLevel($0) }
             )
@@ -589,7 +576,7 @@ struct ThinkingMenu: View, Equatable {
 
     static func rows(levels: [String], current: String, select: @escaping @MainActor (String) -> Void) -> [PickerRow] {
         levels.map { level in
-            PickerRow(id: level, title: title(level), checked: level == current) { select(level) }
+            PickerRow(id: level, title: title(level), checked: level == current, section: "Thinking") { select(level) }
         }
     }
 
@@ -620,7 +607,6 @@ struct ServiceTierMenu: View, Equatable {
                 symbol: current == nil ? nil : "bolt",
                 help: "Speed (service tier)",
                 label: "Speed: \(title)",
-                panelTitle: "Speed",
                 width: 220,
                 rows: Self.rows(tiers: tiers, current: current) { conversation.setServiceTier($0) }
             )
@@ -628,17 +614,15 @@ struct ServiceTierMenu: View, Equatable {
     }
 
     static func rows(tiers: [String], current: String?, select: @escaping @MainActor (String?) -> Void) -> [PickerRow] {
-        [PickerRow(id: "standard", title: "Standard", checked: current == nil) { select(nil) }]
+        [PickerRow(id: "standard", title: "Standard", checked: current == nil, section: "Speed") { select(nil) }]
             + tiers.map { tier in
-                PickerRow(id: "tier-" + tier, title: title(tier), symbol: "bolt", checked: tier == current) { select(tier) }
+                PickerRow(id: "tier-" + tier, title: title(tier), symbol: "bolt", checked: tier == current, section: "Speed") { select(tier) }
             }
     }
 
     static func title(_ tier: String) -> String {
         switch tier {
         case "priority", "fast": "Fast"
-        case "ultrafast": "Ultrafast"
-        case "flex": "Flex"
         default: tier.capitalized
         }
     }
@@ -673,7 +657,7 @@ private struct ContextMeter: View {
                 }
                 .padding(.horizontal, 7)
                 .frame(height: 28)
-                .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .hoverSurface(hovering, radius: 8)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -774,7 +758,6 @@ struct WorkspaceMenu: View {
             symbol: worktree ? "arrow.triangle.branch" : "folder",
             help: "Workspace",
             label: "Workspace: \(title)",
-            panelTitle: "Workspace",
             width: 220,
             rows: Self.rows(worktree: worktree) { options.chooseWorkspace(worktree: $0) }
         )
@@ -782,8 +765,8 @@ struct WorkspaceMenu: View {
 
     static func rows(worktree: Bool, choose: @escaping @MainActor (Bool) -> Void) -> [PickerRow] {
         [
-            PickerRow(id: "local", title: NewThreadWorkspace.local.title, symbol: "folder", checked: !worktree) { choose(false) },
-            PickerRow(id: "worktree", title: NewThreadWorkspace.worktree.title, symbol: "arrow.triangle.branch", checked: worktree) { choose(true) },
+            PickerRow(id: "local", title: NewThreadWorkspace.local.title, symbol: "folder", checked: !worktree, section: "Workspace") { choose(false) },
+            PickerRow(id: "worktree", title: NewThreadWorkspace.worktree.title, symbol: "arrow.triangle.branch", checked: worktree, section: "Workspace") { choose(true) },
         ]
     }
 }

@@ -4,7 +4,6 @@ import SwiftUI
 
 struct ThreadView: View {
     let store: StudioStore
-    let leadingInset: CGFloat
 
     var body: some View {
         ConversationColumn(store: store)
@@ -17,9 +16,7 @@ struct ThreadView: View {
                 return true
             }
             .task {
-                if store.conversation.models.isEmpty {
-                    store.conversation.loadModels()
-                }
+                store.conversation.loadMissingModels()
             }
             .sheet(item: Bindable(store.conversation).gallery) { gallery in
                 ImageGalleryView(store: store, gallery: gallery)
@@ -92,19 +89,18 @@ private struct PendingCards: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let setup = conversation.worktreeSetup[pending.draft], pending.failure == nil {
-                WorktreeSetupCard(stages: setup.stages, done: setup.done, error: setup.error) {
-                    conversation.cancelWorktreeSetup()
-                } workLocally: {
-                    conversation.skipWorktreeSetup()
-                }
-                .padding(.bottom, 8)
-            }
             if let failure = pending.failure {
                 StartFailureCard(message: failure) {
                     conversation.editPending(pending.draft)
                 } retry: {
                     conversation.retryPending(pending.draft)
+                }
+                .padding(.bottom, 8)
+            } else if let setup = conversation.worktreeSetup[pending.draft] {
+                WorktreeSetupCard(stages: setup.stages, done: setup.done, error: setup.error) {
+                    conversation.cancelWorktreeSetup(pending.draft)
+                } workLocally: {
+                    conversation.skipWorktreeSetup(pending.draft)
                 }
                 .padding(.bottom, 8)
             }
@@ -154,12 +150,7 @@ struct ProjectMenu: View {
     }
 
     private func addProject() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Add Project"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = Desktop.chooseFolder(prompt: "Add Project") else { return }
         store.inbox.addProject(path: url.path)
     }
 }
@@ -345,7 +336,7 @@ private struct TimelineScroll: View {
             position.scrollTo(edge: .bottom)
         }
         .onChange(of: Gated(live: current, value: current ? store.shell.timelineCursor : nil)) { old, new in
-            guard old.live, new.live, let cursor = new.value, store.shell.region == .timeline else { return }
+            guard old.live, let cursor = new.value, store.shell.region == .timeline else { return }
             let last = cursor == conversation.rows.last?.id
             follow(last)
             if last {
@@ -400,8 +391,8 @@ private struct TimelineScroll: View {
     private var timelineProbe: TimelineProbe {
         let conversation = store.conversation
         let firstUser = conversation.rows.lazy.compactMap { row -> String? in
-            guard case .entry(let entry, _) = row, case .user(let text, _, _, _) = entry.item.kind else { return nil }
-            return text
+            guard case .entry(let entry, _) = row else { return nil }
+            return entry.item.kind.userText
         }.first
         var lastUser: String?
         var replied = false
@@ -511,9 +502,9 @@ private struct TimelineMinimap: View, Equatable {
 
     var body: some View {
         if anchors.count >= 2 {
-            let index = current.flatMap { id in anchors.firstIndex { $0.id == id } }
-            let previous = (index ?? anchors.count) - 1
-            let next = index.map { $0 + 1 } ?? anchors.count
+            let index = anchors.firstIndex { $0.id == current } ?? anchors.count
+            let previous = index - 1
+            let next = index + 1
             VStack(spacing: 4) {
                 MinimapStep(title: "Previous message", symbol: "chevron.up", enabled: previous >= 0) {
                     jump(anchors[max(previous, 0)].id)
@@ -537,7 +528,7 @@ private struct TimelineMinimap: View, Equatable {
         guard anchors.count > Self.maxTicks else { return anchors }
         let step = Double(anchors.count - 1) / Double(Self.maxTicks - 1)
         var picked = (0..<Self.maxTicks).map { anchors[Int((Double($0) * step).rounded())] }
-        if let current, let anchor = anchors.first(where: { $0.id == current }), !picked.contains(anchor) {
+        if let anchor = anchors.first(where: { $0.id == current }), !picked.contains(anchor) {
             let nearest = picked.indices.min { abs(picked[$0].order - anchor.order) < abs(picked[$1].order - anchor.order) } ?? 0
             picked[nearest] = anchor
         }
@@ -595,7 +586,7 @@ private struct TimelineFooter: View {
                     QueuedBubble(message: message, store: store)
                 }
                 ForEach(conversation.sendingQueued) { message in
-                    QueuedBubble(message: QueuedMessage(id: message.id, text: message.text, steering: message.shape.steering, sending: true), store: store)
+                    QueuedBubble(message: QueuedMessage(id: message.id, text: message.text, steering: message.shape.delivery == .steer, sending: true), store: store)
                 }
             }
         }

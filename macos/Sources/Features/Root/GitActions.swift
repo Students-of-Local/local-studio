@@ -2,6 +2,12 @@ import AppKit
 import LocalStudioKit
 import SwiftUI
 
+extension GitStatus {
+    var baseBranch: String {
+        defaultBranch ?? "main"
+    }
+}
+
 enum GitPrimaryAction: Equatable {
     case commit
     case pull
@@ -36,11 +42,11 @@ enum GitPrimaryAction: Equatable {
     }
 
     static func canCommit(_ status: GitStatus) -> Bool {
-        status.dirty || status.changedFiles > 0
+        status.dirty
     }
 
     static func canPull(_ status: GitStatus) -> Bool {
-        status.upstream != nil && status.behind > 0
+        status.behind > 0
     }
 
     static func canPush(_ status: GitStatus) -> Bool {
@@ -48,8 +54,8 @@ enum GitPrimaryAction: Equatable {
     }
 
     static func canCreatePullRequest(_ status: GitStatus) -> Bool {
-        guard status.hasRemote, let branch = status.branch, status.pullRequest == nil else { return false }
-        return branch != (status.defaultBranch ?? "main")
+        guard status.hasRemote, let branch = status.branch else { return false }
+        return branch != status.baseBranch
     }
 
     static func hint(_ status: GitStatus) -> String {
@@ -122,7 +128,7 @@ struct GitActionsButton: View {
         case .publish: store.shell.gitSheet = .publish(project: project)
         case .push: GitRunner.push(store, project)
         case .createPullRequest: store.shell.gitSheet = .pullRequest(project: project)
-        case .viewPullRequest(let url): GitRunner.openURL(url)
+        case .viewPullRequest(let url): Desktop.open(url)
         case .upToDate: break
         }
     }
@@ -147,7 +153,7 @@ enum GitRunner {
         store.core.run { $0.publishRepository(request: request, project: project, name: name, private: isPrivate) }
     }
 
-    static func commit(_ store: StudioStore, _ project: String, message: String?, thenPush: Bool, done: @escaping (Bool) -> Void) {
+    static func commit(_ store: StudioStore, _ project: String, message: String, thenPush: Bool, done: @escaping (Bool) -> Void) {
         let request = issue(store) { success in
             if thenPush, success { push(store, project) }
             done(success)
@@ -156,24 +162,18 @@ enum GitRunner {
     }
 
     private static func issue(_ store: StudioStore, then follow: @escaping (Bool) -> Void) -> String {
-        store.requests.issue { outcome in
-            report(store, outcome)
-            switch outcome {
-            case .done: follow(true)
-            case .failed: follow(false)
-            }
-        }
+        store.requests.issue { outcome in follow(report(store, outcome)) }
     }
 
-    static func openURL(_ url: String) {
-        guard let url = URL(string: url) else { return }
-        NSWorkspace.shared.open(url)
-    }
-
-    static func report(_ store: StudioStore, _ outcome: RequestOutcome) {
+    @discardableResult
+    static func report(_ store: StudioStore, _ outcome: RequestOutcome) -> Bool {
         switch outcome {
-        case .done(let message): store.post(.info, message)
-        case .failed(let message): store.post(.error, message)
+        case .done(let message):
+            store.post(.info, message)
+            return true
+        case .failed(let message):
+            store.post(.error, message)
+            return false
         }
     }
 }
@@ -221,8 +221,7 @@ struct CommitSheet: View {
 
     private func run(push: Bool) {
         busy = true
-        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        GitRunner.commit(store, project, message: trimmed.isEmpty ? nil : trimmed, thenPush: push) { success in
+        GitRunner.commit(store, project, message: message.trimmingCharacters(in: .whitespacesAndNewlines), thenPush: push) { success in
             busy = false
             if success { dismiss() }
         }
@@ -251,7 +250,7 @@ struct PullRequestSheet: View {
                 Text("Create pull request")
             } footer: {
                 if let status, let branch = status.branch {
-                    Text("\(branch) → \(status.defaultBranch ?? "main")")
+                    Text("\(branch) → \(status.baseBranch)")
                         .foregroundStyle(Theme.secondaryText)
                 }
             }

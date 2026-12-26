@@ -106,32 +106,29 @@ final class ConversationStore {
     }
 
     func resolve(_ id: String) -> String {
-        guard pendingStart(id) == nil else { return id }
-        return aliases.first { $0.value == id }?.key ?? id
+        aliases.first { $0.value == id }?.key ?? id
     }
 
     func setWorktreeSetup(thread: String, stages: [SetupStage], done: Bool, error: String?) {
         worktreeSetup[thread] = (stages, done, error)
     }
 
-    func cancelWorktreeSetup() {
-        guard let pending else { return }
-        core.run { $0.cancelWorktreeSetup(thread: pending.draft) }
-        editPending(pending.draft)
+    func cancelWorktreeSetup(_ draft: String) {
+        core.run { $0.cancelWorktreeSetup(thread: draft) }
+        editPending(draft)
     }
 
-    func skipWorktreeSetup() {
-        guard let pending else { return }
-        core.run { $0.skipWorktreeSetup(thread: pending.draft) }
+    func skipWorktreeSetup(_ draft: String) {
+        core.run { $0.skipWorktreeSetup(thread: draft) }
     }
 
-    func showPending(_ draft: String) {
-        guard let start = pendingStart(draft), focusedPending != draft else { return }
+    func showPending(_ start: PendingStart) {
+        guard focusedPending != start.draft else { return }
         show(start)
     }
 
     func startFailed(draft: String, message: String) {
-        guard let index = pendingIndex(draft), pendings[index].thread == nil else { return }
+        guard let index = pendingIndex(draft) else { return }
         pendings[index].phase = .failed(message)
         pendings[index].info.busy = false
         publishPending(pendings[index])
@@ -175,14 +172,13 @@ final class ConversationStore {
     }
 
     func settlePendings(listed: (String) -> Bool) {
-        let settled = pendings.filter { start in start.thread.map(listed) ?? false }
+        let settled = pendings.compactMap { start in start.thread.map { (draft: start.draft, thread: $0) } }
+            .filter { listed($0.thread) }
         guard !settled.isEmpty else { return }
         for start in settled {
-            if let thread = start.thread {
-                aliases[thread] = start.draft
-            }
+            aliases[start.thread] = start.draft
         }
-        pendings.removeAll { start in start.thread.map(listed) ?? false }
+        pendings.removeAll { start in settled.contains { $0.draft == start.draft } }
         pendingsChanged?()
     }
 
@@ -208,15 +204,14 @@ final class ConversationStore {
     @ObservationIgnored private var skillsProject: String??
     @ObservationIgnored private var pendingServiceTier: [String: String] = [:]
 
-    func setSkills(request: String, skills: [SkillEntry]) {
-        guard request == skillsRequest else { return }
+    func setSkills(_ skills: [SkillEntry]) {
         skillsRequest = nil
         self.skills = skills
         skillsLoaded = true
     }
 
     func loadSkills(project: String?) {
-        guard skillsRequest == nil, skillsProject != .some(project) || !skillsLoaded else { return }
+        guard skillsRequest == nil, skillsProject != .some(project) else { return }
         let request = requests.issue { [weak self] _ in
             self?.skillsRequest = nil
             self?.skillsLoaded = true
@@ -252,11 +247,15 @@ final class ConversationStore {
     }
 
     func openGallery(entry: String, thumbnails: [ImageThumbnail], index: Int) {
-        gallery = ImageGallery(entry: entry, thumbnails: thumbnails, index: index)
+        gallery = ImageGallery(entry: entry, thumbnails: thumbnails, blocks: Array(thumbnails.indices), index: index) {
+            $0.loadMessageImage(entry: entry, index: $1)
+        }
     }
 
     func openGallery(call: String, thumbnails: [ImageThumbnail], blocks: [Int], index: Int) {
-        gallery = ImageGallery(entry: call, thumbnails: thumbnails, index: index, blocks: blocks)
+        gallery = ImageGallery(entry: call, thumbnails: thumbnails, blocks: blocks, index: index) {
+            $0.loadToolImage(call: call, index: $1)
+        }
     }
 
     func serviceTiers(settings: Settings?) -> [String] {
@@ -294,7 +293,7 @@ final class ConversationStore {
     private(set) var loading = false
 
     var showsLoading: Bool {
-        rows.isEmpty && (info == nil || (loading && thread != nil))
+        rows.isEmpty && (info == nil || loading)
     }
 
     static let cachedThreads = 12
@@ -333,11 +332,15 @@ final class ConversationStore {
     }
 
     func cachedRows(_ thread: String) -> [TimelineRow] {
-        transcripts[thread]?.rows ?? []
+        transcript(thread).rows
     }
 
     func cachedAnchors(_ thread: String) -> [TimelineAnchor] {
-        transcripts[thread]?.anchors ?? []
+        transcript(thread).anchors
+    }
+
+    private func transcript(_ thread: String) -> CachedTranscript {
+        transcripts[thread] ?? .empty
     }
 
     func cachedFollowsEnd(_ thread: String) -> Bool {
@@ -394,7 +397,6 @@ final class ConversationStore {
         if let tier = pendingServiceTier.removeValue(forKey: draft) {
             core.run { $0.setServiceTier(thread: thread, tier: tier) }
         }
-        requests.settle(draft)
         guard let index = pendingIndex(draft) else { return false }
         pendings[index].phase = .started(thread: thread)
         let start = pendings[index]
@@ -411,12 +413,12 @@ final class ConversationStore {
         )
         recency.removeAll { $0 == thread }
         recency.insert(thread, at: 0)
-        if let composer = drafts.removeValue(forKey: draft), drafts[thread] == nil {
+        if let composer = drafts.removeValue(forKey: draft) {
             drafts[thread] = composer
         }
         handTimeline(of: draft, to: thread)
         for followUp in start.followUps {
-            deliver(followUp, to: thread, delivery: .queue)
+            deliver(followUp, to: thread)
         }
         pendingsChanged?()
         return focusedPending == draft
@@ -487,13 +489,7 @@ final class ConversationStore {
             dropSeed(thread)
             guard let position = Int(exactly: index), position < entries.count else { return outOfSync }
             let entry = entries[position]
-            let restructures = entry.id != item.id || entry.item.turn != item.turn || entry.item.kind.shape != item.kind.shape
-            if restructures {
-                entries[position] = TimelineEntry(item: item)
-                rebuildRows()
-            } else {
-                entry.item = item
-            }
+            entry.item = item
         }
         settleOutgoing()
         return nil
@@ -590,6 +586,11 @@ final class ConversationStore {
         core.run { $0.loadModels() }
     }
 
+    func loadMissingModels() {
+        guard models.isEmpty else { return }
+        loadModels()
+    }
+
     func loadCommands(project: String?) {
         guard commandsProject != .some(project) else { return }
         if let commandsRequest {
@@ -651,27 +652,29 @@ final class ConversationStore {
         return history
     }
 
-    func send(_ text: String, project: String?, steer: Bool) {
+    func send(_ text: String, project: String?) {
         let draft = ComposerDraft()
         draft.text = text
-        send(draft, project: project, delivery: steer ? .steer : .queue, settings: nil)
+        send(draft, project: project, steer: false, settings: nil)
     }
 
     func submit(project: String?, alternate: Bool, settings: Settings?) {
-        let draft = composer(project: project)
-        let opposite: Delivery = settings?.followUpBehavior == .steer ? .queue : .steer
-        send(draft, project: project, delivery: alternate ? opposite : .default, settings: settings)
+        let steers = settings?.followUpBehavior == .steer
+        send(composer(project: project), project: project, steer: alternate ? !steers : steers, settings: settings)
+    }
+
+    var steerable: QueuedMessage? {
+        queued.first { !$0.steering && !$0.sending }
     }
 
     func steerQueuedMessage() -> Bool {
-        guard let message = queued.first(where: { !$0.steering && !$0.sending }) else { return false }
+        guard let message = steerable else { return false }
         sendNow(message)
         return true
     }
 
     func attachContext(text: String, source: String) {
         let body = text.trimmingCharacters(in: .newlines)
-        guard !body.isEmpty else { return }
         let lines = body.split(separator: "\n", omittingEmptySubsequences: false).count
         let title = "\(source) · \(lines.counted("line"))"
         let kind: ComposerContext.Kind = source.lowercased().contains("terminal") ? .terminal : .text
@@ -782,11 +785,7 @@ final class ConversationStore {
     }
 
     func toggleFold(_ summary: UInt64) {
-        if expandedFolds.contains(summary) {
-            expandedFolds.remove(summary)
-        } else {
-            expandedFolds.insert(summary)
-        }
+        expandedFolds.formSymmetricDifference([summary])
         rebuildRows()
     }
 
@@ -834,9 +833,9 @@ final class ConversationStore {
         return currentModel(settings: settings)?.thinkingLevels ?? []
     }
 
-    private func send(_ draft: ComposerDraft, project: String?, delivery: Delivery, settings: Settings?) {
+    private func send(_ draft: ComposerDraft, project: String?, steer: Bool, settings: Settings?) {
+        guard !draft.isEmpty else { return }
         let text = draft.promptText
-        guard !text.isEmpty || !draft.images.isEmpty else { return }
         let prompt = PromptDraft(text: text, images: draft.images.map(\.attachment), files: draft.files)
         let typed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !typed.isEmpty {
@@ -849,7 +848,7 @@ final class ConversationStore {
         endRequest += 1
         guard let thread else {
             if let focusedPending, let index = pendingIndex(focusedPending) {
-                pendings[index].followUps.append(OutgoingShape(text: text, restore: snapshot, queued: true, steering: false))
+                pendings[index].followUps.append(OutgoingShape(text: text, restore: snapshot, delivery: .queue))
                 queued = pendings[index].queued
                 return
             }
@@ -878,12 +877,11 @@ final class ConversationStore {
             launch(start)
             return
         }
-        let steering = busy && (delivery == .steer || (delivery == .default && settings?.followUpBehavior == .steer))
-        let shown = OutgoingShape(text: text, restore: snapshot, queued: busy, steering: steering)
-        deliver(shown, to: thread, delivery: busy ? delivery : .default)
+        let delivery: Delivery = if !busy { .default } else if steer { .steer } else { .queue }
+        deliver(OutgoingShape(text: text, restore: snapshot, delivery: delivery), to: thread)
     }
 
-    private func deliver(_ shown: OutgoingShape, to thread: String, delivery: Delivery) {
+    private func deliver(_ shown: OutgoingShape, to thread: String) {
         var request = ""
         request = requests.issue { [weak self] outcome in
             guard case .failed(let message) = outcome else { return }
@@ -895,7 +893,7 @@ final class ConversationStore {
         )
         outgoing[thread, default: []].append(message)
         let id = request
-        core.run { $0.send(request: id, thread: thread, prompt: shown.request, delivery: delivery) }
+        core.run { $0.send(request: id, thread: thread, prompt: shown.request, delivery: shown.delivery) }
     }
 
     private func sentBefore(_ thread: String, text: String) -> SentCount? {
@@ -903,7 +901,7 @@ final class ConversationStore {
         if focused, loading || awaitingReset, !seeded.contains(thread) { return nil }
         let shown = focused
             ? (entries: entries, queued: queued)
-            : (entries: transcripts[thread]?.entries ?? [], queued: transcripts[thread]?.queued ?? [])
+            : (entries: transcript(thread).entries, queued: transcript(thread).queued)
         let ahead = outgoing[thread] ?? []
         return SentCount(of: text, in: Self.userTexts(shown.entries) + shown.queued.map(\.text) + ahead.map(\.text))
     }
@@ -991,6 +989,7 @@ final class ConversationStore {
         expandedFolds = []
         followsEnd = true
         scrollTop = nil
+        loading = false
         focusedPending = start.draft
         keepTimeline(start.draft)
     }
@@ -1089,8 +1088,7 @@ struct PendingStart {
 struct OutgoingShape {
     let text: String
     let restore: StashedPrompt
-    let queued: Bool
-    let steering: Bool
+    let delivery: Delivery
 
     var images: [ComposerImage] { restore.images ?? [] }
 
@@ -1107,7 +1105,7 @@ struct OutgoingMessage: Identifiable {
     var before: SentCount?
 
     var text: String { shape.text }
-    var queued: Bool { shape.queued }
+    var queued: Bool { shape.delivery != .default }
 }
 
 struct SentCount {
@@ -1251,25 +1249,6 @@ extension [ModelOption] {
     }
 }
 
-extension ItemKind {
-    var userText: String? {
-        guard case .user(let text, _, _, _) = self else { return nil }
-        return text
-    }
-
-    var shape: Int {
-        switch self {
-        case .user: 0
-        case .assistant: 1
-        case .tool: 2
-        case .turnSummary: 3
-        case .notice: 4
-        case .compaction: 5
-        case .runReport: 6
-        }
-    }
-}
-
 @MainActor
 @Observable
 final class NewThreadOptions {
@@ -1361,8 +1340,9 @@ struct ImageGallery: Identifiable {
     let id = UUID()
     let entry: String
     let thumbnails: [ImageThumbnail]
+    let blocks: [Int]
     var index: Int
-    var blocks: [Int]?
+    let load: @MainActor @Sendable (ConversationStore, Int) -> String?
 }
 
 @MainActor
@@ -1494,5 +1474,11 @@ struct ComposerContext: Identifiable, Equatable, Codable {
 private extension Date {
     var epochMillis: Int64 {
         Int64(timeIntervalSince1970 * 1000)
+    }
+}
+
+extension ItemKind {
+    var userText: String? {
+        if case .user(let text, _, _, _) = self { text } else { nil }
     }
 }

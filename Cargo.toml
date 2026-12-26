@@ -13,8 +13,8 @@ local-studio-core = { path = "core" }
 local-studio-search = { path = "core/search" }
 decide = { path = "decide" }
 local-studio-remote = { path = "remote" }
-eukhe-client = { git = "https://github.com/gildrb/eukhe", tag = "eukhe-v0.10.111" }
-eukhe-types = { git = "https://github.com/gildrb/eukhe", tag = "eukhe-v0.10.111" }
+eukhe-client = { git = "https://github.com/gildrb/eukhe", tag = "eukhe-v0.10.112" }
+eukhe-types = { git = "https://github.com/gildrb/eukhe", tag = "eukhe-v0.10.112" }
 anyhow = "1"
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }

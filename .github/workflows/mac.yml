@@ -3,7 +3,7 @@ name: mac
 on:
   push:
     branches:
-      - main
+      - '**'
     paths:
       - macos/**
       - kit/**
@@ -28,7 +28,7 @@ permissions: {}
 
 concurrency:
   group: mac-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   mac-app:
@@ -66,5 +66,6 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: mac-pictures
-          path: ${{ runner.temp }}/pictures
+          path: ${{ runner.temp }}/pictures/*.png
+          if-no-files-found: error
           retention-days: 3

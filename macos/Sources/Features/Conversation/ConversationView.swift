@@ -7,28 +7,23 @@ struct ThreadView: View {
     let leadingInset: CGFloat
 
     var body: some View {
-        ZStack {
-            ConversationColumn(store: store)
-            if !store.conversation.showsThread {
-                DraftHero(store: store)
+        ConversationColumn(store: store)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .pane()
+            .dropDestination(for: URL.self) { urls, _ in
+                let files = urls.filter(\.isFileURL)
+                guard !files.isEmpty else { return false }
+                store.conversation.composer(project: project).attach(urls: files, project: project)
+                return true
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .pane()
-        .dropDestination(for: URL.self) { urls, _ in
-            let files = urls.filter(\.isFileURL)
-            guard !files.isEmpty else { return false }
-            store.conversation.composer(project: project).attach(urls: files, project: project)
-            return true
-        }
-        .task {
-            if store.conversation.models.isEmpty {
-                store.conversation.loadModels()
+            .task {
+                if store.conversation.models.isEmpty {
+                    store.conversation.loadModels()
+                }
             }
-        }
-        .sheet(item: Bindable(store.conversation).gallery) { gallery in
-            ImageGalleryView(store: store, gallery: gallery)
-        }
+            .sheet(item: Bindable(store.conversation).gallery) { gallery in
+                ImageGalleryView(store: store, gallery: gallery)
+            }
     }
 
     private var project: String? {
@@ -46,31 +41,74 @@ extension ChatWidth {
     }
 }
 
-private struct DraftHero: View {
+private struct DraftHeading: View {
     let store: StudioStore
 
     var body: some View {
         let project = store.inbox.project(store.inbox.currentProject)
-        VStack(spacing: 0) {
-            Spacer(minLength: 24)
-            VStack(spacing: 14) {
-                Text(project.map { "What should we build in \($0.name)?" } ?? "What should we build?")
-                    .font(.system(size: 26, weight: .semibold))
-                    .multilineTextAlignment(.center)
-                ProjectMenu(store: store)
-            }
-            .padding(.bottom, 26)
-            VStack(spacing: 6) {
-                ComposerView(store: store)
-                    .focusRegionFrame(.composer, in: store.shell)
-                ThreadContextStrip(store: store)
-            }
-            .frame(maxWidth: 720)
-            Spacer(minLength: 24)
-            Spacer(minLength: 0)
+        VStack(spacing: 14) {
+            Text(project.map { "What should we build in \($0.name)?" } ?? "What should we build?")
+                .font(.system(size: 26, weight: .semibold))
+                .multilineTextAlignment(.center)
+            ProjectMenu(store: store)
         }
-        .padding(.horizontal, 32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.bottom, 26)
+    }
+}
+
+private struct ComposerDock: View {
+    let store: StudioStore
+    let width: CGFloat
+
+    var body: some View {
+        let conversation = store.conversation
+        let drafting = !conversation.showsThread
+        VStack(spacing: 0) {
+            if drafting {
+                Spacer(minLength: 24)
+                DraftHeading(store: store)
+            } else if let pending = conversation.pending {
+                PendingCards(conversation: conversation, pending: pending)
+            }
+            ComposerView(store: store)
+                .focusRegionFrame(.composer, in: store.shell)
+            ThreadContextStrip(store: store)
+                .padding(.top, drafting ? 6 : 4)
+            if drafting {
+                Spacer(minLength: 24)
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: drafting ? 720 : width - 32)
+        .padding(.horizontal, drafting ? 32 : 20)
+        .padding(.bottom, drafting ? 0 : 8)
+        .onChange(of: drafting) { conversation.requestFocus() }
+    }
+}
+
+private struct PendingCards: View {
+    let conversation: ConversationStore
+    let pending: PendingStart
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let setup = conversation.worktreeSetup[pending.draft], pending.failure == nil {
+                WorktreeSetupCard(stages: setup.stages, done: setup.done, error: setup.error) {
+                    conversation.cancelWorktreeSetup()
+                } workLocally: {
+                    conversation.skipWorktreeSetup()
+                }
+                .padding(.bottom, 8)
+            }
+            if let failure = pending.failure {
+                StartFailureCard(message: failure) {
+                    conversation.editPending(pending.draft)
+                } retry: {
+                    conversation.retryPending(pending.draft)
+                }
+                .padding(.bottom, 8)
+            }
+        }
     }
 }
 
@@ -133,17 +171,20 @@ private struct ConversationColumn: View {
     var body: some View {
         let settings = store.pages.settings
         let width = settings?.chatWidth.maxWidth ?? ChatWidth.normal.maxWidth
-        let selected = store.conversation.selectedID
+        let timelines = store.conversation.timelines
+        let shown = store.conversation.selectedID.flatMap { selected in timelines.first { $0.thread == selected }?.id }
         ZStack {
-            ForEach(store.conversation.timelines.filter { $0 == selected || built.contains($0) }, id: \.self) { thread in
-                TimelineSlot(store: store, width: width, thread: thread, current: thread == selected)
+            ForEach(timelines.filter { $0.id == shown || built.contains($0.id) }) { timeline in
+                TimelineSlot(store: store, width: width, thread: timeline.thread, current: timeline.id == shown)
+                    .equatable()
+                    .zIndex(timeline.id == shown ? 1 : 0)
             }
         }
-        .onChange(of: selected, initial: true) { _, selected in
-            let live = store.conversation.timelines
+        .onChange(of: shown, initial: true) { _, shown in
+            let live = store.conversation.timelines.map(\.id)
             var next = built.filter(live.contains)
-            if let selected, !next.contains(selected) {
-                next.append(selected)
+            if let shown, !next.contains(shown) {
+                next.append(shown)
             }
             if next != built {
                 built = next
@@ -158,34 +199,7 @@ private struct ConversationColumn: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if store.conversation.showsThread {
-                VStack(spacing: 8) {
-                    if let pending = store.conversation.pending {
-                        if let setup = store.conversation.worktreeSetup[pending.draft], pending.failure == nil {
-                            WorktreeSetupCard(stages: setup.stages, done: setup.done, error: setup.error) {
-                                store.conversation.cancelWorktreeSetup()
-                            } workLocally: {
-                                store.conversation.skipWorktreeSetup()
-                            }
-                        }
-                        if let failure = pending.failure {
-                            StartFailureCard(message: failure) {
-                                store.conversation.editPending(pending.draft)
-                            } retry: {
-                                store.conversation.retryPending(pending.draft)
-                            }
-                        }
-                    }
-                    ComposerView(store: store)
-                        .focusRegionFrame(.composer, in: store.shell)
-                    ThreadContextStrip(store: store)
-                        .padding(.top, -4)
-                }
-                .padding(.horizontal, 16)
-                .frame(maxWidth: width)
-                .padding(.horizontal, 4)
-                .padding(.bottom, 8)
-            }
+            ComposerDock(store: store, width: width)
         }
     }
 }
@@ -210,31 +224,45 @@ private struct LoadingPlaceholder: View {
     }
 }
 
-private final class SlotSize {
-    var size: CGSize?
+private struct SlotSpace: Equatable {
+    let size: CGSize
+    let composer: CGFloat
+
+    init(_ geometry: GeometryProxy) {
+        size = geometry.size
+        composer = geometry.safeAreaInsets.bottom
+    }
 }
 
-private struct TimelineSlot: View {
+private final class ShownSpace {
+    var last: SlotSpace?
+}
+
+private struct TimelineSlot: View, Equatable {
     let store: StudioStore
     let width: CGFloat
     let thread: String
     let current: Bool
-    @State private var measured = SlotSize()
+    @State private var shown = ShownSpace()
 
     private static let parkedOffset: CGFloat = 100_000
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.store === rhs.store && lhs.width == rhs.width && lhs.thread == rhs.thread && lhs.current == rhs.current
+    }
+
     var body: some View {
-        let pinned = current ? nil : measured.size
+        let parked = current ? nil : shown.last
         TimelineScroll(store: store, width: width, thread: thread, current: current)
-            .frame(width: pinned?.width, height: pinned?.height)
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { [measured, current] size in
+            .frame(width: parked?.size.width, height: parked?.size.height)
+            .safeAreaPadding(.bottom, parked?.composer ?? 0)
+            .onGeometryChange(for: SlotSpace.self, of: SlotSpace.init) { [shown, current] space in
                 if current {
-                    measured.size = size
+                    shown.last = space
                 }
             }
             .offset(x: current ? 0 : Self.parkedOffset)
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
-            .zIndex(current ? 1 : 0)
     }
 }
 
@@ -285,7 +313,7 @@ private struct TimelineScroll: View {
         }
         .scrollPosition($position)
         .defaultScrollAnchor(restoredTop == nil ? .bottom : nil, for: .initialOffset)
-        .defaultScrollAnchor(current && conversation.followsEnd ? .bottom : nil, for: .sizeChanges)
+        .defaultScrollAnchor((current ? conversation.followsEnd : conversation.cachedFollowsEnd(thread)) ? .bottom : nil, for: .sizeChanges)
         .scrollEdgeEffectStyle(.soft, for: .all)
         .onScrollPhaseChange { _, phase in
             let wasUserDriven = tracker.userDriven
@@ -304,19 +332,13 @@ private struct TimelineScroll: View {
             store.shell.probe.scroll = ScrollProbe(thread: thread, distance: distance, top: ownScrollProbe?.top)
             if tracker.userDriven {
                 follow(distance < Self.followSlack)
+            } else {
+                keepAtEnd()
             }
             let away = distance > 240
             if away != awayFromEnd {
                 awayFromEnd = away
             }
-        }
-        .onScrollGeometryChange(for: CGFloat.self) { geometry in
-            geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom - geometry.containerSize.height
-        } action: { _, _ in
-            keepAtEnd()
-        }
-        .onChange(of: current ? ColumnLayout(store: store) : nil) { _, _ in
-            keepAtEnd()
         }
         .onChange(of: Gated(live: current, value: current ? conversation.endRequest : nil)) { old, new in
             guard old.live, new.live else { return }
@@ -341,11 +363,8 @@ private struct TimelineScroll: View {
         }
         .onChange(of: current) { _, current in
             guard current else { return }
-            let follows = conversation.followsEnd
-            if follows {
-                position.scrollTo(edge: .bottom)
-            }
-            store.shell.probe.scroll = ScrollProbe(thread: thread, distance: follows ? 0 : tracker.distance, top: tracker.top)
+            store.shell.probe.scroll = ScrollProbe(thread: thread, distance: tracker.distance, top: tracker.top)
+            keepAtEnd()
         }
         .onDisappear {
             if store.shell.probe.timeline?.thread == thread {
@@ -433,7 +452,7 @@ private struct TimelineScroll: View {
     }
 
     private func keepAtEnd() {
-        if current, store.conversation.followsEnd, !tracker.userDriven {
+        if store.conversation.followsEnd, tracker.distance > 0 {
             position.scrollTo(edge: .bottom)
         }
     }
@@ -442,28 +461,6 @@ private struct TimelineScroll: View {
 private struct Gated<Value: Equatable>: Equatable {
     let live: Bool
     let value: Value?
-}
-
-private struct ColumnLayout: Equatable {
-    let terminalOpen: Bool
-    let terminalHeight: CGFloat
-    let rightPanelOpen: Bool
-    let rightPanelWidth: CGFloat
-    let rightPanelCovers: Bool
-    let sidebarVisible: Bool
-    let sidebarWidth: CGFloat
-
-    @MainActor
-    init(store: StudioStore) {
-        let panels = store.panels
-        terminalOpen = panels.terminalOpen
-        terminalHeight = panels.terminalHeight
-        rightPanelOpen = panels.rightPanelOpen
-        rightPanelWidth = panels.rightPanelWidth
-        rightPanelCovers = panels.rightPanelCovers
-        sidebarVisible = store.shell.sidebarVisible
-        sidebarWidth = store.shell.sidebarWidth
-    }
 }
 
 private struct TimelineStack: View, Equatable {
@@ -493,7 +490,6 @@ private struct TimelineStack: View, Equatable {
             }
             TimelineFooter(store: store, live: current)
         }
-        .environment(\.timelineLive, current)
         .padding(.horizontal, 20)
         .padding(.top, 24)
         .padding(.bottom, 20)

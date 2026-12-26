@@ -290,7 +290,7 @@ final class ConversationStore {
     @ObservationIgnored private var seeded: Set<String> = []
     @ObservationIgnored private var unsent: [String: (thread: String, prompt: StashedPrompt)] = [:]
     @ObservationIgnored var scrollTop: UInt64?
-    private(set) var timelines: [String] = []
+    private(set) var timelines: [Timeline] = []
     private(set) var loading = false
 
     var showsLoading: Bool {
@@ -340,18 +340,27 @@ final class ConversationStore {
         transcripts[thread]?.anchors ?? []
     }
 
+    func cachedFollowsEnd(_ thread: String) -> Bool {
+        transcripts[thread]?.scroll.followsEnd ?? true
+    }
+
     private func keepTimeline(_ id: String?) {
         guard let id else { return }
         timelineUse.removeAll { $0 == id }
         timelineUse.insert(id, at: 0)
         timelineUse = Array(timelineUse.prefix(Self.liveTimelines))
-        var next = timelines.filter(timelineUse.contains)
-        if !next.contains(id) {
-            next.append(id)
+        var next = timelines.filter { timelineUse.contains($0.thread) }
+        if !next.contains(where: { $0.thread == id }) {
+            next.append(Timeline(id: id, thread: id))
         }
         if next != timelines {
             timelines = next
         }
+    }
+
+    private func handTimeline(of draft: String, to thread: String) {
+        timelineUse = timelineUse.map { $0 == draft ? thread : $0 }
+        timelines = timelines.map { $0.thread == draft ? Timeline(id: $0.id, thread: thread) : $0 }
     }
 
     var restoredScroll: ThreadScroll {
@@ -405,6 +414,7 @@ final class ConversationStore {
         if let composer = drafts.removeValue(forKey: draft), drafts[thread] == nil {
             drafts[thread] = composer
         }
+        handTimeline(of: draft, to: thread)
         for followUp in start.followUps {
             deliver(followUp, to: thread, delivery: .queue)
         }
@@ -1030,6 +1040,11 @@ struct TimelineAnchor: Identifiable, Equatable {
     let id: UInt64
     let order: Int
     let preview: String
+}
+
+struct Timeline: Identifiable, Equatable {
+    let id: String
+    let thread: String
 }
 
 struct ThreadScroll: Equatable {

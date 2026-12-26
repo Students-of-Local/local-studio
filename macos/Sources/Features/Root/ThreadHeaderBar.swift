@@ -21,9 +21,9 @@ struct ThreadHeaderBar: View {
             }
             if let project = store.focusedProject, store.inbox.project(project) != nil {
                 ProjectScriptsControl(store: store, project: project)
-                    .id(project)
             }
             OpenInEditorButton(store: store, enabled: store.workspacePath(for: store.focusedRow) != nil)
+                .equatable()
             if let project = gitProject {
                 GitActionsButton(store: store, project: project)
                     .task(id: project) {

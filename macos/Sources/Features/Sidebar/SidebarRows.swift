@@ -145,8 +145,6 @@ struct InboxRowView: View, Equatable {
     let variant: Variant
     let now: Date
     let jump: Int?
-    private let highlighted: Bool
-    private let cursor: Bool
     private let renaming: Bool
     private let pending: Bool
     private let project: Project?
@@ -161,9 +159,6 @@ struct InboxRowView: View, Equatable {
         self.now = now
         self.jump = jump
         let inbox = store.inbox
-        highlighted = inbox.selection.contains(row.id)
-            || (inbox.selection.isEmpty && store.shell.route == .thread && store.conversation.selectedID == row.id)
-        cursor = store.shell.region == .sidebar && store.shell.sidebarCursor == row.id
         renaming = inbox.renaming == row.id
         pending = inbox.isPending(row.id)
         project = inbox.project(row.project)
@@ -173,9 +168,8 @@ struct InboxRowView: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.row == rhs.row && lhs.variant == rhs.variant && lhs.now == rhs.now && lhs.jump == rhs.jump
-            && lhs.highlighted == rhs.highlighted && lhs.cursor == rhs.cursor && lhs.renaming == rhs.renaming
-            && lhs.pending == rhs.pending && lhs.project == rhs.project && lhs.fanOut == rhs.fanOut
-            && lhs.computer == rhs.computer
+            && lhs.renaming == rhs.renaming && lhs.pending == rhs.pending && lhs.project == rhs.project
+            && lhs.fanOut == rhs.fanOut && lhs.computer == rhs.computer
     }
 
     var body: some View {
@@ -186,9 +180,6 @@ struct InboxRowView: View, Equatable {
             }
         }
         .contentShape(Rectangle())
-        .rowSurface(selected: highlighted, hovering: hovering)
-        .keyboardFocusRing(cursor)
-        .opacity(row.status == .working && !highlighted ? 0.85 : 1)
         .onHover { hovering = $0 }
         .onTapGesture { click() }
         .contextMenu { ThreadRowMenu(store: store, row: row, pending: pending) }
@@ -201,12 +192,12 @@ struct InboxRowView: View, Equatable {
         }
         .accessibilityElement(children: renaming ? .contain : .ignore)
         .accessibilityLabel(accessibilityText)
-        .accessibilityAddTraits(highlighted ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { store.open(row.id) }
         .accessibilityAction(named: row.pinVerb) { store.togglePin([row.id]) }
         .accessibilityAction(named: row.settleVerb) { store.toggleSettle([row.id]) }
         .accessibilityAction(named: "Open Pull Request") { if let pull = row.pullRequest { store.openPullRequest(pull, for: row) } }
         .help(tooltip)
+        .modifier(InboxRowState(store: store, row: row, hovering: hovering))
     }
 
     private var projectName: String {
@@ -262,8 +253,10 @@ struct InboxRowView: View, Equatable {
 
     private var slim: some View {
         HStack(spacing: 8) {
-            ProjectTile(project: project, size: 14)
-                .opacity(hovering || highlighted ? 1 : 0.45)
+            InboxRowHighlight(store: store, id: row.id) { highlighted in
+                ProjectTile(project: project, size: 14)
+                    .opacity(hovering || highlighted ? 1 : 0.45)
+            }
             if row.unread {
                 UnreadDot()
             }
@@ -342,10 +335,12 @@ struct InboxRowView: View, Equatable {
                 store.inbox.renaming = nil
             }
         } else {
-            Text(row.title.threadTitle)
-                .font(.system(size: 13, weight: weight))
-                .foregroundStyle(row.shelf == .settled && !highlighted ? Theme.secondaryText : Color.primary)
-                .lineLimit(1)
+            InboxRowHighlight(store: store, id: row.id) { highlighted in
+                Text(row.title.threadTitle)
+                    .font(.system(size: 13, weight: weight))
+                    .foregroundStyle(row.shelf == .settled && !highlighted ? Theme.secondaryText : Color.primary)
+                    .lineLimit(1)
+            }
         }
     }
 
@@ -421,6 +416,37 @@ struct InboxRowView: View, Equatable {
     }
 }
 
+private struct InboxRowHighlight<Content: View>: View {
+    let store: StudioStore
+    let id: String
+    @ViewBuilder let content: (Bool) -> Content
+
+    var body: some View {
+        content(store.highlights(id))
+    }
+}
+
+private struct InboxRowState: ViewModifier {
+    let store: StudioStore
+    let row: ThreadRow
+    let hovering: Bool
+
+    func body(content: Content) -> some View {
+        let highlighted = store.highlights(row.id)
+        content
+            .accessibilityAddTraits(highlighted ? [.isButton, .isSelected] : .isButton)
+            .rowSurface(selected: highlighted, hovering: hovering)
+            .keyboardFocusRing(store.shell.region == .sidebar && store.shell.sidebarCursor == row.id)
+            .opacity(row.status == .working && !highlighted ? 0.85 : 1)
+    }
+}
+
+private extension StudioStore {
+    func highlights(_ id: String) -> Bool {
+        inbox.selection.contains(id) || (inbox.selection.isEmpty && shell.route == .thread && conversation.selectedID == id)
+    }
+}
+
 private struct ThreadRowMenu: View {
     let store: StudioStore
     let row: ThreadRow
@@ -488,9 +514,14 @@ struct InlineRenameField: View {
 
 struct DraftRow: View {
     let store: StudioStore
-    let selected: Bool
 
     var body: some View {
+        if store.shell.route == .thread, store.conversation.selectedID == nil {
+            row
+        }
+    }
+
+    private var row: some View {
         HStack(spacing: 8) {
             Image(systemName: "square.and.pencil")
                 .icon(.control, .primary)
@@ -508,7 +539,7 @@ struct DraftRow: View {
         .padding(.horizontal, 10)
         .frame(height: 44)
         .contentShape(Rectangle())
-        .hoverRowSurface(selected: selected)
+        .hoverRowSurface(selected: store.inbox.selection.isEmpty)
         .onTapGesture { store.newThread(in: store.inbox.currentProject) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)

@@ -173,7 +173,7 @@ final class ShellSmoke {
                 guard let row = smoke.store.inbox.thread(smoke.second), row.status != .working else { return false }
                 return smoke.store.focusedThread != smoke.second || SmokeModel.reply(smoke.store.conversation.items, after: Self.second) != nil
             }),
-        ] + keyboardSteps() + columnSteps() + [
+        ] + composerSteps() + keyboardSteps() + columnSteps() + [
             Step(name: "pin both", act: { $0.store.inbox.setPinned([$0.thread, $0.second], true) }, done: { smoke in
                 smoke.store.inbox.sections.pinned.count == 2
             }),
@@ -260,6 +260,24 @@ final class ShellSmoke {
 }
 
 extension ShellSmoke {
+    private func composerSteps() -> [Step] {
+        let unsent = "kept for later"
+        return [
+            Step(name: "text typed into a new thread", act: { smoke in
+                smoke.store.dispatch("chat.newTab")
+                smoke.store.conversation.composer(project: smoke.project).text = unsent
+            }, done: { $0.composerShows(unsent, in: nil) }),
+            Step(name: "an open thread does not show it", act: { $0.store.open($0.thread) }, done: { $0.composerShows("", in: $0.thread) }),
+            Step(name: "the new thread still has it", act: { $0.store.dispatch("chat.newTab") }, done: { $0.composerShows(unsent, in: nil) }),
+            Step(name: "clear it", act: { $0.store.conversation.composer(project: $0.project).text = "" }, done: { $0.composerShows("", in: nil) }),
+        ]
+    }
+
+    private func composerShows(_ text: String, in thread: String?) -> Bool {
+        guard let window = store.mainWindow, store.focusedThread == thread, let shown = Screen.composer(in: window) else { return false }
+        return shown.string == text && window.firstResponder === shown
+    }
+
     private func columnSteps() -> [Step] {
         [1_024, 760].map { width in
             Step(name: "nothing is cut off at \(width) points with both side panels open", act: { smoke in

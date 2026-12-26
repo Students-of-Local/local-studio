@@ -27,12 +27,14 @@ final class WorkspaceStore {
     }
 
     func setGitStatus(project: String, status: GitStatus) {
+        guard gitStatus[project] != status else { return }
         gitStatus[project] = status
     }
 
     private(set) var subagents: [String: [Subagent]] = [:]
 
     func setSubagents(thread: String, agents: [Subagent]) {
+        guard subagents[thread, default: []] != agents else { return }
         subagents[thread] = agents
         panels.subagentsChanged(thread: thread)
     }
@@ -40,7 +42,8 @@ final class WorkspaceStore {
     private(set) var swarms: [String: [SwarmRun]] = [:]
 
     func setSwarms(thread: String, runs: [SwarmRun]) {
-        let known = Set((swarms[thread] ?? []).map(\.id))
+        let known = Set(swarms[thread, default: []].map(\.id))
+        guard swarms[thread, default: []] != runs else { return }
         swarms[thread] = runs
         panels.swarmsChanged(thread: thread, started: runs.contains { $0.state == .running && !known.contains($0.id) })
     }

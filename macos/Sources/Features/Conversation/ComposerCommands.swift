@@ -3,50 +3,59 @@ import SwiftUI
 
 struct ComposerCommands: ViewModifier {
     let store: StudioStore
-    let project: String?
-    let draftEmpty: Bool
+    @State private var owner = CommandOwner()
 
     func body(content: Content) -> some View {
-        let conversation = store.conversation
-        let settings = store.composerSettings
-        let levels = conversation.thinkingLevels(settings: settings)
-        let draftWorkspace = conversation.thread == nil && store.inbox.project(store.inbox.currentProject)?.isGit == true
-        let options = conversation.newThread
-        let previous = draftWorkspace ? previousWorktree : nil
         content
-            .studioCommand("composer.stash", in: store, enabled: !draftEmpty) {
-                conversation.stashPrompt(project: project)
-            }
-            .studioCommand("thread.steerQueuedMessage", in: store, enabled: conversation.queued.contains { !$0.steering && !$0.sending }) {
-                _ = conversation.steerQueuedMessage()
-            }
-            .studioCommand("modelPicker.toggle", in: store) {
-                conversation.modelPickerPresented.toggle()
-            }
-            .studioCommand("composer.effort", in: store, enabled: levels.count > 1) {
-                let current = conversation.thinkingLevel(settings: settings) ?? levels.first
-                let index = current.flatMap { levels.firstIndex(of: $0) } ?? -1
-                conversation.setThinkingLevel(levels[(index + 1) % levels.count])
-            }
-            .studioCommand("composer.workspace", in: store, enabled: draftWorkspace) {
-                options.chooseWorkspace(worktree: !options.usesWorktree(settings))
-            }
-            .studioCommand("composer.branch", in: store, enabled: draftWorkspace && options.existingWorktree == nil && options.fanOutModels(available: conversation.models).count < 2) {
-                if !options.usesWorktree(settings) {
-                    options.chooseWorkspace(worktree: true)
-                }
-                options.branchPickerOpen = true
-            }
-            .studioCommand("composer.previousWorktree", in: store, enabled: previous != nil) {
-                guard let previous else { return }
-                options.existingWorktree = previous.worktree
-                options.existingBranch = previous.branch
-            }
+            .onAppear { register() }
+            .onDisappear { store.commands.unregister(owner: owner) }
     }
 
-    private var previousWorktree: ThreadRow? {
-        let project = store.inbox.currentProject
-        return store.inbox.threads.filter { $0.project == project && $0.worktree != nil }.max { $0.updatedAt < $1.updatedAt }
+    private func register() {
+        let store = store
+        let conversation = store.conversation
+        let options = conversation.newThread
+        let commands = store.commands
+        commands.register("composer.stash", owner: owner, enabled: { !conversation.composer(project: store.focusedProject).isEmpty }, perform: {
+            conversation.stashPrompt(project: store.focusedProject)
+        })
+        commands.register("thread.steerQueuedMessage", owner: owner, enabled: { conversation.queued.contains { !$0.steering && !$0.sending } }, perform: {
+            _ = conversation.steerQueuedMessage()
+        })
+        commands.register("modelPicker.toggle", owner: owner) { conversation.modelPickerPresented.toggle() }
+        commands.register("composer.effort", owner: owner, enabled: { conversation.thinkingLevels(settings: store.composerSettings).count > 1 }, perform: {
+            let levels = conversation.thinkingLevels(settings: store.composerSettings)
+            let current = conversation.thinkingLevel(settings: store.composerSettings) ?? levels.first
+            let index = current.flatMap { levels.firstIndex(of: $0) } ?? -1
+            conversation.setThinkingLevel(levels[(index + 1) % levels.count])
+        })
+        commands.register("composer.workspace", owner: owner, enabled: { store.draftsInGit }, perform: {
+            options.chooseWorkspace(worktree: !options.usesWorktree(store.composerSettings))
+        })
+        commands.register("composer.branch", owner: owner, enabled: {
+            store.draftsInGit && options.existingWorktree == nil && options.fanOutModels(available: conversation.models).count < 2
+        }, perform: {
+            if !options.usesWorktree(store.composerSettings) {
+                options.chooseWorkspace(worktree: true)
+            }
+            options.branchPickerOpen = true
+        })
+        commands.register("composer.previousWorktree", owner: owner, enabled: { store.previousWorktree != nil }, perform: {
+            guard let previous = store.previousWorktree else { return }
+            options.existingWorktree = previous.worktree
+            options.existingBranch = previous.branch
+        })
+    }
+}
+
+private extension StudioStore {
+    var draftsInGit: Bool {
+        conversation.thread == nil && inbox.project(inbox.currentProject)?.isGit == true
+    }
+
+    var previousWorktree: ThreadRow? {
+        guard draftsInGit else { return nil }
+        return inbox.threads.filter { $0.project == inbox.currentProject && $0.worktree != nil }.max { $0.updatedAt < $1.updatedAt }
     }
 }
 

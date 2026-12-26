@@ -65,9 +65,7 @@ struct SidebarView: View {
             ScrollView {
                 VStack(spacing: 0) {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        if store.shell.route == .thread, store.conversation.selectedID == nil {
-                            DraftRow(store: store, selected: store.inbox.selection.isEmpty)
-                        }
+                        DraftRow(store: store)
                         ForEach(sections.pinned, id: \.id) { row in
                             InboxRowView(store: store, row: row, variant: .card, now: now, jump: hints[row.id])
                                 .equatable()

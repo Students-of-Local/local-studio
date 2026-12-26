@@ -8,6 +8,22 @@ struct MenuCommand: Equatable {
     var shortcut: KeyboardShortcut?
 }
 
+struct MenuRow: Equatable {
+    let pinVerb: String
+    let settleVerb: String
+    let readToggleTitle: String
+    let snoozed: Bool
+    let archivable: Bool
+
+    init(_ row: ThreadRow) {
+        pinVerb = row.pinVerb
+        settleVerb = row.settleVerb
+        readToggleTitle = row.readToggleTitle
+        snoozed = row.shelf == .snoozed
+        archivable = row.archivable
+    }
+}
+
 struct MenuState: Equatable {
     var commands: [String: MenuCommand] = [:]
     var sidebarVisible = true
@@ -18,8 +34,8 @@ struct MenuState: Equatable {
     var colorScheme: LocalStudioKit.ColorScheme = .system
     var timeFormat: TimeFormat?
     var undoLabel: String?
-    var row: ThreadRow?
-    var project: String?
+    var row: MenuRow?
+    var hasProject = false
     var scripts: [ProjectScript] = []
     var jumpTitles: [String] = []
     var hasThread = false
@@ -90,8 +106,8 @@ final class CommandRefresh: ObservableObject {
         next.colorScheme = settings?.colorScheme ?? .system
         next.timeFormat = settings?.timeFormat
         next.undoLabel = inbox.undo?.label
-        next.row = store.focusedRow
-        next.project = project
+        next.row = store.focusedRow.map(MenuRow.init)
+        next.hasProject = project != nil
         next.scripts = project.flatMap { inbox.projectScripts[$0] } ?? []
         next.jumpTitles = (1...9).map { number in
             guard let row = inbox.thread(inbox.jumpTarget(number)), !row.title.isEmpty else { return "Thread \(number)" }
@@ -236,21 +252,20 @@ struct StudioCommands: Commands {
     @ViewBuilder
     private func threadMenu(_ state: MenuState) -> some View {
         let row = state.row
-        let id = row?.id
         button(row?.pinVerb ?? "Pin", "thread.pin")
         button(row?.settleVerb ?? "Settle", "thread.settle")
-        if row?.shelf == .snoozed {
+        if row?.snoozed == true {
             rowButton("Wake", row) { store.inbox.snooze([$0.id], until: nil) }
         } else {
             Menu("Snooze") {
                 ForEach(SnoozePreset.resolve(timeFormat: state.timeFormat)) { choice in
                     Button(choice.label) {
-                        guard let id, let preset = SnoozePreset.resolve().first(where: { $0.id == choice.id }) else { return }
+                        guard let id = store.focusedThread, let preset = SnoozePreset.resolve().first(where: { $0.id == choice.id }) else { return }
                         store.inbox.snooze([id], until: preset.millis)
                     }
                 }
                 Divider()
-                Button("Custom…") { if let id { store.shell.snoozeTargets = [id] } }
+                Button("Custom…") { if let id = store.focusedThread { store.shell.snoozeTargets = [id] } }
             }
             .disabled(row == nil)
         }
@@ -276,23 +291,21 @@ struct StudioCommands: Commands {
         button("Copy Message", "timeline.copyMessage")
         button("Copy Pull Request Number", "pullRequest.copyNumber")
         Divider()
-        let project = state.project
         Menu("Project Actions") {
             ForEach(state.scripts, id: \.id) { script in
-                Button(script.name) { if let project { store.runProjectScript(script, in: project) } }
+                Button(script.name) { if let project = store.focusedProject { store.runProjectScript(script, in: project) } }
                     .keyboardShortcut(CoreShortcut.parse(script.keybinding))
             }
             if !state.scripts.isEmpty { Divider() }
-            Button("Add Action…") { store.openProjectSettings(project) }
-                .disabled(project == nil)
+            Button("Add Action…") { store.openProjectSettings(store.focusedProject) }
         }
-        .disabled(project == nil)
-        Button("Project Settings…") { store.openProjectSettings(project) }
-            .disabled(project == nil)
+        .disabled(!state.hasProject)
+        Button("Project Settings…") { store.openProjectSettings(store.focusedProject) }
+            .disabled(!state.hasProject)
     }
 
-    private func rowButton(_ title: String, _ row: ThreadRow?, action: @escaping @MainActor (ThreadRow) -> Void) -> some View {
-        Button(title) { if let row { action(row) } }
+    private func rowButton(_ title: String, _ row: MenuRow?, action: @escaping @MainActor (ThreadRow) -> Void) -> some View {
+        Button(title) { if let row = store.focusedRow { action(row) } }
             .disabled(row == nil)
     }
 

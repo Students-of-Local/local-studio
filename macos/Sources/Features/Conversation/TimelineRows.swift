@@ -27,20 +27,14 @@ struct TimelineRowView: View, Equatable {
 }
 
 private struct SelectionOnHover: ViewModifier {
-    @Environment(\.timelineLive) private var live
     @State private var active = false
 
     func body(content: Content) -> some View {
         content
             .environment(\.selectableText, active)
             .onHover { inside in
-                if inside, live, !active {
+                if inside, !active {
                     active = true
-                }
-            }
-            .onChange(of: live) { _, live in
-                if !live, active {
-                    active = false
                 }
             }
     }
@@ -213,7 +207,6 @@ private struct UserMessageEditButton: View {
 extension EnvironmentValues {
     @Entry var timeFormat: TimeFormat = .locale
     @Entry var selectableText = true
-    @Entry var timelineLive = true
 }
 
 private struct TimestampText: View {

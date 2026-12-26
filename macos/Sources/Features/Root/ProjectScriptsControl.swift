@@ -3,7 +3,7 @@ import SwiftUI
 
 extension StudioStore {
     func runProjectScript(_ script: ProjectScript, in project: String) {
-        UserDefaults.standard.set(script.id, forKey: ProjectScriptsControl.lastKey(project))
+        inbox.setLastScript(script.id, in: project)
         panels.runProjectScript(project: project, script: script)
     }
 }
@@ -11,21 +11,11 @@ extension StudioStore {
 struct ProjectScriptsControl: View {
     let store: StudioStore
     let project: String
-    @AppStorage private var lastScript: String
-
-    init(store: StudioStore, project: String) {
-        self.store = store
-        self.project = project
-        _lastScript = AppStorage(wrappedValue: "", Self.lastKey(project))
-    }
-
-    static func lastKey(_ project: String) -> String {
-        "lastProjectScript.\(project)"
-    }
 
     var body: some View {
         let scripts = store.inbox.projectScripts[project] ?? []
-        let preferred = scripts.first { $0.id == lastScript } ?? scripts.first
+        let last = store.inbox.lastScript(project)
+        let preferred = scripts.first { $0.id == last } ?? scripts.first
         Group {
             if let preferred {
                 Menu {

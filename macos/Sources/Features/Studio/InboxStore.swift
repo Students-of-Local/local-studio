@@ -168,6 +168,7 @@ final class InboxStore {
     }
 
     private(set) var projectScripts: [String: [ProjectScript]] = [:]
+    private var lastScripts: [String: String] = [:]
     private(set) var projectSettings: [String: (settings: ProjectSettings, effective: Settings)] = [:]
     private(set) var fanOut: [String: FanOutPosition] = [:]
     private(set) var computer: [String: ComputerUse] = [:]
@@ -184,6 +185,19 @@ final class InboxStore {
 
     func setProjectScripts(project: String, scripts: [ProjectScript]) {
         projectScripts[project] = scripts
+    }
+
+    func lastScript(_ project: String) -> String? {
+        lastScripts[project] ?? UserDefaults.standard.string(forKey: Self.lastScriptKey(project))
+    }
+
+    func setLastScript(_ script: String, in project: String) {
+        lastScripts[project] = script
+        UserDefaults.standard.set(script, forKey: Self.lastScriptKey(project))
+    }
+
+    private static func lastScriptKey(_ project: String) -> String {
+        "lastProjectScript.\(project)"
     }
 
     func setProjectSettings(project: String, settings: ProjectSettings, effective: Settings) {

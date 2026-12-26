@@ -33,7 +33,7 @@ struct RootView: View {
                             .gesture(resize)
                     }
             }
-            content
+            MainColumn(store: store)
                 .pane()
                 .onGeometryChange(for: Bool.self) { $0.size.width >= Self.bothWidth } action: { store.panels.rightPanelFits = $0 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { store.panels.columnHeight = $0 }
@@ -75,45 +75,6 @@ struct RootView: View {
         .themeRoot()
         .onAppear { PageCommands.install(store) }
         .transaction { $0.disablesAnimations = true }
-    }
-
-    @ViewBuilder private var content: some View {
-        let shell = store.shell
-        let collapsed = shell.chromeTrailing + WindowChrome.separation
-        let leading = shell.sidebarVisible ? 16 : collapsed
-        if shell.route == .thread {
-            let panels = store.panels
-            HStack(spacing: 0) {
-                if !panels.rightPanelCovers {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ThreadHeaderBar(store: store, leadingInset: leading, trailingInset: panels.rightPanelOpen ? 10 : Theme.Metrics.trailingChromeInset)
-                            .zIndex(1)
-                        ThreadView(store: store, leadingInset: 0)
-                            .focusRegionFrame(.timeline, in: shell)
-                        if panels.terminalOpen {
-                            TerminalDrawerView(store: store)
-                                .focusRegionFrame(.terminal, in: shell)
-                        }
-                    }
-                    .overlay { PreviewMiniPlayerView(store: store) }
-                    .overlay(alignment: .top) { NoticeStack(store: store) }
-                    .pane(minWidth: Theme.Metrics.threadMinWidth)
-                }
-                if panels.rightPanelOpen {
-                    RightPanelView(store: store)
-                        .focusRegionFrame(.rightPanel, in: shell)
-                        .layoutPriority(1)
-                }
-            }
-            .overlay(alignment: .top) {
-                if panels.rightPanelCovers {
-                    NoticeStack(store: store)
-                }
-            }
-        } else {
-            PageSeam(store: store, route: shell.route, leadingInset: leading - 16)
-                .overlay(alignment: .top) { NoticeStack(store: store) }
-        }
     }
 
     private var resize: some Gesture {
@@ -191,6 +152,49 @@ struct RootView: View {
                 action: "Undo",
                 role: .destructive
             )
+        }
+    }
+}
+
+private struct MainColumn: View {
+    let store: StudioStore
+
+    var body: some View {
+        let shell = store.shell
+        let collapsed = shell.chromeTrailing + WindowChrome.separation
+        let leading = shell.sidebarVisible ? 16 : collapsed
+        if shell.route == .thread {
+            let panels = store.panels
+            HStack(spacing: 0) {
+                if !panels.rightPanelCovers {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ThreadHeaderBar(store: store, leadingInset: leading, trailingInset: panels.rightPanelOpen ? 10 : Theme.Metrics.trailingChromeInset)
+                            .zIndex(1)
+                        ThreadView(store: store, leadingInset: 0)
+                            .focusRegionFrame(.timeline, in: shell)
+                        if panels.terminalOpen {
+                            TerminalDrawerView(store: store)
+                                .focusRegionFrame(.terminal, in: shell)
+                        }
+                    }
+                    .overlay { PreviewMiniPlayerView(store: store) }
+                    .overlay(alignment: .top) { NoticeStack(store: store) }
+                    .pane(minWidth: Theme.Metrics.threadMinWidth)
+                }
+                if panels.rightPanelOpen {
+                    RightPanelView(store: store)
+                        .focusRegionFrame(.rightPanel, in: shell)
+                        .layoutPriority(1)
+                }
+            }
+            .overlay(alignment: .top) {
+                if panels.rightPanelCovers {
+                    NoticeStack(store: store)
+                }
+            }
+        } else {
+            PageSeam(store: store, route: shell.route, leadingInset: leading - 16)
+                .overlay(alignment: .top) { NoticeStack(store: store) }
         }
     }
 }

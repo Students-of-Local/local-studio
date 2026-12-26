@@ -98,7 +98,7 @@ struct ComposerView: View {
             guard !Task.isCancelled else { return }
             conversation.searchMentions(trigger.query, project: project)
         }
-        .modifier(ComposerCommands(store: store, project: project, draftEmpty: draft.isEmpty))
+        .modifier(ComposerCommands(store: store))
     }
 
     private var project: String? {

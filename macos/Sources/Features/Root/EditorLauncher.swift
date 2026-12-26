@@ -50,10 +50,14 @@ enum EditorLauncher {
     }
 }
 
-struct OpenInEditorButton: View {
+struct OpenInEditorButton: View, Equatable {
     let store: StudioStore
     let enabled: Bool
     @AppStorage(EditorLauncher.favoriteKey) private var favoriteID = ""
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.store === rhs.store && lhs.enabled == rhs.enabled
+    }
 
     var body: some View {
         let favorite = EditorLauncher.favorite(favoriteID)

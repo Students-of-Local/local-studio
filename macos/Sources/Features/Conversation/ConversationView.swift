@@ -265,6 +265,7 @@ private struct TimelineSlot: View, Equatable {
 
 private final class ScrollTracker {
     var distance: CGFloat = 0
+    var end: CGFloat = 0
     var top: UInt64?
     var phase: ScrollPhase = .idle
 
@@ -288,6 +289,7 @@ private struct TimelineScroll: View {
     @State private var awayFromEnd = false
     @State private var currentAnchor: UInt64?
     @State private var roomForMinimap = false
+    @State private var fitted: CGFloat?
 
     private static let followSlack: CGFloat = 40
 
@@ -299,7 +301,7 @@ private struct TimelineScroll: View {
         let restored = store.conversation.restoredScroll
         let top = restored.followsEnd ? nil : restored.top
         _restoredTop = State(initialValue: top)
-        _position = State(initialValue: top.map { ScrollPosition(id: $0, anchor: .top) } ?? ScrollPosition(edge: .bottom))
+        _position = State(initialValue: top.map { ScrollPosition(id: $0, anchor: .top) } ?? (ScrollWatch.edgeless ? ScrollPosition() : ScrollPosition(edge: .bottom)))
     }
 
     var body: some View {
@@ -307,6 +309,13 @@ private struct TimelineScroll: View {
         ScrollView {
             TimelineStack(store: store, thread: thread, current: current, width: width)
                 .equatable()
+                .frame(width: ScrollWatch.fit ? fitted : nil)
+        }
+        .scrollIndicators(ScrollWatch.indicators)
+        .onScrollGeometryChange(for: ScrollProbeGeometry.self) { ScrollProbeGeometry($0) } action: { _, now in
+            print("GEOMETRY current \(current) \(now)")
+            if ScrollWatch.fit { fitted = now.visible }
+            if ScrollWatch.pin, now.offset != 0 { position.scrollTo(x: 0) }
         }
         .scrollPosition($position)
         .defaultScrollAnchor(restoredTop == nil ? .bottom : nil, for: .initialOffset)
@@ -322,6 +331,7 @@ private struct TimelineScroll: View {
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             let distance = max(geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY, 0)
             tracker.distance = distance
+            tracker.end = geometry.contentOffset.y + distance
             return distance
         } action: { _, _ in
             guard focused else { return }
@@ -339,14 +349,14 @@ private struct TimelineScroll: View {
         }
         .onChange(of: Gated(live: current, value: current ? conversation.endRequest : nil)) { old, new in
             guard old.live, new.live else { return }
-            position.scrollTo(edge: .bottom)
+            toEnd()
         }
         .onChange(of: Gated(live: current, value: current ? store.shell.timelineCursor : nil)) { old, new in
             guard old.live, let cursor = new.value, store.shell.region == .timeline else { return }
             let last = cursor == conversation.rows.last?.id
             follow(last)
             if last {
-                position.scrollTo(edge: .bottom)
+                toEnd()
             } else {
                 position.scrollTo(id: cursor)
             }
@@ -448,9 +458,13 @@ private struct TimelineScroll: View {
         }
     }
 
+    private func toEnd() {
+        if ScrollWatch.edgeless { position.scrollTo(y: tracker.end) } else { position.scrollTo(edge: .bottom) }
+    }
+
     private func keepAtEnd() {
         if store.conversation.followsEnd, tracker.distance > 0 {
-            position.scrollTo(edge: .bottom)
+            toEnd()
         }
     }
 }

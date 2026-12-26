@@ -30,6 +30,7 @@ final class SwarmSmoke {
     }
 
     func start() {
+        ScrollWatch.start(store)
         Task {
             do {
                 try await drive()

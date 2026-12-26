@@ -1,0 +1,53 @@
+name: mac look
+
+on:
+  push:
+    branches: [mac-look, mac-look-cuts]
+
+permissions: {}
+
+concurrency:
+  group: mac-look-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  look:
+    runs-on: macos-26
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Tools, each checked against its sha256
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools" "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/tools"
+          get() { curl -fsSL "$1" -o "$3"; echo "$2  $3" | shasum -a 256 -c -; }
+          get https://github.com/nushell/nushell/releases/download/0.117.0/nu-0.117.0-aarch64-apple-darwin.tar.gz 1d0e642ef3bff22113a82749a0fa24a0126f4fea0db46a5909e56e94a4b57527 nu.tar.gz
+          get https://ziglang.org/download/0.15.2/zig-aarch64-macos-0.15.2.tar.xz 3cc2bab367e185cdfb27501c4b30b1b0653c28d9f73df8dc91488e66ece5fa6b zig.tar.xz
+          get https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-darwin-aarch64.zip b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10 bun.zip
+          get https://github.com/realm/SwiftLint/releases/download/0.65.1/portable_swiftlint.zip c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0 swiftlint.zip
+          unzip -q -j bun.zip -d . && unzip -q -o swiftlint.zip swiftlint
+          tar xzf nu.tar.gz --strip-components 1 && tar xJf zig.tar.xz
+          echo "$PWD" >> "$GITHUB_PATH"; echo "$PWD/zig-aarch64-macos-0.15.2" >> "$GITHUB_PATH"
+          sw_vers; ./nu --version; ./bun --version; ./swiftlint version
+      - name: Lint
+        run: cd macos && swiftlint lint --strict --quiet
+      - name: Build
+        if: ${{ !cancelled() }}
+        run: |
+          nu macos/build.nu --configuration Release
+          ditto macos/build/Release/LocalStudio.app "$RUNNER_TEMP/LocalStudio.app"
+      - name: What moves the messages
+        if: ${{ !cancelled() }}
+        run: bash look/scroll.sh
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        if: ${{ !cancelled() }}
+        with:
+          name: mac-look
+          path: ${{ runner.temp }}/out
+          retention-days: 3

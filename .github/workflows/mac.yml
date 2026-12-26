@@ -66,5 +66,6 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: mac-pictures
-          path: ${{ runner.temp }}/pictures
+          path: ${{ runner.temp }}/pictures/*.png
+          if-no-files-found: error
           retention-days: 3

@@ -84,6 +84,7 @@ jobs:
               assert.equal(child.exitCode, null, 'controller exited during startup');
               assert.ok(Date.now() < deadline, 'controller startup timed out');
               const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
+                redirect: 'manual',
                 signal: AbortSignal.timeout(2000)
               }).catch(() => null);
               if (!response) {
@@ -92,6 +93,7 @@ jobs:
               }
               assert.equal(response.status, 200);
               const health = await response.json();
+              assert.ok(Date.now() < deadline, 'controller startup timed out');
               assert.deepEqual([health.ok, health.id, health.api, health.version], [true, id, 2, version]);
               break;
             }

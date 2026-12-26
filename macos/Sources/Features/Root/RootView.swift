@@ -163,6 +163,7 @@ struct RootView: View {
 
 private struct MainColumn: View {
     let store: StudioStore
+    @State private var panelBuilt = false
 
     var body: some View {
         let shell = store.shell
@@ -186,11 +187,19 @@ private struct MainColumn: View {
                     .overlay(alignment: .top) { NoticeStack(store: store) }
                     .pane(minWidth: Theme.Metrics.threadMinWidth)
                 }
-                if panels.rightPanelOpen {
+                if panels.rightPanelOpen || panelBuilt {
                     RightPanelView(store: store)
                         .focusRegionFrame(.rightPanel, in: shell)
+                        .frame(width: panels.rightPanelOpen ? nil : 0, alignment: .leading)
+                        .clipped()
+                        .allowsHitTesting(panels.rightPanelOpen)
+                        .accessibilityHidden(!panels.rightPanelOpen)
                         .layoutPriority(1)
                 }
+            }
+            .task {
+                await Idle.wait()
+                panelBuilt = true
             }
             .overlay(alignment: .top) {
                 if panels.rightPanelCovers {

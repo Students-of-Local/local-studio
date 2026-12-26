@@ -16,12 +16,15 @@ struct RightPanelView: View {
             VStack(spacing: 0) {
                 PanelTabStrip(panels: panels)
                 Hairline()
-                Group {
-                    if let surface = panels.activeContent {
+                let surface = panels.activeContent
+                ZStack {
+                    PanelLauncherView(panels: panels, shown: panels.rightPanelOpen && surface == nil)
+                        .opacity(surface == nil ? 1 : 0)
+                        .allowsHitTesting(surface == nil)
+                        .accessibilityHidden(surface != nil)
+                    if panels.rightPanelOpen, let surface {
                         PanelSurfaceView(store: store, surface: surface)
                             .id(surface.id)
-                    } else {
-                        PanelLauncherView(panels: panels)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -29,7 +32,10 @@ struct RightPanelView: View {
             }
             .background(Theme.canvas)
         }
-        .pane(minWidth: PanelState.widthRange.lowerBound, maxWidth: panels.rightPanelCovers ? .infinity : panels.rightPanelWidth)
+        .pane(
+            minWidth: panels.rightPanelOpen ? PanelState.widthRange.lowerBound : panels.rightPanelWidth,
+            maxWidth: panels.rightPanelCovers ? .infinity : panels.rightPanelWidth
+        )
         .transaction { $0.disablesAnimations = true }
     }
 
@@ -208,12 +214,25 @@ private struct PanelTab: View {
     }
 }
 
+private final class LauncherContent {
+    var actions: [PanelLauncherAction] = []
+}
+
 private struct PanelLauncherView: View {
     let panels: PanelState
+    let shown: Bool
+    @State private var content = LauncherContent()
     @FocusState private var focused: Bool
 
+    private var actions: [PanelLauncherAction] {
+        if shown || content.actions.isEmpty {
+            content.actions = panels.launcherActions()
+        }
+        return content.actions
+    }
+
     var body: some View {
-        let actions = panels.launcherActions()
+        let actions = actions
         VStack(alignment: .leading, spacing: 2) {
             Text("Open a surface")
                 .font(.system(size: 13, weight: .semibold))
@@ -229,7 +248,7 @@ private struct PanelLauncherView: View {
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
-        .focusable()
+        .focusable(shown)
         .focusEffectDisabled()
         .focused($focused)
         .onKeyPress(phases: .down) { press in
@@ -239,8 +258,8 @@ private struct PanelLauncherView: View {
             panels.openSurface(action.kind)
             return .handled
         }
-        .onChange(of: panels.rightPanelOpen, initial: true) { _, open in
-            if open {
+        .onChange(of: shown, initial: true) { _, shown in
+            if shown {
                 focused = true
             }
         }

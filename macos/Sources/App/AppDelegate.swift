@@ -122,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async { [weak self] in
             self?.presentMainWindowIfMissing()
         }
+        Task { await Warmup.run() }
     }
 
     private func presentMainWindowIfMissing() {

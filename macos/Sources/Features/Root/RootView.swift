@@ -36,6 +36,7 @@ struct RootView: View {
             content
                 .pane()
                 .onGeometryChange(for: Bool.self) { $0.size.width >= Self.bothWidth } action: { store.panels.rightPanelFits = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { store.panels.columnHeight = $0 }
         }
         .overlay(alignment: .topTrailing) {
             if shell.route == .thread {

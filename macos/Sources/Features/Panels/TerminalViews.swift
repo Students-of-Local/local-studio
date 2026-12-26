@@ -14,12 +14,11 @@ struct TerminalActions {
 struct TerminalDrawerView: View {
     let store: StudioStore
     @State private var dragOrigin: CGFloat?
-    @State private var columnBottom: CGFloat = 0
 
     private var panels: PanelState { store.workspace.panels }
 
     var body: some View {
-        let limit = max(PanelState.minimumTerminalHeight, columnBottom * PanelState.maximumTerminalRatio)
+        let limit = max(PanelState.minimumTerminalHeight, panels.columnHeight * PanelState.maximumTerminalRatio)
         let height = min(max(panels.terminalHeight, PanelState.minimumTerminalHeight), limit)
         VStack(spacing: 0) {
             ResizeHandle(axis: .vertical, cursor: .rowResize, gesture: resize(limit: limit))
@@ -32,7 +31,6 @@ struct TerminalDrawerView: View {
         .frame(height: height)
         .frame(maxWidth: .infinity)
         .background(Theme.canvas)
-        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { columnBottom = $0 }
         .transaction { $0.disablesAnimations = true }
     }
 

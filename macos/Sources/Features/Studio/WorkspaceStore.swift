@@ -258,6 +258,7 @@ final class PanelState {
     var rightPanelFits = true
     var rightPanelWidth: CGFloat = PanelState.defaultWidth
     var terminalHeight: CGFloat = 280
+    var columnHeight = CGFloat.infinity
     private(set) var surfaces: [PanelSurface] = []
     var activeSurface: String?
     private(set) var thread: String?

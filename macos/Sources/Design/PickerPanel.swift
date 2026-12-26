@@ -21,6 +21,8 @@ private struct PickerGroup: Identifiable {
 }
 
 struct PickerPanel: View {
+    private static let unscrolledRows = 7
+
     let rows: [PickerRow]
     let query: Binding<String>?
     let prompt: String
@@ -50,6 +52,7 @@ struct PickerPanel: View {
         self.width = width
         self.maxHeight = maxHeight
         self.dismiss = dismiss
+        _highlighted = State(initialValue: Self.initialHighlight(rows))
     }
 
     var body: some View {
@@ -73,10 +76,7 @@ struct PickerPanel: View {
             .frame(width: width)
             .modifier(PickerKeyFocus(active: query == nil, focused: $focused) { handle($0, proxy: proxy) })
         }
-        .onAppear {
-            highlighted = initialHighlight
-            focused = true
-        }
+        .onAppear { focused = true }
         .onChange(of: rows.map(\.id)) { resync() }
     }
 
@@ -95,31 +95,39 @@ struct PickerPanel: View {
         .frame(height: 36)
     }
 
-    private var list: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(groups) { group in
-                    if let section = group.title {
-                        header(section, first: group.id == 0)
-                    } else if group.id > 0 {
-                        Hairline()
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 5)
-                    }
-                    ForEach(group.rows) { row in
-                        PickerRowView(row: row, highlighted: highlighted == row.id) {
-                            hover(row)
-                        } activate: {
-                            activate(row)
-                        }
-                        .id(row.id)
-                    }
-                }
+    @ViewBuilder private var list: some View {
+        if query == nil, rows.count <= Self.unscrolledRows {
+            VStack(alignment: .leading, spacing: 0) { entries }
+                .padding(6)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) { entries }
+                    .padding(6)
             }
-            .padding(6)
+            .frame(maxHeight: maxHeight)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxHeight: maxHeight)
-        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var entries: some View {
+        ForEach(groups) { group in
+            if let section = group.title {
+                header(section, first: group.id == 0)
+            } else if group.id > 0 {
+                Hairline()
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 5)
+            }
+            ForEach(group.rows) { row in
+                PickerRowView(row: row, highlighted: highlighted == row.id) {
+                    hover(row)
+                } activate: {
+                    activate(row)
+                }
+                .equatable()
+                .id(row.id)
+            }
+        }
     }
 
     private func header(_ text: String, first: Bool) -> some View {
@@ -144,7 +152,7 @@ struct PickerPanel: View {
         return groups
     }
 
-    private var initialHighlight: String? {
+    private static func initialHighlight(_ rows: [PickerRow]) -> String? {
         (rows.first { $0.checked && $0.enabled } ?? rows.first(where: \.enabled))?.id
     }
 
@@ -153,7 +161,7 @@ struct PickerPanel: View {
         if let query, !query.wrappedValue.isEmpty {
             highlighted = enabled.first?.id
         } else if !enabled.contains(where: { $0.id == highlighted }) {
-            highlighted = initialHighlight
+            highlighted = Self.initialHighlight(rows)
         }
     }
 
@@ -239,53 +247,54 @@ private struct PickerKeyFocus: ViewModifier {
     }
 }
 
-private struct PickerRowView: View {
-    let row: PickerRow
+private struct PickerRowView: View, Equatable {
+    nonisolated(unsafe) let row: PickerRow
     let highlighted: Bool
     let hover: () -> Void
     let activate: () -> Void
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        let (left, right) = (lhs.row, rhs.row)
+        return lhs.highlighted == rhs.highlighted && left.id == right.id && left.title == right.title && left.symbol == right.symbol
+            && left.subtitle == right.subtitle && left.detail == right.detail && left.checked == right.checked
+            && left.enabled == right.enabled && left.destructive == right.destructive
+    }
+
     var body: some View {
-        Button(action: activate) {
-            HStack(alignment: row.subtitle == nil ? .center : .firstTextBaseline, spacing: 8) {
-                if let symbol = row.symbol {
-                    Image(systemName: symbol)
-                        .icon(.inline)
-                        .foregroundStyle(row.destructive ? Theme.danger : Theme.text)
-                        .frame(width: 18)
-                        .accessibilityHidden(true)
-                }
-                labels
-                Spacer(minLength: 0)
-                if let detail = row.detail {
-                    Text(detail)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.secondaryText)
-                }
+        HStack(alignment: row.subtitle == nil ? .center : .firstTextBaseline, spacing: 8) {
+            if let symbol = row.symbol {
+                Image(systemName: symbol)
+                    .icon(.inline)
+                    .foregroundStyle(row.destructive ? Theme.danger : Theme.text)
+                    .frame(width: 18)
+            }
+            labels
+            Spacer(minLength: 0)
+            if let detail = row.detail {
+                Text(detail)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            if row.checked {
                 Image(systemName: "checkmark")
                     .icon(.inline)
                     .foregroundStyle(Theme.primary)
                     .frame(width: 16)
-                    .opacity(row.checked ? 1 : 0)
-                    .accessibilityHidden(true)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, row.subtitle == nil ? 0 : 5)
-            .frame(minHeight: 30)
-            .contentShape(Rectangle())
-            .rowSurface(selected: row.checked, hovering: highlighted && row.enabled)
         }
-        .buttonStyle(.plain)
-        .disabled(!row.enabled)
-        .opacity(row.enabled ? 1 : 0.45)
+        .padding(.leading, 8)
+        .padding(.trailing, row.checked ? 8 : 32)
+        .padding(.vertical, row.subtitle == nil ? 0 : 5)
+        .frame(minHeight: 30)
+        .rowSurface(selected: row.checked, hovering: highlighted && row.enabled)
+        .opacity(row.enabled ? 1 : 0.25)
         .onContinuousHover { phase in
             if case .active = phase {
                 hover()
             }
         }
-        .accessibilityLabel(row.title)
-        .accessibilityValue([row.subtitle, row.detail].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityAddTraits(row.checked ? .isSelected : [])
+        .rowButton(row.title, value: [row.subtitle, row.detail].compactMap { $0 }.joined(separator: ", "), selected: row.checked, action: activate)
+        .disabled(!row.enabled)
     }
 
     private var labels: some View {

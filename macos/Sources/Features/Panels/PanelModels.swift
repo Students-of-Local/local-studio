@@ -37,7 +37,7 @@ enum PanelSurfaceKind: String, CaseIterable, Identifiable {
     }
 }
 
-struct PanelLauncherAction: Identifiable {
+struct PanelLauncherAction: Identifiable, Equatable {
     let kind: PanelSurfaceKind
     let unavailable: String?
     let badge: Int

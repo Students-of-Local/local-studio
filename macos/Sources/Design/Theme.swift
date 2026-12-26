@@ -167,6 +167,16 @@ extension View {
         modifier(RowSurface(selected: selected, hovering: hovering))
     }
 
+    func rowButton(_ label: String, value: String = "", selected: Bool = false, action: @escaping () -> Void) -> some View {
+        contentShape(Rectangle())
+            .onTapGesture(perform: action)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityValue(value)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction(.default, action)
+    }
+
     func hoverRowSurface(selected: Bool) -> some View {
         modifier(HoverRowSurface(selected: selected))
     }

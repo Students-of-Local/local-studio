@@ -222,6 +222,7 @@ private struct PanelLauncherView: View {
                 .accessibilityAddTraits(.isHeader)
             ForEach(actions) { action in
                 LauncherRow(action: action) { panels.openSurface(action.kind) }
+                    .equatable()
             }
         }
         .frame(maxWidth: 340)
@@ -248,64 +249,60 @@ private struct PanelLauncherView: View {
     }
 }
 
-private struct LauncherRow: View {
+private struct LauncherRow: View, Equatable {
     let action: PanelLauncherAction
     let open: () -> Void
     @State private var hovering = false
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.action == rhs.action
+    }
+
     var body: some View {
-        Button(action: open) {
-            HStack(spacing: 10) {
-                Image(systemName: action.kind.symbol)
-                    .icon(.control, .primary)
-                    .frame(width: 22)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text(action.kind.label)
-                            .font(.system(size: 13))
-                        if action.badge > 0 {
-                            Text("\(action.badge)")
-                                .font(.system(size: 10, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 5)
-                                .frame(minWidth: 16, minHeight: 16)
-                                .background(Theme.primary, in: Capsule())
-                        }
-                    }
-                    if let detail = copy.detail {
-                        Text(detail)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.secondaryText)
-                            .lineLimit(1)
+        HStack(spacing: 10) {
+            Image(systemName: action.kind.symbol)
+                .icon(.control, .primary)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(action.kind.label)
+                        .font(.system(size: 13))
+                    if action.badge > 0 {
+                        Text("\(action.badge)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .frame(minWidth: 16, minHeight: 16)
+                            .background(Theme.primary, in: Capsule())
                     }
                 }
-                Spacer(minLength: 8)
-                Text(String(action.kind.shortcut).uppercased())
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(Theme.secondaryText)
-                    .frame(width: 20, height: 20)
-                    .background(Theme.input.opacity(0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                if let detail = copy.detail {
+                    Text(detail)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                }
             }
-            .padding(.horizontal, 10)
-            .frame(height: copy.detail == nil ? 34 : 44)
-            .rowSurface(selected: false, hovering: hovering && action.available)
-            .contentShape(Rectangle())
+            Spacer(minLength: 8)
+            Text(String(action.kind.shortcut).uppercased())
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundStyle(Theme.secondaryText)
+                .frame(width: 20, height: 20)
+                .background(Theme.input.opacity(0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .disabled(!action.available)
-        .opacity(action.available ? 1 : 0.45)
+        .padding(.horizontal, 10)
+        .frame(height: copy.detail == nil ? 34 : 44)
+        .rowSurface(selected: false, hovering: hovering && action.available)
+        .opacity(action.available ? 1 : 0.25)
         .onHover { hovering = $0 }
-        .help(copy.help)
-        .accessibilityLabel(action.kind.label)
-        .accessibilityValue(copy.value)
+        .rowButton(action.kind.label, value: copy.value, action: open)
         .accessibilityHint(copy.hint)
+        .disabled(!action.available)
     }
 
     private struct Copy {
         let detail: String?
-        let help: String
         let value: String
         let hint: String
     }
@@ -313,11 +310,10 @@ private struct LauncherRow: View {
     private var copy: Copy {
         let kind = action.kind
         if let hint = action.unavailable {
-            return Copy(detail: hint, help: hint, value: hint, hint: hint)
+            return Copy(detail: hint, value: hint, hint: hint)
         }
         return Copy(
             detail: kind.description,
-            help: kind.label,
             value: action.badge > 0 ? "\(action.badge) running" : kind.description ?? "",
             hint: "Opens the \(kind.label) surface. Shortcut \(String(kind.shortcut).uppercased())."
         )

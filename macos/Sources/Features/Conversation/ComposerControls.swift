@@ -232,6 +232,10 @@ struct ModelPickerPanel: View {
     @State private var query = ""
     @State private var showsHidden: Bool
     @State private var focusedProvider: String?
+    @State private var complete = false
+
+    private static let visibleRows = 11
+    private static let firstRows = 5
 
     init(store: StudioStore, revealHidden: Bool = false, dismiss: @escaping () -> Void) {
         self.store = store
@@ -247,6 +251,8 @@ struct ModelPickerPanel: View {
         let current = conversation.currentModel(settings: store.composerSettings)
         let jumps = jumpOrder(sections)
         let providers = sections.map(\.id).filter { $0 != "favorites" && $0 != "hidden" }
+        let full = sections.reduce(0) { $0 + $1.models.count } > Self.visibleRows
+        let shown = complete || !full ? sections : sections.prefix(1).map { ModelSection(id: $0.id, title: $0.title, models: Array($0.models.prefix(Self.firstRows))) }
         VStack(spacing: 0) {
             if configured.count > 8 {
                 HStack(spacing: 6) {
@@ -272,7 +278,7 @@ struct ModelPickerPanel: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(sections) { section in
+                            ForEach(shown) { section in
                                 Text(section.title)
                                     .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(section.id == focusedProvider ? Color.primary : Theme.secondaryText)
@@ -303,8 +309,8 @@ struct ModelPickerPanel: View {
                         }
                         .padding(6)
                     }
-                    .frame(maxHeight: 380)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: full ? 380 : 0, maxHeight: 380)
+                    .fixedSize(horizontal: false, vertical: !full)
                     .onChange(of: focusedProvider) { _, provider in
                         guard let provider else { return }
                         proxy.scrollTo(provider, anchor: .top)
@@ -354,6 +360,8 @@ struct ModelPickerPanel: View {
         }
         .task {
             conversation.loadMissingModels()
+            await Idle.nextRefresh()
+            complete = true
         }
     }
 
@@ -483,38 +491,34 @@ private struct ModelRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Button(action: select) {
-                HStack(spacing: 8) {
-                    Text(model.name)
-                        .font(.system(size: 13))
-                        .lineLimit(1)
-                    if model.contextWindow > 0 {
-                        Text(TokenCount(model.contextWindow).text)
-                            .font(.system(size: 11.5))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.secondaryText)
-                    }
-                    Spacer(minLength: 0)
-                    if let jump {
-                        Text("⌘\(jump)")
-                            .font(.system(size: 11))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.secondaryText.opacity(0.8))
-                            .accessibilityHidden(true)
-                    }
+            HStack(spacing: 8) {
+                Text(model.name)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                if model.contextWindow > 0 {
+                    Text(TokenCount(model.contextWindow).text)
+                        .font(.system(size: 11.5))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                Spacer(minLength: 0)
+                if let jump {
+                    Text("⌘\(jump)")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.secondaryText.opacity(0.8))
+                }
+                if selected {
                     Image(systemName: "checkmark")
                         .icon(.inline)
                         .foregroundStyle(Theme.primary)
                         .frame(width: 16)
-                        .opacity(selected ? 1 : 0)
-                        .accessibilityHidden(true)
                 }
-                .opacity(hidden ? 0.55 : 1)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(model.name)
-            .accessibilityAddTraits(selected ? .isSelected : [])
+            .padding(.trailing, selected ? 0 : 24)
+            .frame(maxHeight: .infinity)
+            .opacity(hidden ? 0.55 : 1)
+            .rowButton(model.name, selected: selected, action: select)
             if hidden {
                 Button(action: toggleHidden) {
                     Image(systemName: "eye")
@@ -525,7 +529,7 @@ private struct ModelRow: View {
                 .buttonStyle(.plain)
                 .help("Unhide model")
                 .accessibilityLabel("Unhide \(model.name)")
-            } else {
+            } else if favorite || hovering {
                 Button(action: toggleFavorite) {
                     Image(systemName: favorite ? "star.fill" : "star")
                         .icon(.inline, .primary)
@@ -533,9 +537,11 @@ private struct ModelRow: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .opacity(favorite || hovering ? 1 : 0)
                 .help(favorite ? "Remove from favorites" : "Add to favorites")
                 .accessibilityLabel(favorite ? "Remove \(model.name) from favorites" : "Add \(model.name) to favorites")
+            } else {
+                Color.clear
+                    .frame(width: 24, height: 24)
             }
         }
         .padding(.horizontal, 8)

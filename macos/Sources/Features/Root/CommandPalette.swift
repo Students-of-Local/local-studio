@@ -378,13 +378,17 @@ struct CommandPalette: View {
 
 private struct PaletteList: View {
     private static let top = "palette-top"
+    private static let visibleRows = 12
+    private static let firstRows = 5
 
     let items: [PaletteItem]
     let selection: PaletteSelection
     let empty: String
+    @State private var complete = false
 
     var body: some View {
         let selected = min(selection.index, items.count - 1)
+        let full = items.count > Self.visibleRows
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
@@ -396,31 +400,37 @@ private struct PaletteList: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 22)
                     }
-                    ForEach(Array(items.enumerated()), id: \.element.id) { offset, item in
-                        if offset == 0 || items[offset - 1].group != item.group {
-                            Text(item.group)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Theme.secondaryText)
-                                .padding(.horizontal, 10)
-                                .padding(.top, offset == 0 ? 4 : 10)
-                                .padding(.bottom, 3)
-                        }
-                        PaletteRow(item: item, selected: offset == selected)
-                            .id(item.id)
-                            .onContinuousHover { phase in
-                                if case .active = phase { selection.hover(offset) }
+                    ForEach(Array(items.enumerated().prefix(complete || !full ? items.count : Self.firstRows)), id: \.element.id) { offset, item in
+                        VStack(alignment: .leading, spacing: 1) {
+                            if offset == 0 || items[offset - 1].group != item.group {
+                                Text(item.group)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Theme.secondaryText)
+                                    .padding(.horizontal, 10)
+                                    .padding(.top, offset == 0 ? 4 : 10)
+                                    .padding(.bottom, 3)
                             }
-                            .onTapGesture { item.action() }
-                            .accessibilityElement(children: .combine)
-                            .accessibilityAddTraits(offset == selected ? [.isButton, .isSelected] : .isButton)
-                            .accessibilityAction { item.action() }
+                            PaletteRow(item: item, selected: offset == selected)
+                                .onContinuousHover { phase in
+                                    if case .active = phase { selection.hover(offset) }
+                                }
+                                .onTapGesture { item.action() }
+                                .accessibilityElement(children: .combine)
+                                .accessibilityAddTraits(offset == selected ? [.isButton, .isSelected] : .isButton)
+                                .accessibilityAction { item.action() }
+                        }
+                        .id(item.id)
                     }
                 }
                 .padding([.horizontal, .bottom], 6)
             }
-            .frame(maxHeight: 400)
-            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: full ? 400 : 0, maxHeight: 400)
+            .fixedSize(horizontal: false, vertical: !full)
             .scrollIndicators(.never)
+            .task {
+                await Idle.nextRefresh()
+                complete = true
+            }
             .onChange(of: selection.reveal) {
                 guard !items.isEmpty else { return }
                 let index = min(selection.index, items.count - 1)

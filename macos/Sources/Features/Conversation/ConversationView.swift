@@ -543,18 +543,13 @@ private struct MinimapTick: View {
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
-            Capsule()
-                .fill(current || hovering ? Color.primary.opacity(0.75) : Theme.chromeIcon.opacity(0.35))
-                .frame(width: current ? 14 : 9, height: 2)
-                .frame(width: 20, height: 7, alignment: .trailing)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help(anchor.preview)
-        .accessibilityLabel(anchor.preview)
-        .accessibilityAddTraits(current ? .isSelected : [])
+        Capsule()
+            .fill(current || hovering ? Color.primary.opacity(0.75) : Theme.chromeIcon.opacity(0.35))
+            .frame(width: current ? 14 : 9, height: 2)
+            .frame(width: 20, height: 7, alignment: .trailing)
+            .onHover { hovering = $0 }
+            .help(anchor.preview)
+            .rowButton(anchor.preview, selected: current, action: action)
     }
 }
 

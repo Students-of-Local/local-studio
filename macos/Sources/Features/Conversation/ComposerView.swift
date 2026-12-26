@@ -2,6 +2,15 @@ import AppKit
 import LocalStudioKit
 import SwiftUI
 
+extension StudioStore {
+    var composerProject: String? {
+        if let thread = conversation.thread {
+            return conversation.info?.project ?? inbox.thread(thread)?.project
+        }
+        return inbox.currentProject
+    }
+}
+
 struct ComposerView: View {
     let store: StudioStore
     @State private var height: CGFloat = 18
@@ -102,10 +111,7 @@ struct ComposerView: View {
     }
 
     private var project: String? {
-        if let thread = store.conversation.thread {
-            return store.conversation.info?.project ?? store.inbox.thread(thread)?.project
-        }
-        return store.inbox.currentProject
+        store.composerProject
     }
 
     private var promptFont: NSFont {
@@ -159,6 +165,10 @@ struct ComposerView: View {
         store.conversation.submit(project: project, alternate: alternate, settings: store.composerSettings)
         trigger = nil
         recall = nil
+        if draft.text.isEmpty {
+            height = lineHeight
+            caret = 0
+        }
     }
 
     private func caretMoved(text: String, caret: Int) {

@@ -14,6 +14,7 @@ struct SidebarView: View {
             searchRow
                 .padding(.top, Theme.Metrics.titlebarHeight)
             content
+                .pane()
             if let undo = store.inbox.undo {
                 UndoNotice(undo: undo, store: store)
             }

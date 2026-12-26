@@ -3,12 +3,15 @@ import LocalStudioKit
 import SwiftUI
 
 struct ComposerControls: View {
+    private static let labelsWidth: CGFloat = 460
+
     let store: StudioStore
     let draft: ComposerDraft
     let project: String?
     let canSend: Bool
     var compact = false
     let send: () -> Void
+    @State private var roomForLabels = true
 
     var body: some View {
         let conversation = store.conversation
@@ -18,7 +21,8 @@ struct ComposerControls: View {
         let level = levels.isEmpty ? nil : conversation.thinkingLevel(settings: settings)
         HStack(spacing: 2) {
             HStack(spacing: 2) {
-                ComposerIconButton(title: "Attach files", symbol: "paperclip", action: attach)
+                AttachButton(store: store)
+                    .equatable()
                 ModelPickerButton(store: store, title: title, presented: conversation.modelPickerPresented)
                     .equatable()
                 ThinkingMenu(store: store, levels: levels, current: level)
@@ -35,16 +39,10 @@ struct ComposerControls: View {
                 ContextMeter(store: store)
                     .concealed(compact)
             }
-            if compact {
-                actions(labels: false)
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    actions(labels: true)
-                    actions(labels: false)
-                }
-            }
+            actions(labels: roomForLabels && !compact)
         }
         .frame(height: 30)
+        .onGeometryChange(for: Bool.self) { [width = Self.labelsWidth] in $0.size.width >= width } action: { roomForLabels = $0 }
         .onChange(of: ComposerProbe(model: title, thinking: level.map(ThinkingMenu.title)), initial: true) { _, probe in
             store.shell.probe.composer = probe
         }
@@ -58,6 +56,7 @@ struct ComposerControls: View {
                 RoundActionButton(title: "Stop generation", label: labels ? "Stop" : nil, symbol: "stop.fill", fill: .red, enabled: true) {
                     conversation.abort()
                 }
+                .equatable()
                 .keyboardShortcut(".", modifiers: .command)
             }
             RoundActionButton(
@@ -68,6 +67,7 @@ struct ComposerControls: View {
                 enabled: canSend,
                 action: send
             )
+            .equatable()
         }
         .fixedSize()
     }
@@ -86,7 +86,21 @@ struct ComposerControls: View {
         return steers ? ("Steer the running turn (⌥↩ queues)", "Steer") : ("Queue message (⌥↩ steers)", "Queue")
     }
 
+}
+
+private struct AttachButton: View, Equatable {
+    let store: StudioStore
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.store === rhs.store
+    }
+
+    var body: some View {
+        ComposerIconButton(title: "Attach files", symbol: "paperclip", action: attach)
+    }
+
     private func attach() {
+        let project = store.composerProject
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
@@ -96,7 +110,7 @@ struct ComposerControls: View {
             panel.directoryURL = URL(fileURLWithPath: project, isDirectory: true)
         }
         guard panel.runModal() == .OK else { return }
-        draft.attach(urls: panel.urls, project: project)
+        store.conversation.composer(project: project).attach(urls: panel.urls, project: project)
     }
 }
 
@@ -156,13 +170,17 @@ struct ComposerChip: View {
     }
 }
 
-private struct RoundActionButton: View {
+private struct RoundActionButton: View, Equatable {
     let title: String
     let label: String?
     let symbol: String
     let fill: Color
     let enabled: Bool
     let action: () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title && lhs.label == rhs.label && lhs.symbol == rhs.symbol && lhs.fill == rhs.fill && lhs.enabled == rhs.enabled
+    }
 
     var body: some View {
         Button(action: action) {

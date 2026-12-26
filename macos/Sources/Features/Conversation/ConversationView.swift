@@ -155,9 +155,19 @@ struct ProjectMenu: View {
     }
 }
 
+private final class BuiltTimelines {
+    private var ids: [String] = []
+
+    func keep(_ timelines: [Timeline], shown: String?) -> [Timeline] {
+        let kept = timelines.filter { $0.id == shown || ids.contains($0.id) }
+        ids = kept.map(\.id)
+        return kept
+    }
+}
+
 private struct ConversationColumn: View {
     let store: StudioStore
-    @State private var built: [String] = []
+    @State private var built = BuiltTimelines()
 
     var body: some View {
         let settings = store.pages.settings
@@ -165,20 +175,10 @@ private struct ConversationColumn: View {
         let timelines = store.conversation.timelines
         let shown = store.conversation.selectedID.flatMap { selected in timelines.first { $0.thread == selected }?.id }
         ZStack {
-            ForEach(timelines.filter { $0.id == shown || built.contains($0.id) }) { timeline in
+            ForEach(built.keep(timelines, shown: shown)) { timeline in
                 TimelineSlot(store: store, width: width, thread: timeline.thread, current: timeline.id == shown)
                     .equatable()
                     .zIndex(timeline.id == shown ? 1 : 0)
-            }
-        }
-        .onChange(of: shown, initial: true) { _, shown in
-            let live = store.conversation.timelines.map(\.id)
-            var next = built.filter(live.contains)
-            if let shown, !next.contains(shown) {
-                next.append(shown)
-            }
-            if next != built {
-                built = next
             }
         }
         .environment(\.timeFormat, settings?.timeFormat ?? .locale)
@@ -245,6 +245,7 @@ private struct TimelineSlot: View, Equatable {
     var body: some View {
         let parked = current ? nil : shown.last
         TimelineScroll(store: store, width: width, thread: thread, current: current)
+            .pane()
             .frame(width: parked?.size.width, height: parked?.size.height)
             .safeAreaPadding(.bottom, parked?.composer ?? 0)
             .onGeometryChange(for: SlotSpace.self, of: SlotSpace.init) { [shown, current] space in

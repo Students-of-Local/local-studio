@@ -313,9 +313,14 @@ final class InboxStore {
         }
         self.aliases = aliases
         guard shelved != pendingRows else { return }
+        let started = shelved.count > pendingRows.count
         pendingRows = shelved
         pendingIndex = Dictionary(shelved.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        rebuild()
+        guard started else { return rebuild() }
+        Task {
+            await Idle.nextRefresh()
+            rebuild()
+        }
     }
 
     func project(_ id: String?) -> Project? {

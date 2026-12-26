@@ -31,6 +31,7 @@ final class ShellSmoke {
     private var vimCursor: String?
     private var vimRegion: FocusRegion?
     private weak var shownComposer: NSTextView?
+    private var menuCurrent = false
 
     init(store: StudioStore) {
         self.store = store
@@ -172,7 +173,7 @@ final class ShellSmoke {
                 guard let row = smoke.store.inbox.thread(smoke.second), row.status != .working else { return false }
                 return smoke.store.focusedThread != smoke.second || SmokeModel.reply(smoke.store.conversation.items, after: Self.second) != nil
             }),
-        ] + composerSteps() + windowSteps() + keyboardSteps() + columnSteps() + [
+        ] + composerSteps() + windowSteps() + [menuStep()] + keyboardSteps() + columnSteps() + [
             Step(name: "pin both", act: { $0.store.inbox.setPinned([$0.thread, $0.second], true) }, done: { smoke in
                 smoke.store.inbox.sections.pinned.count == 2
             }),
@@ -292,6 +293,19 @@ extension ShellSmoke {
             smoke.shownComposer?.string.isEmpty == true
         }))
         return steps
+    }
+
+    private func menuStep() -> Step {
+        Step(name: "the menu bar is current as soon as it opens", act: { smoke in
+            smoke.store.panels.toggleTerminal()
+            NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: NSApp.mainMenu)
+            let opened = Date.now.addingTimeInterval(0.2)
+            while Date.now < opened {
+                RunLoop.current.run(mode: .eventTracking, before: opened)
+            }
+            smoke.menuCurrent = smoke.menuItem("Hide Terminal") != nil
+            smoke.store.panels.toggleTerminal()
+        }, done: { $0.menuCurrent })
     }
 
     private func composerShows(_ text: String, in thread: String?) -> Bool {

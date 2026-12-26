@@ -62,9 +62,14 @@ extension StudioStore {
         shell.route == .thread && shell.region == region && responder?.capturesKeys != true
     }
 
+    private static var specificities: [String: Int] = [:]
+
     static func specificity(_ when: String?) -> Int {
         guard let when else { return 0 }
-        return ChordClause.allCases.filter(when.asserts).count
+        if let known = specificities[when] { return known }
+        let clauses = ChordClause.allCases.filter(when.asserts).count
+        specificities[when] = clauses
+        return clauses
     }
 }
 

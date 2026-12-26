@@ -44,16 +44,17 @@ struct MenuState: Equatable {
 
 @MainActor
 final class CommandRefresh: ObservableObject {
-    private static let coalescing = Duration.milliseconds(200)
+    private static let quiet = Duration.seconds(1)
 
     private let store: StudioStore
     private var known: Set<String> = []
-    private var scheduled = false
+    private var pending: Task<Void, Never>?
     private(set) var state = MenuState()
 
     init(store: StudioStore) {
         self.store = store
         track()
+        NotificationCenter.default.addObserver(self, selector: #selector(menuOpened(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
     }
 
     func command(_ id: String) -> MenuCommand {
@@ -66,16 +67,26 @@ final class CommandRefresh: ObservableObject {
     }
 
     private func schedule() {
-        guard !scheduled else { return }
-        scheduled = true
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.coalescing)
-            self?.scheduled = false
-            self?.track()
+        guard pending == nil else { return }
+        pending = Task {
+            var seen: MenuState?
+            while (try? await Task.sleep(for: Self.quiet)) != nil {
+                let next = snapshot()
+                if next == seen { return track() }
+                seen = next
+            }
+        }
+    }
+
+    @objc private func menuOpened(_ notification: Notification) {
+        if notification.object as? NSMenu === NSApp.mainMenu {
+            track()
         }
     }
 
     private func track() {
+        pending?.cancel()
+        pending = nil
         let next = withObservationTracking {
             snapshot()
         } onChange: { [weak self] in

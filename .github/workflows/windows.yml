@@ -73,6 +73,7 @@ jobs:
           const home = mkdtempSync(join(tmpdir(), 'controller-'));
           const id = randomUUID();
           const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+          assert.ok(typeof version === 'string' && version.trim().length > 0, 'missing controller version');
           writeFileSync(join(home, 'config.json'), JSON.stringify({ id }));
           const child = spawn('bun', ['src/main.ts'], {
             stdio: 'inherit',

@@ -61,7 +61,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: nu macos/build.nu --configuration Release
       - name: Every fixture picture
-        run: macos/build/Release/LocalStudio.app/Contents/MacOS/LocalStudio +snapshot "$RUNNER_TEMP/pictures"
+        run: |
+          macos/build/Release/LocalStudio.app/Contents/MacOS/LocalStudio +snapshot "$RUNNER_TEMP/pictures"
+          test -s "$RUNNER_TEMP/pictures/conversation-markdown-dark.png"
+          test -s "$RUNNER_TEMP/pictures/conversation-markdown-light.png"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         if: ${{ !cancelled() }}
         with:

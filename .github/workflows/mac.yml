@@ -32,12 +32,12 @@ concurrency:
 
 jobs:
   mac-app:
-    runs-on: macos-26
+    runs-on: ${{ github.ref == 'refs/heads/main' && 'macos-26' || 'xcode-27' }}
     timeout-minutes: 90
     permissions:
       contents: read
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/${{ github.ref == 'refs/heads/main' && 'Xcode_26.6' || 'Xcode' }}.app/Contents/Developer
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

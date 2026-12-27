@@ -48,6 +48,7 @@ jobs:
         working-directory: controller
         shell: bash
         run: |
+          test "$(bun --version)" = 1.4.5
           bun install --frozen-lockfile
           bun run typecheck
       - name: Start the controller and verify its health response

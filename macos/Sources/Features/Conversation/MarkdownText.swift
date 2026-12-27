@@ -43,8 +43,14 @@ final class MarkdownLayoutManager: NSLayoutManager {
 }
 
 final class MarkdownTableCell: NSTextTableBlock {
+    #if canImport(AppKit, _version: 2775)
+    typealias BackgroundView = NSView?
+    #else
+    typealias BackgroundView = NSView
+    #endif
+
     override func drawBackground(
-        withFrame frame: NSRect, in view: NSView, characterRange: NSRange, layoutManager: NSLayoutManager
+        withFrame frame: NSRect, in view: BackgroundView, characterRange: NSRange, layoutManager: NSLayoutManager
     ) {
         let layout = layoutManager as? MarkdownLayoutManager
         layout?.drawsTable = true

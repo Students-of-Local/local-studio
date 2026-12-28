@@ -18,6 +18,8 @@ use crate::pages::UsageMode;
 use crate::panels::Surface;
 use crate::state::{Page, State};
 
+pub mod quick_chat;
+
 pub fn scenes() -> Vec<&'static str> {
     let mut all: Vec<&'static str> = SCENES.to_vec();
     all.extend(crate::scenes_providers::SCENES);
@@ -25,6 +27,7 @@ pub fn scenes() -> Vec<&'static str> {
     all.extend(crate::dashboard_scenes::SCENES);
     all.extend(crate::keyboard::SCENES);
     all.extend(crate::usage_scenes::scenes());
+    all.push(quick_chat::SCENE);
     all
 }
 
@@ -109,6 +112,11 @@ pub fn stage(app: &Rc<App>, scene: &str) {
         return;
     }
     match scene {
+        quick_chat::SCENE => {
+            conversation(app, false);
+            app.composer.set_text(quick_chat::DRAFT);
+            app.split.set_show_sidebar(false);
+        }
         "01-empty" => {
             app.apply(vec![
                 Update::Connection { state: Connection::Ready },

@@ -213,21 +213,23 @@ fn quick_chat(app: &Rc<App>) -> gio::SimpleAction {
     action.connect_activate(move |_, _| {
         let Some(app) = weak.upgrade() else { return };
         let window = &app.window;
-        let view = app.composer.view();
-        if window.visible_dialog().is_some()
-            || app.file_dialogs.get() != 0
-            || app.state.borrow().page != Page::Thread
-            || (app.split.is_collapsed() && app.split.shows_sidebar())
-            || !view.is_mapped()
-            || !view.is_sensitive()
-            || !view.is_editable()
-        {
+        if window.visible_dialog().is_some() || app.file_dialogs.get() != 0 {
             return;
         }
         let Some(surface) = window.surface().and_downcast::<gdk::Toplevel>() else { return };
         let pending = previous.take();
         if let Some(saved) = pending.as_ref().filter(|saved| saved.presented) {
             return saved.restore(window, &surface);
+        }
+        let view = app.composer.view();
+        if app.state.borrow().page != Page::Thread
+            || (app.split.is_collapsed() && app.split.shows_sidebar())
+            || !view.is_mapped()
+            || !view.is_sensitive()
+            || !view.is_editable()
+        {
+            previous.set(pending);
+            return;
         }
         let focus = gtk::prelude::GtkWindowExt::focus(window).map(|widget| widget.downgrade());
         let state = surface.state();

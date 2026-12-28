@@ -178,7 +178,9 @@ fn clone_project(app: &Rc<App>) {
         let chooser = gtk::FileDialog::builder().title("Clone Into").modal(true).build();
         chooser.set_initial_folder(Some(&gio::File::for_path(&*picked.borrow())));
         let (row, picked) = (row.clone(), Rc::clone(&picked));
+        let finish = app.begin_file_dialog();
         chooser.select_folder(Some(&app.window), None::<&gio::Cancellable>, move |result| {
+            finish();
             if let Some(path) = result.ok().and_then(|file| file.path()) {
                 row.set_subtitle(&format::escape(&path.to_string_lossy()));
                 picked.replace(path);

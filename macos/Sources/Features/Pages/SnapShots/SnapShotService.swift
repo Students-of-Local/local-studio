@@ -220,14 +220,15 @@ final class SnapShotService {
         let flags = Self.modifierFlags.filter { modifiers.contains($0.key) }.values.reduce(0, |)
         if handler == nil {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-            InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+                guard StudioHotKey.snapShot.matches(event) else { return OSStatus(eventNotHandledErr) }
                 DispatchQueue.main.async {
                     SnapShotService.shared.capture(.window)
                 }
                 return noErr
             }, 1, &spec, nil, &handler)
         }
-        let identifier = EventHotKeyID(signature: OSType(0x4C53_5348), id: 1)
+        let identifier = StudioHotKey.snapShot.identifier
         var hotKey: EventHotKeyRef?
         guard RegisterEventHotKey(UInt32(code), flags, identifier, GetApplicationEventTarget(), 0, &hotKey) == noErr else { return nil }
         return (shortcut, hotKey)

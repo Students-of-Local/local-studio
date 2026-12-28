@@ -118,6 +118,7 @@ pub struct App {
     pub history: RefCell<(Vec<String>, usize)>,
     draft_folder: RefCell<Option<String>>,
     pub wizard_due: Cell<bool>,
+    pub file_dialogs: Rc<Cell<u32>>,
     pub force_steer: Cell<bool>,
     pub local: LocalPage,
     pub usage: UsagePage,
@@ -277,6 +278,7 @@ impl App {
                 history: RefCell::new((Vec::new(), 0)),
                 draft_folder: RefCell::new(None),
                 wizard_due: Cell::new(false),
+                file_dialogs: Rc::default(),
                 force_steer: Cell::new(false),
                 local,
                 usage,
@@ -1144,6 +1146,12 @@ impl App {
         *typed = draft.then(std::mem::take(typed));
     }
 
+    pub fn begin_file_dialog(&self) -> impl FnOnce() + 'static {
+        let count = Rc::clone(&self.file_dialogs);
+        count.set(count.get() + 1);
+        move || count.set(count.get() - 1)
+    }
+
     pub fn add_project(self: &Rc<Self>) {
         let dialog = gtk::FileDialog::builder().title("Add Project").modal(true).build();
         {
@@ -1154,7 +1162,9 @@ impl App {
             }
         }
         let weak = Rc::downgrade(self);
+        let finish = self.begin_file_dialog();
         dialog.select_folder(Some(&self.window), None::<&gio::Cancellable>, move |result| {
+            finish();
             let Some(app) = weak.upgrade() else { return };
             if let Some(path) = result.ok().and_then(|folder| folder.path()) {
                 app.core.run(|studio| studio.add_project(path.to_string_lossy().into_owned()));

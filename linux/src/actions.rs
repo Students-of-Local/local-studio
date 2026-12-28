@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -149,6 +150,7 @@ fn install_global(app: &Rc<App>) {
         ("palette", crate::palette::open),
     ];
     add_actions(app, &extra);
+    app.application.add_action(&quick_chat(app));
     app.application.add_action(&value_action::<String>(app, "open-thread", |app, id| {
         app.window.present();
         app.select_thread(Some(id));
@@ -170,6 +172,75 @@ fn install_global(app: &Rc<App>) {
     ] {
         app.application.set_accels_for_action(action, accels);
     }
+}
+
+struct ChatReturn {
+    presented: bool,
+    focus: Option<glib::WeakRef<gtk::Widget>>,
+    state: gdk::ToplevelState,
+}
+
+impl ChatReturn {
+    fn restore(&self, window: &adw::ApplicationWindow, surface: &gdk::Toplevel) {
+        let focus = self
+            .focus
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade)
+            .filter(|widget| widget.is_mapped() && widget.is_sensitive() && widget.is_ancestor(window));
+        gtk::prelude::GtkWindowExt::set_focus(window, focus.as_ref());
+        if self.state.contains(gdk::ToplevelState::MINIMIZED) {
+            window.minimize();
+        } else if !self.state.contains(gdk::ToplevelState::FOCUSED) {
+            surface.lower();
+        }
+    }
+}
+
+fn quick_chat(app: &Rc<App>) -> gio::SimpleAction {
+    let action = gio::SimpleAction::new("quick-chat", None);
+    let weak = Rc::downgrade(app);
+    let previous = Rc::new(Cell::<Option<ChatReturn>>::default());
+    let activation = Rc::clone(&previous);
+    app.window.connect_is_active_notify(move |window| {
+        if !window.is_active() {
+            return;
+        }
+        if let Some(mut saved) = activation.take() {
+            saved.presented = true;
+            activation.set(Some(saved));
+        }
+    });
+    action.connect_activate(move |_, _| {
+        let Some(app) = weak.upgrade() else { return };
+        let window = &app.window;
+        if window.visible_dialog().is_some() || app.file_dialogs.get() != 0 {
+            return;
+        }
+        let Some(surface) = window.surface().and_downcast::<gdk::Toplevel>() else { return };
+        let pending = previous.take();
+        if let Some(saved) = pending.as_ref().filter(|saved| saved.presented) {
+            return saved.restore(window, &surface);
+        }
+        let view = app.composer.view();
+        if app.state.borrow().page != Page::Thread
+            || (app.split.is_collapsed() && app.split.shows_sidebar())
+            || !view.is_mapped()
+            || !view.is_sensitive()
+            || !view.is_editable()
+        {
+            previous.set(pending);
+            return;
+        }
+        let focus = gtk::prelude::GtkWindowExt::focus(window).map(|widget| widget.downgrade());
+        let state = surface.state();
+        if view.grab_focus() {
+            previous.set(Some(pending.unwrap_or(ChatReturn { presented: window.is_active(), focus, state })));
+            window.present();
+        } else {
+            previous.set(pending);
+        }
+    });
+    action
 }
 
 fn create_pull_request(app: &Rc<App>) {

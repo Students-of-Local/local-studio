@@ -636,7 +636,9 @@ fn pick_files(app: &Rc<App>) {
         dialog.set_initial_folder(Some(&gio::File::for_path(root)));
     }
     let weak = Rc::downgrade(app);
+    let finish = app.begin_file_dialog();
     dialog.open_multiple(Some(&app.window), None::<&gio::Cancellable>, move |result| {
+        finish();
         let (Some(app), Ok(files)) = (weak.upgrade(), result) else { return };
         let paths: Vec<PathBuf> = (0..files.n_items())
             .filter_map(|index| files.item(index).and_downcast::<gio::File>().and_then(|file| file.path()))

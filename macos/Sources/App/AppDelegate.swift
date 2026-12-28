@@ -187,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        QuickChat.shared.stop()
         monitors.forEach(NSEvent.removeMonitor)
         store.stop()
     }

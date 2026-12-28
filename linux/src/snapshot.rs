@@ -36,6 +36,13 @@ pub fn start(app: &Rc<App>, dir: PathBuf, filter: Option<String>, failed: Rc<Cel
             }
             fixtures::stage(&app, scene);
             settle(700).await;
+            if scene == fixtures::quick_chat::SCENE {
+                if let Err(error) = fixtures::quick_chat::return_from_search(&app) {
+                    eprintln!("FAIL {scene}: {error}");
+                    failed.set(true);
+                }
+                settle(350).await;
+            }
             let mut waited = 0;
             while !usage_scenes::ready(&app, scene) && waited < 120_000 {
                 settle(250).await;

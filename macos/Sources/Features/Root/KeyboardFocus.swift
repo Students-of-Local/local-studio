@@ -195,6 +195,7 @@ extension StudioStore {
 
 extension NSWindow {
     @objc func putAway(_ sender: Any?) {
+        QuickChat.shared.endPresentation(in: self)
         if styleMask.contains(.fullScreen) {
             performClose(sender)
         } else {

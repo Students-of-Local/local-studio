@@ -137,6 +137,7 @@ final class CommandRefresh: ObservableObject {
 struct StudioCommands: Commands {
     let store: StudioStore
     @ObservedObject var refresh: CommandRefresh
+    @ObservedObject private var quickChat = QuickChat.shared
 
     var body: some Commands {
         let state = refresh.state
@@ -159,6 +160,14 @@ struct StudioCommands: Commands {
                 button("Split Vertically", "terminal.splitVertical")
                 button("Close Terminal", "terminal.close")
             }
+        }
+        CommandGroup(before: .windowArrangement) {
+            Button(quickChat.active ? "Exit Quick Chat" : "Quick Chat") { quickChat.toggle(store) }
+                .disabled(!quickChat.active && !state.onThread)
+            Button(quickChat.enabled ? "Disable ⌃⌥⌘Space" : "Enable ⌃⌥⌘Space for This Session") {
+                quickChat.toggleShortcut(store)
+            }
+            Divider()
         }
         CommandGroup(replacing: .saveItem) {
             Button("Close Window") { store.closeWindow(NSApp.keyWindow) }

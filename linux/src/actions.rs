@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -149,6 +150,7 @@ fn install_global(app: &Rc<App>) {
         ("palette", crate::palette::open),
     ];
     add_actions(app, &extra);
+    app.application.add_action(&quick_chat(app));
     app.application.add_action(&value_action::<String>(app, "open-thread", |app, id| {
         app.window.present();
         app.select_thread(Some(id));
@@ -170,6 +172,61 @@ fn install_global(app: &Rc<App>) {
     ] {
         app.application.set_accels_for_action(action, accels);
     }
+}
+
+struct ChatReturn {
+    focus: Option<glib::WeakRef<gtk::Widget>>,
+    state: gdk::ToplevelState,
+}
+
+impl ChatReturn {
+    fn restore(self, window: &adw::ApplicationWindow, surface: &gdk::Toplevel) {
+        let focus = self
+            .focus
+            .and_then(|widget| widget.upgrade())
+            .filter(|widget| widget.is_mapped() && widget.is_sensitive() && widget.is_ancestor(window));
+        gtk::prelude::GtkWindowExt::set_focus(window, focus.as_ref());
+        if self.state.contains(gdk::ToplevelState::MINIMIZED) {
+            window.minimize();
+        } else if !self.state.contains(gdk::ToplevelState::FOCUSED) {
+            surface.lower();
+        }
+    }
+}
+
+fn quick_chat(app: &Rc<App>) -> gio::SimpleAction {
+    let action = gio::SimpleAction::new("quick-chat", None);
+    let weak = Rc::downgrade(app);
+    let previous = Cell::<Option<ChatReturn>>::default();
+    action.connect_activate(move |_, _| {
+        let Some(app) = weak.upgrade() else { return };
+        let window = &app.window;
+        let view = app.composer.view();
+        if window.visible_dialog().is_some()
+            || app.file_dialogs.get() != 0
+            || app.state.borrow().page != Page::Thread
+            || (app.split.is_collapsed() && app.split.shows_sidebar())
+            || !view.is_mapped()
+            || !view.is_sensitive()
+            || !view.is_editable()
+        {
+            return;
+        }
+        let Some(surface) = window.surface().and_downcast::<gdk::Toplevel>() else { return };
+        let saved = match previous.take() {
+            Some(saved) if window.is_active() && view.has_focus() => return saved.restore(window, &surface),
+            Some(saved) => saved,
+            None => ChatReturn {
+                focus: gtk::prelude::GtkWindowExt::focus(window).map(|widget| widget.downgrade()),
+                state: surface.state(),
+            },
+        };
+        previous.set(Some(saved));
+        if view.grab_focus() {
+            window.present();
+        }
+    });
+    action
 }
 
 fn create_pull_request(app: &Rc<App>) {

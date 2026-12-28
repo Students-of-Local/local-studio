@@ -233,7 +233,9 @@ pub fn pick_import(app: &Rc<App>) {
     filters.append(&filter);
     let dialog = gtk::FileDialog::builder().title("Import VS Code Theme").filters(&filters).modal(true).build();
     let weak = Rc::downgrade(app);
+    let finish = app.begin_file_dialog();
     dialog.open(Some(&app.window), None::<&gio::Cancellable>, move |result| {
+        finish();
         let (Some(app), Ok(file)) = (weak.upgrade(), result) else { return };
         let Some(path) = file.path() else { return };
         match import_vscode(&path) {

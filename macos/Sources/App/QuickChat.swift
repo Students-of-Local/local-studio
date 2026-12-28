@@ -27,7 +27,7 @@ final class QuickChat: NSObject, ObservableObject {
         let behavior: NSWindow.CollectionBehavior
         let autosave: NSWindow.FrameAutosaveName
         let visible: Bool
-        let hidden: Bool
+        var previousApp: NSRunningApplication?
         weak var responder: NSResponder?
     }
 
@@ -81,7 +81,7 @@ final class QuickChat: NSObject, ObservableObject {
               shell.gitSheet == nil, shell.snoozeTargets.isEmpty, !shell.cloneShown, !store.needsOnboarding,
               (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
         if active { return restore() }
-        guard shell.route == .thread, let composer = window.contentView?.firstDescendant(ComposerNSTextView.self),
+        guard !NSApp.isHidden, shell.route == .thread, let composer = window.contentView?.firstDescendant(ComposerNSTextView.self),
               composer.isEditable, composer.acceptsFirstResponder,
               let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? window.screen else { return }
         let bounds = screen.visibleFrame
@@ -90,8 +90,11 @@ final class QuickChat: NSObject, ObservableObject {
         let height = max(minimum.height, window.minSize.height, min(640, bounds.height))
         guard width <= bounds.width, height <= bounds.height else { return }
         saved = Presentation(window: window, frame: window.frame, level: window.level, behavior: window.collectionBehavior,
-                             autosave: window.frameAutosaveName, visible: window.isVisible, hidden: NSApp.isHidden,
+                             autosave: window.frameAutosaveName, visible: window.isVisible,
+                             previousApp: NSApp.isActive ? nil : NSWorkspace.shared.frontmostApplication,
                              responder: window.firstResponder)
+        NotificationCenter.default.addObserver(self, selector: #selector(focusChanged(_:)), name: NSApplication.didResignActiveNotification, object: NSApp)
+        NotificationCenter.default.addObserver(self, selector: #selector(focusChanged(_:)), name: NSWindow.didResignKeyNotification, object: window)
         for name in [NSWindow.willCloseNotification, NSWindow.willMiniaturizeNotification, NSWindow.willEnterFullScreenNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(leaving(_:)), name: name, object: window)
         }
@@ -103,6 +106,10 @@ final class QuickChat: NSObject, ObservableObject {
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         guard window.makeFirstResponder(composer), window.firstResponder === composer else { return restore() }
+    }
+
+    @objc private func focusChanged(_ notification: Notification) {
+        saved?.previousApp = nil
     }
 
     @objc private func leaving(_ notification: Notification) {
@@ -118,6 +125,7 @@ final class QuickChat: NSObject, ObservableObject {
         let window = saved.window
         self.saved = nil
         NotificationCenter.default.removeObserver(self, name: nil, object: window)
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didResignActiveNotification, object: NSApp)
         window.level = saved.level
         window.collectionBehavior = saved.behavior
         window.setFrame(saved.frame, display: true)
@@ -127,8 +135,12 @@ final class QuickChat: NSObject, ObservableObject {
             window.makeFirstResponder(view)
         }
         guard restoreVisibility else { return }
-        if !saved.visible && !saved.hidden { window.orderOut(nil) }
-        if saved.hidden { NSApp.hide(nil) }
+        if let previous = saved.previousApp, previous != .current, !previous.isTerminated, !previous.isHidden,
+           NSApp.isActive, window.isKeyWindow, NSWorkspace.shared.frontmostApplication == .current {
+            NSApp.yieldActivation(to: previous)
+            _ = previous.activate(from: .current, options: [])
+        }
+        if !saved.visible { window.orderOut(nil) }
     }
 
     func stop() {

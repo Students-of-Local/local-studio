@@ -51,12 +51,15 @@ the page or send a message. Finish any open dialog first.
   restore the window. For access from another app, choose **Window > Enable
   ⌃⌥⌘Space for This Session**. Press Control+Option+Command+Space to toggle.
   Choose **Window > Disable ⌃⌥⌘Space** or quit to release the shortcut. If the
-  shortcut is taken, the menu still works.
+  shortcut is taken, the menu still works. Leave Local Studio unhidden and its
+  window out of full screen. Toggling back requests focus for the previous app
+  only if you have stayed in Quick Chat.
 - **Linux** Assign `gapplication action dev.localstudio.LocalStudio quick-chat` to
   a desktop shortcut. With Local Studio running, invoke it to focus the composer.
-  Invoke it again with the composer focused to return. Remove the desktop shortcut
-  to disable it. Your compositor controls placement and may decline to raise or
-  lower the window, especially on Wayland.
+  Invoke it again to return, even after moving focus within the chat. If the window
+  did not come forward, try again. Remove the desktop shortcut to disable it.
+  Your compositor controls placement and may decline to raise or lower the
+  window, especially on Wayland.
 
 ## Composer
 

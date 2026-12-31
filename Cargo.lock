@@ -938,6 +938,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "enum-as-inner"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1e6a265c649f3f5979b601d26f1d05ada116434c87741c9493cb56218f76cbc"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -956,7 +968,7 @@ dependencies = [
 [[package]]
 name = "eukhe-bend"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.112#736441b68630caef7ce847470bb0238ccf19c501"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.119#74d5e31b9721d29e3c8f420fa3ba80adab837dca"
 dependencies = [
  "cc",
  "eukhe-theme",
@@ -967,7 +979,7 @@ dependencies = [
 [[package]]
 name = "eukhe-build-info"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.112#736441b68630caef7ce847470bb0238ccf19c501"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.119#74d5e31b9721d29e3c8f420fa3ba80adab837dca"
 dependencies = [
  "eukhe-bend",
  "thiserror 2.0.21",
@@ -977,11 +989,12 @@ dependencies = [
 [[package]]
 name = "eukhe-client"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.112#736441b68630caef7ce847470bb0238ccf19c501"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.119#74d5e31b9721d29e3c8f420fa3ba80adab837dca"
 dependencies = [
  "anyhow",
  "eukhe-bend",
  "eukhe-build-info",
+ "eukhe-platform",
  "eukhe-types",
  "serde",
  "serde_json",
@@ -991,9 +1004,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "eukhe-platform"
+version = "0.10.0"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.119#74d5e31b9721d29e3c8f420fa3ba80adab837dca"
+dependencies = [
+ "anyhow",
+ "eukhe-types",
+ "jiff 0.2.46",
+ "libc",
+ "libproc",
+ "nix 0.29.0",
+ "rustix",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "socket2",
+ "sysctl",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "eukhe-theme"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.112#736441b68630caef7ce847470bb0238ccf19c501"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.119#74d5e31b9721d29e3c8f420fa3ba80adab837dca"
 dependencies = [
  "serde",
  "serde_json",
@@ -1003,20 +1038,13 @@ dependencies = [
 [[package]]
 name = "eukhe-types"
 version = "0.10.0"
-source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.112#736441b68630caef7ce847470bb0238ccf19c501"
+source = "git+https://github.com/gildrb/eukhe?tag=eukhe-v0.10.119#74d5e31b9721d29e3c8f420fa3ba80adab837dca"
 dependencies = [
  "anyhow",
  "indexmap",
- "libc",
- "libproc",
- "nix 0.29.0",
  "serde",
  "serde_json",
- "signal-hook",
- "socket2",
  "thiserror 2.0.21",
- "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -4664,6 +4692,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysctl"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cca424247104946a59dacd27eaad296223b7feec3d168a6dd04585183091eb0b"
+dependencies = [
+ "bitflags 2.13.2",
+ "byteorder",
+ "enum-as-inner",
+ "libc",
+ "thiserror 2.0.21",
+ "walkdir",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5206,6 +5248,17 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "uuid"
+version = "1.30.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d565c3f46bc4b62bdbff868a5e8625e36af4ec6e6f1d95e4a0a224166335fdb7"
+dependencies = [
+ "getrandom 0.4.3",
+ "js-sys",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "version_check"
